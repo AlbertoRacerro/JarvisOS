@@ -3,7 +3,8 @@ import { ArrowsInLineHorizontal, ArrowsOutLineHorizontal, ArrowUp, ChatCircleDot
 
 import type { KnowledgeContextPreview } from "../../api/knowledgeActions";
 import { applyWorkspaceAction, dismissWorkspaceAction, getSurfaceBrief, getWorkspaceAction, undoWorkspaceAction, WorkspaceActionRequestError, type ActionOutcome, type SurfaceRef } from "../../api/workspaceActions";
-import { currentProcessSurface, listenForProcessSurface, publishJarvisWorking, publishWorkspaceAction } from "../../app/workspaceActionSurface";
+import { currentProcessSurface, listenForProcessSurface, publishJarvisChange, publishJarvisScreen, publishJarvisWorking, publishWorkspaceAction } from "../../app/workspaceActionSurface";
+import { followedScreen } from "../../app/jarvisPlayback";
 import { pushHistoryEntry } from "../../app/navHistory";
 import type { StageSelection } from "../../app/selection";
 import {
@@ -1009,6 +1010,31 @@ export function useJarvisSidecar(
   const runningAgent = runningHere && (inFlightHere ? inFlight?.routeClass : runningInteraction?.route_class) === "hermes:agent";
   const runningTurn = runningAgent ? inFlight ? String(inFlight.startedAt) : runningInteraction?.id ?? null : null;
   useEffect(() => { publishJarvisWorking(Boolean(runningAgent)); return () => publishJarvisWorking(false); }, [runningAgent]);
+  // Asked to watch: open the page of the work, once each, so leaving it stays the user's choice.
+  const followed = useRef(new Map<string, Set<string>>());
+  useEffect(() => {
+    if (runningInteraction && !followed.current.has(runningInteraction.id)) followed.current.set(runningInteraction.id, new Set());
+    for (const interaction of detail?.interactions ?? []) {
+      const seen = followed.current.get(interaction.id);
+      if (!seen || !interaction.follow) continue;
+      const applied = (interaction.actions ?? []).filter((action) => action.state === "applied");
+      const href = followedScreen(interaction.follow, applied[applied.length - 1]?.surface ?? null);
+      if (!href || seen.has(href)) continue;
+      seen.add(href);
+      publishJarvisScreen(href);
+    }
+  }, [detail, runningInteraction]);
+  const changesSeen = useRef(new Map<string, number>());
+  useEffect(() => {
+    let grown = false;
+    for (const interaction of detail?.interactions ?? []) {
+      const now = interaction.changes ?? 0;
+      const before = changesSeen.current.get(interaction.id) ?? (interaction.id === runningInteraction?.id ? 0 : now);
+      changesSeen.current.set(interaction.id, now);
+      grown ||= now > before;
+    }
+    if (grown) publishJarvisChange();
+  }, [detail, runningInteraction]);
   const runningTurnRef = useRef<string | null>(null);
   runningTurnRef.current = runningTurn;
   const live = useLiveUsage(runningHere && isAgent, runningInteraction?.id ?? null);
@@ -1095,12 +1121,14 @@ export function useJarvisSidecar(
   // Bubu's speech bubble shows the tail of the same conversation through a tiny external store.
   const optimisticVisible = Boolean(showOptimistic);
   const optimisticPrompt = inFlight?.prompt ?? "";
+  const stopRef = useRef(stopAnswer);
+  stopRef.current = stopAnswer;
   const bubuTurns = useMemo<BubuTurn[]>(() => {
     const turns: BubuTurn[] = [];
     for (const interaction of detail?.interactions ?? []) {
       const text = interaction.assistant_text;
       turns.push({ id: `${interaction.id}-user`, role: "user", text: interaction.user_text });
-      if (!TERMINAL_FLOW_STATES.has(interaction.flow_state)) turns.push({ id: interaction.id, role: "jarvis", text: "", pending: true, ways: interaction.ways, dropWay: selectedThreadId && interaction.route_class === "hermes:agent" ? (way) => dropWay(selectedThreadId, way) : undefined });
+      if (!TERMINAL_FLOW_STATES.has(interaction.flow_state)) turns.push({ id: interaction.id, role: "jarvis", text: "", pending: true, ways: interaction.ways, dropWay: selectedThreadId && interaction.route_class === "hermes:agent" ? (way) => dropWay(selectedThreadId, way) : undefined, activity: interaction.activity ?? undefined, watching: interaction.follow != null, onStop: interaction.route_class === "hermes:agent" ? () => void stopRef.current() : undefined });
       else if (text) turns.push({ id: interaction.id, role: "jarvis", text: isToolCallShaped(text) ? "Jarvis could not turn this into a valid change, so nothing was changed. Try rephrasing." : productDisplayText(text), note: interaction.images_unsupported ? "This model can't see images; it read the page instead." : undefined, ways: interaction.ways, check: interaction.number_check });
       else { const notice = outcomeNotice(interaction); if (notice) turns.push({ id: interaction.id, role: "jarvis", text: notice, failed: true }); }
     }

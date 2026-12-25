@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Camera, Eye, HandPointing, Microphone } from "@phosphor-icons/react";
 
 import type { Navigate } from "../../app/AppLink";
+import { listenForJarvisScreen } from "../../app/workspaceActionSurface";
 import type { BubuIntegration } from "./BubuBubble";
 import JarvisMessageText from "../ai/JarvisMessageText";
 import { BubuPointer } from "./BubuPointer";
+import { JarvisFills } from "./JarvisFills";
 import { captureErrorText, captureTab, openTabStream, type TabStream } from "./captureTab";
 import { latestReply, pickImages, pickedMention, refreshPicked, withPicked } from "./bubuExtras";
 import { useBubuConversation, type BubuExtras } from "./conversationStore";
@@ -32,6 +34,13 @@ export function useBubuIntegration(navigate: Navigate): { integration: BubuInteg
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [points, setPoints] = useState<PointDirective[]>([]);
   const stream = useRef<TabStream | null>(null);
+  const go = useRef(navigate);
+  go.current = navigate;
+  useEffect(() => listenForJarvisScreen((href) => {
+    const next = new URL(href, location.origin);
+    const stage = next.searchParams.get("stage");
+    if (next.pathname !== location.pathname || (stage && stage !== new URLSearchParams(location.search).get("stage"))) go.current(href);
+  }), []);
   const append = (text: string) => setInsert((current) => ({ text, nonce: (current?.nonce ?? 0) + 1 }));
 
   const dictation = useDictation({ onFinal: append });
@@ -86,5 +95,5 @@ export function useBubuIntegration(navigate: Navigate): { integration: BubuInteg
   </>;
 
   const integration: BubuIntegration = { extraTools, getExtras, renderReply: replyText, draftInsert: insert, status, listening: dictation.listening, onSleep, tour: tour.bubble, onStartTour: tour.start };
-  return { integration, overlay: <><BubuPointer points={points} onDismiss={(id) => setPoints((current) => current.filter((p) => p.id !== id))} /><BubuPointer points={tour.points} /></> };
+  return { integration, overlay: <><BubuPointer points={points} onDismiss={(id) => setPoints((current) => current.filter((p) => p.id !== id))} /><BubuPointer points={tour.points} /><JarvisFills /></> };
 }

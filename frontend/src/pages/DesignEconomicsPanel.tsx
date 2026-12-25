@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { listenForJarvisChange } from "../app/workspaceActionSurface";
 import { designTarget } from "../app/designTargets";
 import { diffDesignVersions, type DesignComponent, type DesignVersion } from "../api/designProject";
 import NumericInput from "../components/ui/NumericInput";
@@ -167,6 +168,19 @@ export default function DesignEconomicsPanel({
   const [targetVersionId, setTargetVersionId] = useState(defaultTarget);
   const [comparison, setComparison] = useState<EconomicsDiffSummary | null>(null);
 
+  const [savedModel, setSavedModel] = useState("");
+  const [changedMeanwhile, setChangedMeanwhile] = useState(false);
+  const show = (res: Awaited<ReturnType<typeof getWorkspaceEconomics>>) => {
+    const next = { ...res.model, production_drivers: res.model.production_drivers ?? DEFAULT_DRIVERS };
+    setModel(next);
+    setSavedModel(JSON.stringify(next));
+    setEvaluation(res.evaluation);
+    setUpdatedAt(res.updated_at);
+    setWrittenBy(res.written_by);
+    setUndoToken(res.undo_token);
+    setChangedMeanwhile(false);
+  };
+
   useEffect(() => {
     let live = true;
     setLoading(true);
@@ -175,11 +189,7 @@ export default function DesignEconomicsPanel({
     void getWorkspaceEconomics(workspaceId)
       .then((res) => {
         if (!live) return;
-        setModel({ ...res.model, production_drivers: res.model.production_drivers ?? DEFAULT_DRIVERS });
-        setEvaluation(res.evaluation);
-        setUpdatedAt(res.updated_at);
-        setWrittenBy(res.written_by);
-        setUndoToken(res.undo_token);
+        show(res);
       })
       .catch((cause: unknown) => {
         if (live) {
@@ -193,6 +203,20 @@ export default function DesignEconomicsPanel({
       live = false;
     };
   }, [workspaceId]);
+
+  // Jarvis changed the costs: read them again, unless something typed here is still to be saved.
+  const typed = useRef(false);
+  typed.current = Boolean(evaluation) && JSON.stringify(model) !== savedModel;
+  const readAgain = async () => {
+    try {
+      const res = await getWorkspaceEconomics(workspaceId);
+      show(res);
+      setIsPreview(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Impossibile caricare il modello economico.");
+    }
+  };
+  useEffect(() => listenForJarvisChange(() => { if (typed.current) setChangedMeanwhile(true); else void readAgain(); }), [workspaceId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const updateAssumptions = <K extends keyof EconomicsAssumptions>(key: K, value: EconomicsAssumptions[K]) => {
     setModel((current) => ({
@@ -287,11 +311,7 @@ export default function DesignEconomicsPanel({
     setError(null);
     try {
       const res = await putWorkspaceEconomics(workspaceId, model);
-      setModel(res.model);
-      setEvaluation(res.evaluation);
-      setUpdatedAt(res.updated_at);
-      setWrittenBy(res.written_by);
-      setUndoToken(res.undo_token);
+      show(res);
       setIsPreview(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Salvataggio modello economico non riuscito.");
@@ -306,11 +326,7 @@ export default function DesignEconomicsPanel({
     setError(null);
     try {
       const res = await undoWorkspaceEconomics(workspaceId, undoToken);
-      setModel(res.model);
-      setEvaluation(res.evaluation);
-      setUpdatedAt(res.updated_at);
-      setWrittenBy(res.written_by);
-      setUndoToken(res.undo_token);
+      show(res);
       setIsPreview(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Annullamento modifica assistente non riuscito.");
@@ -341,6 +357,9 @@ export default function DesignEconomicsPanel({
           <p className="design-costs__meta">
             {updatedAt ? `Ultimo salvataggio: ${updatedAt}` : "Modello non ancora salvato su questa versione."}
           </p>
+          {changedMeanwhile && <p className="design-costs__meta" role="status">
+            Jarvis ha cambiato i costi mentre qui c'è qualcosa di scritto e non salvato. <button type="button" onClick={() => void readAgain()}>Mostra i suoi</button>
+          </p>}
         </div>
         <div className="design-costs__actions">
           <button type="button" disabled={loading || busy} onClick={() => void handleSimulate()}>
@@ -610,7 +629,7 @@ export default function DesignEconomicsPanel({
                         onChange={(event) => updateCapexRow(idx, { notes: event.target.value })}
                       />
                     </td>
-                    <td>
+                    <td><details><summary>Quotazioni e materia prima</summary>
                       <label>Approvvigionamento <select aria-label={`CAPEX approvvigionamento ${idx + 1}`} value={item.sourcing_kind ?? ""}
                         onChange={(event) => updateCapexRow(idx, { sourcing_kind: (event.target.value || null) as CapexItem["sourcing_kind"] })}>
                         <option value="">—</option>{["off_the_shelf", "3d_printed", "custom_fabricated", "other"].map((kind) => <option key={kind} value={kind}>{kind}</option>)}
@@ -638,7 +657,7 @@ export default function DesignEconomicsPanel({
                         onChangeNumber={(value) => updateCapexRow(idx, { cad_volume_mm3_override: value })} /></label>
                       <p>{capexBreakdown?.volume_mm3 != null ? `Volume ${capexBreakdown.volume_mm3} mm³ (${capexBreakdown.volume_source})` : "Volume CAD mancante"}</p>
                       <p>Raw-material floor: {capexBreakdown?.raw_material_floor_total != null ? formatMoney(capexBreakdown.raw_material_floor_total, currency) : "—"}</p>
-                    </td>
+                    </details></td>
                     <td>
                       <button
                         type="button"

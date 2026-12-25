@@ -218,6 +218,10 @@ class AIThreadInteractionRead(BaseModel):
     live_steps: list[LiveStepRead] = Field(default_factory=list)
     # The ways of working understood from the message, as the chat names them.
     ways: list[str] = Field(default_factory=list)
+    # What the message is about, when the user asked to watch the work on its page.
+    follow: list[str] | None = None
+    # Changes made so far by the tools of this answer.
+    changes: int = 0
     # Estimates recalculated with Python after the answer.
     number_check: NumberCheckRead | None = None
     verification_summary: dict[str, Any] | None = None

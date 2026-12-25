@@ -135,6 +135,38 @@ class AddUnit(BaseModel):
     type: str = Field(min_length=1, max_length=48)
     tag: Tag | None = None
     near: Tag | None = None
+    mode: str | None = Field(default=None, max_length=48)
+    values: dict[str, Quantity] = Field(default_factory=dict, max_length=32)
+
+
+class AddFeed(BaseModel):
+    """What enters the flowsheet: a stream with no unit before it."""
+
+    model_config = _STRICT
+    op: Literal["add_feed"]
+    to: Tag
+    to_port: str | None = Field(default=None, max_length=32)
+    tag: Tag | None = None
+    values: dict[Literal["temperature", "pressure", "mass_flow", "molar_flow", "vapor_fraction"], Quantity] = Field(
+        default_factory=dict)
+    composition: dict[str, float] | None = None
+
+
+class AddProduct(BaseModel):
+    """What leaves the flowsheet: a stream with no unit after it."""
+
+    op: Literal["add_product"]
+    source: Tag = Field(alias="from")
+    source_port: str | None = Field(default=None, alias="from_port", max_length=32)
+    tag: Tag | None = None
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, populate_by_name=True)
+
+
+class SetFluid(BaseModel):
+    model_config = _STRICT
+    op: Literal["set_fluid"]
+    compounds: list[str] | None = Field(default=None, min_length=1, max_length=12)
+    property_package: str | None = Field(default=None, max_length=64)
 
 
 class InsertUnitAfter(BaseModel):
@@ -143,6 +175,8 @@ class InsertUnitAfter(BaseModel):
     type: str = Field(min_length=1, max_length=48)
     after: Tag
     tag: Tag | None = None
+    mode: str | None = Field(default=None, max_length=48)
+    values: dict[str, Quantity] = Field(default_factory=dict, max_length=32)
 
 
 class Connect(BaseModel):
@@ -224,7 +258,7 @@ class SetQuantityLimitsAction(BaseModel):
 
 
 ProcessAction = Annotated[
-    SetValue | SetUnitModel | SetUnitOptions | SetUnitHydraulics | SetCfdStudyTemplate | SetReaction | AddUnit | InsertUnitAfter | Connect | Disconnect | Mirror | MoveUnit | Rename | DeleteObject | GroupUnitsAction | UngroupUnitsAction | DuplicateGroupAction | SetQuantityLimitsAction,
+    SetValue | SetUnitModel | SetUnitOptions | SetUnitHydraulics | SetCfdStudyTemplate | SetReaction | AddUnit | AddFeed | AddProduct | SetFluid | InsertUnitAfter | Connect | Disconnect | Mirror | MoveUnit | Rename | DeleteObject | GroupUnitsAction | UngroupUnitsAction | DuplicateGroupAction | SetQuantityLimitsAction,
     Field(discriminator="op"),
 ]
 
@@ -504,7 +538,7 @@ class ActionRequest(BaseModel):
         | FetchEnvironmentProfile
         | DevelopmentRecordAction
         | DecisionRecordAction
-    ] = Field(min_length=1, max_length=8)
+    ] = Field(min_length=1, max_length=40)
     rationale: str | None = Field(default=None, max_length=600)
 
     @model_validator(mode="after")

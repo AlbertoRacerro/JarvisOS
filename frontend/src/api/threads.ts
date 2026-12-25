@@ -129,6 +129,10 @@ export type ThreadInteraction = {
   number_provenance?: NumberProvenance | null;
   /** Ways of working understood from the message, as the chat names them. */
   ways?: string[];
+  /** What the message is about, when the user asked to watch the work on its page. */
+  follow?: string[] | null;
+  /** Changes made so far by this answer: the open page reads itself again when it grows. */
+  changes?: number;
   number_check?: NumberCheck | null;
   surface_summary?: string | null;
   surface_digest?: string | null;

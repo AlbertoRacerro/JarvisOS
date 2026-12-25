@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listenForJarvisChange } from "../app/workspaceActionSurface";
 import {
   getComponentGenericCfdRun,
   getComponentGenericCfdRunEvents,
@@ -449,6 +450,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
   const [consoleError, setConsoleError] = useState<string | null>(null);
 
   const alive = useRef(true);
+  const shownFor = useRef("");
   const listRequest = useRef(0);
   const cursorRef = useRef(0);
   useEffect(() => {
@@ -460,9 +462,12 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
 
   useEffect(() => {
     let active = true;
-    setSchema(null);
-    setSaved(null);
-    setDraft(null);
+    if (shownFor.current !== `${projectId}/${versionId}/${componentId}`) {
+      setSchema(null);
+      setSaved(null);
+      setDraft(null);
+    }
+    shownFor.current = `${projectId}/${versionId}/${componentId}`;
     setLoadError(null);
     Promise.all([
       getComponentGenericCfdSchema(projectId, versionId, componentId),
@@ -586,6 +591,13 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
     [schema, saved, meshRuns],
   );
   const dirty = !!(saved && draft && savedDraft && schema && draftDiffers(draft, savedDraft, schema));
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  useEffect(() => listenForJarvisChange(() => {
+    void loadRuns();
+    if (dirtyRef.current) setEditNotice("Jarvis changed this setup while something here is still to be saved.");
+    else setReloads((count) => count + 1);
+  }), [loadRuns]);
   const problems = draft ? draftProblems(draft) : [];
   const effective = useMemo(
     () => (schema && draft ? effectiveValues(schema, draft) : {}),

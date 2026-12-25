@@ -35,12 +35,14 @@ from app.modules.agents.hermes.message_budget import (
     newest_part,
     preserve_local_messages,
 )
+from app.modules.agents.hermes.refusals import take_refusal
 from app.modules.agents.hermes.test_time_compute import (
     AttemptCandidate,
     resolve_test_time_attempts,
     score_attempt,
     select_best_attempt,
 )
+from app.modules.agents.hermes.tool_arguments import as_declared
 from app.modules.agents.hermes.tool_disclosure import (
     base_tool_name,
     disclosure_index_prompt,
@@ -250,6 +252,14 @@ _HERMES_ECONOMICS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.economics_act", route_id="ai-threads", action_class="PROPOSE",
     label="Evaluate or update the active Design version's economics model",
 )
+_HERMES_MATERIALS_READ_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.materials_read", route_id="ai-threads", action_class="READ",
+    label="Read the project's material cards and what they miss",
+)
+_HERMES_MATERIALS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.materials_act", route_id="ai-threads", action_class="PROPOSE",
+    label="Add or change material cards with their source, with Undo",
+)
 _HERMES_GENERIC_CFD_READ_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.generic_cfd_read", route_id="ai-threads", action_class="READ",
     label="Read generic CFD schema, setup, and flow/heat runs",
@@ -408,6 +418,7 @@ for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABIL
                     _HERMES_STUDIO_ACT_CAPABILITY, _HERMES_VERSIONS_READ_CAPABILITY,
                     _HERMES_VERSIONS_ACT_CAPABILITY, _HERMES_ECONOMICS_READ_CAPABILITY,
                     _HERMES_ECONOMICS_ACT_CAPABILITY,
+                    _HERMES_MATERIALS_READ_CAPABILITY, _HERMES_MATERIALS_ACT_CAPABILITY,
                     _HERMES_GENERIC_CFD_READ_CAPABILITY, _HERMES_GENERIC_CFD_ACT_CAPABILITY,
                     _HERMES_STRUCTURAL_SCREENING_READ_CAPABILITY,
                     _HERMES_RECORDS_READ_CAPABILITY, _HERMES_RECORDS_ACT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
@@ -1318,6 +1329,26 @@ def run_governed_inference(
     return result
 
 
+def _tool_forms() -> dict[str, Any]:
+    from app.modules.agents.hermes.broker_mcp import _TOOLS
+
+    return {str(tool["name"]): tool.get("inputSchema") for tool in _TOOLS}
+
+
+def own_grant_id(live_grants: dict[str, CapabilityGrantRef], capability_id: str, given: object, ref: AgentSessionRef,
+                 *, now: datetime) -> str:
+    """The permission this conversation already has for this tool, when the model miscopied its id. It never grants one:
+    a tool without a live permission stays refused."""
+    stated = str(given or "none")
+    held = live_grants.get(stated)
+    if held is not None and held.capability_id == capability_id:
+        return stated
+    own = [grant.grant_id for grant in live_grants.values()
+           if grant.capability_id == capability_id and grant.revoked_at is None and now < grant.expires_at
+           and grant.scope.workspace_id == ref.workspace_id and grant.scope.jarvis_thread_id == ref.jarvis_thread_id]
+    return own[-1] if own else stated
+
+
 def dispatch_tool(
     call: StructuredToolCall, *, live_grants: dict[str, CapabilityGrantRef],
     interaction_id: str | None = None,
@@ -1500,8 +1531,9 @@ def dispatch_tool(
                         for other in list(live_grants.values()):
                             if ("base_revision" in other.constraints and other.constraints.get("surface") == "process"
                                     and other.constraints.get("draft_id") == grant.constraints.get("draft_id")):
+                                made = {"draft_id": result["draft_id"]} if result and result.get("draft_id") else {}
                                 live_grants[other.grant_id] = other.model_copy(
-                                    update={"constraints": {**other.constraints, "base_revision": revision}})
+                                    update={"constraints": {**other.constraints, "base_revision": revision, **made}})
                 elif call.capability_id == "jarvis.bluecad_draft":
                     result, error = _cad_draft_tool(call, scope.workspace_id, error, interaction_id, grant.constraints)
                 elif call.capability_id == "jarvis.freecad_params_read":
@@ -1642,6 +1674,7 @@ def refusal_message(
     turn_views: list[str] | tuple[str, ...] | None = None,
 ) -> str | None:
     """Spec 374 item 2: a short, secret-free reason the model can act on; never ids, paths or argument values."""
+    noted = take_refusal(call.call_id)
     if error_code == "grant_expired":
         return "grant expired: answer with what you have"
     if error_code == "capability_denied":
@@ -1658,7 +1691,7 @@ def refusal_message(
         from app.modules.agents.hermes.knowledge_read_tool import knowledge_argument_problem
 
         return knowledge_argument_problem(call.arguments, turn_views, error_code=error_code)
-    return None
+    return noted
 
 
 def tool_response_schema(tools: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1799,7 +1832,8 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
                 for key, expected in (constraints or {}).items() if key in {"surface", "route_id", "draft_id", "candidate_id"}
             ):
                 return None, "surface_scope_denied"
-            return brief.model_dump(mode="json"), error
+            read = brief.model_dump(mode="json")
+            return {**read, "catalogue": service.flowsheet_catalogue()} if expected_surface == "process" else read, error
         surface = str((constraints or {})["surface"])
         # The grant, not the model, names the surface and (for Process) the draft.
         scoped = {**call.arguments, "surface": surface}
@@ -1808,8 +1842,10 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
             scoped["draft_id"] = draft_id
         if surface == "studio" and not draft_id:
             scoped.pop("draft_id", None)
-        run = surface == "process" and scoped.pop("run", False) is True and bool(draft_id)
+        run = surface == "process" and scoped.pop("run", False) is True
         if run and not scoped.get("actions"):
+            if not draft_id:
+                return {"run": {"state": "not_run", "reason": "this project has no flowsheet yet: build it first"}}, error
             return {"run": solve_and_read(workspace_id, str(draft_id), str(scoped["base_revision"]), stopped=stopped)}, error
         request = ActionRequest.model_validate(scoped)
         expected_revision = (constraints or {}).get("base_revision")
@@ -1841,12 +1877,14 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
             summary = f"Applied: {outcome.summary}."
         else:
             summary = f"Not applied: {outcome.summary}"
+        draft_id = draft_id or outcome.draft_id  # the first edit of a project creates its flowsheet
         solved = (solve_and_read(workspace_id, str(draft_id), str(outcome.result_revision), stopped=stopped)
                   if run and applied else {"state": "not_run", "reason": "the change was not applied"} if run else None)
         return {"state": outcome.state, "applied": applied, "summary": summary, "reason": outcome.reason,
                 **({"run": solved} if solved else {}),
                 "changes": [item.model_dump(mode="json") for item in outcome.changes],
                 "result_revision": outcome.result_revision,
+                **({"draft_id": draft_id} if surface == "process" and draft_id else {}),
                 "child_candidate_id": outcome.child_candidate_id,
                 "undo_available": getattr(outcome, "undo_available", False)}, error
     except (KeyError, TypeError, ValueError, service.ActionError, NotImplementedError):
@@ -2581,6 +2619,7 @@ class HermesSupervisor:
                 raise ValueError("stale or malformed tool call")
             arguments = dict(raw_arguments)
             tool_name = arguments.pop("tool_name", "")
+            arguments = as_declared(arguments, _tool_forms().get(str(tool_name).removeprefix("mcp__jarvis__")))
             capability_id = _TOOL_CAPABILITIES.get(tool_name, "jarvis.context_preview")
 
             # Identical repeated calls never reach here: the shim's /v1/jarvis/tool handler is the only
@@ -2611,7 +2650,7 @@ class HermesSupervisor:
                 arguments.pop("grant_id", None) or "session-turn"
                 if capability_id in {"jarvis.turn_plan", "jarvis.consult", "jarvis.consult_read", "jarvis.frontier_ask",
                                      "jarvis.take_back", "jarvis.tool_discover"}
-                else arguments.pop("grant_id")
+                else own_grant_id(self.live_grants, capability_id, arguments.pop("grant_id", None), ref, now=now)
             )
             call = StructuredToolCall(
                 call_id=str(frame["id"]), capability_id=capability_id,

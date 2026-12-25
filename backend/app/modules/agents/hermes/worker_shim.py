@@ -868,6 +868,7 @@ class Worker:
         self.consecutive_repeat_calls: int = 0
         self.last_no_progress_tool: str | None = None
         self.consecutive_empty_tool_calls: int = 0
+        self.last_refused_step: tuple[str, int] | None = None
         self.turn_notes: list[str] = []
         # Per turn, call key -> {"done": Event, "text": stored result}; the one owner of the repeated-call rule.
         self.tool_results: dict[str, dict[str, Any]] = {}
@@ -939,8 +940,13 @@ class Worker:
         norm_tool = tool_name.removeprefix("mcp__jarvis__")
         with self.tool_results_lock:
             if is_empty_or_failed_tool_result(tool_res):
+                # Calls refused together were all written before any reason was read: one mistake, not many.
+                refused = isinstance(tool_res, dict) and tool_res.get("error_code") == "invalid_arguments"
+                again = refused and self.last_refused_step == (norm_tool, self.turn_step_count)
+                if refused:
+                    self.last_refused_step = (norm_tool, self.turn_step_count)
                 if norm_tool == self.last_no_progress_tool:
-                    self.consecutive_empty_tool_calls += 1
+                    self.consecutive_empty_tool_calls += not again
                 else:
                     self.last_no_progress_tool = norm_tool
                     self.consecutive_empty_tool_calls = 1

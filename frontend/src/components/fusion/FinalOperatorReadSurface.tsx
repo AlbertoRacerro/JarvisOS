@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { listenForJarvisChange } from "../../app/workspaceActionSurface";
+import { useEffect, useMemo, useState, useRef } from "react";
 
 import {
   getSystemInfo as readFinalSystemInfo,
@@ -91,7 +92,7 @@ function ProjectBasis({ readOnly, records, workspaces, workspaceId, onWorkspaceC
         <button type="button" aria-pressed={basisMode === "map"} onClick={() => setBasisMode("map")}>Mappa</button>
       </div>
       {basisMode === "records" && <div className="basis-records">
-        {loading ? <p role="status">Loading project records…</p> : error ? <p role="alert">{error}</p> : <>
+        {loading && !groups.some(group => group.rows.length) ? <p role="status">Loading project records…</p> : error ? <p role="alert">{error}</p> : <>
           {!groups.some(group => group.rows.length) && <p>No current basis records. Add a requirement below to start this project.</p>}
           {groups.map(group => <section key={group.title} className="basis-group">
             <h3>{group.title} <span>{group.rows.length}</span></h3>
@@ -147,6 +148,7 @@ function Runtime({ system, loading, error }: Readonly<{ system: SystemInfoRespon
 
 export default function FinalOperatorReadSurface({ kind, readOnly = false, workspaceId, onWorkspaceChange, projectSearch, requestedRecordRef, jarvis, onRecordSelect }: Props) {
   const [reloadNonce, setReloadNonce] = useState(0);
+  const shownFor = useRef("");
   const [workspaces, setWorkspaces] = useState<FinalWorkspace[]>([]);
   const [records, setRecords] = useState<WorkspaceRecords>(emptyRecords);
   const [system, setSystem] = useState<SystemInfoResponse | null>(null);
@@ -174,7 +176,8 @@ export default function FinalOperatorReadSurface({ kind, readOnly = false, works
   useEffect(() => {
     if (kind === "runtime" || !activeWorkspaceId) return;
     let alive = true;
-    setRecords(emptyRecords);
+    if (shownFor.current !== `${kind}/${activeWorkspaceId}`) setRecords(emptyRecords); // read again: what is there stays meanwhile
+    shownFor.current = `${kind}/${activeWorkspaceId}`;
     setLoading(true); setError(null);
     const calls = kind === "models"
       ? Promise.all([Promise.resolve([] as FinalRequirement[]), Promise.resolve([] as FinalParameter[]), Promise.resolve([] as FinalAssumption[]), Promise.resolve([] as FinalDecision[]), listFinalModelSpecs(activeWorkspaceId)])
@@ -183,6 +186,7 @@ export default function FinalOperatorReadSurface({ kind, readOnly = false, works
     return () => { alive = false; };
   }, [activeWorkspaceId, kind, reloadNonce]);
 
+  useEffect(() => (kind === "project-basis" ? listenForJarvisChange(() => setReloadNonce((n) => n + 1)) : undefined), [kind]);
   useEffect(() => {
     if (kind !== "project-basis" || !activeWorkspaceId) return;
     const onWorkspaceAction = (event: Event) => {

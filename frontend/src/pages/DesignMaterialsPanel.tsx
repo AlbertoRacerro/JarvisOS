@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { listenForJarvisChange } from "../app/workspaceActionSurface";
 import { designTarget } from "../app/designTargets";
 import {
   createWorkspaceMaterial,
@@ -45,6 +46,13 @@ const EMPTY_PROP_FORM: PropertyFormState = {
   conditions: "",
 };
 
+/** Three thousand million pascal is read as 3 GPa; what is stored stays as it is. */
+function readable(value: number | string | null, unit: string | null | undefined): { value: string; unit: string } {
+  if (typeof value === "number" && unit === "Pa") for (const [size, name] of [[1e9, "GPa"], [1e6, "MPa"], [1e3, "kPa"]] as const)
+    if (Math.abs(value) >= size) return { value: String(Number((value / size).toPrecision(6))), unit: name };
+  return { value: String(value), unit: unit === "1" ? "—" : unit ?? "—" };
+}
+
 export default function DesignMaterialsPanel({ workspaceId }: { workspaceId: string }) {
   const [data, setData] = useState<WorkspaceMaterialsResponse | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -80,6 +88,20 @@ export default function DesignMaterialsPanel({ workspaceId }: { workspaceId: str
   useEffect(() => {
     void load(null);
   }, [workspaceId]);
+  // Jarvis changed a card: read them again and open the one it wrote.
+  const readAgain = useRef<() => Promise<void>>(async () => {});
+  readAgain.current = async () => {
+    try {
+      const res = await getWorkspaceMaterials(workspaceId);
+      const old = new Map((data?.materials ?? []).map((card) => [card.material_id, JSON.stringify(card)]));
+      const written = res.materials.find((card) => old.get(card.material_id) !== JSON.stringify(card));
+      setData(res);
+      if (written) setSelectedId(written.material_id);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load materials library.");
+    }
+  };
+  useEffect(() => listenForJarvisChange(() => void readAgain.current()), []);
 
   const selectedCard: MaterialCard | null = useMemo(
     () => data?.materials.find((m) => m.material_id === selectedId) ?? null,
@@ -380,8 +402,8 @@ export default function DesignMaterialsPanel({ workspaceId }: { workspaceId: str
                             return (
                               <tr key={def.key}>
                                 <td>{def.label}</td>
-                                <td>{entry && entry.value !== null ? String(entry.value) : missingLabel}</td>
-                                <td>{entry?.unit ?? def.default_unit ?? "—"}</td>
+                                <td>{entry && entry.value !== null ? readable(entry.value, entry.unit).value : missingLabel}</td>
+                                <td>{readable(entry?.value ?? null, entry?.unit ?? def.default_unit).unit}</td>
                                 <td>
                                   {entry
                                     ? `${entry.source || "manual entry"} (${entry.filled_by})`
