@@ -266,7 +266,15 @@ def _current(workspace_id: str, draft_id: str, record: dict[str, Any]) -> bool |
         raise
     identity = record.get("identity", {})
     bound = identity.get("content_digest")
-    return None if bound is None else digest == bound
+    if bound is None:
+        return None
+    if digest != bound:
+        return False
+    from app.modules.process_stack import cfd_binding
+
+    directory = draft.draft_dir(workspace_id, draft_id)
+    document = draft.load_revision(directory, draft._head(directory)["revision"])["document"]
+    return not cfd_binding.not_current(document, workspace_id)
 
 
 def status(workspace_id: str, draft_id: str, job_id: str) -> dict[str, Any]:

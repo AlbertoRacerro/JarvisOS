@@ -657,6 +657,35 @@ class SetUnitHydraulics(_Op):
     hydraulics: UnitHydraulicsPin | None
 
 
+class SetCfdBinding(_Op):
+    """Spec 505: built server-side by ``cfd_binding``; deliberately not a member of ``DraftOp``."""
+
+    op: Literal["set_cfd_binding"]
+    unit: str = Field(pattern=ID_PATTERN)
+    param_key: str
+    binding: dict[str, Any]
+
+
+class RemoveCfdBinding(_Op):
+    op: Literal["remove_cfd_binding"]
+    unit: str = Field(pattern=ID_PATTERN)
+    param_key: str
+
+
+class BindCfdRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    expected_revision: str
+    unit_id: str = Field(pattern=ID_PATTERN)
+    param_key: str = Field(min_length=1, max_length=40)
+    observable: str = Field(default="pressure_drop_pa", max_length=64)
+    component_id: str = Field(min_length=1, max_length=128)
+    run_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    # Derived server-side from the draft workspace; a client value is only checked against it.
+    project_id: str | None = Field(default=None, max_length=128)
+    version_id: str | None = Field(default=None, max_length=128)
+
+
 class SetStreamCulture(_Op):
     op: Literal["set_stream_culture"]
     stream: str = Field(pattern=ID_PATTERN)

@@ -56,7 +56,9 @@ from app.modules.process_stack.draft_models import (
     Move,
     ParamSpec,
     ProposalRequest,
+    RemoveCfdBinding,
     Rename,
+    SetCfdBinding,
     SetController,
     SetOrientation,
     SetQuantityLimits,
@@ -561,6 +563,25 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
             obj["limits"] = limits
         else:
             obj.pop("limits", None)
+    elif isinstance(op, SetCfdBinding):
+        unit = _object(document, op.unit, "unit")
+        value = op.binding["value_si"]
+        unit["params"][op.param_key] = {
+            "si": value, "value": value, "unit": op.binding["unit"],
+            "source": {"kind": "result", "ref_id": op.binding["binding_id"],
+                       "label": "CFD result (unvalidated)"},
+        }
+        unit.setdefault("cfd_bindings", {})[op.param_key] = copy.deepcopy(op.binding)
+    elif isinstance(op, RemoveCfdBinding):
+        unit = _object(document, op.unit, "unit")
+        if op.param_key not in (unit.get("cfd_bindings") or {}):
+            raise DraftError("object_not_found", f"{unit['tag']} {op.param_key} has no CFD link", 404,
+                             field=op.param_key)
+        del unit["cfd_bindings"][op.param_key]
+        if not unit["cfd_bindings"]:
+            del unit["cfd_bindings"]
+        # The linked number goes with the link: an untracked CFD value could never go stale.
+        unit["params"].pop(op.param_key, None)
     elif isinstance(op, SetStreamSpec):
         stream = _object(document, op.stream, "stream")
         material_input = any(getattr(op, key) is not None for key in STREAM_SPECS) or (
@@ -649,6 +670,14 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
             return
         if unit["type"] == "PhotobioreactorT1":
             unit["params"] = normalize_t2_params(unit["params"])
+        bound = set(unit.get("cfd_bindings") or {})
+        if edited := sorted(bound & (set(op.values) | set(op.unset))):
+            raise DraftError("CFD_BINDING_PARAM_BOUND",
+                             f"{edited[0]} is linked to a CFD result; unbind it before editing.", field=edited[0])
+        linked = sorted(key for key, item in op.values.items() if item.source is not None and item.source.kind == "result")
+        if linked:  # only a CFD link writes this source; typed in, it would look linked and never go stale
+            raise DraftError("CFD_BINDING_SOURCE_RESERVED",
+                             f"{linked[0]}: a result source is set only by linking a CFD run.", field=linked[0])
         if op.unset:
             if unit["type"] == "ShearExposure":
                 bad = sorted({key for key in op.unset if key not in SHEAR_OPTIONAL_PARAM_KEYS})
@@ -676,7 +705,8 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
                 raise DraftError("mode_unsupported", f"{spec.label} mode {op.mode!r} is not supported; use one of "
                                  f"{list(spec.modes)}", field="mode")
             unit["mode"] = op.mode
-            active = {param_spec.key for param_spec in spec.params_for(op.mode)}
+            # A linked value survives a mode change: the binding shows as inactive and blocks the solve.
+            active = {param_spec.key for param_spec in spec.params_for(op.mode)} | bound
             unit["params"] = {name: value for name, value in unit["params"].items() if name in active}
             for param_spec in spec.params_for(op.mode):
                 if param_spec.key not in unit["params"] and param_spec.default is not None:
@@ -1491,7 +1521,8 @@ def results_state(head: dict[str, Any], runs: list[dict[str, Any]], document: di
         elif solved.get("result_fingerprint"):
             try:
                 current = result_fingerprint(document, dwsim_version=solved["dwsim_version"],
-                                             mcp_sha256=solved["mcp_sha256"]) == solved["result_fingerprint"]
+                                             mcp_sha256=solved["mcp_sha256"],
+                                             workspace_id=workspace_id) == solved["result_fingerprint"]
             except (DraftError, KeyError, TypeError, ValueError):
                 current = False
         elif solved.get("process_fingerprint"):
@@ -1516,6 +1547,12 @@ def results_state(head: dict[str, Any], runs: list[dict[str, Any]], document: di
         # A later non-converged or failed Run of the same process never leaves an older converged
         # run as the current answer, whatever engine solved either (spec 181 decision 2).
         current = False
+    if document is not None:
+        from app.modules.process_stack import cfd_binding
+
+        # The CFD side moves without a new revision, so fingerprints alone cannot stale these results.
+        if cfd_binding.not_current(document, workspace_id):
+            current = False
     return {"state": "current" if current else "stale", "run_id": solved["run_id"],
             "draft_revision": solved["draft_revision"],
             "edits_since": 0 if current else edits_since if edits_since is not None else head["seq"] - seq,
@@ -1742,6 +1779,10 @@ def projection(workspace_id: str, draft_id: str) -> dict[str, Any]:
             edits_since += sum(1 for op in revision.get("ops", []) if op.get("op") not in LAYOUT_OPS)
     feed_basis = pbr_validation.pbr_feed_basis(document)
     scripts = kinetics_scripts(document)
+    results = results_state(head, runs, document, edits_since, workspace_id)
+    from app.modules.process_stack import cfd_binding
+
+    links = cfd_binding.views(document, workspace_id, solved if results["state"] == "current" else None)
     return {
         "workspace_id": workspace_id,
         "draft_id": draft_id,
@@ -1753,9 +1794,11 @@ def projection(workspace_id: str, draft_id: str) -> dict[str, Any]:
         "objects": _display(document),
         "reactions": copy.deepcopy(document.get("reactions", {})),
         "kinetics_scripts": scripts,
-        "findings": validate_document(document, workspace_id) + result_findings(document, solved, runs[0] if runs else None),
+        "findings": validate_document(document, workspace_id) + result_findings(document, solved, runs[0] if runs else None)
+        + cfd_binding.findings(links),
+        **({"cfd_bindings": links} if links else {}),
         **({"studio_units": studio_status} if (studio_status := studio_unit.projection(document, workspace_id)) else {}),
-        "results": results_state(head, runs, document, edits_since, workspace_id),
+        "results": results,
         "dwsim": dwsim_feedback(runs[0] if runs else None),
         "proposals": [proposal for proposal in list_proposals(workspace_id, draft_id) if proposal["state"] == "pending"
                       or proposal["state"] == "stale"],
@@ -2093,6 +2136,9 @@ def prepare(workspace_id: str, draft_id: str, revision: str, action: str) -> Pre
         raise DraftError("action_invalid", "action must be validate or run")
     directory = draft_dir(workspace_id, draft_id)
     record = load_revision(directory, revision)
+    from app.modules.process_stack import cfd_binding
+
+    cfd_binding.refuse_non_current(record["document"], workspace_id)
     if action == "run":
         try:
             draft_compiler.refuse_dynamic_only_units(record["document"])
@@ -2146,7 +2192,7 @@ def perform(prepared: PreparedRun, observer: Any = None) -> dict[str, Any]:
             run["culture"] = culture_results
             run["culture_findings"] = culture_findings
             run["result_fingerprint"] = draft_compiler.result_fingerprint(
-                record["document"], dwsim_version=dwsim_version, mcp_sha256=mcp_sha256)
+                record["document"], dwsim_version=dwsim_version, mcp_sha256=mcp_sha256, workspace_id=workspace_id)
     except draft_compiler.MaterializationError as exc:
         run.update(status=exc.code, error=str(exc), error_detail=exc.detail)
     except Exception as exc:  # noqa: BLE001 - DWSIM process failures become a recorded, truthful attempt

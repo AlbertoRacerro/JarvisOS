@@ -13,6 +13,7 @@ import re
 import shutil
 import sys
 import threading
+from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -35,9 +36,20 @@ RUN_ID_RE = re.compile(r"^femrun_[0-9a-f]{12}$")
 LOG_KEEP_CHARS = 200_000
 MAX_OVERRIDES = 50
 _RUN_LOCK = threading.Lock()
-_SETUP_LOCK = threading.Lock()  # a setup change reads, merges and writes
 _ACTIVE: set[str] = set()  # run ids this process is running
 _INTERRUPTED = "Il backend si è fermato durante l'analisi: nessun risultato è stato registrato."
+_SETUP_LOCKS: dict[str, threading.Lock] = defaultdict(threading.Lock)
+_SETUP_LOCKS_GUARD = threading.Lock()
+
+
+def _setup_lock(workspace_id: str) -> threading.Lock:
+    """One lock per workspace around the setup and undo read-modify-write."""
+    with _SETUP_LOCKS_GUARD:
+        return _SETUP_LOCKS[workspace_id]
+
+
+def _digest(payload: Any) -> str:
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
 def _now() -> str:
@@ -159,25 +171,181 @@ def get_setup(workspace_id: str, file_sha256: str) -> dict[str, Any]:
     if corrupt:
         raise _corrupt_setup()
     if stored is None:
-        return {**fem.default_setup(), "file_sha256": file_sha256, "updated_at": None}
-    return stored
+        return {**fem.default_setup(), "file_sha256": file_sha256, "updated_at": None, "undo_token": None}
+    saved = _read_json(_undo_path(workspace_id, file_sha256))
+    live = saved is not None and saved.get("created_updated_at") == stored.get("updated_at")
+    return {**stored, "undo_token": saved["token"] if live and saved else None}
 
 
-def put_setup(workspace_id: str, file_sha256: str, patch: dict[str, Any], source: str) -> dict[str, Any]:
-    """Change named fields; ``source`` is supplied by the caller (route or tool), never by a request body."""
+def _fill_faces(patch: dict[str, Any], known: dict[int, dict[str, Any]] | None) -> dict[str, Any]:
+    """A face given by index alone takes the area, centroid and normal of the last inspection (the stale-setup check needs them)."""
+    out = dict(patch)
+    for group in ("fixed", "forces", "pressures"):
+        entries = out.get(group)
+        if not isinstance(entries, list):
+            continue
+        filled = []
+        for entry in entries:
+            faces = entry.get("faces") if isinstance(entry, dict) else None
+            if not isinstance(faces, list):
+                filled.append(entry)
+                continue
+            refs = []
+            for ref in faces:
+                if isinstance(ref, dict) and "face" in ref and (isinstance(ref["face"], bool) or not isinstance(ref["face"], int)):
+                    raise FemExecutionError("FREECAD_FEM_FACE_INVALID", "L'indice della faccia deve essere un intero.", 400,
+                                            {"field": group})
+                face = ref.get("face") if isinstance(ref, dict) else None
+                actual = known.get(face) if known and isinstance(face, int) else None
+                if actual is not None and set(ref) == {"face"}:
+                    ref = {"face": ref["face"], "area_mm2": actual.get("area_mm2"), "centroid_mm": actual.get("centroid_mm"),
+                           **({"normal": actual["normal"]} if actual.get("normal") is not None else {})}
+                refs.append(ref)
+            filled.append({**entry, "faces": refs})
+        out[group] = filled
+    return out
+
+
+def put_setup(workspace_id: str, file_sha256: str, patch: dict[str, Any], source: str, *, undo: bool = False) -> dict[str, Any]:
+    """Change named fields; ``source`` is supplied by the caller (route or tool), never by a request body.
+
+    ``undo=True`` keeps the previous setup under a one-use token returned as ``undo_token``.
+    """
     _source_file(workspace_id, file_sha256)
-    with _SETUP_LOCK:
-        current, corrupt = _stored_setup(workspace_id, file_sha256)
-        if corrupt and set(patch) != set(fem.FIELDS):  # only a whole setup may replace an unreadable one
-            raise _corrupt_setup()
-        try:
-            admitted = fem.apply_patch(current, patch, source, known_faces=_known_faces(workspace_id, file_sha256))
-        except fem.FemSettingError as exc:
-            status = 422 if exc.code == "SETTING_NOT_FINITE" else 400
-            raise FemExecutionError(exc.code, f"{exc.field} {exc.message}", status, {"field": exc.field, **exc.detail}) from exc
-        record = {**admitted, "file_sha256": file_sha256, "updated_at": _now()}
-        _write_json(_setup_path(workspace_id, file_sha256), record)
-    return record
+    with _setup_lock(workspace_id):
+        return _put_setup_locked(workspace_id, file_sha256, patch, source, undo)
+
+
+def _put_setup_locked(workspace_id: str, file_sha256: str, patch: dict[str, Any], source: str, undo: bool) -> dict[str, Any]:
+    current, corrupt = _stored_setup(workspace_id, file_sha256)
+    if corrupt and set(patch) != set(fem.FIELDS):  # only a whole setup may replace an unreadable one
+        raise _corrupt_setup()
+    known = _known_faces(workspace_id, file_sha256)
+    try:
+        admitted = fem.apply_patch(current, _fill_faces(patch, known), source, known_faces=known)
+    except fem.FemSettingError as exc:
+        status = 422 if exc.code == "SETTING_NOT_FINITE" else 400
+        raise FemExecutionError(exc.code, f"{exc.field} {exc.message}", status, {"field": exc.field, **exc.detail}) from exc
+    record = {**admitted, "file_sha256": file_sha256, "updated_at": _now()}
+    if undo:
+        token = uuid4().hex
+        _write_json(_undo_path(workspace_id, file_sha256), {"token": token, "previous": current, "created_updated_at": record["updated_at"]})
+    _write_json(_setup_path(workspace_id, file_sha256), record)
+    return {**record, "undo_token": token} if undo else record
+
+
+def _undo_path(workspace_id: str, file_sha256: str) -> Path:
+    return _root(workspace_id) / "setups" / f"{_check_sha(file_sha256)}.undo.json"
+
+
+def undo_setup(workspace_id: str, file_sha256: str, token: Any) -> dict[str, Any]:
+    """Restore the setup held before a chat change; refused when the token is unknown, used, or a later change superseded it."""
+    _source_file(workspace_id, file_sha256)
+    with _setup_lock(workspace_id):
+        _undo_setup_locked(workspace_id, file_sha256, token)
+    return get_setup(workspace_id, file_sha256)
+
+
+def _undo_setup_locked(workspace_id: str, file_sha256: str, token: Any) -> None:
+    saved = _read_json(_undo_path(workspace_id, file_sha256))
+    if saved is None or not isinstance(token, str) or saved.get("token") != token:
+        raise FemExecutionError("UNDO_TOKEN_NOT_FOUND", "Annullamento non disponibile.", 404)
+    current = _read_json(_setup_path(workspace_id, file_sha256))
+    if current is None or current.get("updated_at") != saved.get("created_updated_at"):
+        raise FemExecutionError("UNDO_SUPERSEDED", "Le impostazioni sono cambiate dopo la modifica: non si può annullare.", 409)
+    previous = saved.get("previous")
+    if isinstance(previous, dict):
+        _write_json(_setup_path(workspace_id, file_sha256), previous)
+    else:
+        _setup_path(workspace_id, file_sha256).unlink(missing_ok=True)
+    _undo_path(workspace_id, file_sha256).unlink(missing_ok=True)
+
+
+def cached_inspect(workspace_id: str, file_sha256: str) -> dict[str, Any] | None:
+    """The last inspection of this part (faces, aliases) without running the worker."""
+    _source_file(workspace_id, file_sha256)
+    return _read_json(_inspect_path(workspace_id, file_sha256))
+
+
+def list_files(workspace_id: str) -> list[dict[str, Any]]:
+    """Registered FreeCAD parts of this workspace (Spec 327 references), one entry per file hash."""
+    with open_sqlite_connection() as connection:
+        rows = connection.execute(
+            "SELECT fcstd_sha256, document_file_name, MIN(created_at) AS created_at FROM bluecad_freecad_references "
+            "WHERE workspace_id = ? GROUP BY fcstd_sha256, document_file_name ORDER BY created_at, document_file_name",
+            (workspace_id,),
+        ).fetchall()
+    return [{"file_sha256": row["fcstd_sha256"], "file_name": row["document_file_name"]} for row in rows]
+
+
+# ---- run proposal (chat runs wait for the user) -----------------------------------------------------
+
+def _proposal_path(workspace_id: str) -> Path:
+    return _root(workspace_id) / "run_proposal.json"
+
+
+def propose_run(workspace_id: str, file_sha256: str, object_name: Any, overrides: Any) -> dict[str, Any]:
+    """Store a chat request to run; nothing starts until the user confirms it in the section.
+
+    Refused now, with the same typed errors as a run, when the runtime, the tools, the setup or the material are not usable.
+    """
+    _source_file(workspace_id, file_sha256)
+    execution.resolve_runtime()
+    execution.resolve_tools()
+    setup = get_setup(workspace_id, file_sha256)
+    _ready_or_raise(setup)
+    material = material_inputs(workspace_id, setup["values"]["material_id"])
+    proposal = {"proposal_id": f"femprop_{uuid4().hex[:12]}", "file_sha256": file_sha256, "object_name": _check_object(object_name),
+                "parameter_overrides": _validated_overrides(overrides, "chat"), "source": "chat", "created_at": _now(),
+                "setup_values": setup["values"], "setup_digest": _digest(setup["values"]),
+                "material": {"material_id": material["material_id"], "name": material["name"]}, "material_digest": _digest(material)}
+    with _setup_lock(workspace_id):
+        _write_json(_proposal_path(workspace_id), proposal)
+    return proposal
+
+
+def get_proposal(workspace_id: str) -> dict[str, Any] | None:
+    return _read_json(_proposal_path(workspace_id))
+
+
+def dismiss_proposal(workspace_id: str, proposal_id: Any) -> None:
+    with _setup_lock(workspace_id):
+        _claim_proposal(workspace_id, proposal_id)
+
+
+def _claim_proposal(workspace_id: str, proposal_id: Any) -> dict[str, Any]:
+    """Read and remove the proposal in one step; the caller holds the setup lock, so only one caller can claim it."""
+    proposal = get_proposal(workspace_id)
+    if proposal is None or proposal.get("proposal_id") != proposal_id:
+        raise FemExecutionError("FREECAD_FEM_PROPOSAL_NOT_FOUND", "Proposta di analisi non trovata.", 404)
+    _proposal_path(workspace_id).unlink(missing_ok=True)
+    return proposal
+
+
+def confirm_proposal(workspace_id: str, proposal_id: Any) -> dict[str, Any]:
+    """Run the proposed analysis with the confirmed setup; the proposal is consumed unless another analysis is merely running."""
+    # The claim, the check and the snapshot share one lock hold: one caller owns the proposal and runs exactly the values it verified.
+    with _setup_lock(workspace_id):
+        proposal = _claim_proposal(workspace_id, proposal_id)
+        file_sha256 = proposal["file_sha256"]
+        setup = get_setup(workspace_id, file_sha256)
+        if _digest(setup["values"]) != proposal.get("setup_digest"):
+            raise FemExecutionError("FREECAD_FEM_PROPOSAL_STALE", "Le impostazioni sono cambiate dopo la proposta: chiedi una nuova proposta.",
+                                    409, {"changed": "setup"})
+        material = material_inputs(workspace_id, setup["values"]["material_id"])
+        if _digest(material) != proposal.get("material_digest"):
+            raise FemExecutionError("FREECAD_FEM_PROPOSAL_STALE", "Il materiale è cambiato dopo la proposta: chiedi una nuova proposta.", 409,
+                                    {"changed": "material"})
+    try:
+        return start_run(workspace_id, file_sha256, proposal.get("object_name"),
+                         [{"alias": item["alias"], "expression": item["expression"]} for item in proposal.get("parameter_overrides") or []],
+                         "chat", _confirmed=(setup, material))
+    except FemExecutionError as exc:
+        if exc.code == "FREECAD_FEM_BUSY":
+            with _setup_lock(workspace_id):
+                if get_proposal(workspace_id) is None:
+                    _write_json(_proposal_path(workspace_id), proposal)
+        raise
 
 
 # ---- inspect ---------------------------------------------------------------------------------------
@@ -303,16 +471,24 @@ def _stale_faces(setup_values: dict[str, Any], faces: list[dict[str, Any]]) -> l
     return sorted(set(bad))
 
 
-def start_run(workspace_id: str, file_sha256: str, object_name: str | None, overrides: Any, source: str) -> dict[str, Any]:
-    """Run one analysis with the stored setup. Fails closed before any directory exists when the runtime or tools are unusable."""
+def start_run(workspace_id: str, file_sha256: str, object_name: str | None, overrides: Any, source: str,
+              _confirmed: tuple[dict[str, Any], dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Run one analysis with the stored setup. Fails closed before any directory exists when the runtime or tools are unusable.
+
+    ``_confirmed`` (setup, material) is the snapshot a confirmed proposal verified; it replaces the re-read.
+    """
     source_file = _source_file(workspace_id, file_sha256)
     name = _check_object(object_name)
     cleaned = _validated_overrides(overrides, source)
     runtime, runtime_digest = execution.resolve_runtime()
     tools = execution.resolve_tools()
-    setup = get_setup(workspace_id, file_sha256)
-    _ready_or_raise(setup)
-    material = material_inputs(workspace_id, setup["values"]["material_id"])
+    if _confirmed is not None:
+        setup, material = _confirmed
+        _ready_or_raise(setup)
+    else:
+        setup = get_setup(workspace_id, file_sha256)
+        _ready_or_raise(setup)
+        material = material_inputs(workspace_id, setup["values"]["material_id"])
     if not _RUN_LOCK.acquire(blocking=False):
         raise FemExecutionError("FREECAD_FEM_BUSY", "Un'altra analisi è in corso.", 409)
     try:
@@ -384,7 +560,7 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
         record["verdict"] = record["results"]["verdict"]
         record["status"] = "completed"
         analysis = run_dir / execution.ANALYSIS_NAME
-        record["analysis_file"] = analysis.name if analysis.is_file() else None
+        record["analysis_file"] = analysis.name if (analysis.is_file() and not analysis.is_symlink()) else None
     except FemExecutionError as exc:
         record["status"] = "failed"
         record["errors"].append({"code": exc.code, "message": exc.message, **({"detail": exc.detail} if exc.detail else {})})
@@ -452,3 +628,18 @@ def get_run(workspace_id: str, run_id: str) -> dict[str, Any]:
     if record is None:
         raise FemExecutionError("FREECAD_FEM_RUN_NOT_FOUND", "Analisi non trovata.", 404)
     return public_run(_settled(run_dir, record))
+
+
+def get_run_analysis_file(workspace_id: str, run_id: str) -> Path:
+    """Return the saved analysis.FCStd path inside the run directory, refusing missing files or escapes."""
+    run_dir = _run_dir(workspace_id, run_id)
+    record = _read_json(run_dir / "run.json")
+    if record is None:
+        raise FemExecutionError("FREECAD_FEM_RUN_NOT_FOUND", "Analisi non trovata.", 404)
+    if record.get("analysis_file") != execution.ANALYSIS_NAME:
+        raise FemExecutionError("FREECAD_FEM_ANALYSIS_NOT_FOUND", "File di analisi FreeCAD non disponibile.", 404)
+    path = run_dir / execution.ANALYSIS_NAME
+    resolved_dir = run_dir.resolve()
+    if run_dir.is_symlink() or path.is_symlink() or not path.is_file() or resolved_dir not in path.resolve().parents:
+        raise FemExecutionError("FREECAD_FEM_ANALYSIS_NOT_FOUND", "File di analisi FreeCAD non disponibile.", 404)
+    return path

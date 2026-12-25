@@ -62,6 +62,8 @@ type Props = {
   versionId: string;
   component: DesignComponent;
   onChanged?: () => Promise<void> | void;
+  /** A run whose evidence and log open with the panel (link from a Process value, spec 505). */
+  initialRunId?: string | null;
 };
 
 const ACTIVE = new Set(["queued", "running", "stopping"]);
@@ -468,7 +470,7 @@ function GenericCfdRunEvidence({
 }
 
 /** Spec 491: Design -> CFD -> Physics interface for generic turbulent flow and Boussinesq heat transfer. */
-export default function CfdGenericFlowPanel({ projectId, versionId, component, onChanged }: Props) {
+export default function CfdGenericFlowPanel({ projectId, versionId, component, onChanged, initialRunId = null }: Props) {
   const componentId = component.id;
   const setupSectionRef = useRef<HTMLElement | null>(null);
   const [loadedSchema, setSchema] = useState<GenericCfdSchema | null>(null);
@@ -490,9 +492,9 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
   const [runs, setRuns] = useState<GenericCfdRun[]>([]);
   const [listError, setListError] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(initialRunId);
   const [runDetail, setRunDetail] = useState<GenericCfdRun | null>(null);
-  const [logRunId, setLogRunId] = useState<string | null>(null);
+  const [logRunId, setLogRunId] = useState<string | null>(initialRunId);
   const [consoleState, setConsoleState] = useState<ConsoleState>(emptyConsole);
   const [consoleError, setConsoleError] = useState<string | null>(null);
 
