@@ -13,6 +13,7 @@ import {
   stopComponentGenericCfdRun,
   undoComponentGenericCfdSetup,
   type DesignComponent,
+  type GenericCfdBubbleRegime,
   type GenericCfdCoverage,
   type GenericCfdFieldSchema,
   type GenericCfdRun,
@@ -33,7 +34,7 @@ import {
   effectiveValues,
   eligibleMeshRuns,
   formatStaleReasons,
-  groupedSchemaSections,
+  formatObservableValue,
   hasChatAttribution,
   isothermalWallConflict,
   meshDomain,
@@ -43,7 +44,9 @@ import {
   observableRows,
   resetSetting,
   runBlocked,
+  schemaForSetup,
   setupPayload,
+  sectionsForSolver,
   SOLID_WALL_SECTION,
   type GenericFlowDraft,
 } from "./cfdGenericFlowSetup";
@@ -124,6 +127,33 @@ function Fields({ label, value }: { label: string; value: unknown }) {
   );
 }
 
+/** Spec 502: the bubble regime text is computed by the backend; chat reads the same object. */
+function BubbleRegimeNote({ regime }: { regime: GenericCfdBubbleRegime }) {
+  return (
+    <>
+      <p className="draft-hint" aria-label="Bubble regime" title={`${regime.velocity_method ?? ""}. ${regime.regime_limits ?? ""}`}>
+        {regime.summary} {regime.fit?.text}
+      </p>
+      {/* Full width, outside the table: inside a value cell the text is cut off by the table's sideways scroll. */}
+      {Object.entries(regime.closures ?? {}).map(([name, advice]) => (
+        <p key={name} className="draft-hint" aria-label={`Range check: ${name}`}>
+          {advice.model} <strong>{advice.status}</strong>: {advice.reason} Range: {advice.range}.
+        </p>
+      ))}
+    </>
+  );
+}
+
+function ClosureNote({ regime, name, value }: { regime?: GenericCfdBubbleRegime; name: string; value: string }) {
+  const advice = regime?.closures?.[name];
+  if (!advice) return null;
+  return (
+    <small className="draft-hint" style={{ display: "block" }}>
+      {advice.model === value ? <strong>{advice.status}</strong> : "Save to check this choice."}
+    </small>
+  );
+}
+
 function SettingSectionTable({
   title,
   fields,
@@ -133,6 +163,8 @@ function SettingSectionTable({
   refusedField,
   notApplicable,
   unknownReason,
+  regime,
+  showRegimeNote,
   onEdit,
   onReset,
 }: {
@@ -144,6 +176,8 @@ function SettingSectionTable({
   refusedField?: string;
   notApplicable?: string;
   unknownReason?: string;
+  regime?: GenericCfdBubbleRegime;
+  showRegimeNote?: boolean;
   onEdit: (name: string, text: string) => void;
   onReset: (name: string) => void;
 }) {
@@ -151,6 +185,7 @@ function SettingSectionTable({
     <div className="design-project__fold">
       <h4>{title}</h4>
       {unknownReason ? <p className="draft-hint" role="status">Not editable: {unknownReason}.</p> : null}
+      {showRegimeNote && regime ? <BubbleRegimeNote regime={regime} /> : null}
       <div style={TABLE_SCROLL}>
         <table className="design-project__table" aria-label={`${title} settings`}>
           <thead>
@@ -166,6 +201,8 @@ function SettingSectionTable({
           <tbody>
             {fields.map(([name, field]) => {
               const entry = draft[name] ?? { text: "", source: "default" };
+              const displayDefault = name === "outlet_pressure_pa" && effective.solver_mode === "twoPhaseEulerFoam"
+                ? (field.solver_defaults?.twoPhaseEulerFoam ?? 101325) : field.default;
               const disabled = !!notApplicable || !!unknownReason;
               const active = !disabled && appliesWhenMet(field, effective);
               const isRefused = refusedField === name;
@@ -200,12 +237,18 @@ function SettingSectionTable({
                         aria-label={`${title}: ${name}`}
                         disabled={disabled}
                         value={entry.text}
-                        placeholder={valueText(field.default) || "none"}
+                        placeholder={valueText(displayDefault) || "none"}
                         onChange={(event) => onEdit(name, event.target.value)}
                       />
                     )}
+                    <ClosureNote regime={regime} name={name} value={enumValue} />
                   </td>
-                  <td>{valueText(field.default) || <Empty />}</td>
+                  <td>
+                    {valueText(displayDefault) || <Empty />}
+                    {field.current_default !== undefined ? (
+                      <small className="draft-hint"> (kept from the saved setup; new setups: {valueText(field.current_default)})</small>
+                    ) : null}
+                  </td>
                   <td>{field.unit}</td>
                   <td>
                     {field.domain}
@@ -315,7 +358,7 @@ function GenericCfdRunEvidence({
         Setup {shortDigest(run.setup_digest)} · mesh {run.mesh_run_id.slice(0, 8)} · geometry{" "}
         {shortDigest(run.candidate_digest)} · saved by {run.source}
         {run.final_time ? ` · final time ${run.final_time}` : ""}
-        {run.residual_converged !== undefined
+        {run.solver_mode !== "twoPhaseEulerFoam" && run.residual_converged !== undefined
           ? ` · ${run.residual_converged ? "residuals converged" : "residuals not converged"}`
           : ""}
         {run.stale ? ` · stale: ${formatStaleReasons(run.stale_reasons)}` : ""}
@@ -428,8 +471,9 @@ function GenericCfdRunEvidence({
 export default function CfdGenericFlowPanel({ projectId, versionId, component, onChanged, initialRunId = null }: Props) {
   const componentId = component.id;
   const setupSectionRef = useRef<HTMLElement | null>(null);
-  const [schema, setSchema] = useState<GenericCfdSchema | null>(null);
+  const [loadedSchema, setSchema] = useState<GenericCfdSchema | null>(null);
   const [saved, setSaved] = useState<GenericCfdSetup | null>(null);
+  const schema = useMemo(() => (loadedSchema ? schemaForSetup(loadedSchema, saved) : null), [loadedSchema, saved]);
   const [meshRuns, setMeshRuns] = useState<MeshRun[]>([]);
   const [domain, setDomain] = useState<MeshDomain>("unknown");
   const [draft, setDraft] = useState<GenericFlowDraft | null>(null);
@@ -615,7 +659,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
     () => (schema && draft ? effectiveValues(schema, draft) : {}),
     [schema, draft],
   );
-  const sections = useMemo(() => (schema ? groupedSchemaSections(schema) : []), [schema]);
+  const sections = useMemo(() => (schema ? sectionsForSolver(schema, effective.solver_mode) : []), [schema, effective]);
   const wallConflict = !!(schema && draft && isothermalWallConflict(schema, draft, domain === "body"));
   const blocked = runBlocked(saved, dirty, live);
 
@@ -744,7 +788,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
   return (
     <div aria-label="CFD physics flow and heat">
       <section ref={setupSectionRef} aria-label="Generic CFD physics setup">
-        <h3>Flow &amp; heat transfer physics (Spec 491)</h3>
+        <h3>Flow, heat &amp; two-phase physics</h3>
         {loadError ? (
           <p role="alert" className="design-project__error">
             {loadError}
@@ -839,6 +883,8 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
                 refusedField={saveError?.field}
                 notApplicable={domain === "no_body" && section.id === SOLID_WALL_SECTION ? NO_INTERNAL_BODY_REASON : undefined}
                 unknownReason={domain === "unknown" && section.id === SOLID_WALL_SECTION ? DOMAIN_UNKNOWN_REASON : undefined}
+                regime={section.id === "interphase" || section.id === "phases" ? saved?.bubble_regime : undefined}
+                showRegimeNote={section.id === "interphase"}
                 onEdit={(name, text) => setDraft((current) => (current ? editSetting(schema, current, name, text) : current))}
                 onReset={(name) => setDraft((current) => (current ? resetSetting(current, name) : current))}
               />
@@ -970,7 +1016,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
                     <td>{item.solver_mode}</td>
                     <td>
                       {readableProse(item.state)}
-                      {item.state === "finished" && item.residual_converged !== undefined
+                      {item.state === "finished" && item.solver_mode !== "twoPhaseEulerFoam" && item.residual_converged !== undefined
                         ? item.residual_converged
                           ? " · converged"
                           : " · not converged"
@@ -1032,6 +1078,14 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
             {consoleError ? (
               <p role="alert" className="design-project__error">
                 {consoleError}
+              </p>
+            ) : null}
+            {logRun?.solver_mode === "twoPhaseEulerFoam" && consoleState.progress ? (
+              <p role="status" aria-label="Live two-phase progress">
+                Time {formatObservableValue(consoleState.progress.time_s)} s · Courant max{" "}
+                {formatObservableValue(consoleState.progress.courant_max) || "pending"} · gas fraction min/max{" "}
+                {formatObservableValue(consoleState.progress.alpha_min) || "pending"} /{" "}
+                {formatObservableValue(consoleState.progress.alpha_max) || "pending"}
               </p>
             ) : null}
             {residualRows.length ? (

@@ -13,7 +13,11 @@ from app.core.database import open_sqlite_connection
 from app.modules.agents.hermes import cfd_steps
 from app.modules.agents.hermes.refusals import note_refusal
 from app.modules.ai.agent_contracts import StructuredToolCall
-from app.modules.bluecad.cfd_pipe.generic_flow_settings import NO_INTERNAL_BODY, generic_flow_schema
+from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
+    NO_INTERNAL_BODY,
+    generic_flow_schema,
+    generic_flow_setting_active,
+)
 from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitError, read_host
 from app.modules.workspaces import design_components
 from app.modules.workspaces.design_generic_cfd import (
@@ -343,6 +347,12 @@ def dispatch_generic_cfd_act_tool(
             for key, val in (raw_settings or {}).items():
                 values[key] = val
                 sources[key] = "chat"
+            target_mode = values.get("solver_mode", "simpleFoam")
+            if isinstance(target_mode, str):
+                for key in list(values):
+                    if key not in (raw_settings or {}) and not generic_flow_setting_active(key, target_mode):
+                        values.pop(key)
+                        sources.pop(key, None)
 
             payload = GenericCfdSetupSet(
                 mesh_run_id=target_mesh_run_id,

@@ -240,6 +240,8 @@ export type CfdRunMeasurement =
   | { status: "unmeasured"; reason: string | null };
 export type CfdRunEvent =
   | { seq: number; kind: "log"; emitted_at: string; stream: string; line: string }
+  | { seq: number; kind: "progress"; emitted_at: string; time_s: number;
+      courant_max?: number; alpha_min?: number; alpha_max?: number }
   | { seq: number; kind: "residual"; emitted_at: string; iteration: number; initial: Record<string, number | null>;
     final: Record<string, number | null>; max_normalized_residual: number | null };
 export type CfdRunEvents = { run_id: string; state: CfdRunState; live: boolean; events: CfdRunEvent[]; cursor: number };
@@ -355,6 +357,7 @@ export const startComponentMeshRun = (projectId: string, versionId: string, comp
 
 /** Spec 491: Generic turbulent flow and Boussinesq heat transfer on checked Spec 478 meshes. */
 export type GenericCfdFieldSchema = {
+  current_default?: unknown;
   section: string;
   dictionary: string;
   default: unknown;
@@ -365,6 +368,7 @@ export type GenericCfdFieldSchema = {
   minimum?: number | null;
   maximum?: number | null;
   applies_when?: Record<string, unknown>;
+  solver_defaults?: Record<string, unknown>;
 };
 export type GenericCfdSchema = {
   version: string;
@@ -374,7 +378,17 @@ export type GenericCfdSchema = {
   sources: string[];
   host_ceilings: Record<string, number | string> | null;
 };
+export type GenericCfdClosureAdvice = { model: string; status: string; range: string; reason: string };
+export type GenericCfdBubbleRegime = {
+  available: boolean;
+  summary: string;
+  velocity_method?: string;
+  regime_limits?: string;
+  fit?: { text: string };
+  closures?: Record<string, GenericCfdClosureAdvice>;
+};
 export type GenericCfdSetup = {
+  bubble_regime?: GenericCfdBubbleRegime;
   component_id: string;
   mesh_run_id: string;
   settings: Sourced;
@@ -401,6 +415,21 @@ export type GenericCfdUndoResult = {
   setup: GenericCfdSetup | null;
 };
 export type GenericCfdObservables = {
+  mean_gas_holdup?: number | null;
+  dispersion_gas_holdup?: number | null;
+  mean_upward_liquid_velocity_m_s?: number | null;
+  max_gas_holdup?: number | null;
+  superficial_gas_velocity_m_s?: number | null;
+  mean_liquid_velocity_m_s?: number | null;
+  max_liquid_velocity_m_s?: number | null;
+  gas_mass_flow_in_kg_s?: number | null;
+  gas_mass_flow_out_kg_s?: number | null;
+  gas_mass_imbalance_rel?: number | null;
+  liquid_volume_drift_rel?: number | null;
+  final_time_s?: number | null;
+  max_courant_number?: number | null;
+  superficial_gas_velocity_basis?: string;
+  gas_mass_flow_basis?: string;
   pressure_drop_kind?: string;
   pressure_drop_label?: string;
   pressure_drop_pa?: number | null;

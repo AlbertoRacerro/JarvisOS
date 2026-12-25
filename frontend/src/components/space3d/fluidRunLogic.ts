@@ -14,7 +14,7 @@ export function follow(current: Follow, page: CfdRunEvents): Follow {
   let lastLine = current.lastLine;
   for (const event of fresh) {
     if (event.kind === "log") lastLine = event.line.trim() || lastLine;
-    else points.push({ iteration: event.iteration, at: Date.parse(event.emitted_at), fields: event.initial });
+    else if (event.kind === "residual") points.push({ iteration: event.iteration, at: Date.parse(event.emitted_at), fields: event.initial });
   }
   return { runId: current.runId, cursor: fresh[fresh.length - 1]!.seq, points, lastLine };
 }

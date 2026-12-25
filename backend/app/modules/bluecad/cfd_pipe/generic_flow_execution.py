@@ -84,6 +84,14 @@ UNMODELLED_ISOTHERMAL: tuple[str, str, str, tuple[str, ...]] = (
 )
 
 
+def judged_complete(record: Mapping[str, Any]) -> bool:
+    """Steady solvers are judged by residual convergence; a finished transient Euler run, which only finishes
+    after its completion, alpha-bound and conservation checks passed, is judged by those. Callers must check
+    that the run finished first: this reads only the record, not the run state (`classify_cause` passes
+    outputs without state)."""
+    return record.get("solver_mode") == "twoPhaseEulerFoam" or record.get("residual_converged") is True
+
+
 class GenericFlowExecution(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -1399,8 +1407,20 @@ def execute_generic_flow(
     cancel: Event | None = None,
     on_log: Callable[[str, str], None] | None = None,
     on_residual: Callable[[IterationResiduals], None] | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> GenericFlowExecution:
     """Verify a Spec 478 mesh run fail-closed, generate the OpenFOAM case, execute the solver, and parse results."""
+    if admission.values["solver_mode"] == "twoPhaseEulerFoam":
+        from app.modules.bluecad.cfd_pipe.euler_euler_execution import execute_euler_euler
+
+        return execute_euler_euler(
+            admission, mesh_run_id=mesh_run_id, mesh_run_record=mesh_run_record,
+            mesh_setup=mesh_setup, mesh_case_dir=mesh_case_dir, case_dir=case_dir,
+            current_candidate_digest=current_candidate_digest,
+            current_mesh_setup_digest=current_mesh_setup_digest,
+            expected_setup_digest=expected_setup_digest, registry_path=registry_path,
+            cancel=cancel, on_log=on_log, on_residual=on_residual, on_progress=on_progress,
+        )
     case_dir = Path(case_dir).resolve()
     v = admission.values
     solver_mode = v["solver_mode"]
