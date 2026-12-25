@@ -13,7 +13,7 @@ const api = read("src/api/designProject.ts");
 
 assert.match(
   page,
-  /<summary>Versions<\/summary>[\s\S]*<VersionRobustness projectId=\{projectId\} \/>/,
+  /<summary>Versioni<\/summary>[\s\S]*<VersionRobustness projectId=\{projectId\} \/>/,
   "mounted in the Versions fold",
 );
 assert.match(

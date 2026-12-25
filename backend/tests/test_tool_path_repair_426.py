@@ -314,3 +314,23 @@ def test_admitted_tool_call_is_left_for_execution_instead_of_finalised(tool_repl
     assert result["status"] == "success"
     assert result["text"] == tool_reply
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(("runtime", "session", "efforts"), [
+    ("strata", "jarvis-t", ["high", "low"]), ("strata", None, ["high", "high"]), ("llama_cpp", "jarvis-t", ["high", "high"])])
+def test_a_model_that_filled_its_memory_thinking_is_asked_to_think_less(
+    monkeypatch: pytest.MonkeyPatch, runtime: str, session: str | None, efforts: list[str]
+) -> None:
+    from app.modules.local_ai.runtime import model_registry
+
+    monkeypatch.setattr(model_registry, "get_active_model_entry",
+                        lambda: SimpleNamespace(runtime=runtime, temperature=None))
+    calls: list[dict[str, Any]] = []
+
+    def runner(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return _reply("", finish_reason="length") if len(calls) == 1 else _reply("Answer: completed.")
+
+    result = run_governed_inference(_envelope(), runner=runner, reasoning_effort="high", session=session)
+    assert result["status"] == "success"
+    assert [call["metadata"]["reasoning_effort"] for call in calls] == efforts

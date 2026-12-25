@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from typing import Any
 
 from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.core.database import open_sqlite_connection
+from app.modules.agents.hermes.refusals import note_refusal, unknown_fields
 from app.modules.ai.agent_contracts import StructuredToolCall
 from app.modules.economics.models import (
     CapexItem,
@@ -38,7 +40,13 @@ _ACT_OPS = frozenset({
     "replace_model",
     "set_production_drivers",
 })
-_ACT_ALLOWED_KEYS = frozenset({"op", "assumptions", "item", "item_id", "model", "production_drivers"})
+_ACT_ALLOWED_KEYS = frozenset({"op", "assumptions", "capex_item", "opex_item", "item", "item_id", "model", "production_drivers"})
+
+
+def _over(items: Sequence[CapexItem | OpexItem], given: dict[str, Any]) -> dict[str, Any]:
+    """What was given, over the item already there: a new price does not wipe its quotation or its notes."""
+    known = next((item for item in items if item.id == given.get("id")), None)
+    return {**(known.model_dump(mode="json") if known else {}), **given}
 
 
 def dispatch_economics_read_tool(
@@ -139,10 +147,14 @@ def dispatch_economics_act_tool(
                 merged = {**current_model.production_drivers.model_dump(mode="json"), **raw_drivers}
                 next_model = current_model.model_copy(update={"production_drivers": ProductionDrivers.model_validate(merged)})
             elif op == "upsert_capex_item":
-                raw_item = args.get("item")
+                raw_item = args.get("capex_item", args.get("item"))
                 if not isinstance(raw_item, dict):
+                    note_refusal(call.call_id, "upsert_capex_item needs capex_item")
                     return None, "invalid_arguments"
-                capex_item = CapexItem.model_validate(raw_item)
+                if unknown := unknown_fields(raw_item, CapexItem.model_fields, "a capex item"):
+                    note_refusal(call.call_id, unknown)
+                    return None, "invalid_arguments"
+                capex_item = CapexItem.model_validate(_over(current_model.capex_items, raw_item))
                 items = list(current_model.capex_items)
                 for idx, existing in enumerate(items):
                     if existing.id == capex_item.id:
@@ -160,10 +172,14 @@ def dispatch_economics_act_tool(
                     return None, "not_found"
                 next_model = current_model.model_copy(update={"capex_items": items})
             elif op == "upsert_opex_item":
-                raw_item = args.get("item")
+                raw_item = args.get("opex_item", args.get("item"))
                 if not isinstance(raw_item, dict):
+                    note_refusal(call.call_id, "upsert_opex_item needs opex_item")
                     return None, "invalid_arguments"
-                opex_item = OpexItem.model_validate(raw_item)
+                if unknown := unknown_fields(raw_item, OpexItem.model_fields, "an opex item"):
+                    note_refusal(call.call_id, unknown)
+                    return None, "invalid_arguments"
+                opex_item = OpexItem.model_validate(_over(current_model.opex_items, raw_item))
                 items_opex = list(current_model.opex_items)
                 for idx, existing_opex in enumerate(items_opex):
                     if existing_opex.id == opex_item.id:
@@ -194,7 +210,8 @@ def dispatch_economics_act_tool(
                 "model": response.model.model_dump(mode="json"),
                 "evaluation": response.evaluation.model_dump(mode="json"),
             }, error
-    except ValidationError:
+    except ValidationError as exc:
+        note_refusal(call.call_id, exc)
         return None, "invalid_arguments"
     except (HTTPException, ValueError, sqlite3.Error, OSError):
         return None, "economics_unavailable"

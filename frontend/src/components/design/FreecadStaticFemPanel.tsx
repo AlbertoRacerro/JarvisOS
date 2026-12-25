@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getWorkspaceMaterials, type MaterialCard } from "../../api/materials";
+import { StudioApiError } from "../../api/studio";
 import {
   confirmFemProposal,
   dismissFemProposal,
+  femRunAnalysisUrl,
   getFemContract,
   getFemInspection,
   getFemProposal,
@@ -128,6 +130,37 @@ function fmtVec(values: number[] | null | undefined, unit: string): string {
   return values && values.length === 3 ? `(${values.map((v) => fmt(v, "", 3)).join(", ")}) ${unit}`.trim() : "manca il dato";
 }
 
+function runBadgeTone(status: string, verdict: string | null): string {
+  if (status === "completed") {
+    if (verdict === "pass") return "pass";
+    if (verdict === "warning") return "warning";
+    return "not_evaluated";
+  }
+  if (status === "running") return "warning";
+  return "fail";
+}
+
+function runStatusLabel(status: string, verdict: string | null): string {
+  if (status === "completed") return `completata: ${verdict ?? "manca il dato"}`;
+  if (status === "interrupted") return "interrotta";
+  if (status === "running") return "in corso";
+  return "fallita";
+}
+
+function runListVerdict(item: FemRunSummary): string {
+  if (item.status === "completed") return item.verdict ?? "";
+  if (item.status === "interrupted") return "interrotta";
+  if (item.status === "running") return "in corso";
+  return "fallita";
+}
+
+function meshElementTypeLabel(mesh: Record<string, unknown>): string {
+  if (typeof mesh.element_type === "string" && mesh.element_type.trim()) return mesh.element_type;
+  if (mesh.element_order === 2) return "C3D10 (2° ordine)";
+  if (mesh.element_order === 1) return "C3D4 (1° ordine)";
+  return "manca il dato";
+}
+
 function SourceBadge({ source }: Readonly<{ source: FemSource | undefined }>) {
   const value = source ?? "default";
   return (
@@ -141,6 +174,7 @@ function proposalSummary(proposal: FemProposal): string {
   const values = proposal.setup_values;
   const count = (name: string) => (Array.isArray(values[name]) ? (values[name] as unknown[]).length : 0);
   return [
+    `Solido: ${proposal.object_name ?? "automatico"}`,
     `Materiale: ${proposal.material.name}`,
     `vincoli fissi: ${count("fixed")}`,
     `forze: ${count("forces")}`,
@@ -160,8 +194,10 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
   const [contract, setContract] = useState<FemContract | null>(null);
   const [files, setFiles] = useState<FemFile[]>([]);
   const [fileSha, setFileSha] = useState("");
+  const [objectName, setObjectName] = useState("");
   const [materials, setMaterials] = useState<MaterialCard[]>([]);
   const [setup, setSetup] = useState<FemSetup | null>(null);
+  const [setupCorrupt, setSetupCorrupt] = useState(false);
   const [draft, setDraft] = useState<Record<string, Draft>>({});
   const [inspection, setInspection] = useState<FemInspection | null>(null);
   const [overrides, setOverrides] = useState<FemOverride[]>([]);
@@ -171,69 +207,127 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const activeWorkspace = useRef(workspaceId);
+  const contextSeq = useRef(0);
+  const runSeq = useRef(0);
+
+  activeWorkspace.current = workspaceId;
+
   const fail = (cause: unknown) => setError(cause instanceof Error ? cause.message : "Operazione non riuscita.");
 
-  const loadRuns = useCallback(async () => {
+  const loadRuns = useCallback(async (targetWorkspace = workspaceId) => {
     try {
-      setRuns(await listFemRuns(workspaceId));
+      const nextRuns = await listFemRuns(targetWorkspace);
+      if (activeWorkspace.current === targetWorkspace) {
+        setRuns(nextRuns);
+      }
     } catch {
       // The run list is best effort; a failed run is still shown from its own response.
     }
   }, [workspaceId]);
 
-  const loadContext = useCallback(async () => {
-    try {
-      const [nextStatus, nextContract, nextFiles, nextProposal] = await Promise.all([
-        getFemStatus(workspaceId),
-        getFemContract(workspaceId),
-        listFemFiles(workspaceId),
-        getFemProposal(workspaceId),
-      ]);
-      setStatus(nextStatus);
-      setContract(nextContract);
-      setFiles(nextFiles);
-      setProposal(nextProposal);
-      setFileSha((previous) =>
-        nextFiles.some((file) => file.file_sha256 === previous)
-          ? previous
-          : (nextProposal?.file_sha256 ?? nextFiles[0]?.file_sha256 ?? ""),
-      );
-    } catch (cause) {
-      fail(cause);
-    }
-    try {
-      setMaterials((await getWorkspaceMaterials(workspaceId)).materials);
-    } catch {
-      // The material list only fails on an unreachable workspace; the run reports a missing material itself.
-    }
-    await loadRuns();
-  }, [workspaceId, loadRuns]);
-
-  useEffect(() => {
-    void loadContext();
-  }, [loadContext]);
-
   const applySetup = useCallback((next: FemSetup, fields: FemContract) => {
     setSetup(next);
+    setSetupCorrupt(false);
     setDraft(Object.fromEntries(Object.entries(fields.editable).map(([name, field]) => [name, toDraft(name, field, next.values[name])])));
   }, []);
 
   useEffect(() => {
+    const targetWorkspace = workspaceId;
+    const seq = ++contextSeq.current;
+    runSeq.current += 1;
+
+    setStatus(null);
+    setContract(null);
+    setFiles([]);
+    setFileSha("");
+    setObjectName("");
+    setMaterials([]);
+    setSetup(null);
+    setSetupCorrupt(false);
+    setDraft({});
+    setInspection(null);
+    setOverrides([]);
+    setProposal(null);
+    setRuns([]);
+    setActiveRun(null);
+    setBusy(null);
+    setError(null);
+
+    void (async () => {
+      try {
+        const [nextStatus, nextContract, nextFiles, nextProposal] = await Promise.all([
+          getFemStatus(targetWorkspace),
+          getFemContract(targetWorkspace),
+          listFemFiles(targetWorkspace),
+          getFemProposal(targetWorkspace),
+        ]);
+        if (contextSeq.current !== seq || activeWorkspace.current !== targetWorkspace) return;
+        setStatus(nextStatus);
+        setContract(nextContract);
+        setFiles(nextFiles);
+        setProposal(nextProposal);
+        setFileSha((previous) =>
+          nextFiles.some((file) => file.file_sha256 === previous)
+            ? previous
+            : (nextProposal?.file_sha256 ?? nextFiles[0]?.file_sha256 ?? ""),
+        );
+      } catch (cause) {
+        if (contextSeq.current !== seq || activeWorkspace.current !== targetWorkspace) return;
+        fail(cause);
+      }
+      try {
+        const nextMaterials = (await getWorkspaceMaterials(targetWorkspace)).materials;
+        if (contextSeq.current !== seq || activeWorkspace.current !== targetWorkspace) return;
+        setMaterials(nextMaterials);
+      } catch {
+        // The material list only fails on an unreachable workspace; the run reports a missing material itself.
+      }
+      if (contextSeq.current === seq && activeWorkspace.current === targetWorkspace) {
+        await loadRuns(targetWorkspace);
+      }
+    })();
+  }, [workspaceId, loadRuns]);
+
+  useEffect(() => {
+    setSetup(null);
+    setSetupCorrupt(false);
+    setDraft({});
+    setInspection(null);
+    setOverrides([]);
+    setObjectName("");
+
     if (!fileSha || !contract) {
-      setSetup(null);
-      setInspection(null);
       return;
     }
+    const targetWorkspace = workspaceId;
+    const targetSha = fileSha;
     let cancelled = false;
     void (async () => {
       try {
-        const [nextSetup, nextInspection] = await Promise.all([getFemSetup(workspaceId, fileSha), getFemInspection(workspaceId, fileSha)]);
-        if (cancelled) return;
+        const nextSetup = await getFemSetup(targetWorkspace, targetSha);
+        if (cancelled || activeWorkspace.current !== targetWorkspace) return;
+        const nextInspection = await getFemInspection(targetWorkspace, targetSha).catch(() => null);
+        if (cancelled || activeWorkspace.current !== targetWorkspace) return;
         applySetup(nextSetup, contract);
         setInspection(nextInspection);
-        setOverrides((nextInspection as (FemInspection & { parameter_overrides?: FemOverride[] }) | null)?.parameter_overrides?.map(({ alias, expression }) => ({ alias, expression })) ?? []);
+        setObjectName(
+          nextInspection?.object ?? (nextInspection?.solids?.length === 1 ? nextInspection.solids[0].object : ""),
+        );
+        setOverrides(
+          (nextInspection as (FemInspection & { parameter_overrides?: FemOverride[] }) | null)?.parameter_overrides?.map(
+            ({ alias, expression }) => ({ alias, expression }),
+          ) ?? [],
+        );
       } catch (cause) {
-        if (!cancelled) fail(cause);
+        if (cancelled || activeWorkspace.current !== targetWorkspace) return;
+        setSetup(null);
+        setDraft({});
+        setInspection(null);
+        setOverrides([]);
+        setObjectName("");
+        setSetupCorrupt(cause instanceof StudioApiError && cause.code === "FREECAD_FEM_SETUP_CORRUPT");
+        fail(cause);
       }
     })();
     return () => {
@@ -248,70 +342,132 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
       .map(([name]) => name);
   }, [contract, setup, draft]);
 
+  const cleanOverrides = overrides.filter((item) => item.alias.trim() && item.expression.trim());
+  const selectedObject =
+    objectName.trim() ||
+    inspection?.object ||
+    (inspection?.solids?.length === 1 ? inspection.solids[0].object : "") ||
+    null;
+
   const run = async (action: () => Promise<FemRun>, label: string) => {
+    const targetWorkspace = workspaceId;
+    const seq = ++runSeq.current;
     setBusy(label);
     setError(null);
     try {
-      setActiveRun(await action());
+      const nextRun = await action();
+      if (activeWorkspace.current !== targetWorkspace || runSeq.current !== seq) return;
+      setActiveRun(nextRun);
       setProposal(null);
     } catch (cause) {
+      if (activeWorkspace.current !== targetWorkspace) return;
       fail(cause);
-      setProposal(await getFemProposal(workspaceId).catch(() => null));
+      const nextProposal = await getFemProposal(targetWorkspace).catch(() => null);
+      if (activeWorkspace.current === targetWorkspace) {
+        setProposal(nextProposal);
+      }
     } finally {
-      setBusy(null);
-      await loadRuns();
+      if (activeWorkspace.current === targetWorkspace) {
+        setBusy(null);
+        await loadRuns(targetWorkspace);
+      }
     }
   };
 
   const saveSettings = async () => {
     if (!contract) return;
+    const targetWorkspace = workspaceId;
+    const targetSha = fileSha;
     setBusy("save");
     setError(null);
     try {
       const patch: FemValues = Object.fromEntries(dirtyFields.map((name) => [name, fromDraft(name, contract.editable[name], draft[name])]));
-      applySetup(await putFemSetup(workspaceId, fileSha, patch), contract);
+      const saved = await putFemSetup(targetWorkspace, targetSha, patch);
+      if (activeWorkspace.current !== targetWorkspace) return;
+      applySetup(saved, contract);
     } catch (cause) {
-      fail(cause);
+      if (activeWorkspace.current === targetWorkspace) fail(cause);
     } finally {
-      setBusy(null);
+      if (activeWorkspace.current === targetWorkspace) setBusy(null);
+    }
+  };
+
+  const resetCorruptSetup = async () => {
+    if (!contract || !fileSha) return;
+    const targetWorkspace = workspaceId;
+    const targetSha = fileSha;
+    setBusy("reset");
+    setError(null);
+    try {
+      const defaults: FemValues = Object.fromEntries(
+        Object.entries(contract.editable).map(([name, field]) => [name, field.default]),
+      );
+      const saved = await putFemSetup(targetWorkspace, targetSha, defaults);
+      if (activeWorkspace.current !== targetWorkspace) return;
+      applySetup(saved, contract);
+      const nextInspection = await getFemInspection(targetWorkspace, targetSha).catch(() => null);
+      if (activeWorkspace.current !== targetWorkspace) return;
+      setInspection(nextInspection);
+      setObjectName(
+        nextInspection?.object ?? (nextInspection?.solids?.length === 1 ? nextInspection.solids[0].object : ""),
+      );
+    } catch (cause) {
+      if (activeWorkspace.current === targetWorkspace) fail(cause);
+    } finally {
+      if (activeWorkspace.current === targetWorkspace) setBusy(null);
     }
   };
 
   const undoChat = async () => {
     if (!contract || !setup?.undo_token) return;
+    const targetWorkspace = workspaceId;
+    const targetSha = fileSha;
     setBusy("undo");
     setError(null);
     try {
-      applySetup(await undoFemSetup(workspaceId, fileSha, setup.undo_token), contract);
+      const restored = await undoFemSetup(targetWorkspace, targetSha, setup.undo_token);
+      if (activeWorkspace.current !== targetWorkspace) return;
+      applySetup(restored, contract);
     } catch (cause) {
-      fail(cause);
+      if (activeWorkspace.current === targetWorkspace) fail(cause);
     } finally {
-      setBusy(null);
+      if (activeWorkspace.current === targetWorkspace) setBusy(null);
     }
   };
 
   const inspectPart = async () => {
+    const targetWorkspace = workspaceId;
+    const targetSha = fileSha;
     setBusy("inspect");
     setError(null);
     try {
-      setInspection(await inspectFemPart(workspaceId, fileSha, overrides.filter((item) => item.alias.trim())));
+      const nextInspection = await inspectFemPart(targetWorkspace, targetSha, cleanOverrides, selectedObject);
+      if (activeWorkspace.current !== targetWorkspace) return;
+      setInspection(nextInspection);
+      setObjectName(
+        nextInspection.object ?? (nextInspection.solids?.length === 1 ? nextInspection.solids[0].object : objectName),
+      );
     } catch (cause) {
-      fail(cause);
+      if (activeWorkspace.current === targetWorkspace) fail(cause);
     } finally {
-      setBusy(null);
+      if (activeWorkspace.current === targetWorkspace) setBusy(null);
     }
   };
 
   const selectRun = async (runId: string) => {
+    const targetWorkspace = workspaceId;
+    const seq = ++runSeq.current;
     try {
-      setActiveRun(await getFemRun(workspaceId, runId));
+      const detail = await getFemRun(targetWorkspace, runId);
+      if (runSeq.current !== seq || activeWorkspace.current !== targetWorkspace) return;
+      setActiveRun(detail);
     } catch (cause) {
+      if (runSeq.current !== seq || activeWorkspace.current !== targetWorkspace) return;
       fail(cause);
     }
   };
 
   const setDraftField = (name: string, value: Draft) => setDraft((previous) => ({ ...previous, [name]: value }));
-  const cleanOverrides = overrides.filter((item) => item.alias.trim() && item.expression.trim());
   const ready = status?.ready === true;
   const confirmBlock = !proposal
     ? null
@@ -321,7 +477,7 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
         ? "Hai modifiche non salvate: salvale o annullale prima di confermare."
         : null;
   const canConfirm = ready && busy === null && confirmBlock === null;
-  const canRun = ready && !!fileSha && dirtyFields.length === 0 && busy === null;
+  const canRun = ready && !!fileSha && !setupCorrupt && dirtyFields.length === 0 && busy === null;
   const results = activeRun?.results ?? null;
 
   const renderScalar = (name: string, field: FemField) => {
@@ -458,11 +614,21 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
       ) : null}
       {error ? <p role="alert" className="design-project__error">{error}</p> : null}
 
+      {setupCorrupt && contract && fileSha ? (
+        <div role="alert" className="structural-screening__blocking" data-fem-setup-corrupt="">
+          <p>Le impostazioni salvate per questa parte non sono leggibili e vanno sostituite per intero.</p>
+          <button type="button" disabled={busy !== null} onClick={() => void resetCorruptSetup()}>
+            {busy === "reset" ? "Ripristino…" : "Ripristina impostazioni predefinite"}
+          </button>
+        </div>
+      ) : null}
+
       {proposal ? (
         <div className="structural-screening__card fem-panel__proposal" aria-label="Analisi proposta dalla chat">
           <strong>La chat propone di avviare l&apos;analisi</strong>
           <span>
             Parte: {files.find((file) => file.file_sha256 === proposal.file_sha256)?.file_name ?? proposal.file_sha256.slice(0, 12)}
+            {proposal.object_name ? `; solido: ${proposal.object_name}` : ""}
             {proposal.parameter_overrides.length > 0
               ? `; parametri: ${proposal.parameter_overrides.map((item) => `${item.alias} = ${item.expression}`).join(", ")}`
               : ""}
@@ -489,14 +655,42 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
         {files.length === 0 ? (
           <p>Nessun documento FreeCAD registrato in questo workspace: caricalo da BlueCad e riapri questa sezione.</p>
         ) : (
-          <label>
-            Documento FreeCAD{" "}
-            <select aria-label="Documento FreeCAD" value={fileSha} onChange={(e) => setFileSha(e.target.value)}>
-              {files.map((file) => (
-                <option key={file.file_sha256} value={file.file_sha256}>{file.file_name}</option>
-              ))}
-            </select>
-          </label>
+          <>
+            <label>
+              Documento FreeCAD{" "}
+              <select aria-label="Documento FreeCAD" value={fileSha} onChange={(e) => setFileSha(e.target.value)}>
+                {files.map((file) => (
+                  <option key={`${file.file_sha256}:${file.file_name}`} value={file.file_sha256}>{file.file_name}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Solido della parte{" "}
+              {inspection?.solids && inspection.solids.length > 0 ? (
+                <select
+                  aria-label="Solido della parte"
+                  value={selectedObject ?? ""}
+                  onChange={(e) => setObjectName(e.target.value)}
+                >
+                  {inspection.solids.map((solid) => (
+                    <option key={solid.object} value={solid.object}>
+                      {solid.label && solid.label !== solid.object ? `${solid.label} (${solid.object})` : solid.object}
+                    </option>
+                  ))}
+                  {objectName && !inspection.solids.some((solid) => solid.object === objectName) ? (
+                    <option value={objectName}>{objectName}</option>
+                  ) : null}
+                </select>
+              ) : (
+                <input
+                  aria-label="Solido della parte"
+                  placeholder="automatico se un solo solido"
+                  value={objectName}
+                  onChange={(e) => setObjectName(e.target.value)}
+                />
+              )}
+            </label>
+          </>
         )}
         <div className="fem-panel__overrides">
           <strong>Parametri nominati della parte</strong>
@@ -577,13 +771,25 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
           ))}
           <div className="fem-panel__actions">
             <button type="submit" disabled={dirtyFields.length === 0 || busy !== null}>Salva impostazioni</button>
+            <button
+              type="button"
+              disabled={dirtyFields.length === 0 || busy !== null}
+              onClick={() => {
+                if (setup && contract) {
+                  applySetup(setup, contract);
+                  setError(null);
+                }
+              }}
+            >
+              Annulla modifiche
+            </button>
             {setup.undo_token ? (
               <>
                 <button type="button" disabled={busy !== null} onClick={() => void undoChat()}>Annulla modifica della chat</button>
                 <span data-fem-undo-note="">Si può annullare solo l&apos;ultima modifica della chat.</span>
               </>
             ) : null}
-            <button type="button" disabled={!canRun} onClick={() => void run(() => startFemRun(workspaceId, fileSha, cleanOverrides), "run")}>
+            <button type="button" disabled={!canRun} onClick={() => void run(() => startFemRun(workspaceId, fileSha, cleanOverrides, selectedObject), "run")}>
               {busy === "run" ? "Analisi in corso…" : "Avvia analisi"}
             </button>
             {dirtyFields.length > 0 ? <span>Salva le modifiche prima di avviare l&apos;analisi.</span> : null}
@@ -605,13 +811,23 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
       ) : null}
 
       {activeRun ? (
-        <div className="structural-screening__card" aria-label="Risultati analisi statica" data-fem-run-status={activeRun.status}>
+        <div key={activeRun.run_id} className="structural-screening__card" aria-label="Risultati analisi statica" data-fem-run-status={activeRun.status}>
           <div className="structural-screening__card-head">
-            <strong>Analisi {activeRun.run_id}</strong>
-            <span className={`check-badge check-badge--${activeRun.status === "completed" ? "pass" : "fail"}`}>
-              {activeRun.status === "completed" ? `completata: ${activeRun.verdict}` : "fallita"}
+            <strong>
+              Analisi {activeRun.run_id}
+              {activeRun.object_name ? ` (${activeRun.object_name})` : ""}
+            </strong>
+            <span className={`check-badge check-badge--${runBadgeTone(activeRun.status, activeRun.verdict)}`}>
+              {runStatusLabel(activeRun.status, activeRun.verdict)}
             </span>
           </div>
+          {activeRun.analysis_file ? (
+            <p>
+              <a href={femRunAnalysisUrl(workspaceId, activeRun.run_id)} download>
+                Scarica analysis.FCStd
+              </a>
+            </p>
+          ) : null}
           {activeRun.errors.length > 0 ? (
             <ul role="alert" className="structural-screening__blocking">
               {activeRun.errors.map((item, index) => (
@@ -628,6 +844,17 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
               <dt>Reazioni vincolari</dt>
               <dd>
                 forza {fmtVec(results.reactions.total_force_n, "N")}; momento {fmtVec(results.reactions.total_moment_n_mm, "N·mm")}
+                {results.reactions.per_constraint.length > 0 ? (
+                  <ul>
+                    {results.reactions.per_constraint.map((item, index) => (
+                      <li key={`${item.set}-${index}`}>
+                        <code>{item.set}</code>: forza {fmtVec(item.force_n, "N")}
+                        {item.moment_n_mm ? `; momento ${fmtVec(item.moment_n_mm, "N·mm")}` : ""}
+                        {item.shared_nodes_counted_earlier ? ` (${item.shared_nodes_counted_earlier} nodi condivisi già contati)` : ""}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
               </dd>
               <dt>Controllo di equilibrio</dt>
               <dd>
@@ -638,9 +865,12 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
                   ? `residuo ${(results.equilibrium.residual_relative * 100).toFixed(4)} %`
                   : `non valutato: ${results.equilibrium.reason ?? "manca il dato"}`}
               </dd>
-              <dt>Qualità della mesh</dt>
+              <dt>Mesh e qualità</dt>
               <dd>
-                {results.mesh.quality.status}: {fmt(results.mesh.quality.min_quality, "", 3)} (limite {results.mesh.quality.limit})
+                {typeof results.mesh.nodes === "number" ? `${results.mesh.nodes} nodi` : "nodi: manca il dato"},{" "}
+                {typeof results.mesh.volumes === "number" ? `${results.mesh.volumes} elementi` : "elementi: manca il dato"}{" "}
+                ({meshElementTypeLabel(results.mesh)}) — qualità {results.mesh.quality.status}:{" "}
+                {fmt(results.mesh.quality.min_quality, "", 3)} (limite {results.mesh.quality.limit})
               </dd>
               <dt>Utilizzo rispetto allo snervamento</dt>
               <dd>{results.utilisation.value !== null ? `${(results.utilisation.value * 100).toFixed(1)} %` : (results.utilisation.reason ?? "manca il dato")}</dd>
@@ -666,13 +896,47 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
                 })}
               </tbody>
             </table>
+            {activeRun.fixed_native_settings && Object.keys(activeRun.fixed_native_settings).length > 0 ? (
+              <div data-fem-fixed-native="">
+                <strong>Impostazioni native fissate</strong>
+                <ul>
+                  {Object.entries(activeRun.fixed_native_settings).map(([key, value]) => (
+                    <li key={key}>
+                      <code>{key}</code>: <code>{shown(value)}</code>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            <div data-fem-tools="">
+              <strong>Versioni e hash degli strumenti</strong>
+              <ul>
+                <li>
+                  FreeCAD: {activeRun.freecad_version ?? "manca il dato"}
+                  {activeRun.tools?.freecad?.runtime_sha256 ? <> (<code>{activeRun.tools.freecad.runtime_sha256.slice(0, 12)}</code>)</> : null}
+                </li>
+                {Object.entries(activeRun.tools ?? {})
+                  .filter(([name]) => name !== "freecad")
+                  .map(([name, info]) => (
+                    <li key={name}>
+                      <code>{name}</code>: {info.version ?? "manca il dato"}
+                      {info.sha256 ? <> (<code>{info.sha256.slice(0, 12)}</code>)</> : null}
+                    </li>
+                  ))}
+                {activeRun.worker_sha256 ? (
+                  <li>
+                    worker: <code>{activeRun.worker_sha256.slice(0, 12)}</code>
+                  </li>
+                ) : null}
+              </ul>
+            </div>
             {activeRun.parameter_overrides.length > 0 ? (
               <p>
                 Parametri: {activeRun.parameter_overrides.map((item) => `${item.alias} = ${item.expression} (${item.source})`).join(", ")}
               </p>
             ) : null}
           </details>
-          <details className="structural-screening__details" open={activeRun.status === "failed"}>
+          <details className="structural-screening__details" open={activeRun.status === "failed" || activeRun.status === "interrupted"}>
             <summary>Log del solutore</summary>
             <pre className="fem-panel__log">{activeRun.log || "Nessun log."}</pre>
           </details>
@@ -689,7 +953,7 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
                 onClick={() => void selectRun(item.run_id)}
               >
                 <span className="run-id">{item.run_id}</span>
-                <span className="run-verdict">{item.status === "completed" ? (item.verdict ?? "") : "fallita"}</span>
+                <span className="run-verdict">{runListVerdict(item)}</span>
                 <span className="run-time">{item.created_at ? new Date(item.created_at).toLocaleString() : ""}</span>
               </button>
             </li>

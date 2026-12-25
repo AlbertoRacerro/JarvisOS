@@ -95,6 +95,7 @@ def update_parameter_in_transaction(
     payload: ParameterUpdate,
     *,
     allow_dependency_change: bool = False,
+    restore_updated_at: str | None = None,
 ) -> ParameterRead:
     updates = payload.model_dump(exclude_unset=True, exclude={"workspace_id", "expected_updated_at"})
     row = _parameter_row(connection, payload.workspace_id, parameter_id)
@@ -121,7 +122,7 @@ def update_parameter_in_transaction(
     if not changed:
         return row_to_model(row, ParameterRead)
 
-    now = utc_now()
+    now = restore_updated_at or utc_now()
     assignments = ", ".join(f"{field} = ?" for field in changed)
     cursor = connection.execute(
         f"UPDATE parameters SET {assignments}, updated_at = ? WHERE id = ? AND workspace_id = ? AND updated_at = ?",

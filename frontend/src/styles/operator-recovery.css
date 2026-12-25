@@ -53,7 +53,6 @@
 .basis-record-detail dd { margin: 0; overflow-wrap: anywhere; }
 .final-fusion__basis > .final-fusion__basis { flex-shrink: 0; margin: 12px; }
 .final-fusion__jarvis { padding: 14px; }
-.final-fusion__jarvis .jarvis-sidecar { overflow: hidden; height: 100%; min-height: 0; gap: 8px; font-size: 12px; }
 .jarvis-sidecar__composer { margin-top: auto; }
 .jarvis-sidecar__transcript { flex: 1 1 auto; min-height: 100px; overflow: auto; }
 .jarvis-sidecar__header .eyebrow { font-size: 10px; margin: 0; }
@@ -81,7 +80,6 @@
 [data-testid=coding-repository-surface] .final-fusion__source-list > div.final-fusion__disclosure-row button:hover {
   background: var(--fusion-green-soft);
 }
-.coding-jarvis-chat { height: min(680px, calc(100vh - 190px)); min-height: 390px; padding: 4px 0 12px; }
 .coding-proposal-tools { border-top: 1px solid var(--fusion-line); padding: 10px 0; }
 .coding-proposal-tools > summary { cursor: pointer; font-weight: 500; }
 .coding-proposal-tools[open] > summary { margin-bottom: 10px; }
@@ -104,7 +102,6 @@
 }
 @media(max-width: 1050px) {
   .final-fusion__workbench--memory, .final-fusion__workbench--models { grid-template-columns: 190px minmax(0, 1fr); }
-  .final-fusion__workbench--memory > .final-fusion__jarvis, .final-fusion__workbench--models > .final-fusion__jarvis { grid-column: 1 / -1; min-height: 350px; }
   [data-testid=coding-repository-surface] { grid-template-columns: 180px minmax(0, 1fr); }
   [data-testid=coding-repository-surface] > section:nth-child(3) { grid-column: 1 / -1; }
 }

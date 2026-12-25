@@ -58,6 +58,17 @@ def pytest_runtest_call(item: pytest.Item) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _outgoing_queries_need_no_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No local model runs here: it finds nothing to cut, unless a test gives its own."""
+    from types import SimpleNamespace
+
+    from app.modules.consult import outgoing_query
+
+    monkeypatch.setattr(outgoing_query, "run_ai_task",
+                        lambda **_kwargs: SimpleNamespace(response=SimpleNamespace(text='{"changes": []}')))
+
+
+@pytest.fixture(autouse=True)
 def isolated_data_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     isolated_root = tmp_path / "jarvisos-data"
 

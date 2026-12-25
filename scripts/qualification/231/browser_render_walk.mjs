@@ -48,7 +48,7 @@ try {
       await option.waitFor({ state: "attached" });
       await picker.selectOption(await option.getAttribute("value"));
       await page.getByRole("heading", { level: 1, name: /case study C1 smooth tube/ }).waitFor();
-      await page.getByRole("navigation", { name: "Design stages" }).getByRole("button", { name: "CAD", exact: true }).click();
+      await page.getByRole("navigation", { name: "Sezioni del progetto" }).getByRole("button", { name: "Modello 3D", exact: true }).click();
       const tree = page.getByRole("tree", { name: "Component model tree" });
       const cfd = tree.getByRole("treeitem", { name: /^C1-CFD$/ });
       const horizontal = tree.getByRole("treeitem", { name: /^C1-horizontal$/ });

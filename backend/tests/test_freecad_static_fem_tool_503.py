@@ -400,3 +400,69 @@ def test_two_concurrent_confirms_run_a_proposal_once(env, monkeypatch: pytest.Mo
         t.join(timeout=10)
     assert not a.is_alive() and not b.is_alive()
     assert starts == ["A"] and codes == {"A": "ok", "B": "FREECAD_FEM_PROPOSAL_NOT_FOUND"}
+
+
+def test_numeric_evidence_extraction_from_freecad_fem_tools(env) -> None:  # noqa: F811
+    _, digest = env
+    worker, session = _worker_and_session("FEM statica")
+    with _client() as client:
+        assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": _full_values()}).status_code == 200
+        run = client.post(f"{BASE}/runs", json={"file_sha256": digest}).json()
+    read_out, err = _call(worker, session, "jarvis.freecad_fem_read", {"op": "get_run", "run_id": run["run_id"]}, "fem-r1")
+    assert err == "" and read_out is not None
+    evidence = provenance.extract_tool_numeric_evidence(
+        tool_name="jarvis_freecad_fem_read",
+        call_id="fem-r1",
+        arguments={"op": "get_run", "run_id": run["run_id"]},
+        result=read_out,
+    )
+    values = [item.value for item in evidence]
+    max_u = read_out["results"]["max_displacement"]["value_mm"]
+    max_vm = read_out["results"]["max_von_mises"]["value_mpa"]
+    assert any(abs(v - max_u) < 1e-6 for v in values)
+    assert any(abs(v - max_vm) < 1e-6 for v in values)
+    assert all(item.source_ref == "freecad_fem:fem-r1" and item.route_hint == "/design/project" for item in evidence)
+    prov = provenance.compute_number_provenance(
+        f"Lo spostamento massimo è {max_u:.3f} mm e la tensione di Von Mises è {max_vm:.2f} MPa.",
+        evidence,
+        interaction_id="i-fem-1",
+        workspace_id="main",
+    )
+    assert prov["unverified_count"] == 0 and prov["verified_count"] == 2
+    assert all(entry["tool_name"] == "jarvis_freecad_fem_read" for entry in prov["entries"])
+
+    act_evidence = provenance.extract_tool_numeric_evidence(
+        tool_name="jarvis_freecad_fem_act",
+        call_id="fem-a1",
+        arguments={"op": "set_setup", "file_sha256": digest},
+        result={"values": {"mesh_max_length_mm": 3.5}},
+    )
+    assert any(item.value == 3.5 and item.source_ref == "freecad_fem:fem-a1" for item in act_evidence)
+
+
+def test_analysis_fcstd_download_route_and_containment(env, tmp_path: Path) -> None:  # noqa: F811
+    _, digest = env
+    with _client() as client:
+        assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": _full_values()}).status_code == 200
+        ok_run = client.post(f"{BASE}/runs", json={"file_sha256": digest}).json()
+        assert ok_run["analysis_file"] == "analysis.FCStd"
+        downloaded = client.get(f"{BASE}/runs/{ok_run['run_id']}/analysis.FCStd")
+        assert downloaded.status_code == 200 and downloaded.content == b"PK fake analysis"
+
+        # Failed run (e.g. stale faces via override) has no analysis.FCStd
+        bad_run = client.post(
+            f"{BASE}/runs",
+            json={"file_sha256": digest, "parameter_overrides": [{"alias": "Length", "expression": "210 mm"}]},
+        ).json()
+        assert bad_run["status"] == "failed"
+        assert client.get(f"{BASE}/runs/{bad_run['run_id']}/analysis.FCStd").status_code == 404
+        assert client.get(f"{BASE}/runs/femrun_000000000000/analysis.FCStd").status_code == 404
+        assert client.get(f"{BASE}/runs/../analysis.FCStd").status_code == 404
+
+        # Symlinked analysis.FCStd inside run dir is refused
+        analysis_path = fem_service._run_dir("main", ok_run["run_id"]) / "analysis.FCStd"
+        target = tmp_path / "secret.FCStd"
+        target.write_bytes(b"outside")
+        analysis_path.unlink()
+        analysis_path.symlink_to(target)
+        assert client.get(f"{BASE}/runs/{ok_run['run_id']}/analysis.FCStd").status_code == 404

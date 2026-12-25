@@ -12,6 +12,7 @@ export default function QuantityInput({
   onChange,
   error,
   hint,
+  target,
 }: {
   label: string;
   kind: string;
@@ -23,6 +24,8 @@ export default function QuantityInput({
   error?: string;
   /** Replaces the stored-value line (an empty string hides it), e.g. the accepted range. */
   hint?: string;
+  /** Where Jarvis points when it fills this box in. */
+  target?: string;
 }) {
   const current = value ?? { text: stored ? String(stored.value) : "", unit: stored?.unit ?? units[0] };
   const errorId = useId();
@@ -37,7 +40,7 @@ export default function QuantityInput({
     : (stored.source ?? { kind: "typed" as const, check_state: "unchecked" as const });
 
   return (
-    <label className="draft-quantity">
+    <label className="draft-quantity" data-jarvis-target={target}>
       <span className="draft-quantity__label-row">
         <span>{label}</span>
         {showChip && <SourceChip source={chipSource} />}

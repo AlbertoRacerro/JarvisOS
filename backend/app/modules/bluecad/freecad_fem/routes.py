@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict
 
 from app.core.database import open_sqlite_connection
@@ -110,6 +111,16 @@ def get_run_endpoint(workspace_id: str, run_id: str) -> dict[str, Any]:
         return service.get_run(workspace_id, run_id)
     except FemExecutionError as exc:
         raise _http(exc) from exc
+
+
+@router.get("/runs/{run_id}/analysis.FCStd")
+def download_run_analysis_endpoint(workspace_id: str, run_id: str) -> FileResponse:
+    _require_workspace(workspace_id)
+    try:
+        path = service.get_run_analysis_file(workspace_id, run_id)
+    except FemExecutionError as exc:
+        raise _http(exc) from exc
+    return FileResponse(path, media_type="application/octet-stream", filename=f"{run_id}-analysis.FCStd")
 
 
 @router.get("/files")

@@ -140,6 +140,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await lifecycle.startup()
         from app.modules.ai.thread_service import recover_interrupted as recover_answers
         from app.modules.bluecad.cfd_pipe.case_runs import recover_interrupted as recover_cfd_runs
+        from app.modules.consult.frontier import recover_interrupted as recover_consults
         from app.modules.memory.research_jobs import recover_interrupted as recover_research_jobs
         from app.modules.process_stack.dynamic_jobs import recover_interrupted
         from app.modules.process_stack.solve_jobs import recover_interrupted as recover_process_solves
@@ -149,6 +150,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await asyncio.to_thread(recover_process_solves)
         await asyncio.to_thread(recover_cfd_runs)
         await asyncio.to_thread(recover_research_jobs)
+        await asyncio.to_thread(recover_consults)
         await asyncio.to_thread(_warm_pbr_imports)
         from app.modules.local_ai.runtime.model_registry import start_configured_model
 

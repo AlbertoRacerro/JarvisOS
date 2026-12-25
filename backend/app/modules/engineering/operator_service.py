@@ -12,6 +12,7 @@ from typing import Any, Literal
 from app.core.paths import build_paths
 from app.modules.ai.context_builder import canonical_digest
 from app.modules.bluecad.cfd_adapter import OpenFoamEvaluator
+from app.modules.bluecad.registry import ToolRegistryError, resolve_tool
 from app.modules.engineering.evaluator_contracts import (
     BackendKind,
     EngineeringEvaluator,
@@ -139,8 +140,7 @@ def capability_reads(registry: dict[str, EngineeringEvaluator], app_state: Any) 
     retrieval = _retrieval_status()
     rows.append(CapabilityRead(capability_id="retrieval", state=retrieval[0], reason_code=retrieval[1]))
     for capability_id, evaluator_id in (
-        ("dwsim", "dwsim.flowsheet"), ("openfoam", "openfoam_channel_v1"),
-        ("pbr", "photobioreactor.day_night"),
+        ("dwsim", "dwsim.flowsheet"), ("pbr", "photobioreactor.day_night"),
     ):
         result = evaluators.get(evaluator_id)
         rows.append(CapabilityRead(
@@ -148,7 +148,20 @@ def capability_reads(registry: dict[str, EngineeringEvaluator], app_state: Any) 
             state="available" if result and result.state == "available" else "unavailable" if result else "not_configured",
             reason_code=None if result and result.state == "available" else result.reason_code if result else "EVALUATOR_NOT_REGISTERED",
         ))
+    rows.append(_flow_solver())
     return rows
+
+
+def _flow_solver() -> CapabilityRead:
+    """The programs the CFD pages and the chat run, not the one of the old channel check."""
+    for tool_id in ("openfoam_blockmesh", "openfoam_checkmesh", "openfoam_simplefoam"):
+        try:
+            resolve_tool(tool_id)
+        except ToolRegistryError as error:
+            return CapabilityRead(capability_id="openfoam", state="unavailable", reason_code=error.code)
+        except OSError:
+            return CapabilityRead(capability_id="openfoam", state="unavailable", reason_code="TOOL_ACCESS_ERROR")
+    return CapabilityRead(capability_id="openfoam", state="available", reason_code=None)
 
 
 def _retrieval_status() -> tuple[Literal["available", "unavailable", "not_configured"], str | None]:

@@ -31,12 +31,14 @@ from app.modules.process_stack.draft_models import (
     GroupPort,
     KineticReaction,
     Move,
+    QuantitySource,
     Rename,
     SetOrientation,
     SetQuantityLimits,
     SetReactorReaction,
     SetStreamCulture,
     SetStreamSpec,
+    SetThermo,
     SetUnitParams,
     UnitHydraulicsPin,
     UnitModelPin,
@@ -61,6 +63,7 @@ from app.modules.workspace_actions.models import (
     DecisionRecordAction,
     DevelopmentRecordAction,
     FetchEnvironmentProfile,
+    InsertUnitAfter,
     ProcessAction,
     Quantity,
     SetCfdStudyTemplate,
@@ -68,6 +71,9 @@ from app.modules.workspace_actions.models import (
     StudioDraftAction,
     SurfaceBrief,
     SurfaceRef,
+)
+from app.modules.workspace_actions.models import (
+    AddUnit as NewUnit,
 )
 
 
@@ -99,6 +105,56 @@ def _find_draft(workspace_id: str, revision: str | None = None, draft_id: str | 
             record = draft.load_revision(draft.draft_dir(workspace_id, item["draft_id"]), item["revision"])
             matches.append((item["draft_id"], record))
     return matches[0] if len(matches) == 1 else None
+
+
+NEW_FLOWSHEET = "new"  # the base revision of a project that has no flowsheet yet
+
+
+def _first_flowsheet(workspace_id: str) -> tuple[str, dict] | None:
+    """The blank sheet a first flowsheet starts from; None when the project got one in the meantime."""
+    return None if draft.list_drafts(workspace_id) else ("", {"document": draft.empty_document("Process draft")})
+
+
+def _open_first_flowsheet(workspace_id: str, request: ActionRequest) -> ActionRequest:
+    """Only once the edits are known to be good and agreed to: nothing else leaves an empty flowsheet behind."""
+    created = draft.create_draft(workspace_id, "Process draft")
+    return request.model_copy(update={"base_revision": str(created["revision"]), "draft_id": str(created["draft_id"])})
+
+
+def flowsheet_catalogue() -> str:
+    """What can be drawn and with which words: the names a request must use."""
+    units = []
+    for name, spec in draft.UNIT_REGISTRY.items():
+        ways = "; ".join(f"mode {mode}: {', '.join(item.key for item in spec.params if mode in item.modes) or 'no value'}"
+                         for mode in spec.modes)
+        ports = (f" [in: {', '.join(spec.inlets)}; out: {', '.join(spec.outlets)}]"
+                 if len(spec.inlets) > 1 or len(spec.outlets) > 1 else "")
+        units.append(f"{name}{ports}{f' ({ways})' if ways else ''}")
+    return (f"Unit types: {' | '.join(units)}.\nProperty packages: {', '.join(draft.PROPERTY_PACKAGES)}.\n"
+            f"Compounds: {', '.join(draft.COMPOUNDS)}.\n"
+            "A plant needs a fluid, units, connections, one feed for every free inlet (temperature, pressure, mass_flow or "
+            "molar_flow, composition as mass fractions) and a product at every free outlet. A Pipe computes "
+            "its own pressure loss from diameter, length, fittings and height; it needs inner_diameter and length.")
+
+
+_NEW_FLOWSHEET_EXAMPLE = (
+    '[{"op":"set_fluid","compounds":["Water"],"property_package":"Steam Tables (IAPWS-IF97)"},'
+    '{"op":"add_unit","type":"Pump","tag":"P-1","values":{"outlet_pressure":{"value":3,"unit":"bar"}}},'
+    '{"op":"add_unit","type":"Valve","tag":"V-1","values":{"pressure_drop":{"value":0.2,"unit":"bar"}}},'
+    '{"op":"connect","from":"P-1","to":"V-1"},'
+    '{"op":"add_feed","to":"P-1","tag":"FEED","values":{"temperature":{"value":25,"unit":"degC"},'
+    '"pressure":{"value":1,"unit":"bar"},"mass_flow":{"value":100,"unit":"kg/h"}},"composition":{"Water":1}},'
+    '{"op":"add_product","from":"V-1","tag":"OUT"}]')
+
+
+def _new_flowsheet_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
+    summary = "Process: no flowsheet yet"
+    text = ("This project has no flowsheet. The first jarvis_process_act with base_revision \"new\" creates it. A whole "
+            f"plant fits in one call, in order: {_NEW_FLOWSHEET_EXAMPLE}")
+    actions = ["set_fluid", "add_unit", "connect", "add_feed", "add_product", "set_value"]
+    payload = {"surface": "process", "workspace_id": workspace_id, "base_revision": NEW_FLOWSHEET, "text": text}
+    return SurfaceBrief(surface="process", route_id=ref.route_id, workspace_id=workspace_id, base_revision=NEW_FLOWSHEET,
+                        summary=summary, text=text, actions=actions, digest=_digest(payload))
 
 
 def _brief_none(workspace_id: str, ref: SurfaceRef | None, summary: str) -> SurfaceBrief:
@@ -176,6 +232,8 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
     from app.modules.workspaces import kpi_preferences
     from app.modules.workspaces.version_pareto import pareto_for_project
 
+    from .open_component import SECTIONS, VARIANT_PLANT, open_component
+
     with open_sqlite_connection(read_only=True) as connection:
         try:
             project_id = kpi_preferences.resolve_design_project_id(connection, workspace_id)
@@ -183,6 +241,10 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
             return _brief_none(workspace_id, ref, "No Design project versions are available in this workspace.")
         curr = kpi_preferences.current(project_id, connection=connection)
         pareto_info = pareto_for_project(connection, project_id, None, [])
+        opened = open_component(connection, project_id, ref.component_id, ref.stage)
+    if ref.stage == VARIANT_PLANT:
+        opened = "Impianto di una variante", ("On screen now: the plant of another design version. The chat cannot read or change it "
+                                              "yet, only the first version's plant: say so if asked about it.\n")
 
     available_kpis = pareto_info.get("available_kpis") or []
     version_count = int(pareto_info.get("version_count") or 0)
@@ -215,7 +277,10 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
         or "none"
     )
     example_kpi = str(available_kpis[0]["name"]) if available_kpis else "annualized_cost"
+    if opened:
+        summary = opened[0] + (f" · {SECTIONS.get(ref.stage, ref.stage)}" if ref.stage else "")
     text = (
+        (opened[1] if opened else "") +
         f"Design project {project_id}; versions={version_count}; base_revision={base_revision} "
         "(copy exactly into jarvis_versions_act).\n"
         f"{current_line}"
@@ -267,7 +332,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             latest = draft.list_drafts(workspace_id)
             found = _find_draft(workspace_id, draft_id=latest[0]["draft_id"]) if latest else None
         if not found:
-            return _brief_none(workspace_id, ref, "No Process draft is available in this workspace.")
+            return _new_flowsheet_brief(workspace_id, ref)
         draft_id, record = found
         document = record["document"]
         objects = list(document["objects"].values())
@@ -365,6 +430,9 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             run_result = draft.run_results(workspace_id, draft_id, last_run["run_id"])
             if (run_result.get("outcome") or {}).get("results_available") == "converged":
                 limit_checks = run_result.get("limit_checks") or []
+        before = (run_result or {}).get("previous")
+        compared = (f"Against the run before: changed {_first(before['changes'], before['changes_count'], 6)}. "
+                    f"Moved {_first(before['moved'], before['moved_count'], 8)}.\n") if before else ""
         shear_rows = _shear_brief_rows(workspace_id, draft_id, document, run_result)
         if shear_rows:
             selected_info.extend(shear_rows)
@@ -400,8 +468,14 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             '"rate_law":{"form":"monod","substrate":"Ethylene oxide",'
             '"v_max":{"value":5,"unit":"kmol/[m3.h]"},"k_s":{"value":2,"unit":"kmol/m3"}},'
             '"provenance":{"kind":"synthetic"}}}; '
-            f'{{"op":"add_unit","type":"Pump","tag":"{next_unit_tag}","near":"{unit_tag}"}}; '
-            f'{{"op":"insert_unit_after","type":"Pump","after":"{unit_tag}","tag":"{next_unit_tag}"}}; '
+            f'{{"op":"add_unit","type":"Pump","tag":"{next_unit_tag}","near":"{unit_tag}",'
+            '"values":{"outlet_pressure":{"value":3,"unit":"bar"}}}; '
+            f'{{"op":"add_feed","to":"{unit_tag}","tag":"FEED","values":{{"mass_flow":{{"value":100,"unit":"kg/h"}}}},'
+            '"composition":{"Water":1}}; '
+            f'{{"op":"add_product","from":"{unit_tag}","tag":"OUT"}}; '
+            '{"op":"set_fluid","compounds":["Water"],"property_package":"Steam Tables (IAPWS-IF97)"}; '
+            f'{{"op":"insert_unit_after","type":"Heater","after":"{unit_tag}","tag":"H-1",'
+            '"values":{"outlet_temperature":{"value":30,"unit":"degC"}}}; '
             f'{{"op":"connect","from":"{unit_tag}","from_port":"outlet","to":"{next_unit_tag}","to_port":"inlet"}}; '
             f'{{"op":"disconnect","stream":"{stream_tag}"}}; '
             f'{{"op":"mirror","target":"{unit_tag}","axis":"horizontal"}}; '
@@ -413,27 +487,27 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             '{"op":"duplicate_group","target":"Train","mode":"parallel","copies":2}. '
             f'Example: {{"op":"set_value","target":"{unit_tag}","property":"concentration_factor",'
             '"value":{"value":20,"unit":"dimensionless"}}. '
-            "A Photobioreactor (T1) needs a pinned model card (set_unit_model, confirm tier); the agent never edits or "
-            "verifies parameter sets. set_unit_hydraulics (confirm tier) pins a current CFD reduced model attached to the unit's "
+            "A Photobioreactor (T1) needs a pinned model card (set_unit_model); the agent never edits or "
+            "verifies parameter sets. set_unit_hydraulics pins a current CFD reduced model attached to the unit's "
             "Design component, or returns the unit to the literature correlation with reduced_model null. "
-            "set_cfd_study_template (confirm tier, must be the only action) records the CFD study inputs of the unit's linked "
+            "set_cfd_study_template (waits for Apply, must be the only action) records the CFD study inputs of the unit's linked "
             "Design component; the tube domain comes from its geometry, never from you, and nothing is recorded until Apply. "
             "Culture is feed-only and cannot pass through Flash, DistillationColumn or PFR. "
             "Mixed Recycles may be Jarvis tears; native Recycles inside mixed loops are refused. "
             "SpecifiedSeparator requires culture. For a non-convergence question, explain the recorded reason, "
             "iteration count, worst field and residual without proposing a change unless requested. "
             f"Kinetics: one typed reaction per PFR/CSTR; use a citation for literature provenance. {kinetics_explanation()} "
-            "DWSIM Run stays operator-only; Thermo is edited in the operator editor."
+            "run=true in jarvis_process_act solves the flowsheet."
         )
         text = _fit_process_brief(
             header=(f"Process workspace {workspace_id}; draft {draft_id}; head revision {record['revision']}\n"
                     f"Results: {projection['results']['state']}\n"),
             objects=objects, document=document, selected_line=f"Selected: {selected_names or 'none'}\n",
             pbr_rows=pbr_rows, reaction_rows=reaction_rows, run_summary=run_summary,
-            selected_context=selected_context, limit_summary=limit_summary, tail=tail)
+            selected_context=selected_context, limit_summary=compared + limit_summary, tail=tail)
         bounded_text = text
-        actions = ["set_value", "set_unit_model", "set_unit_options", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move", "rename", "delete", "group_units", "ungroup_units", "duplicate_group", "set_quantity_limits"]
-        limits = [f"One typed reaction per reactor; {kinetics_explanation()}", "DWSIM Run is operator-only"]
+        actions = ["set_value", "set_unit_model", "set_unit_options", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "set_fluid", "add_unit", "add_feed", "add_product", "insert_unit_after", "connect", "disconnect", "mirror", "move", "rename", "delete", "group_units", "ungroup_units", "duplicate_group", "set_quantity_limits"]
+        limits = [f"One typed reaction per reactor; {kinetics_explanation()}"]
         payload = {
             "surface": "process",
             "route_id": ref.route_id,
@@ -600,6 +674,12 @@ def _hydraulics_label(pin: dict | None) -> str:
         return "literature correlation"
     return (f"CFD reduced model {_safe_surface_label(pin.get('reduced_model_version_id'), 'unknown')} "
             f"(studio version {_safe_surface_label(pin.get('studio_version_id'), 'unknown')})")
+
+
+def _first(texts: list[str], count: int, shown: int) -> str:
+    """The first ones, and how many are left out."""
+    more = count - min(shown, len(texts))
+    return ("; ".join(texts[:shown]) or "nothing") + (f"; and {more} more" if more else "")
 
 
 def _pbr_brief_rows(workspace_id: str, pbr_units: list[dict], last_run: dict | None) -> list[str]:
@@ -979,6 +1059,12 @@ def _action_summary(request: ActionRequest, changes: list[ChangeLine]) -> str:
                 tag = line.label.split(" — ", 1)[0] if line else action.type
             resolved_unit_tags.add(tag)
             summaries.append(f"Add {action.type} {tag}" + (f" near {action.near}" if action.near else ""))
+        elif action.op == "set_fluid":
+            summaries.append("Set the fluid: " + ", ".join([*(action.compounds or []), *filter(None, [action.property_package])]))
+        elif action.op == "add_feed":
+            summaries.append(f"Add a feed to {action.to}")
+        elif action.op == "add_product":
+            summaries.append(f"Add an outlet from {action.source}")
         elif action.op == "insert_unit_after":
             tag = action.tag
             if tag is None:
@@ -1697,7 +1783,9 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
             )
         return _store(outcome, request, origin)
 
-    found = _find_draft(workspace_id, revision=request.base_revision, draft_id=request.draft_id)
+    first = request.base_revision == NEW_FLOWSHEET
+    found = _first_flowsheet(workspace_id) if first else _find_draft(
+        workspace_id, revision=request.base_revision, draft_id=request.draft_id)
     if not found:
         return _store(
             _outcome(
@@ -1718,7 +1806,8 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
         return _store(_study_template_proposal(workspace_id, request, origin, draft_id, record["document"]),
                       request, origin)
     try:
-        ops, changes = _process_ops(record["document"], request, workspace_id, draft_id)
+        pins: list[tuple[str, UnitHydraulicsPin, dict]] = []
+        ops, changes = _process_ops(record["document"], request, workspace_id, draft_id, pins)
         after = draft.apply_ops(record["document"], ops)
         before_culture_blockers = {
             (item["code"], item["object"], item["field"])
@@ -1766,11 +1855,11 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
             request,
             origin,
         )
-    tier: Literal["immediate", "confirm"] = (
-        "confirm"
-        if origin.kind == "relay" or any(op.op not in {"move", "set_orientation"} for op in ops)
-        else "immediate"
-    )
+    # Every flowsheet edit is a draft revision with undo: only a cloud model's edits wait for a click.
+    tier: Literal["immediate", "confirm"] = "confirm" if origin.kind == "relay" else "immediate"
+    if first and tier == "immediate":
+        request = _open_first_flowsheet(workspace_id, request)
+        draft_id = str(request.draft_id)
     result = _outcome(
         workspace_id,
         request,
@@ -1793,6 +1882,7 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
             )
             result.result_revision = updated["revision"]
             result.undo_available = True
+            _record_pins(pins, draft_id, updated["revision"], origin)
         except draft.DraftError as exc:
             result.state, result.reason_code, result.reason = "stale", exc.code, str(exc)
     return _store(result, request, origin)
@@ -2145,6 +2235,15 @@ def _port_index(unit_type: str, port_name: str | None, end: str) -> int:
     return ports.index(port_name)
 
 
+def _free_place(objects: dict) -> tuple[int, int]:
+    """After everything drawn; a plant longer than the drawing goes on in the row below."""
+    x, y = int(max((item["x"] for item in objects.values()), default=0)) + 280, 0
+    while x > 4700 and y < 4800:
+        y += 400
+        x = int(max((item["x"] for item in objects.values() if abs(item["y"] - y) < 200), default=-280)) + 280
+    return x, y
+
+
 def _next_id(objects: dict, prefix: str, ops: list | None = None) -> str:
     index = len(objects) + 1
     used = set(objects)
@@ -2201,6 +2300,81 @@ def _resolve_model_card(workspace_id: str, reference: str) -> dict:
 def _process_ops(document: dict, request: ActionRequest, workspace_id: str | None = None,
                  draft_id: str | None = None, pins: list[tuple[str, UnitHydraulicsPin, dict]] | None = None,
                  ) -> tuple[list[DraftOp], list[ChangeLine]]:
+    """The edits of a request in order: each one sees what those before it made, so a whole plant fits in one call."""
+    ops: list[DraftOp] = []
+    changes: list[ChangeLine] = []
+    steps: list[list[Any]] = []
+    for action in request.actions:  # neighbouring values stay together: a culture is only valid whole
+        if steps and action.op == "set_value" and steps[-1][-1].op == "set_value":
+            steps[-1].append(action)
+        else:
+            steps.append([action])
+    for step in steps:
+        done, lines = _step_ops(document, request.model_copy(update={"actions": step}), workspace_id, draft_id, pins)
+        ops.extend(done)
+        changes.extend(lines)
+        if step is not steps[-1]:
+            document = draft.apply_ops(document, done)
+    return ops, changes
+
+
+def _outer_stream(document: dict, unit: dict, port_name: str | None, *, end: str,
+                  tag: str | None) -> tuple[str, str, list[DraftOp]]:
+    """A stream that begins or ends the plant, drawn on the free side of its unit."""
+    objects = document["objects"]
+    way = "inlet" if end == "target" else "outlet"
+    spec = draft.UNIT_REGISTRY[unit["type"]]
+    names = spec.inlets if way == "inlet" else spec.outlets
+    # Energy has its own ports, counted apart.
+    used = {item[end].get("port"): item["tag"] for item in objects.values() if item["kind"] == "stream"
+            and item["type"] != "EnergyStream" and (item.get(end) or {}).get("unit") == unit["id"]}
+    free = [index for index in range(len(names)) if index not in used]
+    port = _port_index(unit["type"], port_name, way) if port_name or not free else free[0]
+    if port in used:
+        raise ValueError(f"That {way} of {unit['tag']} is already taken by {used[port]}; free {way}s: "
+                         f"{', '.join(names[index] for index in free) or 'none'}.")
+    stream_id, name = _next_id(objects, "s"), tag or _next_tag(objects, "FEED_" if end == "target" else "OUT_")
+    side = -1 if end == "target" else 1
+    return stream_id, name, [
+        AddStream(op="add_stream", id=stream_id, tag=name, x=unit["x"] + side * 150, y=unit["y"] + 60 * port),
+        DraftConnect(op="connect", stream=stream_id, end="target" if end == "target" else "source",
+                     unit=unit["id"], port=port)]
+
+
+_BY_JARVIS = QuantitySource(kind="jarvis", check_state="unchecked")  # the box says who filled it in
+
+
+def _typed(quantity: Quantity, kind: str) -> DraftQuantity:
+    """An efficiency given as 0.75 is 75 percent: the same number, in the unit the box takes."""
+    if kind == "percent" and quantity.unit in {"-", "1", "fraction"} and 0 <= quantity.value <= 1:
+        return DraftQuantity(value=float(f"{quantity.value * 100:.10g}"), unit="percent", source=_BY_JARVIS)
+    return DraftQuantity(value=quantity.value, unit="percent" if quantity.unit == "%" else quantity.unit, source=_BY_JARVIS)
+
+
+def _settings_of_new_unit(action: NewUnit | InsertUnitAfter, unit_id: str, tag: str, ops: list[DraftOp],
+                          changes: list[ChangeLine]) -> None:
+    """The way of working and the values given together with a new unit."""
+    spec = draft.UNIT_REGISTRY[action.type]
+    unknown = sorted(set(action.values) - {item.key for item in spec.params})
+    if unknown:
+        raise ValueError(f"{action.type} has no {', '.join(unknown)}; its values: "
+                         f"{', '.join(item.key for item in spec.params) or 'none'}.")
+    if action.mode and action.mode not in spec.modes:
+        raise ValueError(f"{action.type} modes: {', '.join(spec.modes) or 'none'}.")
+    # A value that belongs to one way of working says which one is meant.
+    mode = action.mode or next((name for name in spec.modes if action.values and all(
+        name in item.modes for item in spec.params if item.key in action.values)), None)
+    if mode or action.values:
+        ops.append(SetUnitParams(op="set_unit_params", unit=unit_id, mode=mode, values={
+            key: _typed(item, next(p.kind for p in spec.params if p.key == key)) for key, item in action.values.items()}))
+    if action.mode:
+        changes.append(ChangeLine(label=f"{tag} mode", after=action.mode))
+    changes.extend(ChangeLine(label=f"{tag} {key}", after=_display(item.model_dump())) for key, item in action.values.items())
+
+
+def _step_ops(document: dict, request: ActionRequest, workspace_id: str | None = None,
+              draft_id: str | None = None, pins: list[tuple[str, UnitHydraulicsPin, dict]] | None = None,
+              ) -> tuple[list[DraftOp], list[ChangeLine]]:
     ops: list[DraftOp] = []
     changes: list[ChangeLine] = []
     objects = document["objects"]
@@ -2284,6 +2458,8 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
                                       before=(current or {}).get("name"), after=reaction.name))
         elif action.op == "set_value":
             target = _target(document, action.target)
+            before: Any
+            after: Any
             if target["kind"] == "stream":
                 culture_fields = {"biomass", "nitrogen", "phosphorus", "oxygen", "dic", "ph", "salinity"}
                 supported = {"temperature", "pressure", "mass_flow", "molar_flow", "vapor_fraction", "composition"} | culture_fields
@@ -2309,7 +2485,7 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
                     if value is None:
                         culture_updates[stream_id].pop(action.property, None)
                     elif isinstance(value, Quantity):
-                        culture_updates[stream_id][action.property] = DraftQuantity(value=value.value, unit=value.unit)
+                        culture_updates[stream_id][action.property] = _typed(value, "")
                     else:
                         raise ValueError("Culture fields require a numeric value and unit, or null to mark unknown.")
                     before = target.get("spec", {}).get("culture", {}).get(action.property)
@@ -2319,7 +2495,7 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
                         raise ValueError("Stream composition must be a compound fraction map.")
                     ops.append(SetStreamSpec(op="set_stream_spec", stream=target["id"], composition=value))
                 elif isinstance(value, Quantity):
-                    quantity = DraftQuantity(value=value.value, unit=value.unit)
+                    quantity = _typed(value, "")
                     if action.property == "temperature":
                         ops.append(SetStreamSpec(op="set_stream_spec", stream=target["id"], temperature=quantity))
                     elif action.property == "pressure":
@@ -2334,6 +2510,12 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
                     raise ValueError("Stream values must include a numeric value and unit.")
                 before = target.get("spec", {}).get(action.property)
                 after = value.model_dump() if isinstance(value, Quantity) else value
+            elif target["kind"] == "unit" and action.property == "mode":
+                modes = list(spec_for(target).modes)
+                if action.value not in modes:
+                    raise ValueError(f"{target['type']} modes: {', '.join(modes) or 'none'}.")
+                ops.append(SetUnitParams(op="set_unit_params", unit=target["id"], mode=str(action.value)))
+                before, after = target.get("mode"), str(action.value)
             elif target["kind"] == "unit":
                 supported = {p.key for p in spec_for(target).params}
                 if action.property not in supported:
@@ -2342,7 +2524,7 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
                     )
                 if not isinstance(action.value, Quantity):
                     raise ValueError("Unit parameter values must include a numeric value and unit.")
-                quantity = DraftQuantity(value=action.value.value, unit=action.value.unit)
+                quantity = _typed(action.value, next(p.kind for p in spec_for(target).params if p.key == action.property))
                 ops.append(SetUnitParams(op="set_unit_params", unit=target["id"], values={action.property: quantity}))
                 before = target.get("params", {}).get(action.property)
                 after = quantity.model_dump()
@@ -2370,16 +2552,46 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
             action = action.model_copy(update={"type": _registry_unit_type(action.type)})
             near = _target(document, action.near, "unit") if action.near else None
             tag = action.tag or _next_tag(objects, f"{action.type}_", ops)
+            unit_id = _next_id(objects, "u", ops)
+            place = (near["x"] + 120, near["y"]) if near else _free_place(objects)
             ops.append(
                 AddUnit(
                     op="add_unit",
+                    id=unit_id,
                     type=action.type,
                     tag=tag,
-                    x=(near or {"x": max((o["x"] for o in objects.values()), default=0) + 160})["x"] + 120,
-                    y=(near or {"y": 0})["y"],
+                    x=min(5000, place[0]),
+                    y=place[1],
                 )
             )
             changes.append(ChangeLine(label=f"{tag} — new {action.type}", after="added"))
+            _settings_of_new_unit(action, unit_id, tag, ops, changes)
+        elif action.op == "set_fluid":
+            ops.append(SetThermo(op="set_thermo", compounds=action.compounds, property_package=action.property_package))
+            if action.compounds:
+                changes.append(ChangeLine(label="Fluid", before=", ".join(document["compounds"]) or None,
+                                          after=", ".join(action.compounds)))
+            if action.property_package:
+                changes.append(ChangeLine(label="Property package", before=document["property_package"],
+                                          after=action.property_package))
+        elif action.op == "add_feed":
+            unit = _target(document, action.to, "unit")
+            stream_id, tag, made = _outer_stream(document, unit, action.to_port, end="target", tag=action.tag)
+            ops.extend(made)
+            changes.append(ChangeLine(label=f"{tag} — feed", after=f"→ {unit['tag']}"))
+            if action.values or action.composition:
+                ops.append(SetStreamSpec.model_validate({"op": "set_stream_spec", "stream": stream_id, **(
+                    {"composition": action.composition} if action.composition else {}), **{
+                        key: _typed(item, "").model_dump() for key, item in action.values.items()}}))
+                changes.extend(ChangeLine(label=f"{tag} {key}", after=_display(item.model_dump()))
+                               for key, item in action.values.items())
+                if action.composition:
+                    changes.append(ChangeLine(label=f"{tag} composition", after=str(action.composition)))
+        elif action.op == "add_product":
+            unit = _target(document, action.source, "unit")
+            _stream_id, tag, made = _outer_stream(document, unit, action.source_port, end="source", tag=action.tag)
+            ops.extend(made)
+            changes.append(ChangeLine(label=f"{tag} — product", after=f"{unit['tag']} →"))
         elif action.op == "insert_unit_after":
             action = action.model_copy(update={"type": _registry_unit_type(action.type)})
             upstream = _target(document, action.after, "unit")
@@ -2401,12 +2613,15 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
             stream_tag = _next_tag(objects, "S_auto", ops)
             stream_id = _next_id(objects, "s", ops)
             near = {"x": upstream["x"], "y": upstream["y"]}
+            # What comes after makes room, so the new unit never lands on it.
+            ops.extend(Move(op="move", id=item["id"], x=min(5000, int(item["x"]) + 160), y=int(item["y"]))
+                       for item in objects.values() if item["x"] > near["x"])
             ops.extend(
                 [
                     AddUnit(
-                        op="add_unit", id=new_unit_id, type=action.type, tag=new_tag, x=near["x"] + 160, y=near["y"]
+                        op="add_unit", id=new_unit_id, type=action.type, tag=new_tag, x=min(5000, near["x"] + 160), y=near["y"]
                     ),
-                    AddStream(op="add_stream", id=stream_id, tag=stream_tag, x=near["x"] + 80, y=near["y"]),
+                    AddStream(op="add_stream", id=stream_id, tag=stream_tag, x=min(5000, near["x"] + 80), y=near["y"]),
                     Disconnect(op="disconnect", stream=outlet["id"], end="source"),
                     DraftConnect(
                         op="connect",
@@ -2435,6 +2650,7 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
                     after=f"{stream_tag} → {new_tag} → {outlet['tag']}",
                 )
             )
+            _settings_of_new_unit(action, new_unit_id, new_tag, ops, changes)
         elif action.op == "connect":
             source = _target(document, action.source, "unit")
             target = _target(document, action.to, "unit")
@@ -2575,6 +2791,19 @@ def _actor(origin: ActionOrigin) -> str:
     return f"agent:local:{origin.thread_id}/{origin.interaction_id}"
 
 
+def _record_pins(pins: list[tuple[str, UnitHydraulicsPin, dict]], draft_id: str, revision: str,
+                 origin: ActionOrigin) -> None:
+    """Design component history; no sqlite write transaction was held across the draft patch."""
+    from app.modules.workspaces.design_components import record_process_hydraulics_pin
+
+    for unit_id, pin, provenance in pins:
+        try:
+            record_process_hydraulics_pin(provenance, draft_id=draft_id, unit_id=unit_id, pin=pin,
+                                          draft_revision=revision, actor=_actor(origin))
+        except Exception:  # noqa: BLE001 - the draft change is already durable; history is best-effort
+            logging.getLogger(__name__).exception("Design hydraulics pin history event failed")
+
+
 def apply(workspace_id: str, action_id: str) -> ActionOutcome:
     row = _row(workspace_id, action_id)
     outcome = ActionOutcome.model_validate_json(row["outcome_json"])
@@ -2682,7 +2911,9 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
             outcome.state, outcome.reason_code, outcome.reason = "refused", "build_failed", str(exc)
         _save_outcome(outcome)
         return outcome
-    found = _find_draft(workspace_id, revision=request.base_revision, draft_id=request.draft_id)
+    first = request.base_revision == NEW_FLOWSHEET
+    found = _first_flowsheet(workspace_id) if first else _find_draft(
+        workspace_id, revision=request.base_revision, draft_id=request.draft_id)
     if not found:
         outcome.state, outcome.reason_code, outcome.reason = "stale", "stale", "Process draft head has moved."
     else:
@@ -2700,6 +2931,9 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
                 outcome.reason = "The model card changed after this proposal; ask again to pin its current revision."
                 _save_outcome(outcome)
                 return outcome
+            if first:
+                request = _open_first_flowsheet(workspace_id, request)
+                draft_id, outcome.base_revision = str(request.draft_id), request.base_revision
             updated = draft.patch(
                 workspace_id,
                 draft_id,
@@ -2710,15 +2944,7 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
             )
             outcome.state, outcome.result_revision, outcome.draft_id = "applied", updated["revision"], draft_id
             outcome.undo_available = True
-            if pins:  # Design component history; no sqlite write transaction was held across the draft patch
-                from app.modules.workspaces.design_components import record_process_hydraulics_pin
-
-                for unit_id, pin, provenance in pins:
-                    try:
-                        record_process_hydraulics_pin(provenance, draft_id=draft_id, unit_id=unit_id, pin=pin,
-                                                      draft_revision=updated["revision"], actor=_actor(origin))
-                    except Exception:  # noqa: BLE001 - the draft change is already durable; history is best-effort
-                        logging.getLogger(__name__).exception("Design hydraulics pin history event failed")
+            _record_pins(pins, draft_id, updated["revision"], origin)
         except draft.DraftError as exc:
             outcome.state, outcome.reason_code, outcome.reason = "stale", exc.code, str(exc)
         except Exception as exc:
@@ -2986,9 +3212,11 @@ def undo(workspace_id: str, action_id: str) -> ActionOutcome:
             raise ActionError("undo_unavailable", "Action revision details are unavailable.", 409)
         try:
             head = draft.projection(workspace_id, outcome.draft_id)["revision"]
-            if head != outcome.result_revision:
+            # A revision is its number and its content: after undoing a later change the content is back to this one's.
+            if head.partition(":")[2] != outcome.result_revision.partition(":")[2]:
                 _save_outcome(outcome)
-                raise ActionError("stale", "Draft head moved after this action; undo is no longer safe.", 409)
+                raise ActionError("stale", "The flowsheet changed after this action. Undo the later changes first, or "
+                                           "restore an earlier revision from the page.", 409)
             draft.restore(workspace_id, outcome.draft_id, head, outcome.base_revision)
         except ActionError:
             raise

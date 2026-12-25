@@ -628,3 +628,18 @@ def get_run(workspace_id: str, run_id: str) -> dict[str, Any]:
     if record is None:
         raise FemExecutionError("FREECAD_FEM_RUN_NOT_FOUND", "Analisi non trovata.", 404)
     return public_run(_settled(run_dir, record))
+
+
+def get_run_analysis_file(workspace_id: str, run_id: str) -> Path:
+    """Return the saved analysis.FCStd path inside the run directory, refusing missing files or escapes."""
+    run_dir = _run_dir(workspace_id, run_id)
+    record = _read_json(run_dir / "run.json")
+    if record is None:
+        raise FemExecutionError("FREECAD_FEM_RUN_NOT_FOUND", "Analisi non trovata.", 404)
+    if record.get("analysis_file") != execution.ANALYSIS_NAME:
+        raise FemExecutionError("FREECAD_FEM_ANALYSIS_NOT_FOUND", "File di analisi FreeCAD non disponibile.", 404)
+    path = run_dir / execution.ANALYSIS_NAME
+    resolved_dir = run_dir.resolve()
+    if run_dir.is_symlink() or path.is_symlink() or not path.is_file() or resolved_dir not in path.resolve().parents:
+        raise FemExecutionError("FREECAD_FEM_ANALYSIS_NOT_FOUND", "File di analisi FreeCAD non disponibile.", 404)
+    return path

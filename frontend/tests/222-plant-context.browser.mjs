@@ -37,7 +37,7 @@ try {
         await route.fulfill({ response, json: ordered });
       });
       await page.goto(`${base}/design/project`, { waitUntil: "networkidle" });
-      await page.getByRole("navigation", { name: "Design stages" }).getByRole("button", { name: "Plant", exact: true }).click();
+      await page.getByRole("navigation", { name: "Sezioni del progetto" }).getByRole("button", { name: "Impianto", exact: true }).click();
       if (missing) {
         await page.getByRole("alert").filter({ hasText: "The Process draft referenced by this Design version is unavailable." }).waitFor().catch(async error => {await writeFile(`${out}/missing-body.txt`,await page.locator("body").innerText());await page.screenshot({path:`${out}/missing-failure.png`,fullPage:true});throw error;});
         assert.equal(await page.locator("[data-testid^='node-']").count(), 0, "missing source must not display an unrelated default");

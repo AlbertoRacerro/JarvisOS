@@ -2,8 +2,8 @@ import type { NodeState } from "./designNodeStatus";
 
 // One status vocabulary for every Design panel: a dot and one word. Specifics go in the tooltip, not in sentences.
 const LOOK: Record<NodeState, readonly [tone: string, glyph: string, word: string]> = {
-  empty: ["missing", "○", "Empty"], ready: ["available", "●", "Ready"], running: ["running", "◐", "Running"],
-  checking: ["running", "◐", "Checking"], stale: ["stale", "▲", "Stale"], failed: ["error", "✕", "Failed"], unknown: ["missing", "?", "Unknown"]
+  empty: ["missing", "○", "Vuoto"], ready: ["available", "●", "Pronto"], running: ["running", "◐", "In corso"],
+  checking: ["running", "◐", "Controllo"], stale: ["stale", "▲", "Da rifare"], failed: ["error", "✕", "Fallito"], unknown: ["missing", "?", "Non letto"]
 };
 
 export function DesignStatus({ state, title }: Readonly<{ state: NodeState; title?: string }>) {
@@ -13,5 +13,5 @@ export function DesignStatus({ state, title }: Readonly<{ state: NodeState; titl
 
 /** The value of a field that has nothing in it yet. */
 export function Empty({ title }: Readonly<{ title?: string }>) {
-  return <span className="design-empty" title={title}>empty</span>;
+  return <span className="design-empty" title={title}>vuoto</span>;
 }

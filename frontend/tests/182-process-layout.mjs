@@ -11,8 +11,8 @@ const editorCss = read("src/stages/ProcessDraftEditor.css");
 const resultsCss = read("src/components/process/RunResults.css");
 
 const toolbar = editor.slice(editor.indexOf('<div className="draft-toolbar"'), editor.indexOf("{biologyOpen && <BiologyModelLibrary"));
-// Toolbar: Biology models, Setup, Run and the run status chip, in that order, plus the results state.
-const order = ["Biology models…", "draft-setup-toggle", "draft-run-button", "<RunStateIndicator", 'data-testid="results-state"'];
+// Toolbar: Run first, then Setup and the run status chip, plus the results state; what is seldom used is under "Altro".
+const order = ["draft-run-button", "draft-setup-toggle", "<RunStateIndicator", 'data-testid="results-state"', "Biology models…"];
 order.reduce((at, needle) => {
   const next = toolbar.indexOf(needle);
   assert.ok(next > at, `toolbar must hold ${needle} after the previous control`);

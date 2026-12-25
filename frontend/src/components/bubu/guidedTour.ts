@@ -33,9 +33,9 @@ export const TOUR_STOPS: readonly TourStop[] = [
     absent: "you are inside a case study, where the picker is replaced by a Back button"
   },
   {
-    route: "/design/project", target: "design.stages", title: "Design stages",
-    text: "One Design screen, seven stages: Plant, Dynamic, CAD, Motion/Mechanics (a placeholder), CFD, Optics and Reduced model.",
-    absent: "the Design stages are not on this page"
+    route: "/design/project", target: "design.stages", title: "The three spaces",
+    text: "Impianto is always the flowsheet, at steady state (Regime) or over time (Nel tempo). Modello 3D is always the part, seen through one physics at a time: Geometria, Materiali, Fluido, Strutture e moto, Luce, Modello ridotto. Costi is the money.",
+    absent: "the three spaces are not on this page"
   },
   {
     route: "/design/project?stage=cad", target: "design.tree", title: "Components tree", needs: "case-study",
@@ -44,12 +44,12 @@ export const TOUR_STOPS: readonly TourStop[] = [
   },
   {
     route: "/design/project?stage=cad", target: "design.tree.node.parameters", title: "Component nodes", needs: "component",
-    text: "A selected component has the nodes Parameters, Geometry, Materials, Physics, Mesh, Results and Reduced model. Each opens its own inspector.",
+    text: "A selected component has the nodes Parametri, Geometria, Materiali, Fisica, Mesh, Risultati and Modello ridotto. Each opens its own inspector.",
     absent: NO_COMPONENT
   },
   {
     route: "/design/project?stage=cad", target: "design.tree.node.geometry", title: "Geometry node", needs: "component", node: "design.tree.node.geometry",
-    text: "In the CAD stage the Geometry node shows the component's 3D geometry in the viewport and where geometry is attached.",
+    text: "Under Geometria the node of the same name shows the component's 3D geometry in the viewport and where geometry is attached.",
     absent: NO_COMPONENT
   },
   {
@@ -58,18 +58,18 @@ export const TOUR_STOPS: readonly TourStop[] = [
     absent: "no component with a Geometry node could be opened, so there is no feature inspector"
   },
   {
-    route: "/design/project?stage=cfd", target: "design.stage.cfd", title: "CFD stage",
+    route: "/design/project?stage=cfd", target: "design.stage.cfd", title: "Fluido",
     text: "CFD holds the solver runs of a component: results, meshes, study templates and the run list.",
-    absent: "the Design stages are not on this page"
+    absent: "the three spaces are not on this page"
   },
   {
-    route: "/design/project?stage=cfd", target: "design.field.run", title: "Compare runs", needs: "component", node: "design.tree.node.results",
-    text: "On the Results node, Compare runs lists every stored run of the component. Each checked run is stacked in the centre with its field slice.",
+    route: "/design/project?stage=cfd", target: "design.field.run", title: "Prova mostrata", needs: "component", node: "design.tree.node.results",
+    text: "On Risultati, Sul pezzo chooses the run painted on the part and Confronta con the one before. Below, change a setting and press Avvia la simulazione: residuals and time left show under the part.",
     absent: "no component with a Results node could be opened here"
   },
   {
-    route: "/design/project?stage=cfd", target: "design.panel.cfd-field-3d", title: "3D symmetry view", needs: "component", node: "design.tree.node.results",
-    text: "For a finished run the 3D field shows the computed surfaces, coloured by pressure or velocity. Show full pipe mirrors the computed part across its symmetry planes and says it was mirrored, not computed.",
+    route: "/design/project?stage=cfd", target: "design.panel.cfd-field-3d", title: "The field on the part", needs: "component", node: "design.tree.node.results",
+    text: "A finished run is painted on the part itself: the tube is opened along its axis, coloured by speed or pressure. Click a point to read its value and move the charts below to that position. The run computes a quarter; the rest is its mirror image, not computed separately.",
     absent: "the selected component has no finished CFD run to show in 3D"
   },
   {
@@ -78,9 +78,9 @@ export const TOUR_STOPS: readonly TourStop[] = [
     absent: "this version has no flowsheet to show"
   },
   {
-    route: "/design/project?stage=dynamic", target: "design.panel.dynamic", title: "Dynamic",
-    text: "Dynamic simulates a Process draft over time in four steps: Scenario, Schedule and controllers, Run, Results and compare.",
-    absent: "the Dynamic stage is not on screen"
+    route: "/design/project?stage=dynamic", target: "design.panel.dynamic", title: "Nel tempo",
+    text: "Nel tempo runs the flowsheet above it over time. The time line moves the instant and the units show their values there; Meteo, programmi e prove opens the four steps: Scenario, Schedule and controllers, Run, Results and compare.",
+    absent: "Nel tempo is not on screen"
   },
   {
     route: "/design/project", target: "rail.tools", title: "More Design tools",

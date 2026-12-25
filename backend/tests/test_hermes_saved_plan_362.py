@@ -173,8 +173,8 @@ def test_turn_plan_set_plan_validation_and_persistence(monkeypatch: pytest.Monke
     evt_data = json.loads(row["payload"])
     assert len(evt_data["steps"]) == 2
 
-    # Exceeding 10 steps must be refused
-    too_many_steps = [{"id": f"s-{i}", "title": f"Step {i}", "status": "pending"} for i in range(11)]
+    # Exceeding 100 steps must be refused
+    too_many_steps = [{"id": f"s-{i}", "title": f"Step {i}", "status": "pending"} for i in range(101)]
     call_overflow = StructuredToolCall(
         call_id="call-overflow", capability_id="jarvis.turn_plan", grant_id="grant-plan",
         correlation_id="call-overflow", session_ref=SESSION,
@@ -478,6 +478,6 @@ def test_interaction_read_projection_with_plan_and_live_steps() -> None:
     assert len(read_obj.live_steps) == 2
     assert read_obj.live_steps[0].call_id == "call-1"
     assert read_obj.live_steps[0].status == "succeeded"
-    assert "knowledge" in read_obj.live_steps[0].label.lower()
+    assert "conoscenze" in read_obj.live_steps[0].label.lower()
     assert read_obj.live_steps[1].call_id == "call-2"
     assert read_obj.live_steps[1].status == "running"

@@ -5,13 +5,18 @@ import logging
 import math
 import re
 import sqlite3
-from collections.abc import Callable
-from datetime import datetime
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 from app.core.database import open_sqlite_connection
+from app.modules.agents.hermes.number_check import checked_block, data_of_answer, number_check, user_turn
+from app.modules.agents.hermes.number_check import schedule as schedule_number_check
+from app.modules.agents.hermes.take_back_tool import changes_to_take_back
+from app.modules.agents.hermes.ways import NEEDS, WAYS, interaction_follow, interaction_ways
+from app.modules.ai.agent_contracts import MAX_USER_PROMPT_CHARS
 from app.modules.ai.context_builder import (
     ContextSelectionSpec,
     build_workspace_context_bundle,
@@ -31,6 +36,7 @@ from app.modules.ai.kept_answers import (
     turn_inputs,
 )
 from app.modules.ai.live_usage import turn_usage
+from app.modules.ai.project_sheet import PROJECT_SHEET_SOURCE, project_sheet_block
 from app.modules.ai.settings import ensure_ai_settings
 from app.modules.ai.thread_models import (
     AIThreadCreate,
@@ -56,6 +62,7 @@ from app.modules.ai.thread_ui_context import (
     render_visible_page_block,
 )
 from app.modules.ai.token_flow_service import create_flow_in_transaction
+from app.modules.consult.method_sheets import method_sheets_text
 from app.modules.engineering.operator_service import capability_reads, evaluator_registry
 from app.modules.events.service import utc_now
 from app.modules.workspaces.service import get_workspace
@@ -66,7 +73,6 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _MAX_TITLE = 120
-_MAX_PROMPT = 12_000
 _MAX_ASSISTANT = 131_072
 _MAX_DIAGNOSTIC = 500
 _DEFAULT_THREAD_LIMIT = 25
@@ -200,7 +206,9 @@ def consult_untrusted_blocks(thread_id: str, connection: sqlite3.Connection) -> 
             (prev_id,),
         ).fetchall()
         for c_id, a_text in ans_rows:
-            preview = (a_text or "")[:6000]
+            preview = (a_text or "")[:14_000]
+            if len(a_text or "") > len(preview):
+                preview += f"\n[the first {len(preview)} characters of {len(a_text)}]"
             blocks.append({
                 "source": "jarvis:untrusted-consult-answer",
                 "content": (
@@ -224,7 +232,7 @@ def submit_interaction(
     workspace_id = _safe_id(workspace_id, "workspace_id")
     thread_id = _safe_id(thread_id, "thread_id")
     request_id = _safe_id(payload.request_id, "request_id")
-    prompt = _bounded_required_text(payload.prompt, _MAX_PROMPT, "prompt")
+    prompt = _bounded_required_text(payload.prompt, MAX_USER_PROMPT_CHARS, "prompt")
     digest_payload: dict[str, object] = {
         "prompt": prompt,
         "task_kind": payload.task_kind,
@@ -309,7 +317,10 @@ def submit_interaction(
     record_sources = {str(block.get("source")) for block in context_blocks or []}
     # Append only after expected selection digests have been checked: those digests
     # continue to bind the user-inspected context, while this envelope stays transient.
+    sheet = project_sheet_block(workspace_id) if _is_local_route_class(
+        effective_route_class, role_id=payload.role_id) else []
     context_blocks = [
+        *sheet,
         *([kept_block(kept)] if kept else []),
         *(context_blocks or []),
         {"source": "jarvis:surface-brief", "content": surface_brief.text},
@@ -366,7 +377,7 @@ def submit_interaction(
     planned = TurnInputsRead(
         page=None if surface_brief.surface == "none" else surface_brief.summary,
         files=[item.name for item in payload.files], kept=[item.title for item in kept],
-        records=bool(record_sources), images=len(model_images or []))
+        records=bool(record_sources), images=len(model_images or []), project=bool(sheet))
 
     if payload.route_class == "hermes:agent":
         from app.modules.agents.hermes.roles import get_role
@@ -575,7 +586,7 @@ def _submit_hermes_interaction(
     try:
         worker = pool.for_thread(thread_id)
         lock = pool.lock_for(thread_id)
-        with lock:
+        with lock, user_turn():
             worker.stop_requested = False
             _ensure_hermes_thread_session(worker, thread_id=thread_id, workspace_id=workspace_id, role_id=payload.role_id)
             blocks = list(context_blocks or [])
@@ -596,6 +607,10 @@ def _submit_hermes_interaction(
                     worker, prompt=prompt, payload=payload, interaction_id=interaction_id, blocks=blocks,
                     workspace_id=workspace_id, thread_id=thread_id, app_state=app_state,
                     route_availability=route_availability, surface_brief=surface_brief, record_sent=record_sent, **image_kwargs)
+            estimates = getattr(worker, "turn_estimates", False) is True
+            check_route = worker.selected_turn_route() if estimates else None
+            check_question = "\n\n".join([prompt, *(text for _, text in worker.turn_notes)]) if estimates else prompt
+            check_data = data_of_answer(worker, thread_id, blocks, payload.files, len(images or [])) if estimates else ""
     except Exception as exc:
         _LOGGER.warning("Hermes turn %s raised %s: %.300s", interaction_id, type(exc).__name__, exc)
         _mark_hermes_failed(interaction_id, reservation_flow_id,
@@ -696,6 +711,10 @@ def _submit_hermes_interaction(
                 raise
     except Exception as exc:
         _mark_hermes_failed(interaction_id, reservation_flow_id, exc)
+    else:
+        if estimates and bounded:
+            schedule_number_check(interaction_id=interaction_id, workspace_id=workspace_id, route_class=check_route,
+                                  question=check_question, answer=bounded, data=check_data, runner=worker.runner)
     pool.schedule_idle_stop(thread_id)
     return AIThreadSubmitRead(interaction=_read_interaction(
         workspace_id=workspace_id, thread_id=thread_id, interaction_id=interaction_id))
@@ -707,6 +726,26 @@ def _run_work_turn(
     route_availability: list[dict[str, object]], surface_brief: Any, images: list[str] | None = None,
     record_sent: Callable[..., None] | None = None,
 ) -> dict[str, Any]:
+    # A local model in the chat: a conversation in plain words, with the ways of working this message asks for.
+    ways: list[str] | None = None
+    if _is_conversation(worker):
+        ways = worker.read_ways(prompt, interaction_id)
+        _end_if_stopped(worker, interaction_id)
+        blocks = [*blocks, *checked_block(thread_id)]
+        sheets = method_sheets_text(prompt)
+        if sheets:
+            blocks.append({"source": "jarvis:method-sheets", "content": sheets})
+        if "challenge" in ways:
+            sheet = next((str(item["content"]) for item in blocks if item.get("source") == PROJECT_SHEET_SOURCE), None)
+            objections = worker.independent_criticism(prompt, sheet)
+            _end_if_stopped(worker, interaction_id)
+            if objections:
+                blocks.append({"source": "jarvis:independent-criticism", "content": (
+                    "Objections by a reader who saw the user's words but none of your answers. Weigh each one: use what "
+                    f"holds, drop what does not.\n{objections}")})
+    tools = _turn_tools(surface_brief.surface, prompt, ways or ())
+    if ways is not None and changes_to_take_back(workspace_id, thread_id):
+        tools.append("mcp__jarvis__jarvis_take_back")
     workspace = get_workspace(workspace_id)
     refreshed_envelope = _jarvis_system_envelope(
         workspace_id=workspace_id,
@@ -715,12 +754,13 @@ def _run_work_turn(
         route_availability=route_availability,
         route_class=payload.route_class,
         role_id=payload.role_id,
-        granted_tools=_turn_tools(surface_brief.surface, prompt),
+        granted_tools=tools,
     )
     grant_text = _install_hermes_retrieval_grant(worker, payload, workspace_id, thread_id,
                                                  compact=True) or ""
     surface_text = _install_surface_grants(worker, workspace_id, thread_id,
-                                           payload.surface_context, surface_brief, compact=True, question=prompt)
+                                           payload.surface_context, surface_brief, compact=True, question=prompt,
+                                           needs=ways or ())
     grant_text = "\n".join(part for part in (grant_text, surface_text) if part)
     # Spec 344 review: jarvis:agent-grant first, then jarvis:system-envelope, then the rest
     # so HermesSupervisor.turn's 16-block slicing and 12,000 char prompt cap never drop grant IDs.
@@ -742,11 +782,18 @@ def _run_work_turn(
         attached["files"] = payload.files
     if payload.effort is not None:
         attached["effort"] = payload.effort
+    if ways is not None:
+        attached["ways"] = ways
     if record_sent is not None:
         record_sent(agent_blocks, prompt)
     return worker.turn(prompt, interaction_id=interaction_id, context_blocks=agent_blocks,
-                       allowed_tools=_turn_tools(surface_brief.surface, prompt),
-                       sheldon_mode=payload.sheldon_mode, **attached)
+                       allowed_tools=tools, sheldon_mode=payload.sheldon_mode, **attached)
+
+
+def _is_conversation(worker: Any) -> bool:
+    """A bench measures the fixed format; a cloud role keeps it too."""
+    return (_is_local_turn(worker) and hasattr(worker, "read_ways")
+            and not (getattr(worker, "bench_preserve_context", False) or getattr(worker, "bench_intermediate_prose", False)))
 
 
 def _record_sent(workspace_id: str, interaction_id: str, planned: TurnInputsRead, record_sources: set[str],
@@ -762,6 +809,7 @@ def _record_sent(workspace_id: str, interaction_id: str, planned: TurnInputsRead
         "page": (planned.page if "jarvis:surface-brief" in sent
                  else "buttons of the open page" if VISIBLE_PAGE_SOURCE in sent else None),
         "kept": planned.kept if KEPT_SOURCE in sent else [],
+        "project": PROJECT_SHEET_SOURCE in sent,
         "records": bool(sent & record_sources)}))
 
 
@@ -773,6 +821,17 @@ def _is_local_turn(worker: Any) -> bool:
         return is_local_route(worker.selected_turn_route())
     except Exception:
         return False
+
+
+def _end_if_stopped(worker: Any, interaction_id: str) -> None:
+    """A question stopped before its first step must not start a new worker."""
+    if interaction_id in getattr(worker, "stopped_turns", ()):
+        raise RuntimeError("stopped before the first step")
+
+
+def _turn_route(worker: Any) -> dict[str, str | int | float | bool]:
+    """Where this turn runs, as a read grant records it."""
+    return {"route_class": str(worker.selected_turn_route()), "is_local": True} if _is_local_turn(worker) else {"is_local": False}
 
 
 def _has_final_answer(result: dict[str, Any]) -> bool:
@@ -795,6 +854,12 @@ _NAVIGATION_FILLER = frozenset({
     "alla", "al", "la", "il", "lo", "di", "in", "su", "pagina", "schermata", "sezione", "scheda", "vista", "trovo",
     "per", "favore", "dov", "e", "è",
 })
+# "Find me a pump" and "where do I buy it" look for something in the world, not for a screen.
+_SHOPPING_WORDS = frozenset({
+    "un", "una", "uno", "dei", "degli", "delle", "an", "some", "compro", "compra", "comprare", "comprarla", "comprarlo",
+    "acquisto", "acquistare", "ordinare", "vendono", "prezzo", "prezzi", "costa", "costano", "costo", "fornitore",
+    "fornitori", "catalogo", "buy", "purchase", "price", "prices", "cost", "costs", "supplier", "suppliers", "catalogue",
+})
 _GREETING_WORDS = frozenset({
     "ciao", "salve", "buongiorno", "buonasera", "buonanotte", "grazie", "hello", "hi", "hey", "thanks", "thank",
     "you", "good", "morning", "evening", "afternoon", "mille", "molte", "tante", "a", "tutti", "bubu", "inkling", "there",
@@ -816,7 +881,7 @@ def turn_weight(question: str, *, has_ui_context: bool) -> str:
         calculation = set()
     if calculation:
         return "work"
-    if has_ui_context and _NAVIGATION_WORDS & set(words):
+    if has_ui_context and _NAVIGATION_WORDS & set(words) and not _SHOPPING_WORDS & set(words):
         return "light"
     if len(words) <= 6 and set(words) <= _GREETING_WORDS:
         return "light"
@@ -1152,7 +1217,7 @@ def _has_structural_screening_keywords(question: Any) -> bool:
 
 def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_id: str,
                             surface_ref: Any, brief: Any, *, compact: bool = False,
-                            question: str = "") -> str:
+                            question: str = "", needs: Sequence[str] = ()) -> str:
     """Issue the calculation grant plus the tools matching this interaction's owner-derived surface."""
     from datetime import UTC, datetime
 
@@ -1179,13 +1244,13 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
     records_read_grant_id = str(uuid4())
     worker.live_grants[records_read_grant_id] = CapabilityGrantRef(
         grant_id=records_read_grant_id, capability_id="jarvis.records_read", issuer="jarvis_policy",
-        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id), constraints=_turn_route(worker),
         issued_at=now, expires_at=now + lifetime,
     )
     records_act_grant_id = str(uuid4())
     worker.live_grants[records_act_grant_id] = CapabilityGrantRef(
         grant_id=records_act_grant_id, capability_id="jarvis.records_act", issuer="jarvis_policy",
-        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id), constraints=_turn_route(worker),
         issued_at=now, expires_at=now + lifetime,
     )
     freecad_params_read_grant_id = str(uuid4())
@@ -1224,7 +1289,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         f"mcp__jarvis__jarvis_records_act grant_id={records_act_grant_id}."
     )
     include_economics = (
-        _has_economics_keywords(question)
+        "costs" in needs
+        or _has_economics_keywords(question)
         or getattr(brief, "surface", None) == "economics"
         or getattr(surface_ref, "route_id", None) in {"design-costs", "design-economics"}
     )
@@ -1247,7 +1313,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
             f"mcp__jarvis__jarvis_economics_act grant_id={econ_act_grant_id}."
         )
     include_generic_cfd = (
-        _has_generic_cfd_keywords(question)
+        "flow_simulation" in needs
+        or _has_generic_cfd_keywords(question)
         or getattr(brief, "surface", None) == "generic_cfd"
         or getattr(surface_ref, "route_id", None) in {"design-cfd", "design-generic-cfd"}
     )
@@ -1270,7 +1337,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
             f"mcp__jarvis__jarvis_generic_cfd_act grant_id={cfd_act_grant_id}."
         )
     include_structural_screening = (
-        _has_structural_screening_keywords(question)
+        "strength" in needs
+        or _has_structural_screening_keywords(question)
         or getattr(brief, "surface", None) in {"bluecad", "mechanics"}
         or getattr(surface_ref, "route_id", None) in {"design-bluecad", "design-mechanics", "design-project"}
     )
@@ -1300,8 +1368,27 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
             f"mcp__jarvis__jarvis_freecad_fem_read grant_id={fem_read_grant_id}; "
             f"mcp__jarvis__jarvis_freecad_fem_act grant_id={fem_act_grant_id}."
         )
-    if brief.surface not in {"process", "bluecad", "studio", "versions"}:
-        return calc_line
+    pages = [brief] if brief.surface in {"process", "bluecad", "studio", "versions"} else []
+    if "flowsheet" in needs and brief.surface != "process":  # asked by its meaning, whatever page is open
+        from app.modules.workspace_actions.models import SurfaceRef
+
+        flowsheet_ref = SurfaceRef(route_id="design-process")
+        flowsheet = _derive_surface_brief(workspace_id, flowsheet_ref)
+        if flowsheet.surface == "process":
+            calc_line = "\n".join([calc_line, _page_grants(worker, workspace_id, thread_id, flowsheet_ref, flowsheet,
+                                                          compact=compact)])
+    return "\n".join([calc_line, *(_page_grants(worker, workspace_id, thread_id, surface_ref, page, compact=compact)
+                                   for page in pages)])
+
+
+def _page_grants(worker: HermesSupervisor, workspace_id: str, thread_id: str, surface_ref: Any, brief: Any,
+                 *, compact: bool) -> str:
+    """The read and change tools of one page, with the words that say how to use them."""
+    from datetime import UTC, datetime
+
+    from app.modules.ai.agent_contracts import CapabilityGrantRef, CapabilityScope
+    now = datetime.now(UTC)
+    lifetime = _grant_lifetime(worker)
     prefix = brief.surface
     capability_ids = [f"jarvis.{prefix}_read", f"jarvis.{prefix}_act"]
     if brief.surface == "process":
@@ -1323,8 +1410,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
     act_name = f"mcp__jarvis__jarvis_{prefix}_act"
     if brief.surface == "process":
         from app.modules.bio_models.forms import kinetics_explanation
-        unsupported = (f"{kinetics_explanation()} A typed DWSIM reactor reaction can be proposed with set_reaction "
-                       "at confirm tier. Thermo stays in the editor. Never invent literature provenance or "
+        unsupported = (f"{kinetics_explanation()} A typed DWSIM reactor reaction can be set with set_reaction. "
+                       "Never invent literature provenance or "
                        "substitute an unsupported rate law. ")
     elif brief.surface == "bluecad":
         unsupported = "State unsupported geometry requests plainly. "
@@ -1353,8 +1440,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
              "Treat the tool result as authoritative. For state proposed, say the change is prepared for approval and has NOT been applied; do not say it was changed or updated. "
              "Say a change was made only when state is applied and applied is true. Refused or stale means nothing was changed; state the returned reason."])
     if compact:
-        return "\n".join([calc_line, *lines[:3], *(lines[3:6] if brief.surface == "bluecad" else []), lines[-1]])
-    return "\n".join([calc_line, *lines])[:7000]
+        return "\n".join([*lines[:3], *(lines[3:6] if brief.surface == "bluecad" else []), lines[-1]])
+    return "\n".join(lines)
 
 
 def _surface_grant_constraints(surface_ref: Any, brief: Any) -> dict[str, str | int | float | bool]:
@@ -1367,6 +1454,9 @@ def _surface_grant_constraints(surface_ref: Any, brief: Any) -> dict[str, str | 
         if isinstance(value, str):
             constraints[key] = value
     ref = surface_ref.model_dump(mode="json") if surface_ref is not None else {}
+    for key in ("component_id", "stage"):
+        if isinstance(ref.get(key), str):
+            constraints[key] = ref[key]
     selections = ref.get("process_selection", [])
     if isinstance(selections, list) and len(selections) <= 8:
         constraints["process_selection_count"] = len(selections)
@@ -1449,8 +1539,8 @@ def _first_brief_bluecad_part(text: str) -> str | None:
     return parts[0].get("part_id") if parts and isinstance(parts[0].get("part_id"), str) else None
 
 
-def _turn_tools(surface: str, question: str = "") -> list[str]:
-    """Choose at most seven model-visible tools by fixed surface and word rules."""
+def _turn_tools(surface: str, question: str = "", ways: Sequence[str] = ()) -> list[str]:
+    """Choose at most seven model-visible tools by fixed surface and word rules, after those the asked way needs."""
     prefix = "mcp__jarvis__jarvis_"
     names = ["python"]
     words = set(re.findall(r"[a-z]+", question.lower()))
@@ -1508,7 +1598,16 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
     elif surface == "bluecad":
         names.extend(["bench_read", "bench_run"])
     else:
-        names.extend(["knowledge_read", "turn_plan", "paper_search"])
+        names.extend(["knowledge_read", "turn_plan", "paper_search", "records_read"])
+    needed = [name for way in ways if way in WAYS for name in WAYS[way].tools]
+    at_hand = [name for need in ways if need in NEEDS for name in NEEDS[need][1]]
+    if at_hand and not needed:
+        needed = [*names[1:], *at_hand, "knowledge_read"]
+    elif at_hand:
+        needed = [*needed, *at_hand]
+    if needed:
+        names = [*names[:3 if surface in {"process", "bluecad", "studio", "versions"} else 1], *needed]
+        return [prefix + name for name in dict.fromkeys(names)]
     return [prefix + name for name in names[:7]]
 
 
@@ -2020,47 +2119,50 @@ LEFT JOIN ai_thread_turn_extras AS extras ON extras.interaction_id = interaction
 _TERMINAL_FLOW_STATES = frozenset({"complete", "partial_terminal", "failed_terminal", "cancelled_terminal"})
 # Spec 159: the one table mapping recorded agent tool use to an operator-facing status.
 _TOOL_ACTIVITY = {
-    "jarvis_process_read": "Reading flowsheet…",
-    "jarvis_process_act": "Applying change…",
-    "jarvis_bluecad_read": "Reading model…",
-    "jarvis_bluecad_act": "Preparing proposal…",
-    "jarvis_freecad_params_read": "Reading FreeCAD parameters…",
-    "jarvis_freecad_params_act": "Preparing FreeCAD parameter edit…",
-    "jarvis_cad_draft_read": "Reading CAD designs…",
-    "jarvis_cad_draft": "Rendering CAD sketch…",
-    "jarvis_studio_read": "Reading Studio draft…",
-    "jarvis_studio_act": "Preparing Studio proposal…",
-    "jarvis_versions_read": "Reading KPI preferences…",
-    "jarvis_versions_act": "Updating KPI preferences…",
-    "jarvis_economics_read": "Reading economics model…",
-    "jarvis_economics_act": "Updating economics model…",
-    "jarvis_materials_read": "Reading materials library…",
-    "jarvis_materials_act": "Updating materials library…",
-    "jarvis_structural_screening_read": "Running closed-form structural screening…",
-    "jarvis_records_read": "Reading roadmap, reminders & decisions…",
-    "jarvis_records_act": "Writing record…",
-    "jarvis_blocker_coverage_act": "Updating blocker coverage…",
-    "jarvis_environment_fetch": "Fetching weather data…",
-    "jarvis_retrieval_query": "Searching knowledge…",
-    "jarvis_context_preview": "Searching knowledge…",
-    "jarvis_decide": "Deciding route…",
-    "jarvis_bench_read": "Reading evaluation…",
-    "jarvis_bench_run": "Running evaluation…",
-    "jarvis_python": "Running calculation…",
-    "jarvis_turn_plan": "Updating turn plan…",
-    "turn_plan": "Updating turn plan…",
-    "jarvis_paper_search": "Searching scientific papers…",
-    "paper_search": "Searching scientific papers…",
-    "jarvis_patent_read": "Reading patent…",
-    "patent_read": "Reading patent…",
-    "jarvis_web_search": "Searching public web…",
-    "jarvis_browser_page_read": "Reading web page…",
-    "browser_page_read": "Reading web page…",
-    "jarvis_paper_pdf_read": "Reading paper PDF…",
-    "paper_pdf_read": "Reading paper PDF…",
-    "jarvis_dev_read": "Reading system state…",
-    "jarvis_repo_read": "Searching repository…",
-    "jarvis_knowledge_read": "Reading workspace data…",
+    "jarvis_process_read": "Leggo lo schema di impianto…",
+    "jarvis_process_act": "Applico la modifica…",
+    "jarvis_bluecad_read": "Leggo il modello 3D…",
+    "jarvis_bluecad_act": "Preparo la proposta…",
+    "jarvis_freecad_params_read": "Leggo i parametri FreeCAD…",
+    "jarvis_freecad_params_act": "Preparo la modifica dei parametri FreeCAD…",
+    "jarvis_cad_draft_read": "Leggo i disegni CAD…",
+    "jarvis_cad_draft": "Disegno il CAD…",
+    "jarvis_studio_read": "Leggo la bozza di Studio…",
+    "jarvis_studio_act": "Preparo la proposta per Studio…",
+    "jarvis_versions_read": "Leggo gli obiettivi…",
+    "jarvis_versions_act": "Aggiorno gli obiettivi…",
+    "jarvis_economics_read": "Leggo i costi…",
+    "jarvis_economics_act": "Aggiorno i costi…",
+    "jarvis_materials_read": "Leggo i materiali…",
+    "jarvis_materials_act": "Aggiorno i materiali…",
+    "jarvis_generic_cfd_read": "Leggo la simulazione del fluido…",
+    "jarvis_generic_cfd_act": "Preparo la simulazione del fluido…",
+    "jarvis_structural_screening_read": "Controllo la resistenza strutturale…",
+    "jarvis_records_read": "Leggo piano, promemoria e decisioni…",
+    "jarvis_records_act": "Scrivo l'appunto…",
+    "jarvis_take_back": "Annullo le ultime modifiche…",
+    "jarvis_blocker_coverage_act": "Aggiorno i punti bloccanti…",
+    "jarvis_environment_fetch": "Scarico i dati meteo…",
+    "jarvis_retrieval_query": "Cerco nelle conoscenze…",
+    "jarvis_context_preview": "Cerco nelle conoscenze…",
+    "jarvis_decide": "Scelgo come procedere…",
+    "jarvis_bench_read": "Leggo la valutazione…",
+    "jarvis_bench_run": "Eseguo la valutazione…",
+    "jarvis_python": "Eseguo il calcolo…",
+    "jarvis_turn_plan": "Aggiorno il piano…",
+    "turn_plan": "Aggiorno il piano…",
+    "jarvis_paper_search": "Cerco articoli scientifici…",
+    "paper_search": "Cerco articoli scientifici…",
+    "jarvis_patent_read": "Leggo il brevetto…",
+    "patent_read": "Leggo il brevetto…",
+    "jarvis_web_search": "Cerco sul web…",
+    "jarvis_browser_page_read": "Leggo la pagina web…",
+    "browser_page_read": "Leggo la pagina web…",
+    "jarvis_paper_pdf_read": "Leggo il PDF…",
+    "paper_pdf_read": "Leggo il PDF…",
+    "jarvis_dev_read": "Leggo lo stato del sistema…",
+    "jarvis_repo_read": "Cerco nel codice…",
+    "jarvis_knowledge_read": "Leggo i dati del progetto…",
 }
 
 
@@ -2234,11 +2336,27 @@ def interaction_number_provenance(
         return None
 
 
+def _is_recent(moment: str) -> bool:
+    try:
+        return datetime.now(UTC) - datetime.fromisoformat(moment) < timedelta(minutes=10)
+    except (TypeError, ValueError):
+        return True
+
+
+def interaction_changes(connection: sqlite3.Connection, interaction_id: str) -> int:
+    """How many changes this answer has made so far: the open page reads itself again when it grows."""
+    return int(connection.execute(
+        "SELECT COUNT(*) FROM events WHERE event_type = 'hermes.tool_result' AND json_extract(payload, '$.interaction_id') = ? "
+        "AND json_extract(payload, '$.status') = 'succeeded' AND json_extract(payload, '$.tool_name') LIKE '%\\_act' ESCAPE '\\'",
+        (interaction_id,),
+    ).fetchone()[0])
+
+
 def interaction_activity(connection: sqlite3.Connection, interaction_id: str) -> str:
     """Status of a running turn from its latest recorded tool or status event; never invented."""
     row = connection.execute(
         """
-        SELECT json_extract(payload, '$.status') AS custom_status,
+        SELECT event_type, json_extract(payload, '$.status') AS custom_status,
                json_extract(payload, '$.tool_name') AS tool_name
         FROM events
         WHERE event_type IN ('hermes.tool_started', 'hermes.tool_result', 'hermes.status')
@@ -2247,11 +2365,12 @@ def interaction_activity(connection: sqlite3.Connection, interaction_id: str) ->
         """,
         (interaction_id,),
     ).fetchone()
-    if row is None:
-        return "Thinking…"
+    # Between one tool and the next the model is thinking; how the last tool ended is no news to who waits.
+    if row is None or row["event_type"] == "hermes.tool_result":
+        return "Sta pensando…"
     if row["custom_status"]:
         return str(row["custom_status"])
-    return _TOOL_ACTIVITY.get(str(row["tool_name"] or ""), "Working…")
+    return _TOOL_ACTIVITY.get(str(row["tool_name"] or ""), "Sta lavorando…")
 
 
 def _read_interaction(
@@ -2423,6 +2542,12 @@ def _interaction_from_row(
         live_steps=live_steps,
         verification_summary=verification_summary,
         number_provenance=number_provenance,
+        ways=interaction_ways(connection, str(row["id"])) if connection is not None else [],
+        follow=interaction_follow(connection, str(row["id"])) if connection is not None else None,
+        # Only an answer still at work, or just finished, has changes the open page may not show yet.
+        changes=interaction_changes(connection, str(row["id"]))
+        if connection is not None and (completed_at is None or _is_recent(completed_at)) else 0,
+        number_check=number_check(connection, str(row["id"])) if connection is not None else None,
         id=str(row["id"]),
         request_id=str(row["request_id"]),
         interaction_index=int(row["interaction_index"]),

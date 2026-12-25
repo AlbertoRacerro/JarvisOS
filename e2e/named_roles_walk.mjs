@@ -42,7 +42,6 @@ try {
   const create = page.getByRole('button', { name: 'Create workspace', exact: true });
   if (await create.isVisible()) { await page.getByLabel('Workspace name').fill('Roles Proof'); await create.click(); }
   await page.getByRole('button', { name: /open jarvis/i }).click();
-  await page.getByRole('dialog', { name: 'Jarvis' }).getByRole('button', { name: 'Expand' }).click();
   const jarvis = page.getByRole('complementary', { name: 'Jarvis' });
   await jarvis.getByRole('button', { name: /responder|test responder|jarvis agent|no responder/i }).click();
   await page.getByRole('menuitem', { name: /Jarvis agent.*unavailable/i }).click();
@@ -63,7 +62,7 @@ try {
   await jarvis.getByRole('textbox', { name: 'Message' }).fill('Availability proof');
   assert(await jarvis.locator('button[type=submit].jarvis-send').isDisabled(), 'unavailable role can send');
   await shot('roles-unavailable.png'); summary.checks.push('four roles, purposes, unavailable reasons and disabled send', 'Sheldon toggle only for Isaac');
-  await jarvis.getByRole('button', { name: 'Close Jarvis' }).click();
+  await jarvis.getByRole('button', { name: 'Chiudi Jarvis' }).click();
   await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Settings', exact: true }).click();
   const aiTab = async () => { await page.getByRole('tab', { name: 'AI', exact: true }).or(page.getByRole('button', { name: 'AI', exact: true })).first().click(); await page.getByRole('heading', { name: 'Hermes role models' }).waitFor(); };
   await aiTab();

@@ -569,9 +569,8 @@ def test_ai_actions_agent_view_surface_brief_and_undo(api: Any) -> None:
             ],
         },
     )
-    assert prop_group_tmp.status == "succeeded" and prop_group_tmp.result["state"] == "proposed", prop_group_tmp.result
+    assert prop_group_tmp.status == "succeeded" and prop_group_tmp.result["state"] == "applied", prop_group_tmp.result
     tmp_action_id = actions_service.list_for(ws_id, thread_id="t1")[-1].action_id
-    assert actions_service.apply(ws_id, tmp_action_id).state == "applied"
     assert len(draft.agent_view(ws_id, draft_id)["groups"]) == 1
     assert actions_service.undo(ws_id, tmp_action_id).state == "undone"
     aview_undone_grp = draft.agent_view(ws_id, draft_id)
@@ -595,10 +594,7 @@ def test_ai_actions_agent_view_surface_brief_and_undo(api: Any) -> None:
             ],
         },
     )
-    assert prop_group.status == "succeeded" and prop_group.result["state"] == "proposed", prop_group.result
-    action_id = actions_service.list_for(ws_id, thread_id="t1")[-1].action_id
-    applied = actions_service.apply(ws_id, action_id)
-    assert applied.state == "applied"
+    assert prop_group.status == "succeeded" and prop_group.result["state"] == "applied", prop_group.result
 
     # agent_view and surface_brief expose groups
     aview = draft.agent_view(ws_id, draft_id)
@@ -623,10 +619,8 @@ def test_ai_actions_agent_view_surface_brief_and_undo(api: Any) -> None:
             "actions": [{"op": "duplicate_group", "target": "Train", "mode": "parallel", "copies": 1}],
         },
     )
-    assert prop_dup.status == "succeeded" and prop_dup.result["state"] == "proposed", prop_dup.result
+    assert prop_dup.status == "succeeded" and prop_dup.result["state"] == "applied", prop_dup.result
     dup_action_id = actions_service.list_for(ws_id, thread_id="t1")[-1].action_id
-    app_dup = actions_service.apply(ws_id, dup_action_id)
-    assert app_dup.state == "applied"
     aview2 = draft.agent_view(ws_id, draft_id)
     assert any(o["type"] == "Splitter" for o in aview2["objects"])
 

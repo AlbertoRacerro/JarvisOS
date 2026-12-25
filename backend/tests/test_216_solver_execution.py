@@ -80,6 +80,35 @@ def test_solver_forwards_completed_residuals_during_execution(monkeypatch, tmp_p
     assert observed == [row.iteration for row in result.iterations]
 
 
+def test_solver_is_asked_to_stop_once_converged_for_the_whole_window(monkeypatch, tmp_path: Path) -> None:
+    contract, case_dir, mesh = checked_case(tmp_path)
+    monkeypatch.setattr(solver_execution, "resolve_tool", lambda *args: {"version_pin": "v2412"})
+    monkeypatch.setattr(solver_execution, "required_fields", lambda *args: ("omega",))
+    log = (FIXTURES / "simpleFoam_kOmegaSST.log").read_text(encoding="utf-8").removesuffix("End\n")
+    assert contract.solver.residual_target < 1.99e-6  # the last block of the fixture is above it ...
+    contract = contract.model_copy(update={"solver": contract.solver.model_copy(update={"residual_target": 1e-4})})
+    last = log[log.index("Time = 40"):]
+    control = case_dir / "system/controlDict"
+    before = control.stat().st_mtime
+    asked: list[bool] = []
+
+    def fake_run(*args, **kwargs):
+        text = log + "".join(last.replace("Time = 40", f"Time = {n}", 1) for n in range(41, 52)) + "End\n"
+        for line in text.splitlines(keepends=True):
+            kwargs["on_stdout"](line)
+            if line.startswith("Time ="):
+                asked.append("stopAt writeNow;" in control.read_text(encoding="utf-8"))
+        return ToolRunResult(0, text, "")
+
+    monkeypatch.setattr(solver_execution, "run_tool", fake_run)
+    monkeypatch.setattr(solver_execution, "_case_input_error", lambda *args: None)
+    result = solver_execution.execute_serial_solver(contract, case_dir, mesh)
+    assert result.status == "finished" and result.residual_converged
+    # Iterations 40 to 49 are under the target: the request is there before iteration 51, never before 50.
+    assert asked[:-2] == [False] * (len(asked) - 2) and asked[-1]
+    assert control.stat().st_mtime > before + 10, "a rewrite within the solver's 10 s time skew would be ignored"
+
+
 def _mpi_registry(monkeypatch, tmp_path: Path, *, pstream: bool = True, parallel: bool = True) -> Path:
     root = tmp_path / "prefix"
     (root / "bin").mkdir(parents=True, exist_ok=True)

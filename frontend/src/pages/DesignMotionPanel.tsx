@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { motionInputs } from "../components/space3d/space3dLogic";
 import { designTarget } from "../app/designTargets";
 import {
   createBenchRun,
@@ -8,11 +9,11 @@ import {
   type BenchOutput,
   type BenchRunDetail,
   type BenchRunRow,
-  type BenchVerdict,
 } from "../api/benchRuns";
 import { environmentApi } from "../components/environment/api";
 import type { Profile, ProfileValues } from "../components/environment/types";
 import type { DesignComponent } from "../api/designProject";
+import { number } from "../components/space3d/space3dLogic";
 import NumericInput from "../components/ui/NumericInput";
 import { DesignStatus } from "../components/design/DesignStatus";
 import FreecadStaticFemPanel from "../components/design/FreecadStaticFemPanel";
@@ -22,17 +23,35 @@ import {
   type MotionDefaults,
   type ProvenanceSource,
 } from "../components/design/physicsHandoff";
+import "./fluidSetup.css";
 
 export interface DesignMotionPanelProps {
   workspaceId: string;
   selectedComponent?: DesignComponent | null;
+  /** The result on screen, drawn on the part by the 3D view. */
+  onResult?(outputs: BenchOutput[] | null): void;
 }
 
 const EVALUATOR_ID = "marine.rigid_body_waves";
+const FIELDS: ReadonlyArray<readonly [keyof MotionDefaults, string, string, number, number]> = [
+  ["wave_amplitude_m", "Ampiezza dell'onda", "m", 0.01, 50], ["wave_period_s", "Periodo dell'onda", "s", 0.5, 60],
+  ["mass_kg", "Massa della struttura", "kg", 1, 1e10], ["waterplane_area_m2", "Area di galleggiamento", "m²", 0.1, 1e6],
+  ["gm_pitch_m", "Altezza metacentrica", "m", 0.01, 100], ["pitch_inertia_kg_m2", "Inerzia al beccheggio", "kg·m²", 1, 1e15],
+  ["mooring_kx_n_m", "Rigidezza dell'ormeggio", "N/m", 0, 1e9], ["damping_surge_n_s_m", "Smorzamento orizzontale", "N·s/m", 0, 1e9],
+  ["damping_heave_n_s_m", "Smorzamento verticale", "N·s/m", 0, 1e9]
+];
+const SOURCE_WORD: Record<ProvenanceSource, string> = { "from Process": "dall'impianto", "from Environment": "dal mare", manual: "a mano" };
+const VERDICT_WORD: Readonly<Record<string, string>> = { usable: "utilizzabile", usable_with_warnings: "con avvisi", not_usable: "non utilizzabile", unchecked: "non controllata" };
+const CHECK_NAME: Readonly<Record<string, string>> = { FINITE_RESPONSE: "Risultati finiti", POSITIVE_STIFFNESS: "Torna in equilibrio da sola" };
+const CHECK_WORD: Readonly<Record<string, string>> = { pass: "a posto", fail: "non a posto", warn: "avviso", not_evaluated: "non provato" };
+
+const runText = (run: BenchRunRow) => [run.completed_at ? new Date(run.completed_at).toLocaleString("it-IT", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "in corso",
+  run.verdict === "usable" ? "" : VERDICT_WORD[run.verdict] ?? run.verdict].filter(Boolean).join(" · ");
 
 export default function DesignMotionPanel({
   workspaceId,
   selectedComponent,
+  onResult,
 }: Readonly<DesignMotionPanelProps>) {
   const [envProfiles, setEnvProfiles] = useState<Profile[]>([]);
   const [selectedProfile, setSelectedProfile] = useState<Profile | null>(null);
@@ -50,10 +69,16 @@ export default function DesignMotionPanel({
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  /** The run on screen gives the starting data, until a sea condition is chosen instead. */
+  const [fromSea, setFromSea] = useState(false);
+
   const initialAutoSelectDone = useRef(false);
+  const current = useRef(workspaceId);
 
   useEffect(() => {
     initialAutoSelectDone.current = false;
+    // Another version: its part must never show the motion computed for the one left behind.
+    current.current = workspaceId; setRuns([]); setActiveRun(null);
   }, [workspaceId]);
 
   // Load environment profiles
@@ -107,12 +132,13 @@ export default function DesignMotionPanel({
   const reloadRuns = useCallback(async () => {
     try {
       const res = await listBenchRuns(workspaceId);
+      if (current.current !== workspaceId) return;
       const motionRuns = res.runs.filter((r) => r.evaluator_id === EVALUATOR_ID);
       setRuns(motionRuns);
       if (motionRuns.length > 0 && !initialAutoSelectDone.current) {
         initialAutoSelectDone.current = true;
         const first = await getBenchRun(workspaceId, motionRuns[0].run_id);
-        setActiveRun(first);
+        if (current.current === workspaceId) setActiveRun(first);
       }
     } catch {
       // Best effort load
@@ -124,6 +150,8 @@ export default function DesignMotionPanel({
     void reloadRuns().finally(() => setLoading(false));
   }, [reloadRuns]);
 
+  useEffect(() => { onResult?.(activeRun?.outputs ?? null); return () => onResult?.(null); }, [activeRun, onResult]);
+
   const handleFieldChange = (key: keyof MotionDefaults, val: number) => {
     setEdits((prev) => ({ ...prev, [key]: val }));
   };
@@ -134,14 +162,15 @@ export default function DesignMotionPanel({
     try {
       const inputs: Record<string, number> = {};
       for (const [k, item] of Object.entries(defaults)) {
-        inputs[k] = edits[k as keyof MotionDefaults] ?? item.value;
+        inputs[k] = formValue(k as keyof MotionDefaults) ?? item.value;
       }
       const result = await createBenchRun(workspaceId, {
         card_id: EVALUATOR_ID,
         inputs,
         options: {},
       });
-      setActiveRun(result);
+      if (current.current !== workspaceId) return;
+      setActiveRun(result); setEdits({}); setFromSea(false);
       await reloadRuns();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Failed to run motion evaluation.");
@@ -153,369 +182,77 @@ export default function DesignMotionPanel({
   const selectRun = async (runId: string) => {
     try {
       const detail = await getBenchRun(workspaceId, runId);
-      setActiveRun(detail);
+      if (current.current === workspaceId) { setActiveRun(detail); setEdits({}); setFromSea(false); }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load run details.");
     }
   };
 
-  const outputByName = (name: string): BenchOutput | undefined => {
-    return activeRun?.outputs?.find((o) => o.name === name);
-  };
+  const used = activeRun ? motionInputs(activeRun.outputs) : null;
+  const mine = activeRun?.inputs ?? null;
+  const round = (value: number) => Number(value.toPrecision(4));
+  // A run gives back what it was computed with; from an older one only the wave, its period and the mooring can be read.
+  const known: Partial<Record<string, number>> = mine ?? (used ? { wave_amplitude_m: round(used.wave), wave_period_s: round(used.period), mooring_kx_n_m: round(used.stiffness) } : {});
+  // Another sea changes the wave and nothing of the float.
+  const seaGives = (key: string) => fromSea && (key === "wave_amplitude_m" || key === "wave_period_s");
+  function formValue(key: keyof MotionDefaults): number { return edits[key] ?? (seaGives(key) ? undefined : known[key]) ?? defaults[key].value; }
+  const changed = (key: keyof MotionDefaults) => known[key] !== undefined && Math.abs(formValue(key) - known[key]!) > 1e-6 * Math.max(Math.abs(known[key]!), 1);
+  const partial = Boolean(activeRun) && !mine;
+  const differs = partial || FIELDS.some(([key]) => changed(key));
 
-  const provenanceBadge = (source: ProvenanceSource) => {
-    return (
-      <span
-        className={`design-project__provenance design-project__provenance--${source.toLowerCase().replace(/ /g, "-")}`}
-        title={`Value source: ${source}`}
-      >
-        {source}
-      </span>
-    );
-  };
+  const field = ([key, label, unit, min, max]: (typeof FIELDS)[number]) => <div className="fluid-setup__field" key={key} data-changed={changed(key) || undefined}>
+    <label htmlFor={`motion-${key}`}>{label}</label>
+    <span className="fluid-setup__number"><NumericInput id={`motion-${key}`} value={String(formValue(key))} min={min} max={max} onValueChange={(value) => handleFieldChange(key, Number(value))} /><small>{unit}</small></span>
+    {changed(key) ? <p>prima {number(known[key]!)}</p> : edits[key] === undefined && (seaGives(key) || known[key] === undefined) && defaults[key].source !== "manual" ? <p>{SOURCE_WORD[defaults[key].source]}</p> : null}
+  </div>;
 
   return (
-    <section
-      className="design-project__panel design-project__main design-project__motion"
-      aria-label="Motion and Mechanics"
-      {...designTarget("design.panel.mechanics")}
-    >
+    <section className="design-project__panel design-project__main design-project__motion" aria-label="Strutture e moto" {...designTarget("design.panel.mechanics")}>
       <div className="design-project__node-head">
-        <h2>Motion/Mechanics</h2>
-        {activeRun ? (
-          <DesignStatus
-            state={
-              activeRun.verdict === "usable"
-                ? "ready"
-                : activeRun.verdict === "not_usable"
-                ? "failed"
-                : "stale"
-            }
-            title={`Verdict: ${activeRun.verdict}`}
-          />
-        ) : (
-          <span className="design-empty">No run executed</span>
-        )}
+        <h2>Onde e ormeggio</h2>
+        {activeRun ? <DesignStatus state={activeRun.verdict === "usable" ? "ready" : activeRun.verdict === "not_usable" ? "failed" : "stale"} title={VERDICT_WORD[activeRun.verdict] ?? activeRun.verdict} /> : null}
       </div>
+      {error ? <p role="alert" className="design-project__error">{error}</p> : null}
 
-      <p className="design-project__dynamic-intro">
-        Evaluates 3-DOF decoupled frequency-domain wave motion (surge, heave, pitch RAOs) and
-        quasi-static mooring line tension for the floating structure (
-        <code>marine.rigid_body_waves</code>).
-      </p>
-
-      {error ? (
-        <p role="alert" className="design-project__error">
-          {error}
-        </p>
-      ) : null}
-
-      {/* Environment Profile Context */}
-      <div className="design-project__motion-context">
-        <label htmlFor="motion-env-profile">Environment profile</label>
-        <select
-          id="motion-env-profile"
-          value={selectedProfile?.digest ?? ""}
-          onChange={(e) => {
-            const p = envProfiles.find((item) => item.digest === e.target.value) ?? null;
-            setSelectedProfile(p);
-          }}
-        >
-          {envProfiles.length === 0 ? (
-            <option value="">No environment profiles found</option>
-          ) : (
-            envProfiles.map((p) => (
-              <option key={p.digest} value={p.digest}>
-                {p.name}
-              </option>
-            ))
-          )}
-        </select>
-        {selectedComponent ? (
-          <span className="design-project__motion-component-hint">
-            Active component: <strong>{selectedComponent.name}</strong>
-          </span>
-        ) : null}
-      </div>
-
-      {/* Parameter Inputs Grid */}
-      <div className="design-project__motion-grid">
-        <div className="design-project__motion-form-container">
-          <h3>Wave & Hydrodynamic Inputs</h3>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleRun();
-            }}
-            className="design-project__motion-form"
-          >
-            <div className="design-project__fields-grid">
-              {/* Wave Inputs */}
-              <div className="design-field-row">
-                <label htmlFor="input-wave-amp">Wave amplitude (m)</label>
-                <div className="design-field-control">
-                  <NumericInput
-                    id="input-wave-amp"
-                    value={String(defaults.wave_amplitude_m.value)}
-                    min={0.01}
-                    max={50}
-                    onValueChange={(val) => handleFieldChange("wave_amplitude_m", Number(val))}
-                  />
-                  {provenanceBadge(defaults.wave_amplitude_m.source)}
-                </div>
-              </div>
-
-              <div className="design-field-row">
-                <label htmlFor="input-wave-period">Wave period (s)</label>
-                <div className="design-field-control">
-                  <NumericInput
-                    id="input-wave-period"
-                    value={String(defaults.wave_period_s.value)}
-                    min={0.5}
-                    max={60}
-                    onValueChange={(val) => handleFieldChange("wave_period_s", Number(val))}
-                  />
-                  {provenanceBadge(defaults.wave_period_s.source)}
-                </div>
-              </div>
-
-              <div className="design-field-row">
-                <label htmlFor="input-mass">Mass (kg)</label>
-                <div className="design-field-control">
-                  <NumericInput
-                    id="input-mass"
-                    value={String(defaults.mass_kg.value)}
-                    min={1}
-                    max={1e10}
-                    onValueChange={(val) => handleFieldChange("mass_kg", Number(val))}
-                  />
-                  {provenanceBadge(defaults.mass_kg.source)}
-                </div>
-              </div>
-
-              <div className="design-field-row">
-                <label htmlFor="input-waterplane">Waterplane area (m²)</label>
-                <div className="design-field-control">
-                  <NumericInput
-                    id="input-waterplane"
-                    value={String(defaults.waterplane_area_m2.value)}
-                    min={0.1}
-                    max={1e6}
-                    onValueChange={(val) => handleFieldChange("waterplane_area_m2", Number(val))}
-                  />
-                  {provenanceBadge(defaults.waterplane_area_m2.source)}
-                </div>
-              </div>
-
-              <div className="design-field-row">
-                <label htmlFor="input-gm">GM pitch (m)</label>
-                <div className="design-field-control">
-                  <NumericInput
-                    id="input-gm"
-                    value={String(defaults.gm_pitch_m.value)}
-                    min={0.01}
-                    max={100}
-                    onValueChange={(val) => handleFieldChange("gm_pitch_m", Number(val))}
-                  />
-                  {provenanceBadge(defaults.gm_pitch_m.source)}
-                </div>
-              </div>
-
-              <div className="design-field-row">
-                <label htmlFor="input-pitch-inertia">Pitch inertia (kg·m²)</label>
-                <div className="design-field-control">
-                  <NumericInput
-                    id="input-pitch-inertia"
-                    value={String(defaults.pitch_inertia_kg_m2.value)}
-                    min={1}
-                    max={1e15}
-                    onValueChange={(val) => handleFieldChange("pitch_inertia_kg_m2", Number(val))}
-                  />
-                  {provenanceBadge(defaults.pitch_inertia_kg_m2.source)}
-                </div>
-              </div>
-
-              <div className="design-field-row">
-                <label htmlFor="input-mooring-kx">Mooring stiffness surge (N/m)</label>
-                <div className="design-field-control">
-                  <NumericInput
-                    id="input-mooring-kx"
-                    value={String(defaults.mooring_kx_n_m.value)}
-                    min={0}
-                    max={1e9}
-                    onValueChange={(val) => handleFieldChange("mooring_kx_n_m", Number(val))}
-                  />
-                  {provenanceBadge(defaults.mooring_kx_n_m.source)}
-                </div>
-              </div>
-
-              <div className="design-field-row">
-                <label htmlFor="input-damping-surge">Surge damping (N·s/m)</label>
-                <div className="design-field-control">
-                  <NumericInput
-                    id="input-damping-surge"
-                    value={String(defaults.damping_surge_n_s_m.value)}
-                    min={0}
-                    max={1e9}
-                    onValueChange={(val) => handleFieldChange("damping_surge_n_s_m", Number(val))}
-                  />
-                  {provenanceBadge(defaults.damping_surge_n_s_m.source)}
-                </div>
-              </div>
-
-              <div className="design-field-row">
-                <label htmlFor="input-damping-heave">Heave damping (N·s/m)</label>
-                <div className="design-field-control">
-                  <NumericInput
-                    id="input-damping-heave"
-                    value={String(defaults.damping_heave_n_s_m.value)}
-                    min={0}
-                    max={1e9}
-                    onValueChange={(val) => handleFieldChange("damping_heave_n_s_m", Number(val))}
-                  />
-                  {provenanceBadge(defaults.damping_heave_n_s_m.source)}
-                </div>
-              </div>
-            </div>
-
-            <div className="design-project__motion-actions">
-              <button
-                type="submit"
-                className="ui-button ui-button--primary"
-                disabled={running}
-              >
-                {running ? "Evaluating motion…" : "Run Motion Evaluation"}
-              </button>
-            </div>
-          </form>
+      <form className="fluid-setup" onSubmit={(event) => { event.preventDefault(); void handleRun(); }}>
+        {runs.length ? <div className="fluid-setup__runs" role="group" aria-label="Prove salvate">
+          <label htmlFor="motion-run">Sul pezzo</label>
+          <select id="motion-run" value={activeRun?.run_id ?? ""} onChange={(event) => void selectRun(event.target.value)}>
+            {activeRun ? null : <option value="">Scegli…</option>}{runs.map((run) => <option key={run.run_id} value={run.run_id}>{runText(run)}</option>)}</select>
+        </div> : loading ? <p role="status">Cerco le prove…</p> : null}
+        <h4>{runs.length ? "Nuova prova" : "Prima prova"}</h4>
+        {envProfiles.length ? <div className="fluid-setup__field">
+          <label htmlFor="motion-env-profile">Mare</label>
+          <select id="motion-env-profile" value={fromSea || !Object.keys(known).length ? selectedProfile?.digest ?? "" : ""}
+            onChange={(event) => { setSelectedProfile(envProfiles.find((item) => item.digest === event.target.value) ?? null); setFromSea(true); setEdits(({ wave_amplitude_m: _a, wave_period_s: _p, ...rest }) => rest); }}>
+            {fromSea || !Object.keys(known).length ? null : <option value="">Onda di questa prova</option>}
+            {envProfiles.map((profile) => <option key={profile.digest} value={profile.digest}>{profile.name}</option>)}
+          </select>
+        </div> : null}
+        {FIELDS.slice(0, 2).map(field)}
+        {field(FIELDS.find(([key]) => key === "mooring_kx_n_m")!)}
+        <details className="fluid-setup__more"><summary><span>Struttura</span><small>{partial ? "da controllare" : `${number(formValue("mass_kg") / 1000)} t`}</small></summary>
+          {FIELDS.filter(([key]) => ["mass_kg", "waterplane_area_m2", "gm_pitch_m", "pitch_inertia_kg_m2"].includes(key)).map(field)}</details>
+        <details className="fluid-setup__more"><summary><span>Smorzamento</span>{partial ? <small>da controllare</small> : null}</summary>{FIELDS.filter(([key]) => key.startsWith("damping_")).map(field)}</details>
+        <div className="fluid-setup__start">
+          {partial ? <p>Di questa prova non sono stati salvati struttura e smorzamento: qui sono valori di partenza, controllali.</p> : null}
+          <button type="submit" className="fluid-setup__go" disabled={running}>{running ? "Calcolo il moto…" : differs || !activeRun ? "Calcola il moto" : "Rifai uguale"}</button>
         </div>
+      </form>
 
-        {/* Evaluation Results & RAO Display */}
-        <div className="design-project__motion-results-container">
-          <h3>Motion & Mooring Results</h3>
-          {activeRun ? (
-            <div className="design-project__motion-results">
-              <div className="design-project__motion-verdict-banner">
-                <span className="verdict-label">Run Verdict:</span>
-                <span className={`verdict-badge verdict-badge--${activeRun.verdict}`}>
-                  {activeRun.verdict.toUpperCase()}
-                </span>
-                <span className="run-id-label">({activeRun.run_id})</span>
-              </div>
+      {activeRun?.checks?.length ? <div className="design-project__motion-checks">
+        <h4>Controlli</h4>
+        <ul>{activeRun.checks.map((check: BenchCheck) => <li key={check.id} title={check.hint || (check.limit != null ? `limite ${check.limit}` : undefined)}>
+          <span>{CHECK_NAME[check.id] ?? check.id.replace(/_/g, " ")}</span><span className={`check-badge check-badge--${check.status}`}>{CHECK_WORD[check.status] ?? check.status}</span></li>)}</ul>
+      </div> : null}
 
-              <dl className="design-project__motion-outputs">
-                <div>
-                  <dt>Heave RAO amplitude</dt>
-                  <dd>
-                    {outputByName("heave_rao")?.value.value.toFixed(4) ?? "—"}{" "}
-                    {outputByName("heave_rao")?.value.unit}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Surge RAO amplitude</dt>
-                  <dd>
-                    {outputByName("surge_rao")?.value.value.toFixed(4) ?? "—"}{" "}
-                    {outputByName("surge_rao")?.value.unit}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Pitch RAO amplitude</dt>
-                  <dd>
-                    {outputByName("pitch_rao")?.value.value.toFixed(4) ?? "—"}{" "}
-                    {outputByName("pitch_rao")?.value.unit}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Max heave acceleration</dt>
-                  <dd>
-                    {outputByName("heave_acceleration")?.value.value.toFixed(3) ?? "—"}{" "}
-                    {outputByName("heave_acceleration")?.value.unit}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Quasi-static mooring tension</dt>
-                  <dd>
-                    {outputByName("mooring_tension") != null
-                      ? (outputByName("mooring_tension")!.value.value / 1000).toFixed(1)
-                      : "—"}{" "}
-                    kN
-                  </dd>
-                </div>
-                <div>
-                  <dt>Heave natural period</dt>
-                  <dd>
-                    {outputByName("heave_natural_period")?.value.value.toFixed(2) ?? "—"} s
-                  </dd>
-                </div>
-              </dl>
+      <details className="design-project__fold"><summary>Resistenza e fatica</summary>
+        <StructuralScreeningSection workspaceId={workspaceId} />
+      </details>
 
-              {/* Check sheet table */}
-              <div className="design-project__motion-checks">
-                <h4>Check Sheet</h4>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Check</th>
-                      <th>Status</th>
-                      <th>Limit / Hint</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {activeRun.checks?.map((chk: BenchCheck) => (
-                      <tr key={chk.id}>
-                        <td>{chk.id}</td>
-                        <td>
-                          <span className={`check-badge check-badge--${chk.status}`}>
-                            {chk.status}
-                          </span>
-                        </td>
-                        <td>{chk.hint || (chk.limit != null ? `<= ${chk.limit}` : "—")}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          ) : (
-            <div className="design-empty">
-              No motion evaluation has been run yet. Configure parameters and click "Run Motion
-              Evaluation".
-            </div>
-          )}
-
-          {/* Saved runs list for variant comparison */}
-          <div className="design-project__motion-history">
-            <h4>Saved Motion Runs ({runs.length})</h4>
-            {runs.length === 0 ? (
-              <p className="design-empty">No runs saved for this workspace.</p>
-            ) : (
-              <ul className="design-project__runs-list">
-                {runs.map((r) => (
-                  <li key={r.run_id}>
-                    <button
-                      type="button"
-                      className={`design-project__run-item ${
-                        activeRun?.run_id === r.run_id ? "is-active" : ""
-                      }`}
-                      onClick={() => void selectRun(r.run_id)}
-                    >
-                      <span className="run-id">{r.run_id}</span>
-                      <span className={`run-verdict run-verdict--${r.verdict}`}>{r.verdict}</span>
-                      <span className="run-time">
-                        {r.completed_at ? new Date(r.completed_at).toLocaleTimeString() : ""}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </div>
-      </div>
-
-      <StructuralScreeningSection workspaceId={workspaceId} />
-
-      <FreecadStaticFemPanel workspaceId={workspaceId} />
+      <details className="design-project__fold"><summary>Analisi statica (FreeCAD)</summary>
+        <FreecadStaticFemPanel workspaceId={workspaceId} />
+      </details>
     </section>
   );
 }
