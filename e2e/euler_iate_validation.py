@@ -38,7 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT / "e2e"))
 
-from euler_deen_validation import (
+from euler_deen_validation import (  # noqa: E402
     CLOSURES,
     MEMORY_LIMIT_MB,
     MIB,
@@ -216,7 +216,7 @@ def _run_cfd(
     values: dict[str, Any],
     timeout_s: float,
 ) -> tuple[dict[str, Any], Path]:
-    from app.modules.bluecad.cfd_pipe.case_runs import generic_flow_run_dir
+    from app.modules.bluecad.cfd_pipe.case_runs import _run_dir
     from app.modules.workspaces.design_components import list_design_components
     from app.modules.workspaces.design_generic_cfd import (
         GenericCfdSetupSet,
@@ -253,7 +253,7 @@ def _run_cfd(
     )
     component.update(comp_after)
     with open_data_ws(project_id, version_id) as data_ws:
-        case_dir = generic_flow_run_dir(data_ws, component["id"], run_id)
+        case_dir = _run_dir(data_ws, component["id"], run_id) / "case"
     return detail, case_dir
 
 
@@ -410,13 +410,14 @@ def _check_euler_run(
     check_deen_bands: bool = False,
 ) -> dict[str, Any]:
     """Verify solver log completion, alpha bounds, temperature telemetry, and optional Deen bands."""
-    from app.modules.bluecad.cfd_pipe.euler_euler_execution import parse_euler_log
-    from euler_deen_validation import (
+    from euler_deen_validation import (  # noqa: E402
         ALPHA_MIN_ROUNDOFF_TOL,
         HOLDUP_BAND,
         MAX_LIQUID_DRIFT,
         MIN_UPWARD_LIQUID_M_S,
     )
+
+    from app.modules.bluecad.cfd_pipe.euler_euler_execution import parse_euler_log
 
     log_path = case_dir / "twoPhaseEulerFoam.log"
     solver_log = log_path.read_text(errors="replace") if log_path.is_file() else ""
@@ -605,12 +606,13 @@ def _plane_d32(
 
 def _run_preflight(project_id: str, version_id: str, data_ws: str, args: argparse.Namespace) -> dict[str, Any]:
     """Run Spec 507 preflight: empty-sources test, C2 column sizing/budget/transit time, and brief RAS Deen check."""
-    from app.modules.bluecad.cfd_pipe.mesh_limits import LIMIT_FIELDS
-    from euler_deen_validation import (
+    from euler_deen_validation import (  # noqa: E402
         LIQUID_HEIGHT_M,
         SUPERFICIAL_GAS_M_S,
         geometry_spec,
     )
+
+    from app.modules.bluecad.cfd_pipe.mesh_limits import LIMIT_FIELDS
 
     c2_comp, c2_mesh_id = _setup_and_mesh(
         data_ws=data_ws, project_id=project_id, version_id=version_id,
@@ -806,7 +808,7 @@ def _run_c2(project_id: str, version_id: str, data_ws: str, args: argparse.Names
 
 def _run_c3(project_id: str, version_id: str, data_ws: str, args: argparse.Namespace) -> dict[str, Any]:
     """Run Spec 507 Criterion 3: Deen 2001 with IATE + Spec 507 fallback contract."""
-    from euler_deen_validation import (
+    from euler_deen_validation import (  # noqa: E402
         LIQUID_HEIGHT_M,
         SUPERFICIAL_GAS_M_S,
         geometry_spec,
