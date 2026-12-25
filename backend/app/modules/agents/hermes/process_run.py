@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from app.modules.process_stack import draft, solve_jobs
+from app.modules.process_stack import draft, run_compare, solve_jobs
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,6 @@ def solve_and_read(workspace_id: str, draft_id: str, revision: str, *, stopped: 
     return {"run_id": run_id, "revision": revision, "state": outcome["state"], "message": outcome.get("message"),
             **({"values": "last iterate, not a solution"} if outcome["state"] != "converged" else {}),
             **({"culture_failure": view["culture_failure"]} if view.get("culture_failure") else {}),
-            "streams": streams, "units": units,
+            **run_compare.for_the_model(view), "streams": streams, "units": units,
             "findings": [f"{item.get('object') or 'flowsheet'}: {item['message']}" for item in view["findings"]
                          if item.get("severity") in {"blocker", "error", "warning"}]}

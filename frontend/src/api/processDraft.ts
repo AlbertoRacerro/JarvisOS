@@ -147,7 +147,7 @@ export type ResultsState = {
 };
 /** A results-view quantity: a value with its unit, or null with why (spec 181 decision 3). */
 export type ViewQuantity =
-  | { value: number; unit: string; label?: string; status?: undefined; reason?: undefined }
+  | { value: number; unit: string; label?: string; previous?: number; status?: undefined; reason?: undefined }
   | { value: null; status: "unavailable" | "not_computed" | "failed"; reason: string; unit?: undefined; label?: undefined };
 export type ViewStream = {
   role: "feed" | "product" | "internal";
@@ -179,6 +179,7 @@ export type Kpi = {
   id: string;
   label: string;
   value: number | null;
+  previous?: number;
   unit: string;
   status: "available" | "unavailable" | "not_applicable";
   reason: string | null;

@@ -2201,12 +2201,13 @@ def run_summaries(workspace_id: str, draft_id: str) -> list[dict[str, Any]]:
 
 def run_results(workspace_id: str, draft_id: str, run_id: str) -> dict[str, Any]:
     """Results view of one run against the draft document at the run's own revision (spec 181)."""
-    from app.modules.process_stack import results_view, segment_profiles
+    from app.modules.process_stack import results_view, run_compare, segment_profiles
 
     directory = draft_dir(workspace_id, draft_id)
     run = get_run(workspace_id, draft_id, run_id)
     document = load_revision(directory, run["draft_revision"])["document"]
     view = {**results_view.build(run, document, workspace_id=workspace_id),
             "profiles": segment_profiles.build_segment_profiles(run, document)}
+    view = run_compare.with_previous(directory, run, view, document, workspace_id=workspace_id)
     studio = studio_unit.run_provenance(run, document, workspace_id)
     return {**view, "studio_units": studio} if studio else view
