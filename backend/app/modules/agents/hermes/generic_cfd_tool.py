@@ -369,6 +369,7 @@ def dispatch_generic_cfd_read_tool(
             wait_seconds = args.get("wait_seconds")
             if wait_seconds is not None:
                 cfd_steps._check_wait(wait_seconds)
+                assert isinstance(wait_seconds, (int, float))
                 import time
 
                 until = time.monotonic() + min(float(wait_seconds), cfd_steps.MAX_WAIT_S)
