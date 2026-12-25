@@ -1870,11 +1870,11 @@ class SQLiteIndexStore:
                                  source_owners is not None, freshness)
         if first:
             with self._open_connection() as db:
-                rows = {str(row["key"]): row for row in db.execute(
+                by_key = {str(row["key"]): row for row in db.execute(
                     f"SELECT * FROM docs WHERE key IN ({','.join('?' for _ in first)})", tuple(first))}
-            chosen = self._fresh_hits([self._hit(rows[key], self.revision, graph=1.0) for key in first if key in rows],
+            chosen = self._fresh_hits([self._hit(by_key[key], self.revision, graph=1.0) for key in first if key in by_key],
                                       freshness)
-            found = [*chosen, *(hit for hit in found if _key(hit.source_ref) not in rows)]
+            found = [*chosen, *(hit for hit in found if _key(hit.source_ref) not in by_key)]
         direct = [
             hit for hit in found
             if not (hit.source_ref.authority_owner == "retrieval"
