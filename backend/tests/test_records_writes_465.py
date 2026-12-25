@@ -701,6 +701,7 @@ def test_ac7_hermes_grants_turn_tools_and_dispatch(workspace_id: str) -> None:
 
     # Dispatch jarvis_records_act + jarvis_records_read via Hermes tool dispatcher
     worker = HermesSupervisor("unused")
+    worker.selected_turn_route = lambda: "local:test"  # type: ignore[method-assign]
     brief = SurfaceBrief(
         surface="none",
         route_id="none",
@@ -894,7 +895,7 @@ def test_ac8_records_read_bounds_and_ordering(workspace_id: str) -> None:
         )
         conn.commit()
 
-    worker = SimpleNamespace(live_grants={})
+    worker = SimpleNamespace(live_grants={}, selected_turn_route=lambda: "local:test")
     _install_surface_grants(
         worker,
         workspace_id,

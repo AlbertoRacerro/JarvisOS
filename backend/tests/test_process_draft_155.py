@@ -393,16 +393,18 @@ def test_hermes_process_tools_read_and_act_only_within_surface_grant(api: Any) -
     assert "outlet_pressure" in json.dumps(valve)
     assert call("jarvis.process_read", {}, grant_workspace="other").status == "refused"
     assert call("jarvis.process_read", {}, constraints={}).status == "refused"
-    proposed = call("jarvis.process_act", {"base_revision": state["revision"], "rationale": "test", "actions": [
+    applied = call("jarvis.process_act", {"base_revision": state["revision"], "rationale": "test", "actions": [
         {"op": "set_value", "target": "V1", "property": "outlet_pressure", "value": {"value": 2, "unit": "bar"}}]})
-    assert proposed.status == "succeeded" and proposed.result["state"] == "proposed", proposed.result
-    assert client.get(f"{base}/{state['draft_id']}").json()["revision"] == state["revision"]
+    assert applied.status == "succeeded" and applied.result["state"] == "applied", applied.result
+    now_at = client.get(f"{base}/{state['draft_id']}").json()["revision"]
+    assert now_at == applied.result["result_revision"] != state["revision"]
     stored = service.list_for(workspace_id, thread_id="thread-1")
-    assert [item.state for item in stored] == ["proposed"] and stored[0].origin.kind == "local"
-    refused = call("jarvis.process_act", {"base_revision": state["revision"], "actions": [
-        {"op": "set_value", "target": "V1", "property": "kinetics", "value": "monod"}]})
+    assert [item.state for item in stored] == ["applied"] and stored[0].undo_available and stored[0].origin.kind == "local"
+    refused = call("jarvis.process_act", {"base_revision": now_at, "actions": [
+        {"op": "set_value", "target": "V1", "property": "kinetics", "value": "monod"}]},
+        constraints={**surface, "base_revision": now_at})
     assert refused.status == "succeeded" and refused.result["state"] == "refused"
-    assert client.get(f"{base}/{state['draft_id']}").json()["revision"] == state["revision"]
+    assert client.get(f"{base}/{state['draft_id']}").json()["revision"] == now_at
 
 
 def test_workspace_isolation(api: Any) -> None:

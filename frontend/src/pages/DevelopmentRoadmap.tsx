@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { listWorkspaces, type Workspace } from "../api/client";
 import {
@@ -17,7 +17,6 @@ import {
 import "../styles/development-roadmap.css";
 
 type Props = {
-  jarvis?: ReactNode;
   mode: "timeline" | "calendar";
   workspaceId: string | null;
   onWorkspaceChange(next: string | null): void;
@@ -108,7 +107,7 @@ function renderedStartMinute(allocation: CalendarAllocation, day: string, timeZo
   return Number(start.hour) * 60 + Number(start.minute);
 }
 
-export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChange, jarvis }: Props) {
+export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChange }: Props) {
   const activeWorkspace = useRef(workspaceId);
   activeWorkspace.current = workspaceId;
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
@@ -515,7 +514,6 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
         </div>
           </>}
         </div>
-        {jarvis ? <aside className="roadmap-jarvis">{jarvis}</aside> : null}
       </div>}
     </section>
   );

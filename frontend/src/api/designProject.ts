@@ -234,7 +234,9 @@ export type CfdRunCoverage = {
 export type CfdRunMeasurement =
   | { status: "measured"; reason?: null; regime?: string; pressure_gradient_pa_m: number | null; wall_shear_pa?: number | null;
     wall_shear_method?: string; reynolds?: number; mesh_level?: number;
-    cells?: number | null; case_manifest_digest?: string | null; tool_versions?: Record<string, string> }
+    cells?: number | null; case_manifest_digest?: string | null; tool_versions?: Record<string, string>;
+    /** The run against the pipe correlations; signed errors are fractions. */
+    comparison?: { colebrook_smooth_pa_m?: number; blasius_pa_m?: number; signed_error_vs_colebrook?: number; hagen_poiseuille_pa_m?: number; pressure_gradient_relative_error?: number } }
   | { status: "unmeasured"; reason: string | null };
 export type CfdRunEvent =
   | { seq: number; kind: "log"; emitted_at: string; stream: string; line: string }

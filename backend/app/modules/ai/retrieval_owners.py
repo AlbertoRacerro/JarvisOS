@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections import defaultdict
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
+
+from pydantic import BaseModel
 
 from app.core.database import open_retrieval_index_connection, open_sqlite_connection
 from app.modules.ai.context_builder import canonical_digest
@@ -61,6 +64,7 @@ def canonical_owner_documents(owners: set[str] | None = None) -> Iterable[IndexD
                 ("model_spec", list_model_specs(wid)), ("decision", list_decisions(wid)),
                 ("assumption", list_assumptions(wid)), ("parameter", list_parameters(wid)),
                 ("requirement", list_requirements(wid)),
+                ("design_question", list_design_questions(wid)),
             ):
                 for record in records:
                     yield _model_document(kind, record, wid)
@@ -189,6 +193,11 @@ def resolve_owner_document(ref: SourceRef) -> IndexDocument | None:
         from app.modules.ai.document_intake import resolve_passage
 
         return resolve_passage(ref)
+    if ref.authority_owner == "modeling" and ref.object_type == "design_question":
+        from app.modules.ai.retrieval_index import _model_document
+
+        question = next((item for item in list_design_questions(wid) if item.id == ref.object_id), None)
+        return _model_document("design_question", question, wid) if question else None
     if ref.authority_owner == "project_knowledge" and ref.object_type == "snapshot":
         from app.modules.project_knowledge.service import get_snapshot
 
@@ -272,6 +281,24 @@ def resolve_owner_document(ref: SourceRef) -> IndexDocument | None:
     return None
 
 
+class DesignQuestion(BaseModel):
+    """An open choice of the project, as the search reads it."""
+
+    id: str
+    title: str
+    status: str
+    what_changes: str | None
+    updated_at: str
+
+
+def list_design_questions(workspace_id: str) -> list[DesignQuestion]:
+    from app.modules.engineering.guided_flow import list_questions
+
+    with open_sqlite_connection() as connection:
+        return [DesignQuestion(**{key: row[key] for key in DesignQuestion.model_fields})
+                for row in list_questions(connection, workspace_id)]
+
+
 def _manifest_key(ref: SourceRef) -> str:
     location = ref.location.model_dump(mode="json") if ref.location else None
     if ref.authority_owner == "workspace_documents":
@@ -287,7 +314,7 @@ def _owner_fingerprints() -> dict[str, str]:
         "development": ("roadmap_items", "calendar_allocations"),
         "ai_threads": ("ai_threads", "ai_thread_interactions"),
         "modeling": ("model_specs", "decisions", "assumptions", "parameters", "requirements",
-                     "model_versions", "simulation_runs"),
+                     "design_questions", "model_versions", "simulation_runs"),
         "bluecad": ("bluecad_candidates", "bluecad_attempts", "evidence_records"),
     }
     result: dict[str, str] = {}
@@ -331,8 +358,16 @@ def _owner_fingerprints() -> dict[str, str]:
     return result
 
 
+_ONE_AT_A_TIME = threading.RLock()
+
+
 def owner_catch_up(store: SQLiteIndexStore) -> dict[str, dict[str, int]]:
     """Synchronize canonical-owner projections atomically; unchanged records are not embedded."""
+    with _ONE_AT_A_TIME:  # a second search waits for the first to finish, instead of doing the work again or failing
+        return _owner_catch_up(store)
+
+
+def _owner_catch_up(store: SQLiteIndexStore) -> dict[str, dict[str, int]]:
     store._last_owner_changes = []
     fingerprints = _owner_fingerprints()
     with open_sqlite_connection() as canonical_db:
@@ -343,23 +378,22 @@ def owner_catch_up(store: SQLiteIndexStore) -> dict[str, dict[str, int]]:
     reembedded_by_owner: dict[str, int] = defaultdict(int)
     if not store.read_only and not store.has_compatible_embedder():
         with store._open_connection() as db:
+            rows = [(str(row[0]), str(row[1]), str(row[2])) for row in db.execute("SELECT key, text, ref FROM docs")]
+        # The long part, done before anything is locked: other searches and writings go on meanwhile.
+        vectors = [(json.dumps(store.embedder.embed(text)), key, text) for key, text, _ref in rows]
+        for *_, ref_json in rows:
+            try:
+                owner = SourceRef.model_validate_json(ref_json).authority_owner
+            except ValueError:
+                owner = "unknown"
+            reembedded_by_owner[owner] += 1
+        with store._open_connection() as db:
             db.execute("BEGIN IMMEDIATE")
             if store.use_sqlite_vec:
                 from app.modules.ai.retrieval_index import _load_vector_extension
 
                 _load_vector_extension(db)
-            rows = db.execute("SELECT key, text, ref FROM docs").fetchall()
-            for row in rows:
-                k, txt, ref_json = str(row[0]), str(row[1]), str(row[2])
-                try:
-                    ref = SourceRef.model_validate_json(ref_json)
-                    owner = ref.authority_owner
-                except Exception:
-                    owner = "unknown"
-                vector = store.embedder.embed(txt)
-                vector_json = json.dumps(vector)
-                db.execute("UPDATE docs SET vector=? WHERE key=?", (vector_json, k))
-                reembedded_by_owner[owner] += 1
+            db.executemany("UPDATE docs SET vector=? WHERE key=? AND text=?", vectors)
             db.execute("INSERT OR REPLACE INTO meta VALUES ('embedder_identity', ?)", (store._embedder_identity(),))
             if store.use_sqlite_vec:
                 store._sync_vector_table(db)

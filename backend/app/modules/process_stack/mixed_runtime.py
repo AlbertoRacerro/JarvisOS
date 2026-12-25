@@ -15,7 +15,16 @@ from pathlib import Path
 from typing import Any, cast
 
 # pbr_unit is imported eagerly on purpose (spec 170): an import inside a Run counts against the 168 wall budget.
-from app.modules.process_stack import culture, draft_compiler, mixed, pbr_unit, shear_exposure, studio_unit, tear_solver
+from app.modules.process_stack import (
+    culture,
+    draft_compiler,
+    mixed,
+    pbr_unit,
+    pipe_unit,
+    shear_exposure,
+    studio_unit,
+    tear_solver,
+)
 from app.modules.process_stack.draft_models import spec_for
 from app.modules.process_stack.dwsim_mcp import DwsimMcpClient
 
@@ -122,6 +131,7 @@ class JarvisUnitContext:
     inlets: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
     compounds: list[str] = dataclass_field(default_factory=list)
     document: dict[str, Any] | None = None
+    first_guess: bool = False  # a loop starts here: the streams that close it are still a guess
 
     def remaining_s(self) -> float:
         return max(0.0, self.deadline - time.monotonic())
@@ -206,9 +216,15 @@ def _evaluate_shear_exposure(unit: dict[str, Any], inlet: dict[str, Any],
     )
 
 
+def _evaluate_pipe(unit: dict[str, Any], inlet: dict[str, Any], context: JarvisUnitContext) -> JarvisUnitEvaluation:
+    outlet, result = pipe_unit.evaluate(unit, inlet, guess=context.validation or context.first_guess)
+    return JarvisUnitEvaluation(outlets={"outlet": outlet}, result=result)
+
+
 JARVIS_EVALUATORS: dict[str, JarvisEvaluator] = {
     "SpecifiedSeparator": _evaluate_separator, "PhotobioreactorT1": pbr_unit.evaluate_pbr,
     "StudioUnit": _evaluate_studio_unit, "ShearExposure": _evaluate_shear_exposure,
+    "Pipe": _evaluate_pipe,
 }
 
 
@@ -1120,7 +1136,7 @@ def _evaluate(document: dict[str, Any], part: dict[str, Any], tear: dict[str, di
                 else:
                     raise SegmentFailure(unit["tag"], "Jarvis inlet has no solved liquid DWSIM density")
             evaluation = _call_evaluator(unit, inlet, JarvisUnitContext(
-                inlet_density_kg_m3=float(density), deadline=deadline,
+                inlet_density_kg_m3=float(density), deadline=deadline, first_guess=iteration == 1 and bool(tear),
                 cache=run_cache if run_cache is not None else {}, workspace_id=workspace_id,
                 inlets={ports[stream["target"]["port"]]: known[stream["tag"]] for stream in gathered}
                 if studio else {}, compounds=list(compounds), document=document))

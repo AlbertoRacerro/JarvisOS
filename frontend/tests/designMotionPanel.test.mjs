@@ -8,22 +8,23 @@ const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
 
 // 1. Stage 1: DesignMotionPanel & DesignProject
 const motionPanel = read("src/pages/DesignMotionPanel.tsx");
+const motionResults = read("src/components/space3d/space3dLogic.ts");
 const designProject = read("src/pages/DesignProject.tsx");
 const designTargets = read("src/app/designTargets.ts");
 
 assert.ok(motionPanel.includes('marine.rigid_body_waves'), "DesignMotionPanel must be backed by marine.rigid_body_waves");
 assert.ok(motionPanel.includes('design.panel.mechanics'), "DesignMotionPanel must declare design.panel.mechanics target");
-assert.ok(motionPanel.includes('heave_rao') && motionPanel.includes('surge_rao') && motionPanel.includes('pitch_rao'), "DesignMotionPanel must display heave, surge, and pitch RAOs");
-assert.ok(motionPanel.includes('heave_acceleration'), "DesignMotionPanel must display max acceleration");
-assert.ok(motionPanel.includes('mooring_tension'), "DesignMotionPanel must display quasi-static mooring tension");
-assert.ok(motionPanel.includes('Check Sheet'), "DesignMotionPanel must include check sheet");
-assert.ok(motionPanel.includes('Saved Motion Runs'), "DesignMotionPanel must list saved motion runs");
+assert.ok(motionResults.includes('heave_rao') && motionResults.includes('surge_rao') && motionResults.includes('pitch_rao'), "the part shows heave, surge, and pitch RAOs");
+assert.ok(motionResults.includes('heave_acceleration'), "DesignMotionPanel must display max acceleration");
+assert.ok(motionResults.includes('mooring_tension'), "DesignMotionPanel must display quasi-static mooring tension");
+assert.ok(motionPanel.includes('Controlli'), "DesignMotionPanel must include check sheet");
+assert.ok(motionPanel.includes('Prove salvate'), "DesignMotionPanel must list saved motion runs");
 
 // Verify DesignProject has removed placeholder and renders live panel
 assert.ok(!designProject.includes('"Motion/Mechanics (placeholder)"'), "DesignProject must not contain placeholder suffix");
 assert.ok(!designProject.includes("Motion/Mechanics is a placeholder"), "DesignProject must not contain placeholder help message");
 assert.ok(designProject.includes("<DesignMotionPanel"), "DesignProject must render DesignMotionPanel");
-assert.ok(designTargets.includes('"design.stage.mechanics": { role: "button", name: "Motion/Mechanics"'), "Target registration must name Motion/Mechanics without placeholder");
+assert.ok(designTargets.includes('"design.stage.mechanics": { role: "button", name: "Strutture e moto"'), "Target registration must name Motion/Mechanics without placeholder");
 
 // 2. Stage 2: Axial O2 (tube) in DesignDynamicPanel and Plant link
 const axialPanel = read("src/components/design/AxialOxygenPanel.tsx");
@@ -36,7 +37,7 @@ assert.ok(axialPanel.includes('outlet_saturation_fraction'), "AxialOxygenPanel m
 assert.ok(axialPanel.includes('max_length'), "AxialOxygenPanel must display max safe run length");
 assert.ok(axialPanel.includes('Saved Axial O₂ Runs'), "AxialOxygenPanel must list saved runs for comparison");
 assert.ok(dynamicPanel.includes("<AxialOxygenPanel"), "DesignDynamicPanel must host AxialOxygenPanel");
-assert.ok(designProject.includes("Axial O₂ (tube)"), "Plant stage must provide link to Axial O2 for tubular units");
+assert.ok(designProject.includes("Ossigeno lungo il tubo"), "Plant stage must provide link to Axial O2 for tubular units");
 
 // 3. Stage 3: physicsHandoff helper & variant comparison
 const handoff = read("src/components/design/physicsHandoff.ts");

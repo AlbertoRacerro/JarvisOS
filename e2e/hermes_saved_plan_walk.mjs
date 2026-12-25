@@ -247,7 +247,7 @@ with open_sqlite_connection() as conn:
 
   const summaryToggle = completedProgress.locator('summary');
   assert(await summaryToggle.isVisible(), 'summary toggle not visible');
-  assert((await summaryToggle.innerText()).includes('Plan & tool activity'), 'summary toggle label mismatch');
+  assert((await summaryToggle.innerText()).includes('Piano e passi'), 'summary toggle label mismatch');
 
   // Expand the collapsible section
   await summaryToggle.click();

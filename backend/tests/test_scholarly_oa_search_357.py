@@ -533,16 +533,16 @@ def test_paper_pdf_read_unpaywall_closed_access_miss() -> None:
 
 
 def test_paper_pdf_read_pages_range_parsing_and_bounds() -> None:
-    """Criterion 3: parses page ranges, enforces default 1-4, max 8 pages, and rejects invalid specs."""
-    assert parse_pages_range(None) == (1, 4)
-    assert parse_pages_range("") == (1, 4)
+    """Criterion 3: parses page ranges, enforces default 1-9, max 40 pages, and rejects invalid specs."""
+    assert parse_pages_range(None) == (1, 9)
+    assert parse_pages_range("") == (1, 9)
     assert parse_pages_range("1-4") == (1, 4)
     assert parse_pages_range("2-6") == (2, 6)
     assert parse_pages_range("3") == (3, 3)
     assert parse_pages_range("1-8") == (1, 8)
 
     # Invalid page ranges
-    assert parse_pages_range("1-9") is None  # 9 pages > 8 max
+    assert parse_pages_range("1-41") is None  # 41 pages > 40 max
     assert parse_pages_range("0-4") is None  # page 0 invalid
     assert parse_pages_range("5-2") is None  # start > end
     assert parse_pages_range("abc") is None
@@ -687,9 +687,9 @@ def test_paper_pdf_read_follows_at_most_3_https_redirects(tmp_path: Any) -> None
 
 
 def test_paper_pdf_read_caps_extracted_text_bound() -> None:
-    """Criterion 3: total extracted characters across all pages are strictly bounded at 8 000 chars."""
-    large_page = "Long paragraph text with data. " * 300  # ~9 300 chars
-    pdf_bytes = make_test_pdf([large_page])
+    """Criterion 3: total extracted characters of one reading are bounded; a page is never split between two."""
+    large_page = "Long paragraph text with data. " * 500  # ~15 500 chars
+    pdf_bytes = make_test_pdf([large_page] * 3)
     fake_opener = _FakeOpener({
         "api.unpaywall.org": _FakeHTTPResponse(_FAKE_UNPAYWALL_OA_JSON),
         "oa.example.org": _FakeHTTPResponse(pdf_bytes),
@@ -697,12 +697,12 @@ def test_paper_pdf_read_caps_extracted_text_bound() -> None:
 
     result = execute_paper_pdf_read(
         "10.1016/j.biortech.2024.1001",
-        pages="1",
         opener=fake_opener,
         dns_resolver=lambda _: ["93.184.216.34"],
     )
 
     assert result["status"] == "succeeded"
+    assert result["returned_pages"] == [1, 2] and result["next_pages"] == "3-3"
     total_chars = sum(len(ex["text"]) for ex in result["excerpts"])
     assert total_chars <= MAX_EXTRACTED_CHARS + 3  # allowing for "..." suffix
 

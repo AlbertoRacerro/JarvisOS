@@ -3280,7 +3280,7 @@
           "type": "array"
         },
         "prompt": {
-          "maxLength": 128000,
+          "maxLength": 400000,
           "minLength": 1,
           "title": "Prompt",
           "type": "string"

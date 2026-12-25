@@ -6,7 +6,6 @@ import "./memory-recovery.css";
 
 import NumericInput from "../components/ui/NumericInput";
 type Props = Readonly<{
-  jarvis?: React.ReactNode;
   searchPanel?: React.ReactNode;
   kind: "literature";
   workspaceId: string | null;
@@ -385,7 +384,7 @@ function SourceDisclosure({ source, open, onToggle, requestedEntryId, onSelect, 
   </details>;
 }
 
-export default function LiteratureKnowledge({ jarvis, searchPanel, workspaceId, onWorkspaceChange, requestedSourceId = null, requestedEntryId = null, onKnowledgeSelectionChange }: Props) {
+export default function LiteratureKnowledge({ searchPanel, workspaceId, onWorkspaceChange, requestedSourceId = null, requestedEntryId = null, onKnowledgeSelectionChange }: Props) {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [sources, setSources] = useState<LiteratureSource[]>([]);
   const [total, setTotal] = useState(0);
@@ -489,6 +488,6 @@ export default function LiteratureKnowledge({ jarvis, searchPanel, workspaceId, 
       {sources.length > 0 && !filtered.length ? <p>No loaded sources match. Try another phrase{nextOffset !== null ? " or load more sources" : ""}.</p> : null}
       <div className="final-fusion__source-list">{filtered.map((source) => <SourceDisclosure key={`${activeWorkspaceId}:${source.id}`} source={source} open={openIds.has(source.id)} onToggle={(open) => setOpenIds((current) => { if (current.has(source.id) === open) return current; const next = new Set(current); if (open) next.add(source.id); else next.delete(source.id); return next; })} requestedEntryId={source.id === requestedSourceId ? requestedEntryId : null} onSelect={select} onSourceUpdated={(updated) => setSources((current) => current.map((item) => item.id === updated.id ? updated : item))} onEntrySaved={(entry) => setSources((current) => current.map((item) => item.id === source.id ? { ...item, entries: item.entries.some((old) => old.id === entry.id) ? item.entries.map((old) => old.id === entry.id ? entry : old) : [...item.entries, entry] } : item))} />)}</div>
       {nextOffset !== null ? <button type="button" disabled={loading} onClick={() => void loadMore()}>Load more sources</button> : null}
-    </section><section className="final-fusion__panel final-fusion__jarvis" aria-label="Jarvis">{jarvis}</section>
+    </section>
   </div>;
 }

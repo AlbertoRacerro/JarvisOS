@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.core.database import open_sqlite_connection
+from app.modules.agents.hermes.refusals import note_refusal
 from app.modules.ai.agent_contracts import StructuredToolCall
 from app.modules.materials.models import (
     CANONICAL_PROPERTIES,
@@ -201,9 +202,11 @@ def dispatch_materials_act_tool(
                 "undo_token": undo_token,
                 "provenance_badge": card.provenance_badge,
             }, error
-    except (ValidationError, ValueError):
+    except (ValidationError, ValueError) as exc:
+        note_refusal(call.call_id, exc)
         return None, "invalid_arguments"
     except HTTPException as exc:
+        note_refusal(call.call_id, exc)
         if exc.status_code == 409:
             return None, "material_already_exists"
         if exc.status_code == 404:

@@ -12,7 +12,7 @@ assert.match(designView, /Materials:\s*"materials"/, "STAGE_SLUG maps Materials 
 assert.match(designView, /Materials:\s*"Materials"/, "STAGE_NODE maps Materials to Materials");
 
 const targets = read("src/app/designTargets.ts");
-assert.match(targets, /"design\.stage\.materials":\s*\{\s*role:\s*"button",\s*name:\s*"Materials",\s*surface:\s*"design"\s*\}/);
+assert.match(targets, /"design\.stage\.materials":\s*\{\s*role:\s*"button",\s*name:\s*"Materiali",\s*surface:\s*"design",\s*when:\s*"Modello 3D space"\s*\}/);
 assert.match(targets, /"design\.panel\.materials":\s*\{\s*role:\s*"region",\s*name:\s*"Materials",\s*surface:\s*"design",\s*when:\s*"Materials stage"\s*\}/);
 assert.match(targets, /DesignStageName\s*=.*"Materials"/);
 assert.match(targets, /Materials:\s*\[/);
@@ -32,9 +32,9 @@ assert.match(api, /export const undoWorkspaceMaterials\b/);
 const panel = read("src/pages/DesignMaterialsPanel.tsx");
 assert.match(panel, /designTarget\("design\.panel\.materials"\)/);
 assert.match(panel, /manca il dato/);
-assert.match(panel, /Add material/);
+assert.match(panel, /Nuovo materiale/);
 assert.match(panel, /Save property/);
-assert.match(panel, /Undo assistant edit/);
+assert.match(panel, /Annulla la modifica di Jarvis/);
 assert.match(panel, /activeUndoToken\s*=\s*data\?\.undo_token\s*\?\?\s*null/);
 assert.doesNotMatch(panel, /selectedCard\?\.undo_token/);
 assert.match(panel, /await load\(selectedId\)/);

@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
+from app.core import packs
 from app.modules.agents.hermes import broker_mcp
 
 _WORKSPACE = os.environ.get("JARVIS_DESKTOP_WORKSPACE", "")
@@ -114,11 +115,16 @@ def _design(surface: Any) -> dict[str, Any]:
 
 def _may_leave(text: str, kind: str, target_url: str | None = None) -> tuple[bool, str]:
     """The search guard, refused outright when no private terms are loaded: it could not recognise any."""
-    from app.core.packs import sensitivity_terms
     from app.modules.consult.mcp_server import evaluate_search_guard
+    from app.modules.consult.outgoing_query import prepare_outgoing_query, search_words_in
 
-    if not sensitivity_terms():
+    if not packs.sensitivity_terms():
         return False, "private_terms_not_loaded"
+    asked = " ".join(filter(None, [text if kind != "read_page" else "", search_words_in(target_url or "")]))
+    if asked:
+        outgoing = prepare_outgoing_query(asked, _WORKSPACE)
+        if outgoing.text is None or outgoing.removed:
+            return False, f"too_specific: send this instead: {outgoing.text}" if outgoing.text else "outgoing_check_unavailable"
     return evaluate_search_guard(text, kind=kind, target_url=target_url)
 
 
@@ -131,21 +137,19 @@ def call_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], boo
         if name == "jarvis_web_search":
             from app.modules.consult.mcp_server import execute_web_search
 
-            query = str(arguments.get("query", ""))
-            allowed, reason = _may_leave(query, "web_search")
-            if not allowed:
-                return {"error": f"search_guard_blocked:{reason}"}, False
-            found = execute_web_search(query, count=int(arguments.get("count", 5)))
+            if not packs.sensitivity_terms():
+                return {"error": "search_guard_blocked:private_terms_not_loaded"}, False
+            found = execute_web_search(str(arguments.get("query", "")), count=int(arguments.get("count", 5)),
+                                       workspace_id=_WORKSPACE)
             return found, not found.get("error")
         if name == "jarvis_paper_search":
             from app.modules.agents.hermes.paper_search_tool import execute_paper_search
 
+            if not packs.sensitivity_terms():
+                return {"error": "search_guard_blocked:private_terms_not_loaded"}, False
             query = str(arguments.get("query", ""))
-            allowed, reason = _may_leave(query, "paper_search")
-            if not allowed:
-                return {"error": f"search_guard_blocked:{reason}"}, False
             papers = execute_paper_search(query, limit=int(arguments.get("limit", 5)),
-                                          source=str(arguments.get("source", "all")))
+                                          source=str(arguments.get("source", "all")), workspace_id=_WORKSPACE)
             return papers, not papers.get("error")
         with _reads_only():
             result, error = _read(name, arguments)

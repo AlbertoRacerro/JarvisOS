@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from threading import Event
@@ -15,7 +17,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from app.modules.bluecad.cfd_pipe.casegen import MANIFEST_NAME, MAX_PROCESSORS, mesh_plan
+from app.modules.bluecad.cfd_pipe.casegen import MANIFEST_NAME, MAX_PROCESSORS, control_dict, mesh_plan
 from app.modules.bluecad.cfd_pipe.contract import PipeStudyContract, contract_digest
 from app.modules.bluecad.cfd_pipe.mesh_execution import MeshExecution
 from app.modules.bluecad.cfd_pipe.residuals import (
@@ -29,6 +31,9 @@ from app.modules.bluecad.registry import ToolRegistryError, resolve_tool, run_to
 
 PARALLEL_TOOLS = ("openfoam_decomposepar", "openfoam_mpiexec", "openfoam_reconstructpar")
 PARALLEL_STEP_TIMEOUT_S = 600
+CONVERGED_WINDOW = 5  # iterations in a row with every residual under the target
+# Asked later than the verdict needs: a residual that still swings around the target goes on instead of ending unusable.
+STOP_WINDOW = 2 * CONVERGED_WINDOW
 # conda-forge openfoam-2412 links its binaries with RPATH .../lib/sys-mpich, which the package does not ship, so they
 # fall back to lib/dummy/libPstream.so and abort under MPI. Ranks preload the shipped MPICH Pstream instead.
 _MPI_PSTREAM = Path("lib") / "mpich-3.3" / "libPstream.so"
@@ -95,6 +100,23 @@ def _parallel_step(case_dir: Path, tool_id: str, args: list[str], registry_path:
     return None
 
 
+def _ask_safe_stop(contract: PipeStudyContract, case_dir: Path) -> None:
+    """The solver re-reads controlDict between iterations: it writes the fields and ends cleanly.
+
+    OpenFOAM ignores a file whose time is within ``fileModificationSkew`` (10 s) of the one it read,
+    so the rewrite is dated later. A failed rewrite only lets the run go on to its last iteration.
+    """
+    path = case_dir / "system" / "controlDict"
+    rewrite = path.with_suffix(".stop")
+    try:
+        rewrite.write_text(control_dict(contract, stop_now=True), encoding="utf-8")
+        later = path.stat().st_mtime + 3600
+        os.utime(rewrite, (later, later))
+        rewrite.replace(path)
+    except OSError:
+        return
+
+
 def execute_serial_solver(
     contract: PipeStudyContract, case_dir: Path, mesh: MeshExecution, *,
     registry_path: Path | None = None, cancel: Event | None = None,
@@ -140,10 +162,13 @@ def execute_solver(
         if refusal is not None:
             return refusal
     live_stream = ResidualStream()
-    live_parse_failed = False
+    live_parse_failed = stop_asked = False
+    recent: deque[IterationResiduals] = deque(maxlen=STOP_WINDOW)
+    fields = required_fields(("k", "omega") if contract.turbulence_model == "kOmegaSST" else
+                             ("k", "epsilon") if contract.turbulence_model == "kEpsilon" else ())
 
     def forward(chunk: str) -> None:
-        nonlocal live_parse_failed
+        nonlocal live_parse_failed, stop_asked
         if live_parse_failed:
             return
         try:
@@ -153,12 +178,16 @@ def execute_solver(
             live_parse_failed = True
             return
         for row in rows:
-            assert on_residual is not None
-            on_residual(row)
+            if on_residual is not None:
+                on_residual(row)
+            recent.append(row)
+            if not stop_asked and converged(recent, fields, contract.solver.residual_target, window=STOP_WINDOW):
+                stop_asked = True
+                _ask_safe_stop(contract, case_dir)
 
     result = run_tool(solver_tool, solver_args, case_dir,
                       timeout=contract.solver.wall_time_limit_s, registry_path=registry_path, cancel=cancel,
-                      on_stdout=forward if on_residual is not None else None)
+                      on_stdout=forward)
     log = result.stdout + result.stderr
     (case_dir / "simpleFoam.log").write_text(log, encoding="utf-8")
     stream = ResidualStream()
@@ -181,8 +210,6 @@ def execute_solver(
                                  registry_path, cancel, on_log, version)
         if refusal is not None:
             return refusal.model_copy(update={"iterations": rows})
-    fields = required_fields(("k", "omega") if contract.turbulence_model == "kOmegaSST" else
-                             ("k", "epsilon") if contract.turbulence_model == "kEpsilon" else ())
-    passed = converged(rows, fields, contract.solver.residual_target)
+    passed = converged(rows, fields, contract.solver.residual_target, window=CONVERGED_WINDOW)
     return SolverExecution(status="finished", iterations=rows, residual_converged=passed,
                            solver_version=version)

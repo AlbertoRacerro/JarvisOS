@@ -21,6 +21,7 @@ from app.modules.ai.contracts import (
     AIUsageSource,
     ModelRegistryEntry,
 )
+from app.modules.ai.conversation_turns import conversation_turns, native_tools, with_native_calls
 from app.modules.ai.live_usage import RunningRequest
 from app.modules.local_ai.runtime.llama_cpp import get_llama_cpp_runtime_owner, llama_cpp_runtime_config
 
@@ -146,6 +147,7 @@ class LocalLlamaCppAdapter:
             )
             headers = get_llama_cpp_runtime_owner().auth_headers()
         # Same precedence as the Ollama route: the assembled prompt carries the Jarvis envelope.
+        own_tools: list[dict[str, Any]] = []
         if request.prompt is not None:
             content: Any = request.prompt
             reads_images = (active_entry.vision if active_entry and active_entry.vision is not None
@@ -155,6 +157,17 @@ class LocalLlamaCppAdapter:
                 content = [{"type": "text", "text": request.prompt},
                            *({"type": "image_url", "image_url": {"url": image}} for image in request.images)]
             messages = [{"role": "user", "content": content}]
+            until = (request.metadata or {}).get("read_once_until")
+            if isinstance(until, str) and isinstance(content, str) and until in content:
+                # The server keeps what it has read of a system message: a long list is read once, not at every question.
+                before, _, after = content.partition(until)
+                messages = [{"role": "system", "content": before + until.rstrip()}, {"role": "user", "content": after}]
+            if (active_entry and active_entry.runtime == "strata" and request.metadata
+                    and request.metadata.get("agent_step")):
+                parts = content[1:] if isinstance(content, list) else []
+                if active_entry.native_tools:
+                    own_tools = native_tools(request.prompt, request.structured_output_schema)
+                messages = conversation_turns(request.prompt, parts, bool(own_tools)) or messages
         else:
             messages = [message.model_dump() for message in request.messages]
         if request.temperature is not None:
@@ -180,7 +193,11 @@ class LocalLlamaCppAdapter:
                 payload["min_p"] = active_entry.min_p
 
         schema_enabled = os.getenv("JARVIS_LLAMA_JSON_SCHEMA", "true").lower() not in {"0", "false", "no", "off"}
-        if request.structured_output_schema is not None and schema_enabled:
+        if own_tools:
+            payload["tools"] = own_tools
+            if request.structured_output_schema is None:
+                payload["tool_choice"] = "none"  # the step that asks for the final answer
+        elif request.structured_output_schema is not None and schema_enabled:
             payload["response_format"] = {"type": "json_schema", "json_schema": {
                 "name": "jarvis_agent_response", "strict": True,
                 "schema": request.structured_output_schema,
@@ -208,7 +225,13 @@ class LocalLlamaCppAdapter:
             chosen = request.metadata.get("reasoning_effort") if request.metadata else None
             if effort is not None and (chosen == "low" or (chosen in {"medium", "high"} and not is_final_or_routing)):
                 effort = str(chosen)  # The user's choice, or low for a light turn (spec 375); composing stays quick.
-            if effort is not None and active_entry.effort_words:
+            if chosen == "none":  # a choice, not an answer: no reasoning at all
+                if active_entry.effort_words:
+                    # A server that cannot switch the reasoning off says so with its own word for "none".
+                    payload["reasoning_effort"] = active_entry.effort_words.get("none", "none")
+                else:
+                    payload["chat_template_kwargs"] = {"enable_thinking": False}
+            elif effort is not None and active_entry.effort_words:
                 payload["reasoning_effort"] = active_entry.effort_words[effort]
             elif effort is not None:
                 payload.setdefault("chat_template_kwargs", {})["reasoning_effort"] = effort
@@ -218,27 +241,36 @@ class LocalLlamaCppAdapter:
         try:
             request_url = f"{base_url}/chat/completions"
             timeout = llama_cpp_runtime_config().request_timeout_s
+            wait = (request.metadata or {}).get("give_up_after_s")
+            if isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait > 0:
+                timeout = min(timeout, wait)  # whoever asks has another way when the model is busy with an answer
 
-            def post(content: dict[str, Any]) -> Any:
+            def ask(content: dict[str, Any]) -> Any:
                 if running is None:
-                    return client.post(request_url, json=content, headers=headers, timeout=timeout)
-                with running:
-                    return client.post(request_url, json=content, headers=headers, timeout=timeout,
-                                       extensions={"trace": running.trace})
+                    response = client.post(request_url, json=content, headers=headers, timeout=timeout)
+                    response.raise_for_status()
+                    return response.json()
+                # A conversation is read as it is written, so its reasoning can be shown meanwhile.
+                streamed = {**content, "stream": True, "stream_options": {"include_usage": True}}
+                if active_entry and active_entry.runtime == "strata":
+                    del streamed["max_tokens"]  # it may think as long as its memory allows; the user can end it
+                with running, client.stream("POST", request_url, json=streamed, headers=headers, timeout=timeout,
+                                            extensions={"trace": running.trace}) as response:
+                    if response.is_error:
+                        response.read()
+                    response.raise_for_status()
+                    return running.read(response.iter_bytes())
 
-            response = post(payload)
             try:
-                response.raise_for_status()
+                body_raw = ask(payload)
             except httpx.HTTPStatusError as exc:
                 if not _is_schema_rejection(exc):
                     raise
                 logger.warning("llama-server rejected JSON schema; retrying once without response_format")
                 retry_payload = dict(payload)
                 retry_payload.pop("response_format", None)
-                response = post(retry_payload)
-                response.raise_for_status()
+                body_raw = ask(retry_payload)
                 schema_fallback = True
-            body_raw = response.json()
             if not isinstance(body_raw, dict):
                 raise ValueError("llama-server response must be an object")
             body: dict[str, Any] = body_raw
@@ -284,7 +316,10 @@ class LocalLlamaCppAdapter:
         content = content_raw if isinstance(content_raw, str) else ""
         reasoning = reasoning_raw if isinstance(reasoning_raw, str) else ""
         think = "".join(_THINK_RE.findall(content))
-        visible = _THINK_RE.sub("", content).strip()
+        said = _THINK_RE.sub("", content).strip()
+        visible = with_native_calls(said, message.get("tool_calls"))
+        if said and visible != said:
+            reasoning = f"{reasoning}\n{said}".strip()  # what it said beside a call stays with its reasoning
         usage_value = body.get("usage")
         usage_raw: dict[str, Any] = usage_value if isinstance(usage_value, dict) else {}
         reasoning_tokens = _positive_int(usage_raw.get("reasoning_tokens"))

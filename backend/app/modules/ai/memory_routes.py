@@ -24,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from app.core.errors import workspace_not_found_http_error
 from app.core.paths import build_paths
 from app.modules.ai import document_intake, retrieval_query
+from app.modules.ai.record_chooser import local_reader
 from app.modules.ai.retrieval_query import WORKSPACE_SCOPED_OWNERS
 from app.modules.engineering import bench, bench_runs_view
 from app.modules.engineering.bench import _strip_paths
@@ -174,6 +175,7 @@ def search_memory(
             source_scope=tuple(sorted(WORKSPACE_SCOPED_OWNERS)),
             limit=12,
             token_budget=2048,
+            ask=local_reader(workspace_id),
         )
     except ValueError:
         raise HTTPException(status_code=422, detail={"code": "query_invalid"}) from None

@@ -1,0 +1,42 @@
+/* The settings of a new simulation: one column, one line per setting, the start button always in reach. */
+.fluid-setup { display: grid; gap: .55rem; align-content: start; min-width: 0; }
+.fluid-setup :is(p, h4) { margin: 0; }
+.fluid-setup h4 { margin-top: .5rem; font-size: 1rem; }
+.fluid-setup :is(select, input) { min-width: 0; width: 100%; }
+.fluid-setup__runs { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .4rem .7rem; padding-bottom: .7rem; border-bottom: 1px solid var(--color-border-default); }
+.fluid-setup label { margin: 0; font-size: .88rem; font-weight: 500; color: var(--color-text-secondary); }
+.fluid-setup__field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: center; gap: .1rem .7rem; min-width: 0; }
+.fluid-setup__field > p { grid-column: 2; font-size: .78rem; color: var(--color-text-secondary); }
+.fluid-setup__field > p[role="alert"] { color: var(--color-status-danger-text); }
+.fluid-setup__field[data-changed] label { color: var(--color-text-primary); font-weight: 700; }
+.fluid-setup__number { display: flex; align-items: center; gap: .4rem; min-width: 0; }
+.fluid-setup__number > .numeric-input { flex: 1; }
+.fluid-setup__number small { flex: none; min-width: 2.6rem; font-size: .78rem; color: var(--color-text-secondary); }
+.application-shell .design-project .fluid-setup__choice { display: flex; gap: .15rem; }
+.application-shell .design-project .fluid-setup__choice button[type="button"] { flex: 1; min-height: 2rem; padding: .25rem .5rem; border: 0; border-radius: .45rem; background: transparent; box-shadow: none; color: var(--color-text-secondary); font-size: .85rem; }
+.application-shell .design-project .fluid-setup__choice button[aria-pressed="true"] { background: var(--color-bg-surface-raised); color: var(--color-accent-foreground); font-weight: 650; }
+.fluid-setup__re { font-size: .85rem; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+.fluid-setup__re[data-alert] { color: var(--color-status-warning-text); }
+.fluid-setup__more { border-top: 1px solid var(--color-border-default); }
+.fluid-setup__more > summary { display: flex; justify-content: space-between; gap: .7rem; padding: .45rem 0; cursor: pointer; font-weight: 600; list-style: none; }
+.fluid-setup__more > summary::before { content: "›"; margin-right: -.3rem; transition: transform .15s; }
+.fluid-setup__more[open] > summary::before { transform: rotate(90deg); }
+.fluid-setup__more > summary span { flex: 1; }
+.fluid-setup__more > summary small { font-weight: 400; color: var(--color-text-secondary); }
+.fluid-setup__more > .fluid-setup__field { margin-bottom: .5rem; }
+.fluid-setup__start { position: sticky; bottom: -1rem; z-index: 1; display: grid; gap: .4rem; margin: .2rem -1rem 0; padding: .7rem 1rem; background: var(--color-bg-surface); border-top: 1px solid var(--color-border-default); font-size: .85rem; }
+.fluid-setup__start > p { color: var(--color-text-secondary); }
+.fluid-setup__start > p[role="alert"] { color: var(--color-status-danger-text); }
+.application-shell .design-project .fluid-setup button.fluid-setup__go { min-height: 2.6rem; border: 0; background: var(--color-accent-primary); color: var(--color-text-on-accent, #fff); font-weight: 700; }
+.application-shell .design-project .fluid-setup button.fluid-setup__go:disabled { opacity: .5; }
+.application-shell .design-project .fluid-setup button.fluid-setup__back[type="button"] { min-height: 1.8rem; border: 0; background: transparent; box-shadow: none; color: var(--color-text-secondary); text-decoration: underline; text-underline-offset: .2em; }
+
+/* The same form lying down, under the flowsheet over time. */
+.fluid-setup.time-new { grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); align-items: start; gap: .8rem 1.2rem; padding-block: .3rem .7rem; }
+.time-new .fluid-setup__field { grid-template-columns: minmax(0, 1fr); align-content: start; }
+.time-new .fluid-setup__field > p { grid-column: 1; }
+.time-new__go { display: grid; gap: .3rem; align-content: start; padding-top: 1.35rem; font-size: .85rem; }
+.time-new__go p[role="alert"] { color: var(--color-status-danger-text); }
+.time-live { display: flex; align-items: center; gap: .9rem; margin: 0; font-variant-numeric: tabular-nums; }
+.time-live__bar { flex: 1; height: .4rem; overflow: hidden; border-radius: .2rem; background: var(--color-bg-subtle); }
+.time-live__bar i { display: block; height: 100%; border-radius: inherit; background: var(--color-accent-primary); transition: width .6s linear; }

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { listenForJarvisChange } from "../../app/workspaceActionSurface";
+import { useEffect, useMemo, useState, useRef } from "react";
 
 import {
   getSystemInfo as readFinalSystemInfo,
@@ -28,7 +29,6 @@ type Props = Readonly<{
   workspaceId: string | null;
   onWorkspaceChange: (workspaceId: string) => void;
   projectSearch?: React.ReactNode;
-  jarvis?: React.ReactNode;
   onRecordSelect?: (ref: string | null, label?: string) => void;
   requestedRecordRef?: string | null;
 }>;
@@ -51,7 +51,7 @@ function JarvisReadBoundary({ detail }: Readonly<{ detail: string }>) {
   return <Panel title="Jarvis" className="final-fusion__jarvis" status="Read context only"><div className="final-fusion__jarvis-body"><div className="final-fusion__context-note">Browsing does not add records to Jarvis context. Explicit context insertion remains separately governed.</div><div className="final-fusion__bubble">{detail}</div><div className="final-fusion__composer" aria-disabled="true"><span>Ask Jarvis about an exact selected record…</span><button type="button" disabled>Send</button></div></div></Panel>;
 }
 
-function ProjectBasis({ readOnly, records, workspaces, workspaceId, onWorkspaceChange, loading, error, searchPanel, requestedRecordRef, jarvis, onRecordSelect, onChanged }: Readonly<{ readOnly: boolean; records: WorkspaceRecords; workspaces: FinalWorkspace[]; workspaceId: string | null; onWorkspaceChange: (id: string) => void; loading: boolean; error: string | null; searchPanel?: React.ReactNode; requestedRecordRef?: string | null; jarvis?: React.ReactNode; onRecordSelect?: (ref: string | null, label?: string) => void; onChanged: () => void }>) {
+function ProjectBasis({ readOnly, records, workspaces, workspaceId, onWorkspaceChange, loading, error, searchPanel, requestedRecordRef, onRecordSelect, onChanged }: Readonly<{ readOnly: boolean; records: WorkspaceRecords; workspaces: FinalWorkspace[]; workspaceId: string | null; onWorkspaceChange: (id: string) => void; loading: boolean; error: string | null; searchPanel?: React.ReactNode; requestedRecordRef?: string | null; onRecordSelect?: (ref: string | null, label?: string) => void; onChanged: () => void }>) {
   const [basisMode, setBasisMode] = useState<"records" | "map">("records");
   const [editing, setEditing] = useState<FinalRequirement | null>(null);
   const [activeHistoryTarget, setActiveHistoryTarget] = useState<HistoryTarget | null>(null);
@@ -91,7 +91,7 @@ function ProjectBasis({ readOnly, records, workspaces, workspaceId, onWorkspaceC
         <button type="button" aria-pressed={basisMode === "map"} onClick={() => setBasisMode("map")}>Mappa</button>
       </div>
       {basisMode === "records" && <div className="basis-records">
-        {loading ? <p role="status">Loading project records…</p> : error ? <p role="alert">{error}</p> : <>
+        {loading && !groups.some(group => group.rows.length) ? <p role="status">Loading project records…</p> : error ? <p role="alert">{error}</p> : <>
           {!groups.some(group => group.rows.length) && <p>No current basis records. Add a requirement below to start this project.</p>}
           {groups.map(group => <section key={group.title} className="basis-group">
             <h3>{group.title} <span>{group.rows.length}</span></h3>
@@ -130,7 +130,6 @@ function ProjectBasis({ readOnly, records, workspaces, workspaceId, onWorkspaceC
         />
       )}
     </Panel>
-    <section className="final-fusion__panel final-fusion__jarvis" aria-label="Jarvis">{jarvis}</section>
   </div>;
 }
 
@@ -145,8 +144,9 @@ function Runtime({ system, loading, error }: Readonly<{ system: SystemInfoRespon
   return <div className="final-fusion__workbench final-fusion__workbench--coding"><Panel title="Runtime" className="final-fusion__runtime-main" status="Observed system facts"><div className="final-fusion__repo-status"><div><strong>JarvisOS runtime identity</strong><span>Exact executed SHA vs remote SHA observer unavailable</span></div><span className="final-fusion__unknown">Unknown</span></div><div className="final-fusion__runtime-body"><section className="final-fusion__compare"><div className="final-fusion__version-card"><small>Local current · actually executed</small><strong>LOCAL · Unknown SHA</strong><code>{system?.environment ?? "Environment unknown"}</code><p>{system ? `${system.app_name} ${system.version} is reporting through /system/info, but that does not prove an executed Git SHA.` : "No exact local code identity is proven."}</p></div><div className="final-fusion__delta">→<span>Unknown</span></div><div className="final-fusion__version-card is-remote"><small>GitHub latest · remote exact</small><strong>REMOTE · Unknown</strong><code>Repository observer unavailable</code><p>The frontend does not call GitHub directly or infer alignment.</p></div></section><section className="final-fusion__runtime-services"><Panel title="Observed backend" status={loading ? "Loading" : error ? "Read error" : system?.database.ready ? "Database ready" : "Unknown"}>{error ? <div className="final-fusion__empty">{error}</div> : <div className="final-fusion__facts"><div>Application · {system?.app_name ?? "Unknown"}</div><div>Version · {system?.version ?? "Unknown"}</div><div>Environment · {system?.environment ?? "Unknown"}</div><div>Database initialized · {system ? String(system.database.initialized) : "Unknown"}</div></div>}</Panel><Panel title="Update / terminal" status="Unavailable"><div className="final-fusion__empty">Safe update and terminal EXECUTE authority are not present in 100f.</div></Panel></section></div></Panel><div className="final-fusion__rightstack"><JarvisReadBoundary detail="Observed /system/info facts may be discussed, but local executed SHA, remote exact SHA and alignment remain Unknown." /><Panel title="Runtime facts" className="final-fusion__facts" status="READ"><div className="final-fusion__empty">System observations are backend-provided. No GitHub or process authority exists in the browser.</div></Panel></div></div>;
 }
 
-export default function FinalOperatorReadSurface({ kind, readOnly = false, workspaceId, onWorkspaceChange, projectSearch, requestedRecordRef, jarvis, onRecordSelect }: Props) {
+export default function FinalOperatorReadSurface({ kind, readOnly = false, workspaceId, onWorkspaceChange, projectSearch, requestedRecordRef, onRecordSelect }: Props) {
   const [reloadNonce, setReloadNonce] = useState(0);
+  const shownFor = useRef("");
   const [workspaces, setWorkspaces] = useState<FinalWorkspace[]>([]);
   const [records, setRecords] = useState<WorkspaceRecords>(emptyRecords);
   const [system, setSystem] = useState<SystemInfoResponse | null>(null);
@@ -174,7 +174,8 @@ export default function FinalOperatorReadSurface({ kind, readOnly = false, works
   useEffect(() => {
     if (kind === "runtime" || !activeWorkspaceId) return;
     let alive = true;
-    setRecords(emptyRecords);
+    if (shownFor.current !== `${kind}/${activeWorkspaceId}`) setRecords(emptyRecords); // read again: what is there stays meanwhile
+    shownFor.current = `${kind}/${activeWorkspaceId}`;
     setLoading(true); setError(null);
     const calls = kind === "models"
       ? Promise.all([Promise.resolve([] as FinalRequirement[]), Promise.resolve([] as FinalParameter[]), Promise.resolve([] as FinalAssumption[]), Promise.resolve([] as FinalDecision[]), listFinalModelSpecs(activeWorkspaceId)])
@@ -183,6 +184,7 @@ export default function FinalOperatorReadSurface({ kind, readOnly = false, works
     return () => { alive = false; };
   }, [activeWorkspaceId, kind, reloadNonce]);
 
+  useEffect(() => (kind === "project-basis" ? listenForJarvisChange(() => setReloadNonce((n) => n + 1)) : undefined), [kind]);
   useEffect(() => {
     if (kind !== "project-basis" || !activeWorkspaceId) return;
     const onWorkspaceAction = (event: Event) => {
@@ -197,5 +199,5 @@ export default function FinalOperatorReadSurface({ kind, readOnly = false, works
 
   if (kind === "runtime") return <Runtime system={system} loading={loading} error={error} />;
   if (kind === "models") return <Models records={records} workspaces={workspaces} workspaceId={activeWorkspaceId} onWorkspaceChange={onWorkspaceChange} loading={loading} error={error} />;
-  return <ProjectBasis readOnly={readOnly} records={records} workspaces={workspaces} workspaceId={activeWorkspaceId} onWorkspaceChange={onWorkspaceChange} loading={loading} error={error} searchPanel={projectSearch} requestedRecordRef={requestedRecordRef} jarvis={jarvis} onRecordSelect={onRecordSelect} onChanged={() => setReloadNonce(n => n + 1)} />;
+  return <ProjectBasis readOnly={readOnly} records={records} workspaces={workspaces} workspaceId={activeWorkspaceId} onWorkspaceChange={onWorkspaceChange} loading={loading} error={error} searchPanel={projectSearch} requestedRecordRef={requestedRecordRef} onRecordSelect={onRecordSelect} onChanged={() => setReloadNonce(n => n + 1)} />;
 }

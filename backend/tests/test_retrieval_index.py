@@ -6,6 +6,7 @@ import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -616,23 +617,21 @@ def test_hermes_operational_memory_ranks_below_non_operational_sources() -> None
 
 
 def test_e5_embedder_prefixes_query_and_passage_differently() -> None:
-    """multilingual-e5 requires distinct "query: "/"passage: " prefixes; injects a fake
-    SentenceTransformer-like object so no model download or network happens in tests."""
+    """multilingual-e5 requires distinct "query: "/"passage: " prefixes; both parts of the model are
+    stand-ins, so no model file or network is needed."""
+    calls: list[str] = []
 
-    class _RecordingModel:
-        def __init__(self) -> None:
-            self.calls: list[str] = []
-
-        def encode(self, text: str, normalize_embeddings: bool = True) -> list[float]:
-            self.calls.append(text)
-            return [1.0, 0.0]
+    class _Tokenizer:
+        def encode(self, text: str) -> SimpleNamespace:
+            calls.append(text)
+            return SimpleNamespace(ids=[1, 2])
 
     embedder = object.__new__(retrieval_index.E5Embedder)
-    model = _RecordingModel()
-    embedder.model = model
-    assert embedder.embed("hello") == (1.0, 0.0)
-    assert embedder.embed_query("hello") == (1.0, 0.0)
-    assert model.calls == ["passage: hello", "query: hello"]
+    embedder.tokenizer = _Tokenizer()
+    embedder.model = SimpleNamespace(run=lambda _names, inputs: [[[float(inputs["input_ids"].size), 0.0]]])
+    assert embedder.embed("hello") == (2.0, 0.0)
+    assert embedder.embed_query("hello") == (2.0, 0.0)
+    assert calls == ["passage: hello", "query: hello"]
 
 
 def test_sqlite_vec_matches_python_fallback_ranking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

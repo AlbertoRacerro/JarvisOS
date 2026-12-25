@@ -1,0 +1,44 @@
+"""Why a tool refused, in words the model can act on: which field is wrong and what it may be. Never the value sent."""
+from __future__ import annotations
+
+from collections import OrderedDict
+from collections.abc import Iterable
+from typing import Any
+
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+_MAX_CHARS = 400
+_reasons: OrderedDict[str, str] = OrderedDict()
+
+
+def note_refusal(call_id: str, reason: str | Exception) -> None:
+    """Keep the reason of this call until the supervisor answers it."""
+    text = reason if isinstance(reason, str) else problem_text(reason)
+    if text:
+        _reasons[call_id] = text[:_MAX_CHARS]
+        while len(_reasons) > 64:  # a call that was stopped never asks for its reason
+            _reasons.popitem(last=False)
+
+
+def take_refusal(call_id: str) -> str | None:
+    return _reasons.pop(call_id, None)
+
+
+def unknown_fields(given: Iterable[str], known: Iterable[str], what: str) -> str | None:
+    """A field nobody reads would be lost in silence: say which one, and which exist."""
+    names = list(known)
+    wrong = [str(key)[:40] for key in given if key not in names]
+    return f"{what} has no field {', '.join(wrong[:5])}; its fields are: {', '.join(names)}" if wrong else None
+
+
+def problem_text(problem: Exception) -> str:
+    if isinstance(problem, ValidationError):
+        return "; ".join(f"{'.'.join(str(part) for part in item['loc']) or 'arguments'}: {item['msg']}"
+                         for item in problem.errors(include_url=False, include_input=False, include_context=False)[:4])
+    if isinstance(problem, HTTPException):
+        detail: Any = problem.detail
+        if isinstance(detail, dict):
+            detail = detail.get("message") or detail.get("detail") or detail.get("code")
+        return str(detail) if isinstance(detail, str) else ""
+    return ""
