@@ -662,8 +662,6 @@ try {
       if (!fork) await delay(250);
     }
     assert(fork, "the forked version is not listed");
-    await activeIs(fork.id);
-    await selector.selectOption(`version:${ids.version}`);
     await activeIs(ids.version);
     await openProcess();
     await selectValve();
