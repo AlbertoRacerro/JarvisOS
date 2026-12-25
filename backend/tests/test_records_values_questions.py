@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from app.core.database import initialize_database, open_sqlite_connection
+from app.modules.agents.hermes.supervisor import dispatch_tool
+from app.modules.agents.hermes.take_back_tool import changes_to_take_back
+from app.modules.ai.agent_contracts import AgentSessionRef, StructuredToolCall
 from app.modules.ai.project_sheet import project_sheet
 from app.modules.workspace_actions import service
 from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
@@ -19,9 +24,9 @@ def project(tmp_path, monkeypatch):
     return create_workspace(WorkspaceCreate(name="Pontoon", slug="pontoon")).id
 
 
-def submit(project, *actions):
+def submit(project, *actions, thread="t", message="i"):
     return service.submit(project, ActionRequest(surface="decisions", base_revision="current", actions=list(actions)),
-                          ActionOrigin(kind="local", thread_id="t", interaction_id="i", model="m", ai_job_id="j"))
+                          ActionOrigin(kind="local", thread_id=thread, interaction_id=message, model="m", ai_job_id="j"))
 
 
 def rows(sql):
@@ -64,3 +69,36 @@ def test_a_question_is_closed_by_the_decision_that_answers_it(project):
 def test_all_or_nothing(project):
     refused = submit(project, VALUE, {"op": "close_question", "question_id": "none"})
     assert refused.state == "refused" and rows("SELECT COUNT(*) FROM parameters") == [(0,)]
+
+
+def take_back(project, thread="t", **arguments):
+    now = datetime.now(UTC)
+    call = StructuredToolCall(
+        call_id="c", capability_id="jarvis.take_back", grant_id="session-turn", correlation_id="c", arguments=arguments,
+        requested_at=now, deadline_at=now + timedelta(seconds=60),
+        session_ref=AgentSessionRef(jarvis_thread_id=thread, hermes_session_id="s", profile_id="isaac", workspace_id=project,
+                                    generation=1, upstream_revision="test"))
+    return dispatch_tool(call, live_grants={})
+
+
+def test_saying_undo_takes_back_the_last_message_that_changed_something_and_only_in_this_chat(project):
+    submit(project, {"op": "record_decision", "title": "Pump", "decision_text": "Peristaltic", "ledger_state": "working"})
+    submit(project, VALUE, message="i2")
+    submit(project, {"op": "open_question", "title": "Which wall?"}, message="i2")
+    submit(project, {"op": "open_question", "title": "Which boat?"}, thread="another")
+    assert len(changes_to_take_back(project, "t")) == 3 and changes_to_take_back(project, "new") == []
+    done = take_back(project).result
+    assert len(done["taken_back"]) == 2 and done["could_not"] == [] and len(done["changes_before_these"]) == 1
+    sheet = project_sheet(project)
+    assert "Pump" in sheet and "Which boat?" in sheet and "Wall thickness" not in sheet and "Which wall?" not in sheet
+    assert len(take_back(project, last=5).result["taken_back"]) == 1 and "Pump" not in project_sheet(project)
+    assert "notice" in take_back(project).result
+    assert take_back(project, last=0).error_code == "invalid_arguments"
+
+
+def test_what_cannot_be_taken_back_is_said_with_its_reason(project):
+    submit(project, {"op": "open_question", "title": "Which wall?"}, message="i1")
+    (question,), = rows("SELECT id FROM design_questions")
+    submit(project, {"op": "close_question", "question_id": question}, thread="another")
+    done = take_back(project).result
+    assert done["taken_back"] == [] and done["could_not"][0]["why"]

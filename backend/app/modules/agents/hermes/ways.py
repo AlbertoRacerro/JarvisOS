@@ -179,10 +179,25 @@ ENOUGH_SEARCHING = (
     "what to ask the supplier. What you did not find is \"not published\".)"
 )
 
+# What this message needs at hand. Read from its meaning, in any language: a list of words only ever knows its own.
+NEEDS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "write_down": ("the user settles something the project must remember: takes or changes a decision, gives a value or a "
+                   "measure of the project, leaves something to be decided, sets a step or a reminder, or asks to note it",
+                   ("records_read", "records_act")),
+    "costs": ("what the plant or a version of it costs, its economics", ("economics_read", "economics_act")),
+    "materials": ("the material of a part, its data or its choice", ("materials_read", "materials_act")),
+    "flow_simulation": ("a flow or heat simulation (CFD): set up, start, stop or read", ("generic_cfd_read", "generic_cfd_act")),
+    "strength": ("whether a part holds: stress, buckling, bending, waves, fatigue", ("structural_screening_read",)),
+    "drawing": ("the shape of a part: draw it, change it, or read its sketch", ("cad_draft_read", "cad_draft")),
+    "spreadsheet": ("the named parameters of a FreeCAD file", ("freecad_params_read", "freecad_params_act")),
+    "code": ("how Jarvis itself is built or is running", ("repo_read", "dev_read")),
+}
+MAX_NEEDS = 3
 _SCHEMA: dict[str, object] = {
     "type": "object", "properties": {"ways": {
-        "type": "array", "items": {"type": "string", "enum": list(WAYS)}, "maxItems": MAX_WAYS}},
-    "required": ["ways"], "additionalProperties": False,
+        "type": "array", "items": {"type": "string", "enum": list(WAYS)}, "maxItems": MAX_WAYS}, "needs": {
+        "type": "array", "items": {"type": "string", "enum": list(NEEDS)}, "maxItems": MAX_NEEDS}},
+    "required": ["ways", "needs"], "additionalProperties": False,
 }
 _REQUEST = (
     "Say which ways of working the user's message asks for. Do not answer the message. Usually none. Choose one only if "
@@ -190,22 +205,26 @@ _REQUEST = (
     "A plain question with a short factual answer, an order to do something, a choice between two options, or a sentence "
     "that says NOT to do it: empty list.\n"
     + "\n".join(f"{name}: {way.asked_when}." for name, way in WAYS.items())
+    + "\n\nApart from that, say what the message needs at hand. An order to note, draw, start, change or undo something, "
+    "and a choice already made, are only needs: for them the ways of working stay an empty list. Nothing of these: empty list.\n"
+    + "\n".join(f"{name}: {when}." for name, (when, _tools) in NEEDS.items())
 )
 
 
 def recognise_ways(question: str, previous: Sequence[str], *, closing: str = "", runner: Callable[..., Any], route_class: str | None,
                    workspace_id: str | None, session: str) -> list[str]:
-    """The ways this message asks for, at most two. Reading fails: an ordinary answer, never a lost one."""
+    """The ways this message asks for, at most two, then what it needs. Reading fails: an ordinary answer, never a lost one."""
     before = (f"The previous message asked for: {', '.join(previous)}. Asking for more of the same means it again.\n\n"
               if previous else "")
     if closing.strip():  # "yes, do it" says nothing without what was offered
         before += f"Jarvis's previous answer ended with:\n{closing.strip()[-400:]}\n(\"Thanks\" is not a yes.)\n\n"
     try:
         outcome = runner(user_prompt=f"{_REQUEST}\n\n{before}Message:\n{question}", task_kind="general",
-                         route_class=route_class, workspace_id=workspace_id, max_output_tokens=60, temperature=0.0,
+                         route_class=route_class, workspace_id=workspace_id, max_output_tokens=90, temperature=0.0,
                          structured_output_schema=_SCHEMA, metadata={"reasoning_effort": "none", "session": session})
-        found = json.loads(outcome.response.text)["ways"]
-        return [name for name in dict.fromkeys(found) if name in WAYS][:MAX_WAYS]
+        found = json.loads(outcome.response.text)
+        return [*[name for name in dict.fromkeys(found["ways"]) if name in WAYS][:MAX_WAYS],
+                *[name for name in dict.fromkeys(found.get("needs", [])) if name in NEEDS][:MAX_NEEDS]]
     except Exception as exc:  # noqa: BLE001 - the answer matters more than its form
         logger.warning("Ways of working not read from the message: %s", type(exc).__name__)
         return []

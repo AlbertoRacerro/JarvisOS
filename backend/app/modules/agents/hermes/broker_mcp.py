@@ -928,6 +928,13 @@ _FRONTIER_ASK_TOOL = {
         "additionalProperties": False,
     },
 }
+_TAKE_BACK_TOOL = {
+    "name": "jarvis_take_back",
+    "description": ("Only when the user asks to go back: undo what this chat changed in the project, newest first: records, values, flowsheet, geometry. Without "
+                    "`last`, everything the latest answer that changed something did; with it, that many changes."),
+    "inputSchema": {"type": "object", "properties": {"last": {"type": "integer", "minimum": 1, "maximum": 20}},
+                    "required": [], "additionalProperties": False},
+}
 _TOOL_DISCOVER_TOOL = {
     "name": "jarvis_tool_discover",
     "description": "Discover and unlock specialized tools for the current turn by area, query, or exact names.",
@@ -1211,7 +1218,7 @@ _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOO
           _BLOCKER_COVERAGE_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_WEB_SEARCH_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
-          _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL, _FRONTIER_ASK_TOOL]
+          _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL, _FRONTIER_ASK_TOOL, _TAKE_BACK_TOOL]
 _NAMED = ({tool["name"] for tool in _TOOLS if tool is not _TOOL}
           | {"paper_search", "patent_read", "browser_page_read", "paper_pdf_read", "turn_plan", "jarvis_tool_discover"})
 

@@ -177,7 +177,8 @@ def test_mcp_protocol_discloses_only_broker_tool() -> None:
         "jarvis_blocker_coverage_act", "jarvis_environment_fetch",
         "jarvis_bench_read", "jarvis_bench_run",
         "jarvis_python", "jarvis_paper_search", "jarvis_patent_read", "jarvis_web_search", "jarvis_browser_page_read", "jarvis_paper_pdf_read",
-        "jarvis_turn_plan", "jarvis_consult", "jarvis_consult_read", "jarvis_frontier_ask"]
+        "jarvis_turn_plan", "jarvis_consult", "jarvis_consult_read", "jarvis_frontier_ask",
+        "jarvis_take_back"]
     for name in ("jarvis_process_read", "jarvis_bluecad_read", "jarvis_studio_read", "jarvis_versions_read"):
         schema = next(tool["inputSchema"] for tool in _TOOLS if tool["name"] == name)
         assert schema["required"] == ["grant_id"]
@@ -217,7 +218,7 @@ def test_compact_relay_proposal_executes_turn_plan(monkeypatch: pytest.MonkeyPat
         compact = hermes_supervisor_module.compact_tool_schemas([tool])[0]["function"]
         assert payload["tools"] == [{
             "name": compact["name"], "description": compact["description"],
-            "parameters": {name: "|".join(str(v) for v in prop["enum"]) if "enum" in prop else prop.get("type", "object")
+            "parameters": {name: hermes_supervisor_module._local_tool_prompt_param(prop)
                            for name, prop in compact["parameters"]["properties"].items()},
             "required": compact["parameters"].get("required", []),
         }]

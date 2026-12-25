@@ -320,9 +320,15 @@ def list_assumptions(workspace_id: str) -> list[AssumptionRead]:
     return rows_to_models(rows, AssumptionRead)
 
 
-def create_parameter_in_transaction(
-    connection: sqlite3.Connection, workspace_id: str, payload: ParameterCreate
+def create_parameter(
+    workspace_id: str, payload: ParameterCreate, connection: sqlite3.Connection | None = None
 ) -> ParameterRead:
+    """With a connection it is one step of the caller's transaction."""
+    if connection is None:
+        with open_sqlite_connection() as own:
+            created = create_parameter(workspace_id, payload, own)
+            own.commit()
+        return created
     now = utc_now()
     record_id = str(uuid4())
     _require_workspace(connection, workspace_id)
@@ -371,13 +377,6 @@ def create_parameter_in_transaction(
     )
     row = connection.execute("SELECT * FROM parameters WHERE id = ?", (record_id,)).fetchone()
     return row_to_model(row, ParameterRead)
-
-
-def create_parameter(workspace_id: str, payload: ParameterCreate) -> ParameterRead:
-    with open_sqlite_connection() as connection:
-        created = create_parameter_in_transaction(connection, workspace_id, payload)
-        connection.commit()
-    return created
 
 
 def list_parameters(workspace_id: str) -> list[ParameterRead]:

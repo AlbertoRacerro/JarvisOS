@@ -80,6 +80,7 @@ TOOL_AREAS: dict[str, dict[str, Any]] = {
             "jarvis_consult",
             "jarvis_consult_read",
             "jarvis_frontier_ask",
+            "jarvis_take_back",
         ),
     },
     "code_dev": {

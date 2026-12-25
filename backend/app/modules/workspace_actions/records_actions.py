@@ -38,7 +38,7 @@ from app.modules.modeling.project_knowledge_owner import (
     retire_decision_in_transaction,
     update_decision_in_transaction,
 )
-from app.modules.modeling.service import create_parameter_in_transaction
+from app.modules.modeling.service import create_parameter
 from app.modules.workspace_actions.models import (
     ActionOrigin,
     ActionOutcome,
@@ -636,11 +636,11 @@ def _write_value(connection: sqlite3.Connection, workspace_id: str, action: Reco
         "AND COALESCE(lifecycle_state, 'active') = 'active' AND status != 'proposed' ORDER BY updated_at DESC, rowid DESC LIMIT 1",
         (workspace_id, name)).fetchone()
     if prior is None:
-        created = create_parameter_in_transaction(connection, workspace_id, ParameterCreate(
-            name=name, value=value, unit=unit, value_status=action.known_as, source_ref=source))
+        created = create_parameter(workspace_id, ParameterCreate(
+            name=name, value=value, unit=unit, value_status=action.known_as, source_ref=source), connection)
         return ({"kind": "value_created", "id": created.id, "expected_updated_at": created.updated_at},
                 ChangeLine(label=f"Value: {name}", before=None, after=f"{value} {unit} ({action.known_as})"))
-    fields = {"value": value, "unit": unit, "value_status": action.known_as, "source_ref": source,
+    fields: dict[str, Any] = {"value": value, "unit": unit, "value_status": action.known_as, "source_ref": source,
               "value_min": None, "value_max": None}  # the old bounds belonged to the old figure
     updated = update_parameter_in_transaction(connection, prior["id"], ParameterUpdate(
         workspace_id=workspace_id, expected_updated_at=prior["updated_at"], **fields))

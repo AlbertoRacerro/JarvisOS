@@ -14,7 +14,8 @@ from uuid import uuid4
 from app.core.database import open_sqlite_connection
 from app.modules.agents.hermes.number_check import checked_block, data_of_answer, number_check, user_turn
 from app.modules.agents.hermes.number_check import schedule as schedule_number_check
-from app.modules.agents.hermes.ways import WAYS, interaction_ways
+from app.modules.agents.hermes.take_back_tool import changes_to_take_back
+from app.modules.agents.hermes.ways import NEEDS, WAYS, interaction_ways
 from app.modules.ai.agent_contracts import MAX_USER_PROMPT_CHARS
 from app.modules.ai.context_builder import (
     ContextSelectionSpec,
@@ -743,6 +744,8 @@ def _run_work_turn(
                     "Objections by a reader who saw the user's words but none of your answers. Weigh each one: use what "
                     f"holds, drop what does not.\n{objections}")})
     tools = _turn_tools(surface_brief.surface, prompt, ways or ())
+    if ways is not None and changes_to_take_back(workspace_id, thread_id):
+        tools.append("mcp__jarvis__jarvis_take_back")
     workspace = get_workspace(workspace_id)
     refreshed_envelope = _jarvis_system_envelope(
         workspace_id=workspace_id,
@@ -756,7 +759,8 @@ def _run_work_turn(
     grant_text = _install_hermes_retrieval_grant(worker, payload, workspace_id, thread_id,
                                                  compact=True) or ""
     surface_text = _install_surface_grants(worker, workspace_id, thread_id,
-                                           payload.surface_context, surface_brief, compact=True, question=prompt)
+                                           payload.surface_context, surface_brief, compact=True, question=prompt,
+                                           needs=ways or ())
     grant_text = "\n".join(part for part in (grant_text, surface_text) if part)
     # Spec 344 review: jarvis:agent-grant first, then jarvis:system-envelope, then the rest
     # so HermesSupervisor.turn's 16-block slicing and 12,000 char prompt cap never drop grant IDs.
@@ -1203,7 +1207,7 @@ def _has_structural_screening_keywords(question: Any) -> bool:
 
 def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_id: str,
                             surface_ref: Any, brief: Any, *, compact: bool = False,
-                            question: str = "") -> str:
+                            question: str = "", needs: Sequence[str] = ()) -> str:
     """Issue the calculation grant plus the tools matching this interaction's owner-derived surface."""
     from datetime import UTC, datetime
 
@@ -1275,7 +1279,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         f"mcp__jarvis__jarvis_records_act grant_id={records_act_grant_id}."
     )
     include_economics = (
-        _has_economics_keywords(question)
+        "costs" in needs
+        or _has_economics_keywords(question)
         or getattr(brief, "surface", None) == "economics"
         or getattr(surface_ref, "route_id", None) in {"design-costs", "design-economics"}
     )
@@ -1298,7 +1303,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
             f"mcp__jarvis__jarvis_economics_act grant_id={econ_act_grant_id}."
         )
     include_generic_cfd = (
-        _has_generic_cfd_keywords(question)
+        "flow_simulation" in needs
+        or _has_generic_cfd_keywords(question)
         or getattr(brief, "surface", None) == "generic_cfd"
         or getattr(surface_ref, "route_id", None) in {"design-cfd", "design-generic-cfd"}
     )
@@ -1321,7 +1327,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
             f"mcp__jarvis__jarvis_generic_cfd_act grant_id={cfd_act_grant_id}."
         )
     include_structural_screening = (
-        _has_structural_screening_keywords(question)
+        "strength" in needs
+        or _has_structural_screening_keywords(question)
         or getattr(brief, "surface", None) in {"bluecad", "mechanics"}
         or getattr(surface_ref, "route_id", None) in {"design-bluecad", "design-mechanics", "design-project"}
     )
@@ -1540,7 +1547,12 @@ def _turn_tools(surface: str, question: str = "", ways: Sequence[str] = ()) -> l
         names.extend(["bench_read", "bench_run"])
     else:
         names.extend(["knowledge_read", "turn_plan", "paper_search", "records_read"])
-    needed = [name for way in ways for name in WAYS[way].tools]
+    needed = [name for way in ways if way in WAYS for name in WAYS[way].tools]
+    at_hand = [name for need in ways if need in NEEDS for name in NEEDS[need][1]]
+    if at_hand and not needed:
+        needed = [*names[1:], *at_hand, "knowledge_read"]
+    elif at_hand:
+        needed = [*needed, *at_hand]
     if needed:
         names = [*names[:3 if surface in {"process", "bluecad", "studio", "versions"} else 1], *needed]
         return [prefix + name for name in dict.fromkeys(names)]
@@ -2074,6 +2086,7 @@ _TOOL_ACTIVITY = {
     "jarvis_structural_screening_read": "Running closed-form structural screening…",
     "jarvis_records_read": "Reading roadmap, reminders & decisions…",
     "jarvis_records_act": "Writing record…",
+    "jarvis_take_back": "Undoing the last changes…",
     "jarvis_blocker_coverage_act": "Updating blocker coverage…",
     "jarvis_environment_fetch": "Fetching weather data…",
     "jarvis_retrieval_query": "Searching knowledge…",
