@@ -27,6 +27,8 @@ assert.equal(validField3d(missing), false);
 // The field is painted on the part (one 3D space), no longer in a viewer of its own.
 const canvas = fs.readFileSync(new URL("../src/components/space3d/SpaceCanvas.tsx", import.meta.url), "utf8");
 assert.match(canvas, /Calcolato un quarto del tubo; il resto è la sua immagine speculare/);
+assert.match(canvas, /space3d__mirror">¼ calcolato, il resto è specchiato/, "the notice is visible text, not only a tooltip");
+assert.match(canvas, /mirrored\(local\) \? " · punto specchiato"/, "the probe says when a point is a mirror image");
 assert.match(canvas, /painted\.symmetry\.mirror_planes\.length/);
 assert.match(canvas, /Valori e posizioni restano quelli calcolati/);
 assert.match(fs.readFileSync(new URL("../src/pages/DesignPartView.tsx", import.meta.url), "utf8"), /validField3d\(field\)/);

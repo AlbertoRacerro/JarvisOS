@@ -42,16 +42,18 @@ function Figure({ label, value, unit, note, alert }: Readonly<{ label: string; v
 }
 
 /** Below the part: the few numbers that decide, the run's checks, and the values along the tube tied to the 3D view. */
-export default function FluidDock({ shown, before, station, onStation }: Readonly<{
+export default function FluidDock({ run, previous, shown, before, station, onStation }: Readonly<{
+  /** The chosen run and the one it is compared with; their numbers do not depend on a 3D field being there. */
+  run: CfdRun | undefined; previous: CfdRun | undefined;
   shown: Shown | null; before: Shown | null; station: number | null; onStation(x: number): void;
 }>) {
   const [open, setOpen] = useState(true);
-  if (!shown) return null;
-  const measured = shown.run.measurement?.status === "measured" ? shown.run.measurement : null;
-  const old = before?.run.measurement?.status === "measured" ? before.run.measurement : null;
-  const error = measured?.comparison?.signed_error_vs_colebrook ?? measured?.comparison?.signed_error;
+  if (!run) return null;
+  const measured = run.measurement?.status === "measured" ? run.measurement : null;
+  const old = previous?.measurement?.status === "measured" ? previous.measurement : null;
+  const drop = measured?.pressure_gradient_pa_m, laminar = measured?.comparison?.hagen_poiseuille_pa_m;
+  const error = measured?.comparison?.signed_error_vs_colebrook ?? (typeof drop === "number" && laminar ? drop / laminar - 1 : undefined);
   const reference = measured?.comparison?.signed_error_vs_colebrook !== undefined ? "Colebrook" : "Hagen-Poiseuille";
-  const drop = measured?.pressure_gradient_pa_m;
   const change = typeof drop === "number" && typeof old?.pressure_gradient_pa_m === "number" && old.pressure_gradient_pa_m
     ? (drop / old.pressure_gradient_pa_m - 1) * 100 : null;
   const signed = (value: number) => `${value > 0 ? "+" : ""}${number(value, 2)}%`;
@@ -63,10 +65,10 @@ export default function FluidDock({ shown, before, station, onStation }: Readonl
       {typeof measured?.reynolds === "number" ? <Figure label="Reynolds" value={number(measured.reynolds)} /> : null}
       {typeof measured?.cells === "number" ? <Figure label="Celle" value={number(measured.cells)} /> : null}
     </dl>
-    <ul className="space3d-dock__checks" aria-label="Controlli della simulazione">{shown.run.quality?.checks.map((check) =>
+    <ul className="space3d-dock__checks" aria-label="Controlli della simulazione">{run.quality?.checks.map((check) =>
       <li key={check.id} data-status={check.status} title={check.detail}>{checkWord(check.id)}<span className="visually-hidden">: {check.status === "pass" ? "a posto" : check.status === "fail" ? "non a posto" : "non provata"}</span></li>)}</ul>
-    <button type="button" className="space3d-dock__toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>{open ? "Chiudi i grafici" : "Lungo il tubo"}</button>
-    {open ? <div className="space3d-dock__charts">
+    {shown ? <button type="button" className="space3d-dock__toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>{open ? "Chiudi i grafici" : "Lungo il tubo"}</button> : null}
+    {shown && open ? <div className="space3d-dock__charts">
       <Profile title="Pressione alla parete" name="p" {...{ shown, before, station, onStation }} />
       <Profile title="Velocità sull'asse" name="U" {...{ shown, before, station, onStation }} />
     </div> : null}

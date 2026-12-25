@@ -82,7 +82,7 @@ const blocks = read("src/pages/CfdResultsCompare.tsx");
 const slice = read("src/pages/CfdFieldSlicePanel.tsx");
 assert.ok(blocks.includes("{notConverged(run) ? <p>Not converged: values are a last iterate</p>"), "a finished run that missed its residual target says its values are a last iterate");
 assert.ok(blocks.includes('{scope ? <p role="note" className="design-project__result-scope">{scope}</p> : null}'), "every compared block carries its scope label");
-assert.ok(read("src/pages/DesignPartView.tsx").includes("scope={finished[0] ? coverageLabel(finished[0]) : null}") && read("src/components/space3d/SpaceCanvas.tsx").includes("{scope ? <small>{scope}</small> : null}"), "the 3D probe readout repeats the scope");
+assert.ok(read("src/pages/DesignPartView.tsx").includes("scope={finished[0] ? coverageLabel(finished[0]) : null}") && read("src/components/space3d/SpaceCanvas.tsx").includes("{scope ? <small title={scope}>{scope.split(\" · \")[0]}</small> : null}"), "the 3D probe readout repeats the scope");
 assert.ok(read("src/pages/CfdRunsPanel.tsx").includes('<details aria-label="Physical coverage" open>'), "run detail shows the full coverage manifest");
 assert.ok(page.includes("<CfdResultBlocks") && page.includes("<CfdRunPicker runs={cfdRuns} chosen={compareIds} onChoose={setCompareIds} />"), "Results shows the blocks and the picker");
 assert.ok(page.includes('node: stage === "CFD" ? "Results" :'), "selecting a component on CFD opens Results");

@@ -148,12 +148,12 @@ export function motionOf(outputs: readonly Output[]): Motion | null {
     const value = read(name);
     return typeof value === "number" ? [{ label, value: number(value * factor), unit, ...(note ? { note } : {}) }] : [];
   };
-  const per = (name: string) => { const value = read(name); return typeof value === "number" ? `${number(value)} m per metro d'onda` : undefined; };
+  const per = (name: string) => { const value = read(name); return typeof value === "number" ? `${number(value)} m per metro di ampiezza` : undefined; };
   const used = motionInputs(outputs);
-  const conditions = used ? `Prova con onda di ${number(used.wave)} m ogni ${number(used.period)} s e ${used.stiffness > 0 ? `ormeggio da ${number(used.stiffness / 1000)} kN/m` : "ormeggio senza rigidezza: per questo il tiro è zero"}.` : null;
+  const conditions = used ? `Prova con onda di ampiezza ${number(used.wave)} m (alta ${number(used.wave * 2)} m) ogni ${number(used.period)} s e ${used.stiffness > 0 ? `ormeggio da ${number(used.stiffness / 1000)} kN/m` : "ormeggio senza rigidezza: per questo il tiro è zero"}.` : null;
   return { heave: heave!, surge: surge!, pitch: pitch!, conditions, figures: [
     ...figure("heave_amplitude", "Su e giù", "m", 1, per("heave_rao")), ...figure("surge_amplitude", "Avanti e indietro", "m", 1, per("surge_rao")),
-    ...figure("pitch_amplitude", "Beccheggio", "°", 180 / Math.PI), ...figure("mooring_tension", "Tiro dell'ormeggio", "kN", 1 / 1000),
+    ...figure("pitch_amplitude", "Beccheggio", "°", 180 / Math.PI, typeof read("pitch_rao") === "number" ? `${number(read("pitch_rao")! * 180 / Math.PI)}° per metro di ampiezza` : undefined), ...figure("mooring_tension", "Tiro dell'ormeggio", "kN", 1 / 1000),
     ...figure("heave_acceleration", "Accelerazione verticale", "m/s²"), ...figure("heave_natural_period", "Periodo proprio", "s", 1, "verticale")] };
 }
 

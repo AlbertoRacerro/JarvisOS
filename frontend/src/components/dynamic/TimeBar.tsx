@@ -90,6 +90,11 @@ export default function TimeBar({ workspaceId, draft, runs, onValues }: Readonly
       </svg>
       <input type="range" aria-label="Istante della prova" min={0} max={Math.round(total)} step="any" disabled={!shown} value={shown ? shown.times[at]! - shown.times[0]! : 0}
         aria-valuetext={shown ? instantText(shown.times[at]!, start) : undefined}
+        onKeyDown={(event) => {
+          const step = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: Math.ceil(last / 10), PageDown: -Math.ceil(last / 10) }[event.key];
+          if (!step) return;
+          event.preventDefault(); setPlaying(false); setCursor(Math.min(last, Math.max(0, at + step)));
+        }}
         onChange={(event) => { setPlaying(false); setCursor(sampleAt(shown!.times, Number(event.target.value) + shown!.times[0]!)); }} />
     </div>
     <ul className="time-bar__names">{tags.map((tag, index) => <li key={tag} className={`time-bar__name--${index % 4}`}>{tag}</li>)}{light ? <li className="time-bar__name--light">luce</li> : null}</ul>

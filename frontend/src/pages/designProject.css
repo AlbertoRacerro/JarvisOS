@@ -384,3 +384,8 @@
 .design-project__inspector form, .design-project__inspector label { min-width: 0; }
 .design-project__inspector form { grid-template-columns: minmax(0, 1fr); }
 .design-project__inspector :is(select, input, textarea) { max-width: 100%; min-width: 0; }
+/* The guided path in the narrow left column: steps one under the other instead of a sideways strip. */
+.design-project__fold .guided-flow-bar { padding: .5rem 0; border: 0; background: none; box-shadow: none; }
+.design-project__fold .guided-flow-bar__path-bar, .design-project__fold .guided-flow-bar__questions-list { display: grid; grid-template-columns: minmax(0, 1fr); overflow: visible; }
+.design-project__fold .guided-flow-bar__path-bar > *, .design-project__fold .guided-flow-bar__question-card { min-width: 0; max-width: none; width: 100%; }
+.design-project__fold .guided-flow-bar__next-card { display: grid; }

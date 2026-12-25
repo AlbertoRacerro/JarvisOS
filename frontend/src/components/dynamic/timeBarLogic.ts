@@ -3,11 +3,15 @@ import { number } from "../space3d/space3dLogic";
 // The flowsheet over time: one quantity at a time, read on every unit at the cursor's instant.
 export type Quantity = Readonly<{ id: string; label: string; unit: string; offset?: number; factor?: number }>;
 const KNOWN: ReadonlyArray<Quantity> = [
-  { id: "temperature", label: "Temperatura", unit: "°C", offset: -273.15 }, { id: "velocity_m_s", label: "Velocità", unit: "m/s" },
+  { id: "T_K", label: "Temperatura", unit: "°C", offset: -273.15 }, { id: "temperature", label: "Temperatura", unit: "°C", offset: -273.15 },
+  { id: "velocity_m_s", label: "Velocità", unit: "m/s" },
   { id: "pressure_drop", label: "Caduta di pressione", unit: "Pa" }, { id: "pumping_power", label: "Potenza di pompaggio", unit: "W" },
   { id: "O2", label: "Ossigeno disciolto", unit: "mg/L", factor: 1000 }, { id: "X", label: "Concentrazione", unit: "g/L" }, { id: "N", label: "Nutriente", unit: "g/L" },
-  { id: "reynolds_number", label: "Reynolds", unit: "" }, { id: "circulation_Q_m3_s", label: "Portata di ricircolo", unit: "m³/h", factor: 3600 }
+  { id: "reynolds_number", label: "Reynolds", unit: "" }
 ];
+/** Totals and means of a whole culture loop: the engine files them under its first reactor's tag, but they are not that reactor's. */
+const LOOP = new Set(["X_mean", "N_mean", "volume_m3", "biomass_kg", "T_mean_K", "dic_mean_mol_m3", "pH_mean",
+  "pass_transit_time_s", "circulation_Q_m3_s", "net_dilution_1_s", "culture_residence_time_s"]);
 
 /** The quantities at least one flowsheet unit reports in this run; the known ones first, the others under their own name. */
 export function quantitiesOf(channels: Readonly<Record<string, string>>, tags: readonly string[]): Quantity[] {
@@ -16,9 +20,11 @@ export function quantitiesOf(channels: Readonly<Record<string, string>>, tags: r
   const ordered = [...tags].sort((a, b) => b.length - a.length);
   for (const [name, unit] of Object.entries(channels)) {
     const tag = ordered.find((item) => name.startsWith(`${item}_`));
-    if (tag) found.set(name.slice(tag.length + 1), unit);
+    const id = tag ? name.slice(tag.length + 1) : null;
+    if (id && !LOOP.has(id)) found.set(id, unit);
   }
-  const known = KNOWN.filter((item) => found.has(item.id));
+  // When the run computes the temperature, the profile it was given is only what surrounds the unit.
+  const known = KNOWN.filter((item) => found.has(item.id)).map((item) => item.id === "temperature" && found.has("T_K") ? { ...item, label: "Temperatura imposta dal meteo" } : item);
   const rest = [...found].filter(([id]) => !KNOWN.some((item) => item.id === id)).sort(([a], [b]) => a.localeCompare(b))
     .map(([id, unit]) => ({ id, label: id.replace(/_/g, " "), unit: unit === "1" ? "" : unit }));
   return [...known, ...rest];

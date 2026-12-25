@@ -14,7 +14,7 @@ const designTargets = read("src/app/designTargets.ts");
 
 assert.ok(motionPanel.includes('marine.rigid_body_waves'), "DesignMotionPanel must be backed by marine.rigid_body_waves");
 assert.ok(motionPanel.includes('design.panel.mechanics'), "DesignMotionPanel must declare design.panel.mechanics target");
-assert.ok(motionResults.includes('heave_rao') && motionResults.includes('surge_rao') && motionResults.includes('pitch_amplitude'), "the part shows heave, surge and pitch");
+assert.ok(motionResults.includes('heave_rao') && motionResults.includes('surge_rao') && motionResults.includes('pitch_rao'), "the part shows heave, surge, and pitch RAOs");
 assert.ok(motionResults.includes('heave_acceleration'), "DesignMotionPanel must display max acceleration");
 assert.ok(motionResults.includes('mooring_tension'), "DesignMotionPanel must display quasi-static mooring tension");
 assert.ok(motionPanel.includes('Controlli'), "DesignMotionPanel must include check sheet");

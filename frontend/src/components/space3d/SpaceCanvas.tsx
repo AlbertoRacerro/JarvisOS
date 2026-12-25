@@ -11,7 +11,7 @@ import "./space3d.css";
 
 type Props = Readonly<{
   /** The part as drawn in the CAD, or null when it has no geometry yet. */
-  geometryUrl: string | null;
+  geometryUrl: string | null; geometryState: GeometryState;
   lens: Lens;
   field: AvailableField | null;
   density: number | null;
@@ -36,10 +36,16 @@ const dispose = (root: THREE.Object3D) => root.traverse((item) => {
 });
 const boundsOf = (box: THREE.Box3): Bounds => ({ min: box.min.toArray(), max: box.max.toArray() });
 
-export default function SpaceCanvas({ geometryUrl, lens, field, density, scope = null, motion = null, station, onStation }: Props) {
+/** Why there is or is not a part to draw; only "none" and "undrawn" mean there is nothing to compare a computed field with. */
+export type GeometryState = "none" | "loading" | "failed" | "undrawn" | "ready";
+const GEOMETRY_WORD: Record<GeometryState, string | null> = { none: "Questo pezzo non ha ancora una geometria", loading: "Apro la geometria…",
+  failed: "La geometria di questo pezzo non si è letta", undrawn: "La geometria di questo pezzo non ha un modello 3D da disegnare", ready: null };
+
+export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, density, scope = null, motion = null, station, onStation }: Props) {
   const mount = useRef<HTMLDivElement>(null);
   const [part, setPart] = useState<{ url: string; root: THREE.Group; bounds: Bounds } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [noView, setNoView] = useState(false);
   const [name, setName] = useState<FieldName>("U");
   const [closed, setClosed] = useState(false);
   const [choice, setChoice] = useState<boolean | null>(null);
@@ -59,7 +65,7 @@ export default function SpaceCanvas({ geometryUrl, lens, field, density, scope =
     if (!host) return;
     let renderer: THREE.WebGLRenderer;
     try { renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true }); }
-    catch { setProblem("Questo browser non riesce ad avviare la vista 3D."); return; }
+    catch { setNoView(true); return; }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     const scene = new THREE.Scene(), content = new THREE.Group();
     const camera = new THREE.PerspectiveCamera(32, 1, 0.001, 1000);
@@ -120,8 +126,11 @@ export default function SpaceCanvas({ geometryUrl, lens, field, density, scope =
     const canvas = renderer.domElement;
     canvas.addEventListener("pointermove", onMove); canvas.addEventListener("pointerdown", onDown);
     canvas.addEventListener("pointerup", onUp); canvas.addEventListener("pointerleave", onLeave);
-    controls.addEventListener("start", () => { moved = true; });
-    controls.addEventListener("change", () => { dirty = true; });
+    // Reading a point is a click, not a move: only a turned or zoomed view stops the automatic framing.
+    let held = false;
+    controls.addEventListener("start", () => { held = true; });
+    controls.addEventListener("end", () => { held = false; });
+    controls.addEventListener("change", () => { dirty = true; if (held) moved = true; });
     let frame = 0;
     // Still unless something changed: a results view must not keep the graphics card busy.
     const draw = () => { frame = requestAnimationFrame(draw); controls.update(); if (dirty || scene.userData.dirty) { dirty = false; scene.userData.dirty = false; renderer.render(scene, camera); } };
@@ -146,7 +155,7 @@ export default function SpaceCanvas({ geometryUrl, lens, field, density, scope =
 
   const place = useMemo(() => part && field ? placeField(part.bounds, field) : null, [part, field]);
   // Without a drawn part the computed tube still shows, alone.
-  const painted = lens === "fluid" && field && (place || !geometryUrl) ? field : null;
+  const painted = lens === "fluid" && field && (place || geometryState === "none" || geometryState === "undrawn") ? field : null;
   const outdated = lens === "fluid" && Boolean(field && part && !place);
   const range = useMemo(() => painted ? fieldRange(painted, name, density) : null, [painted, name, density]);
   const patches = useMemo(() => painted ? openedTube(painted, name, density, closed) : [], [painted, name, density, closed]);
@@ -201,6 +210,8 @@ export default function SpaceCanvas({ geometryUrl, lens, field, density, scope =
         if (axis === 2) tube.rotation.set(0, -Math.PI / 2, 0);
       }
       world.add(tube);
+      const planes = painted.symmetry.mirror_planes, edge = -1e-6 * fieldBounds(painted).radius;
+      const mirrored = (point: THREE.Vector3) => (planes.includes("y=0") && point.y < edge) || (planes.includes("z=0") && point.z < edge);
       const targets: THREE.Mesh[] = [];
       for (const patch of patches) {
         const active = patch.role !== "section" || patch.x === nearest;
@@ -238,7 +249,7 @@ export default function SpaceCanvas({ geometryUrl, lens, field, density, scope =
           if (!weights) return null;
           const value = patch.values[hit.face.a]! * weights.x + patch.values[hit.face.b]! * weights.y + patch.values[hit.face.c]! * weights.z;
           return { value: `${number(value)} ${fieldUnit(name, density)}`, x: local.x,
-            where: `a ${number(local.x)} m dall'ingresso, ${number(Math.hypot(local.y, local.z) * 1000)} mm dall'asse` };
+            where: `a ${number(local.x)} m dall'ingresso, ${number(Math.hypot(local.y, local.z) * 1000)} mm dall'asse${mirrored(local) ? " · punto specchiato" : ""}` };
         }
       };
     } else if (lens === "structure" && motion && part) {
@@ -274,7 +285,7 @@ export default function SpaceCanvas({ geometryUrl, lens, field, density, scope =
 
   useEffect(() => { setHover(null); }, [lens, name, field, geometryUrl]);
 
-  const status = problem ?? (geometryUrl && !part ? "Apro la geometria…" : !bounds ? "Questo pezzo non ha ancora una geometria" : null);
+  const status = noView ? "Questo browser non riesce ad avviare la vista 3D." : problem ?? (geometryUrl && !part ? "Apro la geometria…" : !bounds || geometryState === "failed" ? GEOMETRY_WORD[geometryState] : null);
   return <section className="space3d" aria-label="Pezzo in 3D" {...(painted ? designTarget("design.panel.cfd-field-3d") : {})}>
     <div ref={mount} className="space3d__canvas" />
     {status ? <p role="status" className="space3d__status">{status}</p> : null}
@@ -287,6 +298,7 @@ export default function SpaceCanvas({ geometryUrl, lens, field, density, scope =
       <div className="space3d__scale" aria-label="Scala dei colori">
         <span>{number(range.min)}</span><i style={{ background: flowGradient }} /><span>{number(range.max)} <small>{fieldUnit(name, density)}</small></span>
       </div>
+      {painted.symmetry.mirror_planes.length ? <span className="space3d__mirror">¼ calcolato, il resto è specchiato</span> : null}
       {painted.symmetry.mirror_planes.length ? <button type="button" className="space3d__info" aria-label="Come leggere questa vista"
         title="Calcolato un quarto del tubo; il resto è la sua immagine speculare. Il tubo è aperto a metà per vedere dentro; «Tubo intero» lo chiude.">i</button> : null}
     </div> : null}
@@ -303,6 +315,6 @@ export default function SpaceCanvas({ geometryUrl, lens, field, density, scope =
         onClick={() => setChoice(!enlarged)}>Sezione ×{number(ratio)}</button> : null}
       {painted?.symmetry.mirror_planes.length ? <button type="button" aria-pressed={closed} title="Chiude il tubo e mostra la parete tutta intorno" onClick={() => setClosed(!closed)}>Tubo intero</button> : null}
     </div> : null}
-    {hover ? <div className="space3d__probe" role="status" style={{ left: hover.left, top: hover.top }}><strong>{hover.value}</strong><span>{hover.where}</span>{scope ? <small>{scope}</small> : null}</div> : null}
+    {hover ? <div className="space3d__probe" role="status" style={{ left: hover.left, top: hover.top }}><strong>{hover.value}</strong><span>{hover.where}</span>{scope ? <small title={scope}>{scope.split(" · ")[0]}</small> : null}</div> : null}
   </section>;
 }

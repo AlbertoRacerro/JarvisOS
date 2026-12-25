@@ -64,9 +64,14 @@ export default function DesignMotionPanel({
   const [error, setError] = useState<string | null>(null);
 
   const initialAutoSelectDone = useRef(false);
+  const current = useRef(workspaceId);
+  /** The data of a run started here; a saved run keeps only its results. */
+  const [ranWith, setRanWith] = useState<{ id: string; inputs: Record<string, number> } | null>(null);
 
   useEffect(() => {
     initialAutoSelectDone.current = false;
+    // Another version: its part must never show the motion computed for the one left behind.
+    current.current = workspaceId; setRuns([]); setActiveRun(null); setRanWith(null);
   }, [workspaceId]);
 
   // Load environment profiles
@@ -120,12 +125,13 @@ export default function DesignMotionPanel({
   const reloadRuns = useCallback(async () => {
     try {
       const res = await listBenchRuns(workspaceId);
+      if (current.current !== workspaceId) return;
       const motionRuns = res.runs.filter((r) => r.evaluator_id === EVALUATOR_ID);
       setRuns(motionRuns);
       if (motionRuns.length > 0 && !initialAutoSelectDone.current) {
         initialAutoSelectDone.current = true;
         const first = await getBenchRun(workspaceId, motionRuns[0].run_id);
-        setActiveRun(first);
+        if (current.current === workspaceId) setActiveRun(first);
       }
     } catch {
       // Best effort load
@@ -156,7 +162,8 @@ export default function DesignMotionPanel({
         inputs,
         options: {},
       });
-      setActiveRun(result);
+      if (current.current !== workspaceId) return;
+      setRanWith({ id: result.run_id, inputs }); setActiveRun(result);
       await reloadRuns();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Failed to run motion evaluation.");
@@ -176,8 +183,9 @@ export default function DesignMotionPanel({
 
   const used = activeRun ? motionInputs(activeRun.outputs) : null;
   const formValue = (key: keyof MotionDefaults) => edits[key] ?? defaults[key].value;
-  const differs = used ? ([["wave_amplitude_m", used.wave], ["wave_period_s", used.period], ["mooring_kx_n_m", used.stiffness]] as const)
-    .some(([key, value]) => Math.abs(value - formValue(key)) > 1e-3 * Math.max(Math.abs(value), 1e-6)) : false;
+  const mine = ranWith && activeRun?.run_id === ranWith.id ? ranWith.inputs : null;
+  const differs = mine ? (Object.keys(defaults) as (keyof MotionDefaults)[]).some((key) => formValue(key) !== mine[key]) : used ? ([["wave_amplitude_m", used.wave], ["wave_period_s", used.period], ["mooring_kx_n_m", used.stiffness]] as const)
+    .some(([key, value]) => Math.abs(value - formValue(key)) > 1e-3 * Math.max(Math.abs(value), 1e-6)) || Object.keys(edits).length > 0 : false;
 
   const provenanceBadge = (source: ProvenanceSource) => (
     <span className={`design-project__provenance design-project__provenance--${source.toLowerCase().replace(/ /g, "-")}`}>{SOURCE_WORD[source]}</span>

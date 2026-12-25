@@ -52,13 +52,15 @@ assert.equal(m.sectionScale(tube(10, 5)), 1); assert.ok(m.sectionScale(tube(10, 
 const closed = m.openedTube(field, "p", 1000, true);
 assert.ok(!closed.some((patch) => patch.role === "plane") && range(closed.find((patch) => patch.role === "wall"), 2)[1] > 0.9, "the closed tube shows the wall all around");
 const run = (k) => Object.entries({ heave_amplitude: 0.36, heave_rao: 1.2, surge_amplitude: 0.3, pitch_amplitude: 0.1, heave_acceleration: 0.36 * (2 * Math.PI / 3) ** 2, mooring_tension: k * 0.3 }).map(([name, value]) => ({ name, value: { value, unit: "" } }));
-assert.match(m.motionOf(run(5000)).conditions, /onda di 0,3 m ogni 3 s e ormeggio da 5 kN\/m/, "the numbers say which sea they belong to");
+assert.match(m.motionOf(run(5000)).conditions, /onda di ampiezza 0,3 m \(alta 0,6 m\) ogni 3 s e ormeggio da 5 kN\/m/, "the numbers say which sea they belong to");
 assert.match(m.motionOf(run(0)).conditions, /senza rigidezza/);
 assert.equal(m.motionOf([{ name: "heave_rao", value: { value: 1, unit: "" } }]), null, "no amplitudes, nothing drawn");
 assert.equal(m.motionOf([["heave_amplitude", 0.4], ["surge_amplitude", 0.3], ["pitch_amplitude", 0.1], ["mooring_tension", 2500]].map(([name, value]) => ({ name, value: { value, unit: "" } }))).figures.at(-1).value, "2,5", "tension in kN");
 
 // ---- Over time ----
 const { quantitiesOf, sampleAt, shownText, instantText } = m.time;
+const heated = quantitiesOf({ PBR_temperature: "K", PBR_T_K: "K", PBR_biomass_kg: "kg", PBR_X_mean: "kg/m3" }, ["PBR"]);
+assert.deepEqual(heated.map((item) => [item.id, item.label]), [["T_K", "Temperatura"], ["temperature", "Temperatura imposta dal meteo"]], "the computed temperature comes first; loop totals are not drawn on one reactor");
 const list = quantitiesOf({ PBR_temperature: "K", PBR_2_temperature: "K", PBR_foo_bar: "1", par: "x", t_s: "s" }, ["PBR", "PBR_2"]);
 assert.deepEqual(list.map((item) => item.id), ["temperature", "foo_bar"], "PBR_2 is a unit, not a quantity of PBR; plant channels stay out");
 assert.equal(shownText(298.15, list[0]), "25 °C");
