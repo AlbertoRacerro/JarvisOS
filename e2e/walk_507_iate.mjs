@@ -188,7 +188,7 @@ try {
     }
   };
 
-  const stages = page.getByRole("navigation", { name: "Design stages" });
+  const stages = page.getByRole("navigation", { name: "Sezioni del progetto" });
   const tree = page.getByRole("tree", { name: "Component model tree" });
   const featureInspector = page.getByRole("region", { name: "Feature inspector" });
   const meshSetup = page.getByRole("region", { name: "Mesh setup" });
@@ -238,11 +238,11 @@ try {
     const versions = await get(`/workspaces/${project.id}/design-versions`);
     ids = { project: project.id, version: versions.active_version_id };
 
-    await stages.getByRole("button", { name: "CAD", exact: true }).click();
-    await page.getByLabel("Add a component").fill("IATE column");
-    await page.getByRole("complementary", { name: "Model tree" }).getByRole("button", { name: "Add", exact: true }).click();
+    await stages.getByRole("button", { name: "Modello 3D", exact: true }).click();
+    await page.getByLabel("Aggiungi un componente").fill("IATE column");
+    await page.getByRole("complementary", { name: "Model tree" }).getByRole("button", { name: "Aggiungi", exact: true }).click();
     await tree.getByRole("treeitem", { name: /^IATE column\b/ }).click();
-    const geometry = tree.getByRole("treeitem", { name: /^Geometry\b/ });
+    const geometry = tree.getByRole("treeitem", { name: /^Geometria\b/ });
     if (await geometry.count()) await geometry.first().click();
     await featureInspector.waitFor();
     await featureInspector.getByRole("button", { name: "Add tube", exact: true }).click();
@@ -259,6 +259,7 @@ try {
     );
     ids.component = component.id;
 
+    await stages.getByRole("button", { name: "Fluido", exact: true }).click();
     await tree.getByRole("treeitem", { name: /^Mesh\b/ }).click();
     await faceTable.waitFor({ timeout: 60_000 });
     const faces = await get(`${compPath()}/cfd-mesh/faces`);
@@ -269,6 +270,7 @@ try {
     await meshSetup.getByLabel(`Role of face ${planes[0].id}`, { exact: true }).selectOption({ label: "Inlet" });
     await meshSetup.getByLabel(`Role of face ${planes[1].id}`, { exact: true }).selectOption({ label: "Outlet" });
     await meshSetup.getByLabel("Mesh settings: blocks", { exact: true }).fill("16 16 16");
+    await meshSetup.getByLabel("Run limits: memory_bytes", { exact: true }).fill("1073741824");
     await meshSetup.getByRole("button", { name: "Save mesh setup", exact: true }).click();
     await meshSetup.getByText(/^Saved .* by user\.$/).waitFor({ timeout: 120_000 });
 
@@ -296,7 +298,7 @@ try {
   });
 
   await step("iate_physics_toggle_notes_and_save", async () => {
-    await tree.getByRole("treeitem", { name: /^Physics\b/ }).click();
+    await tree.getByRole("treeitem", { name: /^Fisica\b/ }).click();
     await physicsSetup.getByLabel("Checked Spec 478 mesh run", { exact: true }).waitFor({ timeout: 60_000 });
     await settingControl("Solver", "solver_mode").selectOption("twoPhaseEulerFoam");
     assert((await settingControl("Gas & liquid phases", "iate_cwe").count()) === 0, "iate_cwe must be hidden under constant");
@@ -318,6 +320,7 @@ try {
     await settingControl("Transient numerics & averaging", "write_interval_s").fill("0.001");
     await settingControl("Transient numerics & averaging", "delta_t_s").fill("0.0005");
     await settingControl("Transient numerics & averaging", "max_delta_t_s").fill("0.0005");
+    await settingControl("Run limits & resources", "memory_mb").fill("1024");
     await physicsSetup.getByRole("button", { name: "Save physics setup", exact: true }).click();
     await physicsSetup.getByText(/^Saved .* by user\.$/).waitFor({ timeout: 30_000 });
     await view("02-iate-physics-saved", physicsSetup);
