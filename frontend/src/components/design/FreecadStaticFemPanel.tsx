@@ -208,10 +208,12 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
   const [error, setError] = useState<string | null>(null);
 
   const activeWorkspace = useRef(workspaceId);
+  const activeFileSha = useRef(fileSha);
   const contextSeq = useRef(0);
   const runSeq = useRef(0);
 
   activeWorkspace.current = workspaceId;
+  activeFileSha.current = fileSha;
 
   const fail = (cause: unknown) => setError(cause instanceof Error ? cause.message : "Operazione non riuscita.");
 
@@ -296,6 +298,7 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
     setInspection(null);
     setOverrides([]);
     setObjectName("");
+    setError(null);
 
     if (!fileSha || !contract) {
       return;
@@ -383,10 +386,10 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
     try {
       const patch: FemValues = Object.fromEntries(dirtyFields.map((name) => [name, fromDraft(name, contract.editable[name], draft[name])]));
       const saved = await putFemSetup(targetWorkspace, targetSha, patch);
-      if (activeWorkspace.current !== targetWorkspace) return;
+      if (activeWorkspace.current !== targetWorkspace || activeFileSha.current !== targetSha) return;
       applySetup(saved, contract);
     } catch (cause) {
-      if (activeWorkspace.current === targetWorkspace) fail(cause);
+      if (activeWorkspace.current === targetWorkspace && activeFileSha.current === targetSha) fail(cause);
     } finally {
       if (activeWorkspace.current === targetWorkspace) setBusy(null);
     }
@@ -403,16 +406,16 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
         Object.entries(contract.editable).map(([name, field]) => [name, field.default]),
       );
       const saved = await putFemSetup(targetWorkspace, targetSha, defaults);
-      if (activeWorkspace.current !== targetWorkspace) return;
+      if (activeWorkspace.current !== targetWorkspace || activeFileSha.current !== targetSha) return;
       applySetup(saved, contract);
       const nextInspection = await getFemInspection(targetWorkspace, targetSha).catch(() => null);
-      if (activeWorkspace.current !== targetWorkspace) return;
+      if (activeWorkspace.current !== targetWorkspace || activeFileSha.current !== targetSha) return;
       setInspection(nextInspection);
       setObjectName(
         nextInspection?.object ?? (nextInspection?.solids?.length === 1 ? nextInspection.solids[0].object : ""),
       );
     } catch (cause) {
-      if (activeWorkspace.current === targetWorkspace) fail(cause);
+      if (activeWorkspace.current === targetWorkspace && activeFileSha.current === targetSha) fail(cause);
     } finally {
       if (activeWorkspace.current === targetWorkspace) setBusy(null);
     }
@@ -426,10 +429,10 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
     setError(null);
     try {
       const restored = await undoFemSetup(targetWorkspace, targetSha, setup.undo_token);
-      if (activeWorkspace.current !== targetWorkspace) return;
+      if (activeWorkspace.current !== targetWorkspace || activeFileSha.current !== targetSha) return;
       applySetup(restored, contract);
     } catch (cause) {
-      if (activeWorkspace.current === targetWorkspace) fail(cause);
+      if (activeWorkspace.current === targetWorkspace && activeFileSha.current === targetSha) fail(cause);
     } finally {
       if (activeWorkspace.current === targetWorkspace) setBusy(null);
     }
@@ -442,13 +445,13 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
     setError(null);
     try {
       const nextInspection = await inspectFemPart(targetWorkspace, targetSha, cleanOverrides, selectedObject);
-      if (activeWorkspace.current !== targetWorkspace) return;
+      if (activeWorkspace.current !== targetWorkspace || activeFileSha.current !== targetSha) return;
       setInspection(nextInspection);
       setObjectName(
         nextInspection.object ?? (nextInspection.solids?.length === 1 ? nextInspection.solids[0].object : objectName),
       );
     } catch (cause) {
-      if (activeWorkspace.current === targetWorkspace) fail(cause);
+      if (activeWorkspace.current === targetWorkspace && activeFileSha.current === targetSha) fail(cause);
     } finally {
       if (activeWorkspace.current === targetWorkspace) setBusy(null);
     }
@@ -628,7 +631,6 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
           <strong>La chat propone di avviare l&apos;analisi</strong>
           <span>
             Parte: {files.find((file) => file.file_sha256 === proposal.file_sha256)?.file_name ?? proposal.file_sha256.slice(0, 12)}
-            {proposal.object_name ? `; solido: ${proposal.object_name}` : ""}
             {proposal.parameter_overrides.length > 0
               ? `; parametri: ${proposal.parameter_overrides.map((item) => `${item.alias} = ${item.expression}`).join(", ")}`
               : ""}
@@ -658,7 +660,7 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
           <>
             <label>
               Documento FreeCAD{" "}
-              <select aria-label="Documento FreeCAD" value={fileSha} onChange={(e) => setFileSha(e.target.value)}>
+              <select aria-label="Documento FreeCAD" value={fileSha} disabled={busy !== null} onChange={(e) => setFileSha(e.target.value)}>
                 {files.map((file) => (
                   <option key={`${file.file_sha256}:${file.file_name}`} value={file.file_sha256}>{file.file_name}</option>
                 ))}

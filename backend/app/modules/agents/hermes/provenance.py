@@ -77,7 +77,7 @@ _SAFE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}\Z")
 _METADATA_KEYS = frozenset({
     "id", "run_id", "source_id", "call_id", "tool_call_id", "doi", "url", "uri",
     "pub_no", "publication_number", "year", "created_at", "updated_at",
-    "timestamp", "date", "title", "key", "source_ref", "route_hint",
+    "timestamp", "date", "title", "key", "source_ref", "route_hint", "log",
 })
 
 _ISO_DATE_PATTERN = re.compile(

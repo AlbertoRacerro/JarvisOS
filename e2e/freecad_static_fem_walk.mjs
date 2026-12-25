@@ -133,8 +133,11 @@ try {
   await step("reach_section_from_root_with_visible_controls", async () => {
     await page.goto(`${base}/`, { waitUntil: "networkidle" });
     await page.getByRole("link", { name: "Design" }).click();
-    await page.getByRole("button", { name: "Motion/Mechanics" }).click();
-    await page.getByRole("region", { name: "Motion and Mechanics" }).waitFor();
+    await page.getByRole("button", { name: "Modello 3D" }).click();
+    await page.getByRole("button", { name: "Strutture e moto" }).click();
+    const motion = page.getByRole("region", { name: "Strutture e moto" });
+    await motion.waitFor();
+    await motion.locator("summary", { hasText: "Analisi statica (FreeCAD)" }).click();
     panel = page.getByRole("region", { name: "Analisi statica (FreeCAD)" });
     await panel.scrollIntoViewIfNeeded();
     await panel.waitFor();

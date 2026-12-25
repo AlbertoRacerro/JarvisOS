@@ -560,7 +560,7 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
         record["verdict"] = record["results"]["verdict"]
         record["status"] = "completed"
         analysis = run_dir / execution.ANALYSIS_NAME
-        record["analysis_file"] = analysis.name if analysis.is_file() else None
+        record["analysis_file"] = analysis.name if (analysis.is_file() and not analysis.is_symlink()) else None
     except FemExecutionError as exc:
         record["status"] = "failed"
         record["errors"].append({"code": exc.code, "message": exc.message, **({"detail": exc.detail} if exc.detail else {})})

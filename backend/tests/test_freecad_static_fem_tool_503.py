@@ -439,6 +439,20 @@ def test_numeric_evidence_extraction_from_freecad_fem_tools(env) -> None:  # noq
     )
     assert any(item.value == 3.5 and item.source_ref == "freecad_fem:fem-a1" for item in act_evidence)
 
+    # Verbose Gmsh/CalculiX logs (>1000 numbers) appear alphabetically before "results" in run.json;
+    # they must not starve structured FEM results from numeric provenance.
+    verbose_run = dict(read_out)
+    verbose_run["log"] = "\n".join(f"Info : element {i} quality {0.5 + (i % 10) * 0.01:.3f}" for i in range(1500))
+    verbose_evidence = provenance.extract_tool_numeric_evidence(
+        tool_name="jarvis_freecad_fem_read",
+        call_id="fem-r2",
+        arguments={"op": "get_run", "run_id": run["run_id"]},
+        result=verbose_run,
+    )
+    verbose_values = [item.value for item in verbose_evidence]
+    assert any(abs(v - max_u) < 1e-6 for v in verbose_values)
+    assert any(abs(v - max_vm) < 1e-6 for v in verbose_values)
+
 
 def test_analysis_fcstd_download_route_and_containment(env, tmp_path: Path) -> None:  # noqa: F811
     _, digest = env
