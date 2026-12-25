@@ -207,7 +207,7 @@ const boolOptions: RegistryOption[] = [{ value: true, label: "Yes" }, { value: f
 const REACTOR_TABS = ["Setup", "Kinetics", "Results"] as const;
 const TAG_PREFIX: Record<string, string> = {
   Heater: "H", Cooler: "C", Pump: "P", Valve: "V", Mixer: "M", Flash: "F", Splitter: "SP",
-  HeatExchanger: "HX", Recycle: "R", PFR: "PFR", CSTR: "CSTR", DistillationColumn: "T", PhotobioreactorT1: "PBR", ShearExposure: "SE",
+  HeatExchanger: "HX", Recycle: "R", PFR: "PFR", CSTR: "CSTR", DistillationColumn: "T", PhotobioreactorT1: "PBR", ShearExposure: "SE", Pipe: "TB",
 };
 
 function nextTag(objects: DraftObject[], prefix: string) {

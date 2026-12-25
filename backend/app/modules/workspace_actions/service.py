@@ -133,8 +133,8 @@ def flowsheet_catalogue() -> str:
     return (f"Unit types: {' | '.join(units)}.\nProperty packages: {', '.join(draft.PROPERTY_PACKAGES)}.\n"
             f"Compounds: {', '.join(draft.COMPOUNDS)}.\n"
             "A plant needs a fluid, units, connections, one feed for every free inlet (temperature, pressure, mass_flow or "
-            "molar_flow, composition as mass fractions) and a product at every free outlet. There is no pipe unit: a "
-            "pipe's pressure loss, calculated apart, goes in a Valve with mode pressure_drop.")
+            "molar_flow, composition as mass fractions) and a product at every free outlet. A Pipe computes "
+            "its own pressure loss from diameter, length, fittings and height; it needs inner_diameter and length.")
 
 
 _NEW_FLOWSHEET_EXAMPLE = (

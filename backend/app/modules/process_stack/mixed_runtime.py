@@ -15,7 +15,16 @@ from pathlib import Path
 from typing import Any, cast
 
 # pbr_unit is imported eagerly on purpose (spec 170): an import inside a Run counts against the 168 wall budget.
-from app.modules.process_stack import culture, draft_compiler, mixed, pbr_unit, shear_exposure, studio_unit, tear_solver
+from app.modules.process_stack import (
+    culture,
+    draft_compiler,
+    mixed,
+    pbr_unit,
+    pipe_unit,
+    shear_exposure,
+    studio_unit,
+    tear_solver,
+)
 from app.modules.process_stack.draft_models import spec_for
 from app.modules.process_stack.dwsim_mcp import DwsimMcpClient
 
@@ -206,9 +215,16 @@ def _evaluate_shear_exposure(unit: dict[str, Any], inlet: dict[str, Any],
     )
 
 
+def _evaluate_pipe(unit: dict[str, Any], inlet: dict[str, Any], context: JarvisUnitContext) -> JarvisUnitEvaluation:
+    del context
+    outlet, result = pipe_unit.evaluate(unit, inlet)
+    return JarvisUnitEvaluation(outlets={"outlet": outlet}, result=result)
+
+
 JARVIS_EVALUATORS: dict[str, JarvisEvaluator] = {
     "SpecifiedSeparator": _evaluate_separator, "PhotobioreactorT1": pbr_unit.evaluate_pbr,
     "StudioUnit": _evaluate_studio_unit, "ShearExposure": _evaluate_shear_exposure,
+    "Pipe": _evaluate_pipe,
 }
 
 

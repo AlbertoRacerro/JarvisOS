@@ -391,6 +391,10 @@ def fingerprint(document: dict[str, Any], partition_value: dict[str, Any], works
             uid: shear_exposure.fingerprint_pin(meaning, item, workspace_id)
             for uid, item in sorted(shear_units.items())
         }
+    if any(item["kind"] == "unit" and item["type"] == "Pipe" for item in meaning["objects"].values()):
+        from app.modules.process_stack import pipe_unit
+
+        payload["evaluators"]["Pipe"] = {"id": pipe_unit.EVALUATOR_ID, "version": pipe_unit.MODEL_VERSION}
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return "sha256:" + hashlib.sha256(raw.encode()).hexdigest()
 
