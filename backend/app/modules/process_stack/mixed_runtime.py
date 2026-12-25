@@ -126,6 +126,7 @@ class JarvisUnitContext:
     deadline: float
     cache: dict[str, Any]
     validation: bool = False
+    first_guess: bool = False  # a loop starts here: the streams that close it are still a guess
     workspace_id: str | None = None
     # Spec 190: every incoming material stream by port name, and the draft compounds; built-ins use `inlet` only.
     inlets: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
@@ -216,8 +217,7 @@ def _evaluate_shear_exposure(unit: dict[str, Any], inlet: dict[str, Any],
 
 
 def _evaluate_pipe(unit: dict[str, Any], inlet: dict[str, Any], context: JarvisUnitContext) -> JarvisUnitEvaluation:
-    del context
-    outlet, result = pipe_unit.evaluate(unit, inlet)
+    outlet, result = pipe_unit.evaluate(unit, inlet, guess=context.validation or context.first_guess)
     return JarvisUnitEvaluation(outlets={"outlet": outlet}, result=result)
 
 
@@ -1136,7 +1136,7 @@ def _evaluate(document: dict[str, Any], part: dict[str, Any], tear: dict[str, di
                 else:
                     raise SegmentFailure(unit["tag"], "Jarvis inlet has no solved liquid DWSIM density")
             evaluation = _call_evaluator(unit, inlet, JarvisUnitContext(
-                inlet_density_kg_m3=float(density), deadline=deadline,
+                inlet_density_kg_m3=float(density), deadline=deadline, first_guess=iteration == 1 and bool(tear),
                 cache=run_cache if run_cache is not None else {}, workspace_id=workspace_id,
                 inlets={ports[stream["target"]["port"]]: known[stream["tag"]] for stream in gathered}
                 if studio else {}, compounds=list(compounds), document=document))

@@ -83,3 +83,21 @@ def test_a_draft_asks_for_diameter_and_length_only() -> None:
     missing = {item.key for item in draft.required_unit_params(unit) if item.key not in unit["params"]}
     assert missing == {"inner_diameter", "length"}
     assert mixed.has_jarvis_unit(document)
+
+
+def test_a_pressure_that_is_still_a_guess_does_not_stop_a_plant() -> None:
+    feed = {**WATER, "pressure_Pa": 1e5}
+    with pytest.raises(pipe_unit.PipeError, match="takes"):
+        pipe_unit.evaluate(_pipe(elevation_change=15.0), feed)
+    outlet, result = pipe_unit.evaluate(_pipe(elevation_change=15.0), feed, guess=True)
+    assert outlet["pressure_Pa"] == 1e5 and "still a guess" in result["caveats"][-1]
+
+
+def test_a_loop_closed_at_the_pipe_uses_water_only_for_water() -> None:
+    unflashed = {**WATER, "density_kg_m3": None}
+    _, result = pipe_unit.evaluate(_pipe(elevation_change=2.0), unflashed)
+    assert _reported(result, "height_loss") == pytest.approx(998.3 * 9.80665 * 2, rel=1e-3)
+    ethanol = {**unflashed, "mass_fractions": {"Water": 0.05, "Ethanol": 0.95}}
+    with pytest.raises(pipe_unit.PipeError, match="another stream"):
+        pipe_unit.evaluate(_pipe(), ethanol)
+    pipe_unit.evaluate(_pipe(), ethanol, guess=True)

@@ -15,6 +15,7 @@ from app.modules.process_stack._common import EvaluationRefusal
 EVALUATOR_ID = "jarvis.pipe"
 MODEL_VERSION = "pipe_v1"
 G = 9.80665
+MOSTLY_WATER = 0.9  # by mass: below it the density of water is no longer a fair stand-in
 SINGLE_PHASE = 1e-6  # vapor fraction this near 0 or 1 is one phase
 
 
@@ -56,8 +57,12 @@ def coolprop_water_density(temperature_k: float, pressure_pa: float) -> float | 
     return value if math.isfinite(value) and value > 0 else None
 
 
-def evaluate(unit: dict[str, Any], inlet: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The outlet stream and what the pipe reports."""
+def evaluate(unit: dict[str, Any], inlet: dict[str, Any], *, guess: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The outlet stream and what the pipe reports.
+
+    ``guess``: the pressure that enters is not computed yet (a check before the run, the first turn of a loop), so a pipe
+    that would use it all is no reason to stop: the pressure goes through as it is until there is a real one.
+    """
     from app.modules.process_stack.shear_exposure import coolprop_water_viscosity
 
     values = {key: float(item["si"]) for key, item in unit["params"].items()}
@@ -74,9 +79,13 @@ def evaluate(unit: dict[str, Any], inlet: dict[str, Any]) -> tuple[dict[str, Any
         raise PipeError("PIPE_TWO_PHASES", "The stream is partly gas and partly liquid: this pipe computes one phase only.")
     caveats: list[str] = []
     if density is None:  # the guess a loop starts from has not been through DWSIM
-        density = coolprop_water_density(float(inlet["temperature_K"]), float(pressure)) if vapor < 0.5 else None
+        water = float((inlet.get("mass_fractions") or {}).get("Water") or 0.0) >= MOSTLY_WATER
+        density = coolprop_water_density(float(inlet["temperature_K"]), float(pressure)) if vapor < 0.5 and water else None
+        if density is None and guess:
+            density = 1000.0
         if density is None:
-            raise PipeError("PIPE_DENSITY_MISSING", "The density of the stream entering the pipe is not known.")
+            raise PipeError("PIPE_DENSITY_MISSING", "The stream that closes this loop enters the pipe without a computed density, "
+                            "and it is not water: close the loop at another stream, one that enters a DWSIM unit.")
         caveats.append("Density of pure water at the state of the stream, which a loop has not computed yet.")
     viscosity = values.get("fluid_viscosity")
     if viscosity is None:
@@ -98,7 +107,10 @@ def evaluate(unit: dict[str, Any], inlet: dict[str, Any]) -> tuple[dict[str, Any
             caveats.append(f"Reynolds {reynolds:.0f} is between laminar and turbulent: the larger loss, the turbulent one, is used.")
     height = float(density) * G * values["elevation_change"]
     drop = friction + fittings + height
-    if drop >= float(pressure):
+    if drop >= float(pressure) and guess:
+        drop = 0.0
+        caveats.append("The pressure before the pipe is still a guess: its loss is not taken away yet.")
+    elif drop >= float(pressure):
         raise PipeError("PIPE_PRESSURE_EXHAUSTED", f"The pipe takes {drop / 1e5:.3g} bar and the stream enters with "
                         f"{float(pressure) / 1e5:.3g} bar: a larger diameter, less length or more pressure before it.")
     if vapor > 0.5 and abs(drop) > 0.1 * float(pressure):

@@ -1526,10 +1526,13 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
               onClick={() => {
                 const values = quantitiesFrom(form, unit.params);
                 if (!values) return setNotice({ tone: "danger", text: "Enter numbers only." });
+                // An emptied box goes back to what the unit uses when it is not given.
+                const emptied = unit.type === "Pipe" && unit.params?.fluid_viscosity && form.fluid_viscosity && !form.fluid_viscosity.text.trim() ? ["fluid_viscosity"] : [];
                 void apply([
                   {
                     op: "set_unit_params",
                     unit: unit.id,
+                    ...(emptied.length ? { unset: emptied } : {}),
                     ...(activeMode && activeMode !== unit.mode ? { mode: activeMode } : {}),
                     values,
                     ...(optionsChanged ? { options: optionForm } : {}),
