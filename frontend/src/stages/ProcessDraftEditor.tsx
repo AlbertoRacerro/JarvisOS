@@ -207,7 +207,7 @@ const boolOptions: RegistryOption[] = [{ value: true, label: "Yes" }, { value: f
 const REACTOR_TABS = ["Setup", "Kinetics", "Results"] as const;
 const TAG_PREFIX: Record<string, string> = {
   Heater: "H", Cooler: "C", Pump: "P", Valve: "V", Mixer: "M", Flash: "F", Splitter: "SP",
-  HeatExchanger: "HX", Recycle: "R", PFR: "PFR", CSTR: "CSTR", DistillationColumn: "T", PhotobioreactorT1: "PBR", ShearExposure: "SE",
+  HeatExchanger: "HX", Recycle: "R", PFR: "PFR", CSTR: "CSTR", DistillationColumn: "T", PhotobioreactorT1: "PBR", ShearExposure: "SE", Pipe: "TB",
 };
 
 function nextTag(objects: DraftObject[], prefix: string) {
@@ -1526,10 +1526,13 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
               onClick={() => {
                 const values = quantitiesFrom(form, unit.params);
                 if (!values) return setNotice({ tone: "danger", text: "Enter numbers only." });
+                // An emptied box goes back to what the unit uses when it is not given.
+                const emptied = unit.type === "Pipe" && unit.params?.fluid_viscosity && form.fluid_viscosity && !form.fluid_viscosity.text.trim() ? ["fluid_viscosity"] : [];
                 void apply([
                   {
                     op: "set_unit_params",
                     unit: unit.id,
+                    ...(emptied.length ? { unset: emptied } : {}),
                     ...(activeMode && activeMode !== unit.mode ? { mode: activeMode } : {}),
                     values,
                     ...(optionsChanged ? { options: optionForm } : {}),
