@@ -131,7 +131,8 @@ WAYS: dict[str, Way] = {
     "show": Way(
         "Fammi vedere",
         'wants to watch Jarvis fill in the screens and work the solvers in front of them ("fammi vedere design", '
-        '"compiliamo i solver", "mostrami mentre lo fai", "costruiamolo insieme sullo schermo")',
+        '"compiliamo i solver", "mostrami mentre lo fai", "costruiamolo insieme sullo schermo", "fammi vedere una '
+        'simulazione del tubo"): an order counts too when it says to be shown the work',
         "The user is watching the screen while you work: every change you make with a tool appears there at once, on the "
         "page it belongs to, box by box. So do the work instead of describing it. Read the page first, then make the "
         "changes with its tool, in the order an engineer would fill it in, and start the calculation if they asked for one. "
