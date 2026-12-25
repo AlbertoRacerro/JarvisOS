@@ -17,6 +17,8 @@ export type BenchRunDetail = {
   run_id: string; evaluator_id: string; status: string; verdict: BenchVerdict;
   failure: { code?: string; message?: string } | null; checks: BenchCheck[]; outputs: BenchOutput[];
   outputs_withheld: boolean; artifacts: unknown[]; truncated: boolean; ports?: BenchPort[];
+  /** What the run was computed with; null for a run saved before they were kept. */
+  inputs?: Record<string, number> | null;
 };
 type Side = { value: number | null; unit: string | null } | null;
 export type BenchCompare = {

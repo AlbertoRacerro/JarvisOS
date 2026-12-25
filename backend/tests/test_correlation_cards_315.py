@@ -98,6 +98,7 @@ def test_successful_cards_and_transitional_refusal_are_path_free() -> None:
             detail = response.json()
             assert detail["run_id"].startswith("run_")
             assert detail["evaluator_id"] == card_id
+            assert client.get(f"{base}/runs/{detail['run_id']}").json()["inputs"] == inputs, "a saved run can be repeated"
             text = response.text
             assert "/tmp/" not in text and "bench" not in text
 

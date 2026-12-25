@@ -73,13 +73,11 @@ export default function DesignMotionPanel({
 
   const initialAutoSelectDone = useRef(false);
   const current = useRef(workspaceId);
-  /** The data of a run started here; a saved run keeps only its results. */
-  const [ranWith, setRanWith] = useState<{ id: string; inputs: Record<string, number> } | null>(null);
 
   useEffect(() => {
     initialAutoSelectDone.current = false;
     // Another version: its part must never show the motion computed for the one left behind.
-    current.current = workspaceId; setRuns([]); setActiveRun(null); setRanWith(null);
+    current.current = workspaceId; setRuns([]); setActiveRun(null);
   }, [workspaceId]);
 
   // Load environment profiles
@@ -171,7 +169,7 @@ export default function DesignMotionPanel({
         options: {},
       });
       if (current.current !== workspaceId) return;
-      setRanWith({ id: result.run_id, inputs }); setActiveRun(result);
+      setActiveRun(result); setEdits({}); setFromSea(false);
       await reloadRuns();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Failed to run motion evaluation.");
@@ -190,13 +188,14 @@ export default function DesignMotionPanel({
   };
 
   const used = activeRun ? motionInputs(activeRun.outputs) : null;
-  const mine = ranWith && activeRun?.run_id === ranWith.id ? ranWith.inputs : null;
+  const mine = activeRun?.inputs ?? null;
   const round = (value: number) => Number(value.toPrecision(4));
-  // A saved run gives back the wave, its period and the mooring; one started here gives back everything.
+  // A run gives back what it was computed with; from an older one only the wave, its period and the mooring can be read.
   const known: Partial<Record<string, number>> = mine ?? (used ? { wave_amplitude_m: round(used.wave), wave_period_s: round(used.period), mooring_kx_n_m: round(used.stiffness) } : {});
   function formValue(key: keyof MotionDefaults): number { return edits[key] ?? (fromSea ? undefined : known[key]) ?? defaults[key].value; }
   const changed = (key: keyof MotionDefaults) => known[key] !== undefined && Math.abs(formValue(key) - known[key]!) > 1e-6 * Math.max(Math.abs(known[key]!), 1);
-  const differs = FIELDS.some(([key]) => changed(key)) || Object.keys(edits).some((key) => known[key] === undefined);
+  const partial = Boolean(activeRun) && !mine;
+  const differs = partial || FIELDS.some(([key]) => changed(key));
 
   const field = ([key, label, unit, min, max]: (typeof FIELDS)[number]) => <div className="fluid-setup__field" key={key} data-changed={changed(key) || undefined}>
     <label htmlFor={`motion-${key}`}>{label}</label>
@@ -229,11 +228,11 @@ export default function DesignMotionPanel({
         </div> : null}
         {FIELDS.slice(0, 2).map(field)}
         {field(FIELDS.find(([key]) => key === "mooring_kx_n_m")!)}
-        <details className="fluid-setup__more"><summary><span>Struttura</span><small>{number(formValue("mass_kg") / 1000)} t</small></summary>
+        <details className="fluid-setup__more"><summary><span>Struttura</span><small>{partial ? "da controllare" : `${number(formValue("mass_kg") / 1000)} t`}</small></summary>
           {FIELDS.filter(([key]) => ["mass_kg", "waterplane_area_m2", "gm_pitch_m", "pitch_inertia_kg_m2"].includes(key)).map(field)}</details>
-        <details className="fluid-setup__more"><summary><span>Smorzamento</span></summary>{FIELDS.filter(([key]) => key.startsWith("damping_")).map(field)}</details>
+        <details className="fluid-setup__more"><summary><span>Smorzamento</span>{partial ? <small>da controllare</small> : null}</summary>{FIELDS.filter(([key]) => key.startsWith("damping_")).map(field)}</details>
         <div className="fluid-setup__start">
-          {differs ? <p>Sul pezzo vedi ancora la prova di prima.</p> : null}
+          {partial ? <p>Di questa prova non sono stati salvati struttura e smorzamento: qui sono valori di partenza, controllali.</p> : null}
           <button type="submit" className="fluid-setup__go" disabled={running}>{running ? "Calcolo il moto…" : differs || !activeRun ? "Calcola il moto" : "Rifai uguale"}</button>
         </div>
       </form>

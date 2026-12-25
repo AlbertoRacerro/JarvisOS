@@ -24,7 +24,7 @@
 .fluid-setup__more > summary span { flex: 1; }
 .fluid-setup__more > summary small { font-weight: 400; color: var(--color-text-secondary); }
 .fluid-setup__more > .fluid-setup__field { margin-bottom: .5rem; }
-.fluid-setup__start { position: sticky; bottom: -1rem; z-index: 1; display: grid; gap: .4rem; margin: .2rem -1rem -1rem; padding: .7rem 1rem 1rem; background: var(--color-bg-surface); border-top: 1px solid var(--color-border-default); font-size: .85rem; }
+.fluid-setup__start { position: sticky; bottom: -1rem; z-index: 1; display: grid; gap: .4rem; margin: .2rem -1rem 0; padding: .7rem 1rem; background: var(--color-bg-surface); border-top: 1px solid var(--color-border-default); font-size: .85rem; }
 .fluid-setup__start > p { color: var(--color-text-secondary); }
 .fluid-setup__start > p[role="alert"] { color: var(--color-status-danger-text); }
 .application-shell .design-project .fluid-setup button.fluid-setup__go { min-height: 2.6rem; border: 0; background: var(--color-accent-primary); color: var(--color-text-on-accent, #fff); font-weight: 700; }

@@ -1975,7 +1975,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           </div>
           {setupOpen && (
             <section id="draft-setup-drawer" ref={setupRef} className="draft-setup-drawer" data-jarvis-clear aria-labelledby="draft-setup-title" tabIndex={-1}>
-              <header><h3 id="draft-setup-title">Setup · species and thermodynamics</h3>
+              <header><h3 id="draft-setup-title">Sostanze e termodinamica</h3>
                 <button type="button" onClick={closeSetup} aria-label="Close setup">Close</button></header>
               {thermoFieldset}
               <p className="draft-hint">Solver method, iterations and tolerances are set in the Solver panel under the flowsheet.</p>

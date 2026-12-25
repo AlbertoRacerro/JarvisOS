@@ -44,7 +44,7 @@ _DESIGN_STAGES = {
         "CFD results: Fluido (design.stage.cfd), then the component row in the tree, then "
         "Risultati (design.tree.node.results; opens by itself in Fluido). In the Inspector \"Sul pezzo\" "
         "(design.field.run) chooses the run painted on the part (design.panel.cfd-field-3d), \"Confronta con\" the one "
-        "before; click a point to read it. A quarter is computed, the rest is its symmetry mirror image. To start a new "
+        "before; click a point to read it. A quarter is computed, the rest is its symmetry mirror image, not computed. To start a new "
         "simulation change the settings below (design.fluid.setup) and press \"Avvia la simulazione\": residuals, time "
         "left and \"Ferma\" show under the part. "
         "Mesh settings: node Mesh (design.tree.node.mesh). Physics models: node Fisica."
