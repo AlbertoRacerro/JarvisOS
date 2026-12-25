@@ -58,6 +58,14 @@ PRADES_DATA: dict[int, dict[str, float]] = {
 }
 PRADES_BAND_REL = 0.06
 PRADES_INLET_VELOCITIES: dict[int, float] = {40: 0.03259, 100: 0.08146}
+PRADES_FLOOR_GAP_M = 0.04
+PRADES_SPARGER_H_M = 0.02
+PRADES_SPARGER_TOP_M = PRADES_FLOOR_GAP_M + PRADES_SPARGER_H_M  # 0.06 m (2-cell base floor gap)
+PRADES_COL_HEIGHT_M = PRADES_SPARGER_TOP_M + 1.00  # 1.06 m (preserves 1.00 m above sparger top)
+PRADES_PLANE_020_M = PRADES_SPARGER_TOP_M + 0.20  # 0.26 m
+PRADES_PLANE_070_M = PRADES_SPARGER_TOP_M + 0.70  # 0.76 m
+PRADES_BASE_BLOCKS = [22, 22, 55]
+PRADES_FINE_BLOCKS = [44, 44, 110]
 
 
 def _c2_geometry(height_m: float = 2.20, sparger_h_m: float = 0.02, floor_gap_m: float = 0.02) -> dict[str, Any]:
@@ -88,10 +96,12 @@ def _c2_geometry(height_m: float = 2.20, sparger_h_m: float = 0.02, floor_gap_m:
 
 
 def _prades_geometry(*, sparger_side_m: float = 0.20) -> dict[str, Any]:
-    """Spec 507 Criterion 4 geometry: 0.4 x 0.4 x 1.04 m column, sparger base 0.02 m above floor, top at 0.04 m."""
+    """Spec 507 Criterion 4 geometry: 0.4 x 0.4 x 1.06 m column, sparger base 0.04 m above floor (2 base cells), top at 0.06 m."""
     col_mm = 400.0
-    col_h_mm = 1040.0
+    col_h_mm = PRADES_COL_HEIGHT_M * 1000.0
     sp_mm = sparger_side_m * 1000.0
+    sp_h_mm = PRADES_SPARGER_H_M * 1000.0
+    sp_z_mm = PRADES_FLOOR_GAP_M * 1000.0 + sp_h_mm / 2.0
     return {
         "spec_version": "bluecad_geometry_spec_v0_1",
         "name": "prades_mateu_2025_square_column",
@@ -107,8 +117,8 @@ def _prades_geometry(*, sparger_side_m: float = 0.20) -> dict[str, Any]:
                 "part_id": "sparger",
                 "kind": "draft_body",
                 "label": "sparger",
-                "params": {"shape": "box", "size_x": sp_mm, "size_y": sp_mm, "size_z": 20.0},
-                "frame": {"origin": [0.0, 0.0, 30.0], "direction": [1.0, 0.0, 0.0]},
+                "params": {"shape": "box", "size_x": sp_mm, "size_y": sp_mm, "size_z": sp_h_mm},
+                "frame": {"origin": [0.0, 0.0, sp_z_mm], "direction": [1.0, 0.0, 0.0]},
             },
         ],
         "connections": [],
@@ -974,7 +984,7 @@ def _fit_inlet_diameter(
                 "bubble_diameter_m": d_guess, "plane_020": None, "rel_err_020": None,
                 "history": history,
             }
-        p020 = _plane_d32(case_dir, 0.24, d_slice, start, end)
+        p020 = _plane_d32(case_dir, PRADES_PLANE_020_M, d_slice, start, end)
         d_020 = p020["central_d32_m"]
         rel_err = abs(d_020 - target_020) / target_020 if (d_020 is not None and target_020 > 0) else None
         history.append({
@@ -1100,7 +1110,7 @@ def _prades_base_settings(
             flow, inlet_alpha=inlet_alpha, sparger_side_m=sparger_side_m, liquid_level_m=liquid_level_m,
         ), 6)
     )
-    fill_frac = round((0.04 + liquid_level_m) / 1.04, 6)
+    fill_frac = round((PRADES_SPARGER_TOP_M + liquid_level_m) / PRADES_COL_HEIGHT_M, 6)
     return {
         "solver_mode": "twoPhaseEulerFoam",
         "diameter_model": "IATE",
@@ -1136,16 +1146,16 @@ def _run_c4(
     include_other_flows: bool = True,
 ) -> dict[str, Any]:
     """Run Spec 507 Criterion 4 on Prades-Mateu et al. (2025) with fitting, controls, sensitivities, and GCI."""
-    mesh_overrides = {"surfaceLevel": [0, 0], "padding_fraction": 0.016894}
+    mesh_overrides = {"surfaceLevel": [0, 0], "padding_fraction": 0.016646}
     base_comp, base_mesh = _setup_and_mesh(
         data_ws=data_ws, project_id=project_id, version_id=version_id,
         geometry=_prades_geometry(), label="c4_prades_base",
-        blocks=[22, 22, 54], mesh_overrides=mesh_overrides,
+        blocks=PRADES_BASE_BLOCKS, mesh_overrides=mesh_overrides,
     )
     fine_comp, fine_mesh = _setup_and_mesh(
         data_ws=data_ws, project_id=project_id, version_id=version_id,
         geometry=_prades_geometry(), label="c4_prades_fine",
-        blocks=[44, 44, 108], mesh_overrides=mesh_overrides,
+        blocks=PRADES_FINE_BLOCKS, mesh_overrides=mesh_overrides,
     )
     sparger_meshes: dict[float, tuple[dict[str, Any], str]] = {}
 
@@ -1155,7 +1165,7 @@ def _run_c4(
                 data_ws=data_ws, project_id=project_id, version_id=version_id,
                 geometry=_prades_geometry(sparger_side_m=side_m),
                 label=f"c4_prades_sparger_{round(side_m * 100):02d}",
-                blocks=[22, 22, 54], mesh_overrides=mesh_overrides,
+                blocks=PRADES_BASE_BLOCKS, mesh_overrides=mesh_overrides,
             )
         return sparger_meshes[side_m]
 
@@ -1182,7 +1192,7 @@ def _run_c4(
                 project_id=project_id, version_id=version_id, component=comp, mesh_id=mid,
                 base_settings=settings, target_020=target_020, d_slice=0.02, timeout_s=args.timeout_s,
             )
-            p070 = _plane_d32(fit["case_dir"], 0.74, 0.02, 20.0, 60.0) if fit["detail"].get("state") == "finished" else None
+            p070 = _plane_d32(fit["case_dir"], PRADES_PLANE_070_M, 0.02, 20.0, 60.0) if fit["detail"].get("state") == "finished" else None
             d_sens = p070["central_d32_m"] if p070 else None
             rel_shift = abs(d_sens - d_base_070) / d_base_070 if (d_sens is not None and d_base_070) else None
             out[name] = {
@@ -1208,14 +1218,14 @@ def _run_c4(
             base_settings=common, target_020=target_020, d_slice=0.02, timeout_s=args.timeout_s,
         )
         base_detail = fit_base["detail"]
-        p070_base = _plane_d32(fit_base["case_dir"], 0.74, 0.02, 20.0, 60.0) if base_detail.get("state") == "finished" else None
+        p070_base = _plane_d32(fit_base["case_dir"], PRADES_PLANE_070_M, 0.02, 20.0, 60.0) if base_detail.get("state") == "finished" else None
 
         fit_fine = _fit_inlet_diameter(
             project_id=project_id, version_id=version_id, component=fine_comp, mesh_id=fine_mesh,
             base_settings=common, target_020=target_020, d_slice=0.01, timeout_s=args.timeout_s,
         )
         fine_detail = fit_fine["detail"]
-        p070_fine = _plane_d32(fit_fine["case_dir"], 0.74, 0.01, 20.0, 60.0) if fine_detail.get("state") == "finished" else None
+        p070_fine = _plane_d32(fit_fine["case_dir"], PRADES_PLANE_070_M, 0.01, 20.0, 60.0) if fine_detail.get("state") == "finished" else None
 
         # Sources-off control run at this flow (base mesh)
         ctrl_settings = {
@@ -1228,13 +1238,13 @@ def _run_c4(
             project_id=project_id, version_id=version_id, component=base_comp, mesh_id=base_mesh,
             base_settings=ctrl_settings, target_020=target_020, d_slice=0.02, timeout_s=args.timeout_s,
         )
-        p070_ctrl = _plane_d32(fit_ctrl["case_dir"], 0.74, 0.02, 20.0, 60.0) if fit_ctrl["detail"].get("state") == "finished" else None
+        p070_ctrl = _plane_d32(fit_ctrl["case_dir"], PRADES_PLANE_070_M, 0.02, 20.0, 60.0) if fit_ctrl["detail"].get("state") == "finished" else None
         d_ctrl = p070_ctrl["central_d32_m"] if p070_ctrl else None
 
         d_b = p070_base["central_d32_m"] if p070_base else None
         d_f = p070_fine["central_d32_m"] if p070_fine else None
-        cells_base = _mesh_cell_count(base_detail, [22, 22, 54])
-        cells_fine = _mesh_cell_count(fine_detail, [44, 44, 108])
+        cells_base = _mesh_cell_count(base_detail, PRADES_BASE_BLOCKS)
+        cells_fine = _mesh_cell_count(fine_detail, PRADES_FINE_BLOCKS)
         ref_ratio = (cells_fine / cells_base) ** (1.0 / 3.0) if (cells_fine > cells_base > 0) else None
         gci = _roache_gci(d_b, d_f, ref_ratio, p=1.0, safety_factor=1.25)
 
@@ -1324,7 +1334,7 @@ def _run_c4(
                 project_id=project_id, version_id=version_id, component=base_comp, mesh_id=base_mesh,
                 base_settings=settings, target_020=target_020, d_slice=0.02, timeout_s=args.timeout_s,
             )
-            p070 = _plane_d32(fit["case_dir"], 0.74, 0.02, 20.0, 60.0) if fit["detail"].get("state") == "finished" else None
+            p070 = _plane_d32(fit["case_dir"], PRADES_PLANE_070_M, 0.02, 20.0, 60.0) if fit["detail"].get("state") == "finished" else None
             d_070 = p070["central_d32_m"] if p070 else None
             obs = fit["detail"].get("observables") or {}
             other_flows[flow] = {
