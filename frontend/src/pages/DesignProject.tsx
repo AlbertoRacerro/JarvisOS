@@ -214,6 +214,8 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
 
   // Jarvis worked on a part of this version: the page reads the parts again and, on the CFD stage, opens the one it worked on.
   const [byJarvis, setByJarvis] = useState(false);
+  const studyFold = useRef<HTMLDetailsElement>(null);
+  useEffect(() => { if (byJarvis && studyFold.current) studyFold.current.open = true; }, [byJarvis, selectedId, selectedNode]);
   const writing = useRef(false);
   useEffect(() => { writing.current = false; }, [stage, selectedId, selectedNode]);
   const onJarvisChange = useRef<() => Promise<void>>(async () => undefined);
@@ -676,7 +678,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
           {active && selectedNode === "Reduced model" ? <ReducedModelsPanel projectId={projectId} versionId={active.id} component={selected}
             draftRevision={selected.source_draft_id ? sourceRevision : null}
             onChanged={async () => { await reload(); setSourceNonce((value) => value + 1); }} /> : null}
-          {active && selectedNode === "Results" ? <details className="design-project__fold" open={byJarvis || undefined}><summary>Study templates</summary>
+          {active && selectedNode === "Results" ? <details className="design-project__fold" ref={studyFold}><summary>Study templates</summary>
             <StudyTemplatesPanel projectId={projectId} versionId={active.id} component={selected}
               onChanged={async () => { await reload(); }} onRunsChange={onRunsChange} /></details> : null}
           {active && (selectedNode === "Physics" || selectedNode === "Geometry" || selectedNode === "Materials") ? <section aria-label={`${selectedNode} Studio models`}>
