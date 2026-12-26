@@ -112,10 +112,11 @@ export default function DesignPartView({ projectId, versionId, componentId, geom
 }>) {
   const [station, setStation] = useState<number | null>(null);
   const [chosenGenericId, setChosenGenericId] = useState<string | null>(null);
-  useEffect(() => { setStation(null); setChosenGenericId(null); }, [componentId]);
+  const [resultsKind, setResultsKind] = useState<"pipe" | "generic" | null>(null);
+  useEffect(() => { setStation(null); setChosenGenericId(null); setResultsKind(null); }, [componentId]);
   const finished = runs.filter((run) => run.state === "finished");
   const orderedGeneric = newestFirst(genericRuns);
-  const useGeneric = runs.length === 0 && orderedGeneric.length > 0;
+  const useGeneric = orderedGeneric.length > 0 && (runs.length === 0 || resultsKind === "generic");
   const activeGenericRun = useGeneric
     ? (orderedGeneric.find((r) => r.run_id === chosenGenericId)
       ?? orderedGeneric.find((r) => r.state === "finished")
@@ -170,6 +171,17 @@ export default function DesignPartView({ projectId, versionId, componentId, geom
     : waiting ? (first.shown ? waiting.live ? "In attesa del risultato: sul pezzo vedi la prova di prima" : "Sul pezzo vedi la prova di prima" : null) : first.state === "loading" ? "Apro il campo calcolato…" : first.state === "missing" ? "Questa simulazione non ha un campo 3D da mostrare" : first.state === "too_large" ? "Il campo 3D di questa simulazione è troppo grande per la vista" : first.state === "failed" ? "Il campo 3D di questa simulazione non si è letto"
     : first.state === "none" ? (runsRead === "ready" ? "Nessuna simulazione finita scelta per questo pezzo" : runsRead === "failed" ? "Le simulazioni di questo pezzo non si sono lette" : "Cerco le simulazioni…") : finished[0] && finished[0].user_stopped_kept ? "Fermata da te tenendo l'ultimo stato (non a convergenza)" : finished[0] && notConverged(finished[0]) ? "Non a convergenza: valori dell'ultima iterazione" : null;
   return <div className="space3d-part">
+    {fluid && runs.length > 0 && orderedGeneric.length > 0 ? (
+      <div className="space3d-dock__note">
+        <label htmlFor="cfd-results-kind">Risultati CFD</label>{" "}
+        <select id="cfd-results-kind" value={useGeneric ? "generic" : "pipe"}
+          onChange={(event) => setResultsKind(event.target.value === "generic" ? "generic" : "pipe")}
+        >
+          <option value="pipe">Simulazione tubo</option>
+          <option value="generic">Campo CFD 3D</option>
+        </select>
+      </div>
+    ) : null}
     <SpaceCanvas geometryUrl={geometryUrl} geometryState={geometryState} lens={lens}
       field={useGeneric ? null : (first.shown?.field ?? null)}
       genericField={useGeneric ? (genericFirst.shown?.field ?? null) : null}

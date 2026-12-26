@@ -646,8 +646,13 @@ def read_generic_flow_run(workspace_id: str, component_id: str, run_id: str) -> 
 
 
 def read_generic_flow_run_fields_3d(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:
-    """Read bounded 3D surfaces for a finished steady generic CFD run (spec 509)."""
+    """Read a complete export and its matching provenance under the per-run lock."""
     path = _run_dir(workspace_id, component_id, run_id)
+    with _run_postprocess_lock(path):
+        return _read_generic_flow_run_fields_3d(path, run_id)
+
+
+def _read_generic_flow_run_fields_3d(path: Path, run_id: str) -> dict[str, Any]:
     record = _settled(path, _read(path))
     if record.get("kind") != "generic_flow":
         raise CaseRunError("cfd_run_not_found", "Generic CFD run was not found", 404)
@@ -686,6 +691,24 @@ def read_generic_flow_run_fields_3d(workspace_id: str, component_id: str, run_id
             "status": "unavailable",
             "source_files": [],
             "reason": f"the run is {record['state']}; 3D fields exist only for a finished run",
+        }
+    postprocess_runs = [
+        run for run in record.get("tool_runs") or ()
+        if isinstance(run, dict) and run.get("tool") == "openfoam_postprocess"
+    ]
+    last_postprocess_failed = bool(postprocess_runs) and (
+        postprocess_runs[-1].get("returncode") != 0
+        or postprocess_runs[-1].get("code") is not None
+        or bool(postprocess_runs[-1].get("survivors"))
+    )
+    if record.get("postprocess_export_valid") is False or (
+        record.get("postprocess_export_valid") is None and last_postprocess_failed
+    ):
+        return {
+            **provenance,
+            "status": "unavailable",
+            "source_files": [],
+            "reason": "3D surface re-sampling did not complete; the export provenance is unavailable",
         }
     if postprocess_values.get("surfaces_enabled") is False:
         return {
@@ -759,6 +782,9 @@ def repostprocess_generic_flow_run(
             sources=dict(settings_obj.get("sources") or {}),
             setup_digest=str(record.get("setup_digest") or ""),
         )
+        # A process interruption or a failed tool must leave these exports unreadable.
+        with _lock:
+            _write(path / "run.json", {**record, "postprocess_export_valid": False})
         try:
             res = repostprocess_generic_flow(
                 admission,
@@ -794,6 +820,7 @@ def repostprocess_generic_flow_run(
                 **fresh,
                 "postprocess_settings": _finite(res["postprocess_settings"]),
                 "postprocess_setup_digest": res["postprocess_setup_digest"],
+                "postprocess_export_valid": True,
                 "tool_versions": merged_versions,
                 "tool_runs": merged_tool_runs,
             }

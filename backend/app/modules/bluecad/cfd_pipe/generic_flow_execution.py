@@ -1611,7 +1611,11 @@ def execute_generic_flow(
     )
 
     solver_tool_id = _solver_tool_id(solver_mode)
-    needed_tools = (solver_tool_id, *PARALLEL_TOOLS) if processors > 1 else (solver_tool_id,)
+    needed_tools = (solver_tool_id,)
+    if processors > 1:
+        needed_tools += PARALLEL_TOOLS
+        if resolved_postprocess.values["surfaces_enabled"]:
+            needed_tools += ("openfoam_postprocess",)
     try:
         resolved_tools = {tid: resolve_tool(tid, registry_path) for tid in needed_tools}
     except ToolRegistryError as exc:
@@ -1868,6 +1872,37 @@ def execute_generic_flow(
                 patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
                 files=files, iterations=rows, coverage=coverage,
             )
+
+        if resolved_postprocess.values["surfaces_enabled"]:
+            functions = _generic_3d_surface_functions(
+                solver_mode, str(v.get("simulationType", "RAS")), patches, resolved_postprocess,
+            )
+            dict_path = case_dir / "system" / "postProcess3dDict"
+            dict_path.write_text(
+                render("dictionary", "system", "postProcess3dDict", {"functions": functions}),
+                encoding="utf-8",
+            )
+            post_root = case_dir / "postProcessing"
+            for func_name in (GENERIC_FIELDS_3D_FLOW_FUNCTION, GENERIC_FIELDS_3D_WALL_FUNCTION):
+                shutil.rmtree(post_root / func_name, ignore_errors=True)
+            res_post, _, err_post, _ = run_step(
+                "openfoam_postprocess",
+                ["-case", str(case_dir), "-dict", "system/postProcess3dDict", "-latestTime"],
+                "postProcess3d.log", parse_residuals=False,
+            )
+            if err_post is not None:
+                return refused(err_post, patches=patches, tool_versions=tool_versions,
+                               tool_runs=tuple(tool_runs), files=files, iterations=rows, coverage=coverage)
+            if res_post.limit is not None or res_post.code is not None or res_post.returncode != 0 or res_post.survivors:
+                post_error = (
+                    f"processes {', '.join(map(str, res_post.survivors))} were left in its session"
+                    if res_post.survivors else res_post.code or f"exit_{res_post.returncode}"
+                )
+                return refused(
+                    f"openfoam_postprocess: {post_error}",
+                    patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
+                    files=files, iterations=rows, limit=res_post.limit, coverage=coverage,
+                )
 
     kept_stop = solver_user_stopped_kept and max(row.iteration for row in rows) < int(v["endTime"])
     passed = False if kept_stop else converged(rows, req_fields, residual_target)

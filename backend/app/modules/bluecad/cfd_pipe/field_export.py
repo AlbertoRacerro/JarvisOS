@@ -97,7 +97,10 @@ def _rows(flat: list[float], width: int) -> list[list[float]]:
     return [flat[i:i + width] for i in range(0, len(flat), width)]
 
 
-def parse_legacy_vtk(text: str, expected_arrays: Mapping[str, int] | None = None) -> dict[str, Any]:
+def parse_legacy_vtk(
+    text: str, expected_arrays: Mapping[str, int] | None = None, *,
+    strict_arrays: bool = True, allow_cell_data: bool = False,
+) -> dict[str, Any]:
     """Parse ASCII legacy VTK POLYDATA into ``points``, ``polygons`` and ``point``/``cell`` arrays (name -> rows)."""
     expected = _ARRAYS if expected_arrays is None else expected_arrays
     lines = text.split("\n", 3)
@@ -141,6 +144,8 @@ def parse_legacy_vtk(text: str, expected_arrays: Mapping[str, int] | None = None
             if used != size:
                 raise FieldExportError("POLYGONS size does not match its connectivity")
         elif key in {"POINT_DATA", "CELL_DATA"}:
+            if key == "CELL_DATA" and not allow_cell_data:
+                raise FieldExportError("CELL_DATA is not supported; POINT_DATA is required")
             where = key.split("_")[0].lower()
             counts[where] = tok.integer()
         elif key == "FIELD":
@@ -153,7 +158,9 @@ def parse_legacy_vtk(text: str, expected_arrays: Mapping[str, int] | None = None
                         raise FieldExportError(f"array {name!r} has width {width}, expected {expected[name]}")
                     array(name, width, rows)
                 else:
-                    tok.numbers(width * rows)  # e.g. TIME or CYCLE metadata
+                    if strict_arrays:
+                        raise FieldExportError(f"unexpected VTK field array {name!r}")
+                    tok.numbers(width * rows)
         elif key in {"SCALARS", "VECTORS"}:
             name = tok.next()
             tok.next()
@@ -168,6 +175,8 @@ def parse_legacy_vtk(text: str, expected_arrays: Mapping[str, int] | None = None
                 width = 3
             if where is None:
                 raise FieldExportError("VTK array before POINT_DATA or CELL_DATA")
+            if strict_arrays and name not in expected:
+                raise FieldExportError(f"unexpected VTK field array {name!r}")
             array(name, width, counts[where])
         else:
             raise FieldExportError(f"unsupported VTK section {word!r}")
@@ -221,7 +230,7 @@ def read_field_slice(case: Path) -> dict[str, Any]:
             total_bytes += file_bytes
             if file_bytes > MAX_FILE_BYTES or total_bytes > MAX_FILE_BYTES:
                 return {"status": "too_large", "reason": f"{file.name} exceeds {MAX_FILE_BYTES} bytes", "time": time}
-            part = parse_legacy_vtk(file.read_text(encoding="utf-8"))
+            part = parse_legacy_vtk(file.read_text(encoding="utf-8"), strict_arrays=False, allow_cell_data=True)
             if merged is None:
                 merged = {**part, "point": dict(part["point"]), "cell": dict(part["cell"])}
                 continue
@@ -303,7 +312,7 @@ def read_field_surfaces_3d(case: Path) -> dict[str, Any]:
         for name in (*FIELD_3D_PATCHES, *(section for section, _ in FIELD_3D_SECTIONS)):
             merged: dict[str, Any] | None = None
             for file in grouped[name]:
-                part = parse_legacy_vtk(file.read_text(encoding="utf-8"))
+                part = parse_legacy_vtk(file.read_text(encoding="utf-8"), strict_arrays=False, allow_cell_data=True)
                 if merged is None:
                     merged = part
                 else:
@@ -369,12 +378,17 @@ def _group_generic_vtk_files(
     field_names: Sequence[str],
     kind_label: str,
 ) -> tuple[dict[str, list[Path]] | None, dict[str, Any] | None]:
-    all_files = sorted(p for p in directory.iterdir() if p.is_file() and not p.is_symlink())
+    entries = sorted(directory.iterdir())
+    if any(not p.is_file() or p.is_symlink() for p in entries):
+        return None, _unavailable(f"unexpected 3D {kind_label} export entry")
+    all_files = entries
     if any(p.suffix.lower() == ".vtp" for p in all_files) and not any(p.suffix.lower() == ".vtk" for p in all_files):
         return None, _unavailable(
             f"the 3D {kind_label} export is in XML (vtp) form, which is not read; legacy ASCII VTK is required"
         )
     files = [p for p in all_files if p.suffix.lower() == ".vtk"]
+    if len(files) != len(all_files):
+        return None, _unavailable(f"unexpected 3D {kind_label} export file")
     if not files:
         return None, _unavailable(f"the latest 3D {kind_label} export has no legacy VTK files")
     grouped: dict[str, list[Path]] = {name: [] for name in surface_names}
@@ -399,7 +413,9 @@ def _group_generic_vtk_files(
 def _merge_generic_surface_files(surface_name: str, paths: Sequence[Path]) -> dict[str, Any]:
     merged: dict[str, Any] | None = None
     for file in paths:
-        part = parse_legacy_vtk(file.read_text(encoding="utf-8"), expected_arrays=GENERIC_FIELD_WIDTHS)
+        part = parse_legacy_vtk(
+            file.read_text(encoding="utf-8"), expected_arrays=GENERIC_FIELD_WIDTHS, strict_arrays=True,
+        )
         if merged is None:
             merged = {"points": part["points"], "polygons": part["polygons"],
                       "point": dict(part["point"]), "cell": dict(part["cell"])}
@@ -417,6 +433,9 @@ def _merge_generic_surface_files(surface_name: str, paths: Sequence[Path]) -> di
 
 
 def _build_generic_field_payload(name: str, arrays: Mapping[str, list[list[float]]], field_names: Sequence[str]) -> dict[str, Any]:
+    extra_fields = set(arrays) - set(field_names)
+    if extra_fields:
+        raise FieldExportError(f"surface {name} has unexpected POINT_DATA fields: {', '.join(sorted(extra_fields))}")
     missing_fields = [f for f in field_names if f not in arrays]
     if missing_fields:
         raise FieldExportError(f"surface {name} lacks POINT_DATA fields: {', '.join(missing_fields)}")

@@ -297,6 +297,98 @@ def test_bounded_vtk_reader_fields_units_bounds_and_fail_closed(tmp_path: Path, 
     assert too_large["surfaces"]
 
 
+@pytest.mark.parametrize("bad_export", ["vtp", "cell_data", "extra_array"])
+def test_generic_vtk_rejects_unexpected_content(tmp_path: Path, bad_export: str) -> None:
+    case_dir = tmp_path / "case"
+    _write_generic_vtk_export(case_dir, patches=PATCHES_SINGLE_BODY)
+    flow_dir = case_dir / "postProcessing" / "generic_fields_3d_flow" / "100"
+    if bad_export == "vtp":
+        (flow_dir / "extra.vtp").write_text("<VTKFile/>", encoding="utf-8")
+    else:
+        file = flow_dir / "inlet.vtk"
+        text = file.read_text(encoding="utf-8")
+        if bad_export == "cell_data":
+            text += "CELL_DATA 1\nSCALARS p float 1\nLOOKUP_TABLE default\n1\n"
+        else:
+            text += "SCALARS surprise float 1\nLOOKUP_TABLE default\n1\n2\n3\n"
+        file.write_text(text, encoding="utf-8")
+    result = field_export.read_generic_field_surfaces_3d(
+        case_dir, solver_mode="simpleFoam", simulation_type="RAS", patches=PATCHES_SINGLE_BODY,
+    )
+    assert result["status"] == "unavailable"
+
+
+def test_field_reader_waits_for_resample_and_failed_resample_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "run"
+    path.mkdir()
+    case_dir = path / "case"
+    _write_generic_vtk_export(case_dir, patches=PATCHES_SINGLE_BODY)
+    adm = admit_generic_flow_settings({"solver_mode": "simpleFoam"}, {"solver_mode": "user"}, internal_body=False)
+    post = admit_generic_flow_postprocess_settings(None, None)
+    record = {
+        "kind": "generic_flow", "state": "finished", "solver_mode": "simpleFoam", "final_time": "100",
+        "settings": {"values": adm.values, "sources": adm.sources}, "setup_digest": adm.setup_digest,
+        "postprocess_settings": {"values": post.values, "sources": post.sources},
+        "postprocess_setup_digest": "old-digest", "patches": PATCHES_SINGLE_BODY,
+    }
+    case_runs._write(path / "run.json", record)
+    monkeypatch.setattr(case_runs, "_run_dir", lambda *_args: path)
+    started = threading.Event()
+    release = threading.Event()
+
+    def _slow_resample(*_args, **_kwargs):
+        (case_dir / "postProcessing" / "generic_fields_3d_flow" / "100" / "inlet.vtk").write_text(
+            "partial", encoding="utf-8",
+        )
+        started.set()
+        assert release.wait(5)
+        _write_generic_vtk_export(case_dir, patches=PATCHES_SINGLE_BODY)
+        return {
+            "status": "finished", "postprocess_settings": {"values": post.values, "sources": post.sources},
+            "postprocess_setup_digest": post.postprocess_setup_digest, "tool_runs": [], "tool_versions": {},
+        }
+
+    monkeypatch.setattr(case_runs, "repostprocess_generic_flow", _slow_resample)
+    writer = threading.Thread(target=lambda: case_runs.repostprocess_generic_flow_run("w", "c", "r", post))
+    writer.start()
+    assert started.wait(5)
+    read_result: list[dict] = []
+    reader = threading.Thread(target=lambda: read_result.append(case_runs.read_generic_flow_run_fields_3d("w", "c", "r")))
+    reader.start()
+    time.sleep(0.05)
+    assert reader.is_alive()
+    release.set()
+    writer.join(5)
+    reader.join(5)
+    assert not writer.is_alive() and not reader.is_alive()
+    assert read_result[0]["status"] == "available"
+    assert read_result[0]["postprocess_setup_digest"] == post.postprocess_setup_digest
+
+    def _failed_resample(*_args, **_kwargs):
+        (case_dir / "postProcessing" / "generic_fields_3d_flow" / "100" / "inlet.vtk").write_text(
+            "partial", encoding="utf-8",
+        )
+        return {"status": "refused", "reason": "tool failed", "tool_runs": [], "tool_versions": {}}
+
+    monkeypatch.setattr(case_runs, "repostprocess_generic_flow", _failed_resample)
+    with pytest.raises(case_runs.CaseRunError, match="tool failed"):
+        case_runs.repostprocess_generic_flow_run("w", "c", "r", post)
+    failed = case_runs.read_generic_flow_run_fields_3d("w", "c", "r")
+    assert failed["status"] == "unavailable"
+    assert failed["source_files"] == []
+    assert case_runs._read(path)["postprocess_export_valid"] is False
+
+    # Older run records predate the validity marker, but a failed tool run still invalidates them.
+    _write_generic_vtk_export(case_dir, patches=PATCHES_SINGLE_BODY)
+    legacy = case_runs._read(path)
+    legacy.pop("postprocess_export_valid")
+    legacy["tool_runs"] = [{"tool": "openfoam_postprocess", "returncode": 1}]
+    case_runs._write(path / "run.json", legacy)
+    assert case_runs.read_generic_flow_run_fields_3d("w", "c", "r")["status"] == "unavailable"
+
+
 def test_repostprocess_cleans_stale_vtk_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     case_dir = tmp_path / "case"
     (case_dir / "constant" / "polyMesh").mkdir(parents=True)
