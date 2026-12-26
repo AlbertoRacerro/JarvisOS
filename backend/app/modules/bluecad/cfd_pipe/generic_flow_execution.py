@@ -23,7 +23,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock, Thread
 from typing import Any, Literal
 
 import numpy as np
@@ -1572,39 +1572,89 @@ def execute_generic_flow(
             return None, [], "wall_seconds: the run limit was reached between tools", False
         stream = ResidualStream() if parse_residuals else None
         recent: deque[IterationResiduals] = deque(maxlen=STOP_WINDOW)
-        stop_asked = False
+        stop_rewritten = False
+        auto_stop_attempted = False
+        user_stop_attempted = False
         user_stopped_kept = False
         live_parse_failed = False
+        stop_lock = Lock()
+        step_exited = False
+        step_done = Event()
 
-        def handle_stdout(chunk: str) -> None:
-            nonlocal live_parse_failed, stop_asked, user_stopped_kept
-            if allow_keep_last and keep_last is not None and keep_last.is_set() and not stop_asked:
-                stop_asked = True
+        def _try_keep_last_stop() -> None:
+            nonlocal stop_rewritten, user_stop_attempted, user_stopped_kept
+            if not allow_keep_last or keep_last is None:
+                return
+            with stop_lock:
+                if (
+                    step_exited
+                    or (stream is not None and stream.solver_reported_end)
+                    or stop_rewritten
+                    or user_stop_attempted
+                    or not keep_last.is_set()
+                ):
+                    return
+                user_stop_attempted = True
                 if _ask_safe_stop(admission, patches, inlet_area_m2, case_dir):
+                    stop_rewritten = True
                     user_stopped_kept = True
                 elif on_log is not None:
                     on_log(tool_id, "warning: failed to rewrite controlDict for cooperative stop; continuing to endTime")
-            elif tool_id == "openfoam_decomposepar" and keep_last is not None and keep_last.is_set() and cancel is not None:
+
+        def _try_auto_stop() -> None:
+            nonlocal stop_rewritten, auto_stop_attempted
+            with stop_lock:
+                if step_exited or (stream is not None and stream.solver_reported_end) or stop_rewritten or auto_stop_attempted:
+                    return
+                auto_stop_attempted = True
+                if _ask_safe_stop(admission, patches, inlet_area_m2, case_dir):
+                    stop_rewritten = True
+
+        def handle_stdout(chunk: str) -> None:
+            nonlocal live_parse_failed
+            _try_keep_last_stop()
+            if tool_id == "openfoam_decomposepar" and keep_last is not None and keep_last.is_set() and cancel is not None:
                 cancel.set()
             if on_log is not None:
                 on_log(tool_id, chunk)
             if stream is not None and not live_parse_failed:
                 try:
-                    for row in stream.feed(chunk):
-                        if on_residual is not None:
-                            on_residual(row)
-                        recent.append(row)
-                        if not stop_asked and converged(recent, req_fields, residual_target, window=STOP_WINDOW):
-                            _ask_safe_stop(admission, patches, inlet_area_m2, case_dir)
-                            stop_asked = True
+                    with stop_lock:
+                        parsed = stream.feed(chunk)
                 except LogParseError:
                     live_parse_failed = True
+                    return
+                for row in parsed:
+                    if on_residual is not None:
+                        on_residual(row)
+                    recent.append(row)
+                    if not stop_rewritten and not auto_stop_attempted and converged(
+                        recent, req_fields, residual_target, window=STOP_WINDOW
+                    ):
+                        _try_auto_stop()
 
         cb = handle_stdout if (on_log is not None or parse_residuals or allow_keep_last or tool_id == "openfoam_decomposepar") else None
-        result = run_tool(
-            tool_id, args, case_dir, rem, registry_path,
-            cancel=cancel, on_stdout=cb, limits=generic_flow_run_limits(admission, case_dir, rem),
-        )
+        watcher: Thread | None = None
+        if allow_keep_last and keep_last is not None:
+            def _watch_keep_last() -> None:
+                while not step_done.is_set():
+                    if keep_last.wait(timeout=0.02):
+                        _try_keep_last_stop()
+                        return
+
+            watcher = Thread(target=_watch_keep_last, daemon=True)
+            watcher.start()
+        try:
+            result = run_tool(
+                tool_id, args, case_dir, rem, registry_path,
+                cancel=cancel, on_stdout=cb, limits=generic_flow_run_limits(admission, case_dir, rem),
+            )
+        finally:
+            with stop_lock:
+                step_exited = True
+            step_done.set()
+            if watcher is not None:
+                watcher.join()
         output = result.stdout + result.stderr
         (case_dir / log_name).write_text(output, encoding="utf-8")
         tool_runs.append({

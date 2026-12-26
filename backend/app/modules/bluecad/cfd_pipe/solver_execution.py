@@ -12,7 +12,7 @@ import os
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock, Thread
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -177,23 +177,50 @@ def execute_solver(
         if keep_last is not None and keep_last.is_set():
             return SolverExecution(status="refused", reason="CANCELLED", solver_version=version)
     live_stream = ResidualStream()
-    live_parse_failed = stop_asked = user_stopped_kept = False
+    live_parse_failed = stop_rewritten = auto_stop_attempted = user_stop_attempted = user_stopped_kept = False
     recent: deque[IterationResiduals] = deque(maxlen=STOP_WINDOW)
     fields = required_fields(("k", "omega") if contract.turbulence_model == "kOmegaSST" else
                              ("k", "epsilon") if contract.turbulence_model == "kEpsilon" else ())
+    stop_lock = Lock()
+    solver_exited = False
+    solver_done = Event()
 
-    def forward(chunk: str) -> None:
-        nonlocal live_parse_failed, stop_asked, user_stopped_kept
-        if keep_last is not None and keep_last.is_set() and not stop_asked:
-            stop_asked = True
+    def _try_keep_last_stop() -> None:
+        nonlocal stop_rewritten, user_stop_attempted, user_stopped_kept
+        with stop_lock:
+            if (
+                solver_exited
+                or live_stream.solver_reported_end
+                or stop_rewritten
+                or user_stop_attempted
+                or keep_last is None
+                or not keep_last.is_set()
+            ):
+                return
+            user_stop_attempted = True
             if _ask_safe_stop(contract, case_dir):
+                stop_rewritten = True
                 user_stopped_kept = True
             elif on_log is not None:
                 on_log(solver_tool, "warning: failed to rewrite controlDict for cooperative stop; continuing to natural end")
+
+    def _try_auto_stop() -> None:
+        nonlocal stop_rewritten, auto_stop_attempted
+        with stop_lock:
+            if solver_exited or live_stream.solver_reported_end or stop_rewritten or auto_stop_attempted:
+                return
+            auto_stop_attempted = True
+            if _ask_safe_stop(contract, case_dir):
+                stop_rewritten = True
+
+    def forward(chunk: str) -> None:
+        nonlocal live_parse_failed
+        _try_keep_last_stop()
         if live_parse_failed:
             return
         try:
-            rows = live_stream.feed(chunk)
+            with stop_lock:
+                rows = live_stream.feed(chunk)
         except LogParseError:
             # Keep the process log for the final fail-closed parse and diagnosis.
             live_parse_failed = True
@@ -202,13 +229,31 @@ def execute_solver(
             if on_residual is not None:
                 on_residual(row)
             recent.append(row)
-            if not stop_asked and converged(recent, fields, contract.solver.residual_target, window=STOP_WINDOW):
-                stop_asked = True
-                _ask_safe_stop(contract, case_dir)
+            if not stop_rewritten and not auto_stop_attempted and converged(
+                recent, fields, contract.solver.residual_target, window=STOP_WINDOW
+            ):
+                _try_auto_stop()
 
-    result = run_tool(solver_tool, solver_args, case_dir,
-                      timeout=contract.solver.wall_time_limit_s, registry_path=registry_path, cancel=cancel,
-                      on_stdout=forward)
+    watcher: Thread | None = None
+    if keep_last is not None:
+        def _watch_keep_last() -> None:
+            while not solver_done.is_set():
+                if keep_last.wait(timeout=0.02):
+                    _try_keep_last_stop()
+                    return
+
+        watcher = Thread(target=_watch_keep_last, daemon=True)
+        watcher.start()
+    try:
+        result = run_tool(solver_tool, solver_args, case_dir,
+                          timeout=contract.solver.wall_time_limit_s, registry_path=registry_path, cancel=cancel,
+                          on_stdout=forward)
+    finally:
+        with stop_lock:
+            solver_exited = True
+        solver_done.set()
+        if watcher is not None:
+            watcher.join()
     log = result.stdout + result.stderr
     (case_dir / "simpleFoam.log").write_text(log, encoding="utf-8")
     stream = ResidualStream()
