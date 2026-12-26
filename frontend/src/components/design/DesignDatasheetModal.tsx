@@ -293,24 +293,47 @@ export default function DesignDatasheetModal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLElement>(null);
+  const requestSeqRef = useRef(0);
 
   const effectiveComponentId = scope === "component" && selectedComponentId ? selectedComponentId : null;
 
+  useEffect(() => {
+    if (!selectedComponentId && scope === "component") {
+      setScope("version");
+    }
+  }, [selectedComponentId, scope]);
+
   const load = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
+    setSheet((prev) => {
+      if (!prev) return null;
+      const expectedScope = effectiveComponentId ? "component" : "version";
+      if (prev.scope !== expectedScope || prev.component_id !== effectiveComponentId) {
+        return null;
+      }
+      return prev;
+    });
     try {
       const result = await readDesignDatasheet(projectId, versionId, effectiveComponentId);
+      if (seq !== requestSeqRef.current) return;
       setSheet(result);
     } catch (cause) {
+      if (seq !== requestSeqRef.current) return;
       setError(errorMessage(cause));
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [projectId, versionId, effectiveComponentId]);
 
   useEffect(() => {
     void load();
+    return () => {
+      requestSeqRef.current += 1;
+    };
   }, [load]);
 
   useEffect(() => {
