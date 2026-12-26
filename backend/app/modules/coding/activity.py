@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import json
 import re
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,7 +18,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from app.core.database import open_sqlite_connection
-from app.modules.coding import control_room, provider_quota, relay_monitor
+from app.modules.coding import commitments_view, control_room, provider_quota, relay_monitor
 from app.modules.coding.control_room import RegistryRow, parse_registry, short_title
 from app.modules.coding.runtime_truth import CANONICAL_RUNTIME_REPOSITORY
 from app.modules.coding.waits import ActivityWait, read_waits
@@ -524,12 +525,10 @@ def _download_rows(now: datetime) -> list[ActivityRow]:
     return rows[:MAX_ROWS]
 
 
-def read(now: datetime | None = None) -> ActivityRead:
-    now = now or datetime.now(UTC)
+def _panel_rows(now: datetime, snapshot: Callable[[], dict[str, Any]]) -> tuple[list[ActivityRow], list[ActivityGroup]]:
     registry = _registry()
     rows: list[ActivityRow] = []
     groups: list[ActivityGroup] = []
-    snapshot = functools.cache(lambda: relay_monitor.snapshot(now))  # read once for the rows and for the waits
     for source_id, title, reader in SOURCES:
         try:
             rows.extend(_supervisor_rows(now, registry, snapshot) if source_id == "supervisor" else reader(now, registry))
@@ -538,8 +537,63 @@ def read(now: datetime | None = None) -> ActivityRead:
             reason = "stato del supervisore non leggibile" if source_id == "supervisor" else "lettura non riuscita"
             groups.append(ActivityGroup(id=source_id, title=title, state=UNAVAILABLE, reason=reason))
     rows.sort(key=_sort_key, reverse=True)
-    rows = rows[:MAX_ROWS]
+    return rows[:MAX_ROWS], groups
 
+
+def local_evidence() -> dict[str, Any]:
+    """Offline Adesso aggregates for private chat. Exclude titles, logs, quota and wait refreshes."""
+    now = datetime.now(UTC)
+    supervisor = "unknown"
+
+    def offline_snapshot() -> dict[str, Any]:
+        nonlocal supervisor
+        root = relay_monitor.control_root()
+        if not any((root / name).exists() for name in ("serve.lock", "missions", "STOP", "roadmap.json")):
+            raise OSError("owner_state_missing")
+        # The panel's full monitor resolves the checkout and enriches the ledger via Git.
+        snap = relay_monitor.observe().snapshot(root, relay_monitor.REPO_ROOT, now, ledger=lambda _: [])
+        state = snap.get("state")
+        if state in MISSION_WORDS or state in ("idle", "verified_complete"):
+            supervisor = state
+        if snap.get("stop") and snap.get("owner") is True:
+            supervisor = "stop_requested"
+        return snap
+
+    rows, groups = _panel_rows(now, offline_snapshot)
+    missing = {group.id for group in groups if group.state != "ok"}
+    if supervisor == "unknown":
+        missing.add("supervisor")
+    try:
+        root = relay_monitor.control_root()
+        if not (root / "jobs").is_dir():
+            missing.add("jobs")
+        if not (root / "downloads").is_dir():
+            missing.add("downloads")
+        downloads = _download_rows(now)
+    except Exception:  # noqa: BLE001 - separate from the main panel
+        missing.add("downloads")
+        downloads = []
+
+    running = Counter(row.kind for row in rows if row.state == "running")
+    return {
+        "adesso": {
+            "generated_at": _iso(now), "window_hours": int(WINDOW.total_seconds() // 3600),
+            "row_limit": MAX_ROWS, "visible_rows": len(rows),
+            "running": sum(running.values()), "running_by_kind": dict(running),
+            "by_state": dict(Counter(row.state for row in rows)),
+            "supervisor": supervisor, "unavailable_sources": sorted(missing),
+            "downloads_by_state": dict(Counter(row.state for row in downloads)),
+            "scope": "Bounded panel rows, active or recently ended. Counts overlap, running includes generation "
+                     "which may be this answer. Downloads counted separately. No individual task status or proof of absence.",
+        },
+        "commitments": commitments_view.local_counts(),
+    }
+
+
+def read(now: datetime | None = None) -> ActivityRead:
+    now = now or datetime.now(UTC)
+    snapshot = functools.cache(lambda: relay_monitor.snapshot(now))  # read once for the rows and for the waits
+    rows, groups = _panel_rows(now, snapshot)
     downloads: list[ActivityRow] = []
     try:
         downloads = _download_rows(now)

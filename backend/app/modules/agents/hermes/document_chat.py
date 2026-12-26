@@ -40,20 +40,36 @@ def _portable(text: str) -> str:
     return text.replace("~/", Path.home().as_posix() + "/").replace("%20", " ")
 
 
+def project_branches(prompt: str, roots: dict[str, Path]) -> list[str]:
+    """A project name selects its named branches, never a new directory."""
+    text = _portable(prompt).casefold()
+    names = {alias: re.split(r"[-_ .]", alias.casefold(), maxsplit=1)[0] for alias in roots}
+    matched = {key for key in names.values() if len(key) >= 3 and
+               re.search(rf"(?<![\w-]){re.escape(key)}(?!\w)", text)}
+    return [alias for alias, key in names.items() if key in matched]
+
+
 def document_request(prompt: str) -> bool:
     roots = document_roots()
     if not roots:
         return False
+    if work_report(prompt):
+        return True
     text = _portable(prompt).casefold()
     if re.search(r"^/files?\b|\b(?:file locali|documenti locali|local files|file del (?:mio )?pc)\b", text):
         return True
-    reading = re.search(r"\b(?:legg\w*|apri\w*|cerca\w*|trova\w*|cartell\w*|file|document\w*|read|folder|find)\b", text)
-    for alias, path in roots.items():
-        if path.as_posix().casefold() in text:
-            return True
-        if re.search(rf"(?<![\w-]){re.escape(alias.casefold())}(?![\w-])" + ("" if reading else "/"), text):
-            return True
-    return False
+    if any(path.as_posix().casefold() in text or re.search(rf"(?<![\w-]){re.escape(alias.casefold())}/", text)
+           for alias, path in roots.items()):
+        return True
+    if re.search(r"\b(?:sul web|online|internet|https?://)\b", text):
+        return False
+    if not project_branches(text, roots):
+        return False
+    return bool(re.search(
+            r"\b(?:accesso|acced\w*|vedi|visionare|consult\w*|archivi\w*|report|relazioni|"
+            r"legg\w*|apri\w*|cerca\w*|trova\w*|cartell\w*|file|document\w*|read|folder|find|vault|fonti|materiali (?:hai|disponibili|puoi|raccolti|del progetto)|"
+            r"(?:hai|trovi|leggi|vedi) (?:i |dei )?materiali|(?:cosa|che cosa) (?:sai|abbiamo|hai|c[’']è)|"
+            r"quali materiali (?:ci sono|abbiamo|sono disponibili)|(?:puoi|riesci a) (?:vedere|aprire|leggere))\b", text))
 
 
 def relative_document_path(value: str, roots: dict[str, Path]) -> str:
@@ -82,3 +98,22 @@ def document_tool(tool: dict[str, Any]) -> dict[str, Any]:
     props.pop("pack_id", None)
     props["op"]["enum"] = ["list", "read", "search"]
     return result
+
+
+def work_report(prompt: str) -> bool:
+    """Explicit local status intent. A bare time adverb must not privatise an ordinary chat."""
+    text = " ".join(prompt.casefold().split())
+    if re.search(r"\b(?:coding runtime|pannello adesso|runtime adesso|adesso nel runtime|"
+                 r"registro (?:(?:delle|degli) )?(?:direttive|impegni)|cosa (?:mostra adesso|sta girando)|"
+                 r"quali (?:lavori|processi|attività) (?:sono )?in corso|runtime status|"
+                 r"direttive (?:(?:sono|restano|ancora) )*(?:aperte|chiuse|da fare|in sospeso))\b", text):
+        return True
+    subject = (r"(?:supervisore?|runtime|jarvis|direttiv[ae]|lavor[oi]|job|analisi|elaborazione|"
+               r"registro|batch|agenti|attività|task|worker|modello locale)\b")
+    return bool(
+        re.search(r"\b(?:stato|status|avanzamento|progress|rendiconto) (?:d(?:el|ei|egli|elle|ella) |dell['’])?"
+                  + subject, text)
+        or (re.search(r"\b(?:a che punto|in corso|come procede|aggiornami|cosa (?:sta|stai) facendo)\b", text)
+            and re.search(r"\b" + subject, text))
+        or re.search(r"\b(?:finito|terminat[oa]) (?:il |la |l['’])" + subject, text)
+    )

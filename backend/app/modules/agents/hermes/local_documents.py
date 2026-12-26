@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from app.modules.agents.hermes.document_counts import DocumentCounts
 from app.modules.agents.hermes.ip_boundary import _KNOWN_SECRET_RE
 from app.modules.ai.sensitivity import _SECRET_PATTERNS
 from app.modules.ai.thread_attachments import MAX_FILE_BYTES, _plain_text, extract_file
@@ -66,7 +67,7 @@ def _directory(root: Path, parts: list[str]) -> Iterator[int]:
         os.close(fd)
 
 
-def _text(directory: int, name: str, budget: int) -> tuple[str, bool, int]:
+def _text(directory: int, name: str, budget: int) -> tuple[str, bool, int, str]:
     suffix = Path(name).suffix.lower()
     if suffix not in _SUFFIXES or not _allowed(name):
         raise ValueError
@@ -98,6 +99,9 @@ def _text(directory: int, name: str, budget: int) -> tuple[str, bool, int]:
             raise ValueError
     if _STRUCTURED_LABEL.search(text):
         raise ValueError
+    # Measure before redacting complete lines so a hidden description does not erase its row.
+    # No field values leave the counter. Refused documents never enter comparison state.
+    original = text
     for pattern in (_SENSITIVE_TEXT, _KNOWN_SECRET_RE, *_SECRET_PATTERNS):
         if pattern.search(text):
             if any("\n" in hit[0] for hit in pattern.finditer(text)):
@@ -109,7 +113,7 @@ def _text(directory: int, name: str, budget: int) -> tuple[str, bool, int]:
                         raise ValueError
                     lines[i] = "[redacted]"
             text = "\n".join(lines)
-    return text, clipped, len(raw)
+    return text, clipped, len(raw), original
 
 
 def _number(args: dict[str, Any], key: str, default: int, high: int, low: int = 1) -> int:
@@ -119,14 +123,14 @@ def _number(args: dict[str, Any], key: str, default: int, high: int, low: int = 
     return value
 
 
-def _read(root: Path, parts: list[str], args: dict[str, Any]) -> dict[str, Any]:
+def _read(root: Path, parts: list[str], args: dict[str, Any], path: str, counts: DocumentCounts | None) -> dict[str, Any]:
     if not parts:
         raise ValueError
     start = _number(args, "start_line", 1, MAX_FILE_BYTES)
     count = _number(args, "max_lines", 100, 300)
     offset = _number(args, "offset", 0, MAX_FILE_BYTES, 0)
     with _directory(root, parts[:-1]) as fd:
-        text, clipped, _ = _text(fd, parts[-1], MAX_FILE_BYTES)
+        text, clipped, _, original = _text(fd, parts[-1], MAX_FILE_BYTES)
     if offset > len(text):
         raise ValueError
     if offset:
@@ -138,16 +142,18 @@ def _read(root: Path, parts: list[str], args: dict[str, Any]) -> dict[str, Any]:
     while len(json.dumps(content)) > 48_000:
         content = content[:len(content) // 2]
     end = offset + len(content)
-    return {"start_line": start, "end_line": start + len(content.splitlines()) - 1,
+    evidence = counts.measure(path, original, _allowed) if counts and not clipped else {}
+    return {**evidence, "start_line": start, "end_line": start + len(content.splitlines()) - 1,
             "content": content, "next_offset": end if end < len(text) else None,
             "truncated": end < len(text) or clipped, "extraction_truncated": clipped}
 
 
-def _scan(roots: dict[str, Path], path: str, query: str, limit: int, search: bool) -> dict[str, Any]:
+def _scan(roots: dict[str, Path], path: str, query: str, limit: int, search: bool,
+          *, deadline: float | None = None) -> dict[str, Any]:
     pending = deque([path] if path else roots)
     result: dict[str, Any] = {"matches": []} if search else {"directories": [], "files": []}
     bytes_left, entries_left, output_left = MAX_FILE_BYTES, 5000, 48_000
-    deadline = time.monotonic() + 5
+    deadline = deadline or time.monotonic() + 5
     partial = False
 
     def add(group: str, item: str | dict[str, Any]) -> bool:
@@ -161,7 +167,7 @@ def _scan(roots: dict[str, Path], path: str, query: str, limit: int, search: boo
 
     def find(fd: int, name: str, ref: str) -> bool:
         nonlocal bytes_left, partial
-        text, clipped, size = _text(fd, name, bytes_left)
+        text, clipped, size, _ = _text(fd, name, bytes_left)
         partial |= clipped
         bytes_left -= size
         for number, line in enumerate(io.StringIO(text), 1):
@@ -213,7 +219,8 @@ def _scan(roots: dict[str, Path], path: str, query: str, limit: int, search: boo
     return dict(result, truncated=partial)
 
 
-def read_documents(roots: dict[str, Path], args: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+def read_documents(roots: dict[str, Path], args: dict[str, Any], *,
+                   counts: DocumentCounts | None = None) -> tuple[dict[str, Any] | None, str]:
     """The broker checks the local-only grant. Never echo user input on failure."""
     try:
         op = args["op"]
@@ -229,7 +236,7 @@ def read_documents(roots: dict[str, Path], args: dict[str, Any]) -> tuple[dict[s
             args["limit"] = args.pop("max_lines")
         extra = set(args) - {"op", "scope", "path"}
         if op == "read" and extra <= {"start_line", "max_lines", "offset"}:
-            result = _read(roots[alias], parts, args)
+            result = _read(roots[alias], parts, args, path, counts)
         elif op in ("list", "search") and extra <= {"query", "limit"}:
             query = args.get("query", "")
             if not isinstance(query, str) or len(query) > 200 or (op == "search" and not query.strip()):
@@ -244,3 +251,23 @@ def read_documents(roots: dict[str, Path], args: dict[str, Any]) -> tuple[dict[s
         return dict(result, path=path, op=op, scope="local", confidentiality="local_only"), "ok"
     except (OSError, KeyError, ValueError):
         return None, "invalid_arguments"
+
+
+def project_tree(roots: dict[str, Path], branches: list[str]) -> dict[str, Any]:
+    """Small, live first level. Expand further only with the normal reader."""
+    tree: dict[str, Any] = {}
+    deadline = time.monotonic() + 2
+    for alias in branches[:8]:
+        if time.monotonic() >= deadline:
+            break
+        try:
+            result = _scan(roots, alias, "", 16, False, deadline=deadline)
+        except (OSError, ValueError):
+            tree[alias] = {"unavailable": True}
+            continue
+        tree[alias] = {
+            "directories": [item.split("/", 1)[1] for item in result["directories"] if len(item) <= 120],
+            "files": [item.split("/", 1)[1] for item in result["files"] if len(item) <= 120],
+            "partial": result["truncated"] or any(len(item) > 120 for item in result["directories"] + result["files"]),
+        }
+    return {"branches": tree, "partial": len(tree) != len(branches)}
