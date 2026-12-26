@@ -1,5 +1,7 @@
 import { request, StudioApiError } from "./studio";
 import { API_BASE_URL } from "./client";
+import type { DesignGovernanceRead } from "./designGovernance";
+import type { RequirementCheck } from "./designRequirements";
 
 export type DesignVersion = {
   profile_role: "prototype" | "target" | null;
@@ -1113,4 +1115,74 @@ export type EvidenceDistanceResult = {
 export const getDesignVersionEvidenceDistance = (projectId: string, versionId?: string) => {
   const query = versionId ? `?version_id=${encodeURIComponent(versionId)}` : "";
   return request<EvidenceDistanceResult>(`${base(projectId)}/evidence-distance${query}`);
+};
+
+/** Spec 510: Read-only live engineering datasheet for a Design version or selected component. */
+export type DatasheetSourceStatus = "available" | "missing" | "unreadable";
+
+export type DatasheetSourceValue = {
+  key: string;
+  label: string;
+  value: unknown | null;
+  unit: string | null;
+  source_kind: string;
+  project_id: string;
+  version_id: string;
+  workspace_id: string | null;
+  component_id: string | null;
+  source_id: string | null;
+  source_draft_id: string | null;
+  timestamp: string | null;
+  stale: boolean | null;
+  converged: boolean | null;
+  reasons: string[];
+  status: DatasheetSourceStatus;
+};
+
+export type DatasheetResultFamily = {
+  latest_run: Record<string, unknown> | null;
+  latest_result: Record<string, unknown> | null;
+  status: DatasheetSourceStatus;
+  message: string | null;
+  results: Record<string, unknown>[];
+};
+
+export type DatasheetComponentSheet = {
+  component: DesignComponent;
+  parameters: DatasheetSourceValue[];
+  numbers: DatasheetSourceValue[];
+  requirements: RequirementCheck[];
+  pipe_cfd: DatasheetResultFamily;
+  generic_cfd: DatasheetResultFamily;
+  reduced_models: ReducedModelStatus[];
+  reduced_models_status: DatasheetSourceStatus;
+  unreadable: string[];
+};
+
+export type DesignDatasheet = {
+  project_id: string;
+  version_id: string;
+  component_id: string | null;
+  workspace_id: string;
+  read_at: string;
+  scope: "version" | "component";
+  components: DatasheetComponentSheet[];
+  version_numbers: DatasheetSourceValue[];
+  version_requirements: RequirementCheck[];
+  process: DatasheetResultFamily;
+  structural_fem: DatasheetResultFamily;
+  governance: DesignGovernanceRead;
+  unreadable: string[];
+  attribution_note: string;
+};
+
+export const readDesignDatasheet = (
+  projectId: string,
+  versionId: string,
+  componentId?: string | null,
+) => {
+  const query = componentId ? `?component_id=${encodeURIComponent(componentId)}` : "";
+  return request<DesignDatasheet>(
+    `${base(projectId)}/${encodeURIComponent(versionId)}/datasheet${query}`,
+  );
 };

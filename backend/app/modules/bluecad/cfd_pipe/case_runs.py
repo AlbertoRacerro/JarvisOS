@@ -1458,19 +1458,22 @@ def request_stop(
     return {**record, "live": record["state"] in ACTIVE_STATES, "stop": "noop"}
 
 
-def _records(workspace_id: str, component_id: str) -> list[dict[str, Any]]:
+def _records(workspace_id: str, component_id: str, *, settle: bool = True) -> list[dict[str, Any]]:
     root = _component_dir(workspace_id, component_id)
     rows = []
     for path in root.glob("*/run.json") if root.exists() else []:
         try:
-            rows.append(_settled(path.parent, _read(path.parent)))
+            record = _read(path.parent)
+            rows.append(_settled(path.parent, record) if settle else record)
         except CaseRunError:
+            if not settle:
+                raise
             continue
     return sorted(rows, key=lambda row: row.get("queued_at") or "", reverse=True)
 
 
-def list_runs(workspace_id: str, component_id: str, limit: int = 20) -> list[dict[str, Any]]:
-    rows = [row for row in _records(workspace_id, component_id) if row.get("kind", "pipe") == "pipe"][:limit]
+def list_runs(workspace_id: str, component_id: str, limit: int | None = 20, *, settle: bool = True) -> list[dict[str, Any]]:
+    rows = [row for row in _records(workspace_id, component_id, settle=settle) if row.get("kind", "pipe") == "pipe"][:limit]
     return [{**row, "live": row["state"] in ACTIVE_STATES, "quality": _quality(workspace_id, component_id, row)}
             for row in rows]
 
@@ -1480,8 +1483,8 @@ def list_mesh_runs(workspace_id: str, component_id: str, limit: int = 20) -> lis
     return [{**row, "live": row["state"] in ACTIVE_STATES} for row in rows]
 
 
-def list_generic_flow_runs(workspace_id: str, component_id: str, limit: int = 20) -> list[dict[str, Any]]:
-    rows = [row for row in _records(workspace_id, component_id) if row.get("kind") == "generic_flow"][:limit]
+def list_generic_flow_runs(workspace_id: str, component_id: str, limit: int | None = 20, *, settle: bool = True) -> list[dict[str, Any]]:
+    rows = [row for row in _records(workspace_id, component_id, settle=settle) if row.get("kind") == "generic_flow"][:limit]
     return [{**row, "live": row["state"] in ACTIVE_STATES} for row in rows]
 
 

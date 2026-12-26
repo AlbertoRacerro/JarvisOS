@@ -676,6 +676,21 @@ _GENERIC_CFD_READ_TOOL = {
         "additionalProperties": False,
     },
 }
+_DESIGN_DATASHEET_READ_TOOL = {
+    "name": "jarvis_design_datasheet_read",
+    "description": "Read a live Design version or component engineering datasheet, including missing and stale evidence.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "project_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "version_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "component_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        },
+        "required": ["grant_id", "project_id", "version_id"],
+        "additionalProperties": False,
+    },
+}
 _GENERIC_CFD_ACT_TOOL = {
     "name": "jarvis_generic_cfd_act",
     "description": (
@@ -1348,7 +1363,7 @@ _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOO
           _CAD_DRAFT_READ_TOOL, _CAD_DRAFT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
           _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL, _ECONOMICS_READ_TOOL, _ECONOMICS_ACT_TOOL,
           _MATERIALS_READ_TOOL, _MATERIALS_ACT_TOOL,
-          _GENERIC_CFD_READ_TOOL, _GENERIC_CFD_ACT_TOOL,
+          _GENERIC_CFD_READ_TOOL, _GENERIC_CFD_ACT_TOOL, _DESIGN_DATASHEET_READ_TOOL,
           _STRUCTURAL_SCREENING_READ_TOOL,
           _FREECAD_FEM_READ_TOOL, _FREECAD_FEM_ACT_TOOL,
           _RECORDS_READ_TOOL, _RECORDS_ACT_TOOL,

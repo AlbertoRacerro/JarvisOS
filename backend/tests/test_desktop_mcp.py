@@ -19,7 +19,7 @@ def _call(name: str, arguments: dict) -> dict:
 def test_lists_only_reads_without_the_grant_argument():
     listed = desktop_mcp.tools()
     names = [tool["name"] for tool in listed]
-    assert len(names) == len(set(names)) == 10
+    assert len(names) == len(set(names)) == 11
     assert not [name for name in names if name.endswith(("_act", "_run", "_draft", "_python"))]
     assert all("grant_id" not in str(tool["inputSchema"]) for tool in listed)
 
