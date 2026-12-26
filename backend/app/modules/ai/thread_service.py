@@ -1217,6 +1217,16 @@ def _has_structural_screening_keywords(question: Any) -> bool:
     return bool(words & _STRUCTURAL_SCREENING_KEYWORDS)
 
 
+_DATASHEET_KEYWORDS = frozenset({"datasheet", "datasheets", "scheda", "schede", "governance"})
+
+
+def _has_datasheet_keywords(question: Any) -> bool:
+    if not isinstance(question, str):
+        return False
+    words = set(re.findall(r"[a-z]+", question.lower()))
+    return bool(words & _DATASHEET_KEYWORDS)
+
+
 def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_id: str,
                             surface_ref: Any, brief: Any, *, compact: bool = False,
                             question: str = "", needs: Sequence[str] = ()) -> str:
@@ -1279,12 +1289,6 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
         issued_at=now, expires_at=now + lifetime,
     )
-    datasheet_grant_id = str(uuid4())
-    worker.live_grants[datasheet_grant_id] = CapabilityGrantRef(
-        grant_id=datasheet_grant_id, capability_id="jarvis.design_datasheet_read", issuer="jarvis_policy",
-        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
-        issued_at=now, expires_at=now + lifetime,
-    )
     calc_line = (
         f"mcp__jarvis__jarvis_python grant_id={calc_grant_id}. "
         f"mcp__jarvis__jarvis_cad_draft_read grant_id={cad_draft_grant_id}; "
@@ -1293,10 +1297,22 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         f"mcp__jarvis__jarvis_freecad_params_act grant_id={freecad_params_act_grant_id}; "
         f"mcp__jarvis__jarvis_materials_read grant_id={materials_read_grant_id}; "
         f"mcp__jarvis__jarvis_materials_act grant_id={materials_act_grant_id}; "
-        f"mcp__jarvis__jarvis_design_datasheet_read grant_id={datasheet_grant_id}; "
         f"mcp__jarvis__jarvis_records_read grant_id={records_read_grant_id}; "
         f"mcp__jarvis__jarvis_records_act grant_id={records_act_grant_id}."
     )
+    include_datasheet = (
+        _has_datasheet_keywords(question)
+        or getattr(brief, "surface", None) == "versions"
+        or getattr(surface_ref, "route_id", None) in {"design-project", "design-versions"}
+    )
+    if include_datasheet:
+        datasheet_grant_id = str(uuid4())
+        worker.live_grants[datasheet_grant_id] = CapabilityGrantRef(
+            grant_id=datasheet_grant_id, capability_id="jarvis.design_datasheet_read", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        calc_line = f"{calc_line} mcp__jarvis__jarvis_design_datasheet_read grant_id={datasheet_grant_id}."
     include_economics = (
         "costs" in needs
         or _has_economics_keywords(question)
@@ -1582,7 +1598,7 @@ def _turn_tools(surface: str, question: str = "", ways: Sequence[str] = ()) -> l
         specialized.extend(["economics_read", "economics_act"])
     if generic_cfd:
         specialized.extend(["generic_cfd_read", "generic_cfd_act"])
-    if surface == "versions" or words & {"datasheet", "datasheets", "scheda", "governance"}:
+    if words & _DATASHEET_KEYWORDS:
         specialized.append("design_datasheet_read")
     if structural_screening:
         specialized.append("structural_screening_read")
@@ -1608,6 +1624,8 @@ def _turn_tools(surface: str, question: str = "", ways: Sequence[str] = ()) -> l
         names.extend(["knowledge_read", "turn_plan"])
     elif surface == "bluecad":
         names.extend(["bench_read", "bench_run"])
+    elif surface == "versions":
+        names.extend(["design_datasheet_read", "knowledge_read", "turn_plan"])
     else:
         names.extend(["knowledge_read", "turn_plan", "paper_search", "records_read"])
     needed = [name for way in ways if way in WAYS for name in WAYS[way].tools]
