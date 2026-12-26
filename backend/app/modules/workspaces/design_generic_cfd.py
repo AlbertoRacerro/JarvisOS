@@ -733,7 +733,7 @@ def start_component_generic_cfd_run(project_id: str, version_id: str, component_
 
 
 def _generic_run_context(project_id: str, version_id: str, component_id: str) -> tuple[str, dict[str, Any]]:
-    with open_sqlite_connection() as connection:
+    with open_sqlite_connection(read_only=True) as connection:
         _component(connection, project_id, version_id, component_id)
         workspace_id = _data_workspace_id(connection, project_id, version_id)
         candidate_digest, geom_err = _current_candidate_digest(connection, workspace_id, component_id)
@@ -800,13 +800,26 @@ def generic_run_currency(project_id: str, version_id: str, component_id: str, ru
     return {**digests, "run": record, "stale_reasons": _run_stale_reasons(record, current)}
 
 
-@router.get("/{component_id}/generic-cfd-runs")
-def list_component_generic_cfd_runs(project_id: str, version_id: str, component_id: str) -> list[dict[str, Any]]:
+def _list_generic_cfd_runs_internal(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+    *,
+    settle: bool = True,
+    limit: int | None = 20,
+) -> list[dict[str, Any]]:
     workspace_id, current = _generic_run_context(project_id, version_id, component_id)
+    runs = (case_runs.list_generic_flow_runs(workspace_id, component_id) if settle else
+            case_runs.list_generic_flow_runs(workspace_id, component_id, limit=limit, settle=False))
     return [
         _with_run_staleness(record, current)
-        for record in case_runs.list_generic_flow_runs(workspace_id, component_id)
+        for record in runs
     ]
+
+
+@router.get("/{component_id}/generic-cfd-runs")
+def list_component_generic_cfd_runs(project_id: str, version_id: str, component_id: str) -> list[dict[str, Any]]:
+    return _list_generic_cfd_runs_internal(project_id, version_id, component_id)
 
 
 @router.get("/{component_id}/generic-cfd-runs/{run_id}")

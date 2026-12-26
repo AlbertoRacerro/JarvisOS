@@ -64,6 +64,7 @@ from app.modules.voice.routes import router as voice_router
 from app.modules.voice.service import get_dictation_owner
 from app.modules.workspace_actions.routes import router as workspace_actions_router
 from app.modules.workspaces.design_components import router as design_components_router
+from app.modules.workspaces.design_datasheet import router as design_datasheet_router
 from app.modules.workspaces.design_generic_cfd import router as design_generic_cfd_router
 from app.modules.workspaces.design_governance import router as design_governance_router
 from app.modules.workspaces.design_mesh import router as design_mesh_router
@@ -226,6 +227,7 @@ def create_app() -> FastAPI:
     app.include_router(design_generic_cfd_router)
     app.include_router(design_requirements_router)
     app.include_router(design_governance_router)
+    app.include_router(design_datasheet_router)
     app.include_router(environment_router)
     app.include_router(modeling_router)
     app.include_router(memory_router)

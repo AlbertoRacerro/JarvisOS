@@ -171,7 +171,7 @@ def test_mcp_protocol_discloses_only_broker_tool() -> None:
         "jarvis_studio_read", "jarvis_studio_act", "jarvis_versions_read", "jarvis_versions_act",
         "jarvis_economics_read", "jarvis_economics_act",
         "jarvis_materials_read", "jarvis_materials_act",
-        "jarvis_generic_cfd_read", "jarvis_generic_cfd_act",
+        "jarvis_generic_cfd_read", "jarvis_generic_cfd_act", "jarvis_design_datasheet_read",
         "jarvis_structural_screening_read",
         "jarvis_freecad_fem_read", "jarvis_freecad_fem_act",
         "jarvis_records_read", "jarvis_records_act",

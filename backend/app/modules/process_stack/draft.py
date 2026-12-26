@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -22,6 +23,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
+from app.core.database import open_sqlite_connection
 from app.core.paths import build_paths
 from app.modules.engineering.refs import Quantity
 from app.modules.process_stack import culture as culture_engine
@@ -143,9 +145,16 @@ def _read_json(path: Path, code: str, message: str) -> dict[str, Any]:
         raise DraftError(code, message, 404) from exc
 
 
-def drafts_root(workspace_id: str) -> Path:
-    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", workspace_id) or workspace_id in {".", ".."} or (
-        get_workspace(workspace_id) is None
+def _workspace_exists(workspace_id: str, *, read_only: bool = False) -> bool:
+    if read_only:
+        with open_sqlite_connection(read_only=True) as connection:
+            return connection.execute("SELECT 1 FROM workspaces WHERE id = ?", (workspace_id,)).fetchone() is not None
+    return get_workspace(workspace_id) is not None
+
+
+def drafts_root(workspace_id: str, *, read_only: bool = False) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", workspace_id) or workspace_id in {".", ".."} or not (
+        _workspace_exists(workspace_id, read_only=read_only)
     ):
         raise DraftError("workspace_not_found", "Workspace was not found", 404)
     return _drafts_path(workspace_id)
@@ -155,10 +164,10 @@ def _drafts_path(workspace_id: str) -> Path:
     return build_paths().workspaces_dir / workspace_id / "process" / "drafts"
 
 
-def draft_dir(workspace_id: str, draft_id: str) -> Path:
+def draft_dir(workspace_id: str, draft_id: str, *, read_only: bool = False) -> Path:
     if not re.fullmatch(r"[a-f0-9-]{36}", draft_id):
         raise DraftError("draft_not_found", "Process draft was not found", 404)
-    path = drafts_root(workspace_id) / draft_id
+    path = drafts_root(workspace_id, read_only=read_only) / draft_id
     if not (path / "head.json").exists():
         raise DraftError("draft_not_found", "Process draft was not found", 404)
     return path
@@ -1430,8 +1439,8 @@ def fork_drafts(source_workspace_id: str, target_workspace_id: str) -> dict[str,
     return forked
 
 
-def list_drafts(workspace_id: str) -> list[dict[str, Any]]:
-    root = drafts_root(workspace_id)
+def list_drafts(workspace_id: str, *, read_only: bool = False) -> list[dict[str, Any]]:
+    root = drafts_root(workspace_id, read_only=read_only)
     rows = []
     for directory in sorted(root.iterdir() if root.exists() else []):
         if (directory / "head.json").exists():
@@ -1492,13 +1501,15 @@ def runs_dir(directory: Path) -> Path:
     return directory / "runs"
 
 
-def list_runs(directory: Path) -> list[dict[str, Any]]:
+def list_runs(directory: Path, *, strict: bool = False) -> list[dict[str, Any]]:
     root = runs_dir(directory)
     rows = []
     for path in root.glob("*/run.json") if root.exists() else []:
         try:
             rows.append(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, json.JSONDecodeError):
+            if strict:
+                raise DraftError("run_unreadable", "Process run record is unreadable.") from None
             continue
     for row in rows:
         if not isinstance(row.get("outcome"), dict):
@@ -1541,14 +1552,14 @@ def results_state(head: dict[str, Any], runs: list[dict[str, Any]], document: di
             try:
                 current = mixed.fingerprint(document, mixed.partition(document),
                                             workspace_id) == solved["process_fingerprint"]
-            except (DraftError, KeyError, TypeError, ValueError):
+            except (DraftError, KeyError, TypeError, ValueError, sqlite3.Error):
                 current = False
         elif solved.get("result_fingerprint"):
             try:
                 current = result_fingerprint(document, dwsim_version=solved["dwsim_version"],
                                              mcp_sha256=solved["mcp_sha256"],
                                              workspace_id=workspace_id) == solved["result_fingerprint"]
-            except (DraftError, KeyError, TypeError, ValueError):
+            except (DraftError, KeyError, TypeError, ValueError, sqlite3.Error):
                 current = False
         elif solved.get("process_fingerprint"):
             # Layout (positions, orientation, routes) never decides staleness; process meaning does.
@@ -1788,8 +1799,8 @@ def dynamic_content(document: dict[str, Any]) -> dict[str, Any]:
     return content if any(content.values()) else {}
 
 
-def projection(workspace_id: str, draft_id: str) -> dict[str, Any]:
-    directory = draft_dir(workspace_id, draft_id)
+def projection(workspace_id: str, draft_id: str, *, read_only: bool = False) -> dict[str, Any]:
+    directory = draft_dir(workspace_id, draft_id, read_only=read_only)
     head = _head(directory)
     record = load_revision(directory, head["revision"])
     document = record["document"]
@@ -1804,10 +1815,18 @@ def projection(workspace_id: str, draft_id: str) -> dict[str, Any]:
             edits_since += sum(1 for op in revision.get("ops", []) if op.get("op") not in LAYOUT_OPS)
     feed_basis = pbr_validation.pbr_feed_basis(document)
     scripts = kinetics_scripts(document)
-    results = results_state(head, runs, document, edits_since, workspace_id)
-    from app.modules.process_stack import cfd_binding
+    results = results_state(head, runs, document, edits_since, None if read_only else workspace_id)
+    if read_only:
+        links: list[dict[str, Any]] = []
+        studio_status: dict[str, Any] = {}
+        findings: list[dict[str, Any]] = []
+    else:
+        from app.modules.process_stack import cfd_binding
 
-    links = cfd_binding.views(document, workspace_id, solved if results["state"] == "current" else None)
+        links = cfd_binding.views(document, workspace_id, solved if results["state"] == "current" else None)
+        studio_status = studio_unit.projection(document, workspace_id)
+        findings = (validate_document(document, workspace_id) + result_findings(document, solved, runs[0] if runs else None)
+                    + cfd_binding.findings(links))
     return {
         "workspace_id": workspace_id,
         "draft_id": draft_id,
@@ -1819,14 +1838,13 @@ def projection(workspace_id: str, draft_id: str) -> dict[str, Any]:
         "objects": _display(document),
         "reactions": copy.deepcopy(document.get("reactions", {})),
         "kinetics_scripts": scripts,
-        "findings": validate_document(document, workspace_id) + result_findings(document, solved, runs[0] if runs else None)
-        + cfd_binding.findings(links),
+        "findings": findings,
         **({"cfd_bindings": links} if links else {}),
-        **({"studio_units": studio_status} if (studio_status := studio_unit.projection(document, workspace_id)) else {}),
+        **({"studio_units": studio_status} if studio_status else {}),
         "results": results,
         "dwsim": dwsim_feedback(runs[0] if runs else None),
-        "proposals": [proposal for proposal in list_proposals(workspace_id, draft_id) if proposal["state"] == "pending"
-                      or proposal["state"] == "stale"],
+        "proposals": [proposal for proposal in list_proposals(workspace_id, draft_id, read_only=read_only)
+                      if proposal["state"] == "pending" or proposal["state"] == "stale"],
         **({"pbr_feed_basis": feed_basis} if feed_basis else {}),
         **({"solver": copy.deepcopy(document["solver"])} if document.get("solver") is not None else {}),
         **({"groups": copy.deepcopy(document["groups"])} if document.get("groups") else {}),
@@ -1948,8 +1966,8 @@ def _proposal_view(proposal: dict[str, Any], head: dict[str, Any]) -> dict[str, 
     return {**proposal, "state": state}
 
 
-def list_proposals(workspace_id: str, draft_id: str) -> list[dict[str, Any]]:
-    directory = draft_dir(workspace_id, draft_id)
+def list_proposals(workspace_id: str, draft_id: str, *, read_only: bool = False) -> list[dict[str, Any]]:
+    directory = draft_dir(workspace_id, draft_id, read_only=read_only)
     head = _head(directory)
     rows = []
     for path in (directory / "proposals").glob("*.json") if (directory / "proposals").exists() else []:
@@ -1993,12 +2011,12 @@ def decide_proposal(workspace_id: str, draft_id: str, proposal_id: str, *, appro
     return {"proposal": _proposal_view(proposal, head), "draft": projection(workspace_id, draft_id)}
 
 
-def latest_draft_id(workspace_id: str) -> str | None:
+def latest_draft_id(workspace_id: str, *, read_only: bool = False) -> str | None:
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", workspace_id) or not (
         build_paths().workspaces_dir / workspace_id / "process" / "drafts"
     ).is_dir():
         return None
-    rows = list_drafts(workspace_id)
+    rows = list_drafts(workspace_id, read_only=read_only)
     return rows[0]["draft_id"] if rows else None
 
 

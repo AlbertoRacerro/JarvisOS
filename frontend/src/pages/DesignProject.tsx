@@ -625,7 +625,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
             onOpen={(source, componentId) => showView(source === "process" ? { stage: "Plant", componentId: null, node: STAGE_NODE.Plant }
               : source === "costs" ? { stage: "Costi", componentId: null, node: STAGE_NODE.Costi }
                 : { stage: source === "flow" ? "CFD" : "Motion/Mechanics", componentId: componentId ?? selectedId, node: STAGE_NODE[source === "flow" ? "CFD" : "Motion/Mechanics"] })} /> : null}
-          {active ? <DesignGovernance key={`gov:${active.id}`} projectId={projectId} versionId={active.id} place={`${stage}:${selectedId ?? ""}`} /> : null}</div>
+          {active ? <DesignGovernance key={`gov:${active.id}`} projectId={projectId} versionId={active.id} place={`${stage}:${selectedId ?? ""}`} selectedComponentId={selected?.id ?? null} selectedComponentName={selected?.name ?? null} /> : null}</div>
         {SPACES.filter((item) => item.id === space && item.stages.length > 1).map((item) => <div key={item.id} className="design-project__lenses" role="group" aria-label={item.label}>
           {item.stages.map((entry) => <button key={entry} type="button" aria-current={stage === entry || (space === "model" && stage === "Plant" && entry === "CAD") ? "step" : undefined}
             {...designTarget(STAGE_TARGET[entry as Exclude<Stage, "Costi">])} onClick={() => openStage(entry)}>{STAGE_LABEL[entry]}</button>)}</div>)}

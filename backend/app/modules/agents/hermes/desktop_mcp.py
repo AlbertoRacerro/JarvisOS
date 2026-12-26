@@ -33,6 +33,7 @@ _READ_TOOLS: dict[str, tuple[dict[str, Any], str]] = {
         (broker_mcp._MATERIALS_READ_TOOL, "materials_tool"),
         (broker_mcp._ECONOMICS_READ_TOOL, "economics_tool"),
         (broker_mcp._GENERIC_CFD_READ_TOOL, "generic_cfd_tool"),
+        (broker_mcp._DESIGN_DATASHEET_READ_TOOL, "design_datasheet_tool"),
     )
 }
 _GRANTED = frozenset({"jarvis_repo_read", "jarvis_knowledge_read", "jarvis_records_read"})

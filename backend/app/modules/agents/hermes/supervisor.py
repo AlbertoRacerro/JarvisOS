@@ -158,6 +158,7 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_economics_read", "mcp__jarvis__jarvis_economics_act",
                                   "mcp__jarvis__jarvis_materials_read", "mcp__jarvis__jarvis_materials_act",
                                   "mcp__jarvis__jarvis_generic_cfd_read", "jarvis_generic_cfd_read",
+                                  "mcp__jarvis__jarvis_design_datasheet_read", "jarvis_design_datasheet_read",
                                   "mcp__jarvis__jarvis_generic_cfd_act", "jarvis_generic_cfd_act",
                                   "mcp__jarvis__jarvis_structural_screening_read", "jarvis_structural_screening_read",
                                   "mcp__jarvis__jarvis_freecad_fem_read", "jarvis_freecad_fem_read",
@@ -265,6 +266,10 @@ _HERMES_MATERIALS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
 _HERMES_GENERIC_CFD_READ_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.generic_cfd_read", route_id="ai-threads", action_class="READ",
     label="Read generic CFD schema, setup, and flow/heat runs",
+)
+_HERMES_DESIGN_DATASHEET_READ_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.design_datasheet_read", route_id="ai-threads", action_class="READ",
+    label="Read a live Design engineering datasheet",
 )
 _HERMES_GENERIC_CFD_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.generic_cfd_act", route_id="ai-threads", action_class="PROPOSE",
@@ -404,6 +409,8 @@ _TOOL_CAPABILITIES = {
     "jarvis_materials_act": "jarvis.materials_act",
     "jarvis_generic_cfd_read": "jarvis.generic_cfd_read",
     "mcp__jarvis__jarvis_generic_cfd_read": "jarvis.generic_cfd_read",
+    "jarvis_design_datasheet_read": "jarvis.design_datasheet_read",
+    "mcp__jarvis__jarvis_design_datasheet_read": "jarvis.design_datasheet_read",
     "jarvis_generic_cfd_act": "jarvis.generic_cfd_act",
     "mcp__jarvis__jarvis_generic_cfd_act": "jarvis.generic_cfd_act",
     "jarvis_structural_screening_read": "jarvis.structural_screening_read",
@@ -434,6 +441,7 @@ for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABIL
                     _HERMES_ECONOMICS_ACT_CAPABILITY,
                     _HERMES_MATERIALS_READ_CAPABILITY, _HERMES_MATERIALS_ACT_CAPABILITY,
                     _HERMES_GENERIC_CFD_READ_CAPABILITY, _HERMES_GENERIC_CFD_ACT_CAPABILITY,
+                    _HERMES_DESIGN_DATASHEET_READ_CAPABILITY,
                     _HERMES_STRUCTURAL_SCREENING_READ_CAPABILITY,
                     _HERMES_FREECAD_FEM_READ_CAPABILITY, _HERMES_FREECAD_FEM_ACT_CAPABILITY,
                     _HERMES_RECORDS_READ_CAPABILITY, _HERMES_RECORDS_ACT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
@@ -1588,6 +1596,10 @@ def dispatch_tool(
                     from app.modules.agents.hermes.generic_cfd_tool import dispatch_generic_cfd_read_tool
 
                     result, error = dispatch_generic_cfd_read_tool(call, scope.workspace_id, error)
+                elif call.capability_id == "jarvis.design_datasheet_read":
+                    from app.modules.agents.hermes.design_datasheet_tool import dispatch_design_datasheet_read_tool
+
+                    result, error = dispatch_design_datasheet_read_tool(call, scope.workspace_id, error)
                 elif call.capability_id == "jarvis.generic_cfd_act":
                     from app.modules.agents.hermes.generic_cfd_tool import dispatch_generic_cfd_act_tool
 
