@@ -19,6 +19,13 @@ if TYPE_CHECKING:
     from app.modules.ai.retrieval_index import SQLiteIndexStore
 
 _MAX_DOCUMENT_CHARS = 32_000
+_DOCUMENT_THREADS = "SELECT target_id FROM events WHERE event_type='chat.local_documents' AND target_type='ai_thread'"
+
+
+def is_document_thread(thread_id: str) -> bool:
+    """A local document conversation stays private even after a restart or a configuration change."""
+    with open_sqlite_connection(read_only=True) as db:
+        return db.execute(_DOCUMENT_THREADS + " AND target_id=?", (thread_id,)).fetchone() is not None
 
 
 def _doc(owner: str, kind: str, object_id: str, workspace_id: str,
@@ -90,12 +97,17 @@ def canonical_owner_documents(owners: set[str] | None = None) -> Iterable[IndexD
         while selected("ai_threads"):
             threads = list_threads(workspace_id=wid, limit=50, offset=thread_offset).threads
             for thread in threads:
+                if is_document_thread(thread.id):
+                    continue
                 yield _doc("ai_threads", "thread", thread.id, wid, thread,
                            revision=thread.last_activity_at)
                 interaction_offset = 0
                 while True:
                     detail = get_thread(workspace_id=wid, thread_id=thread.id,
                                         interaction_limit=100, interaction_offset=interaction_offset)
+                    # A previously ordinary thread can become private while its history is being paged.
+                    if is_document_thread(thread.id):
+                        break
                     for interaction in detail.interactions:
                         yield _doc("ai_threads", "interaction", interaction.id, wid, interaction,
                                    revision=interaction.updated_at, title=thread.id)
@@ -262,6 +274,8 @@ def resolve_owner_document(ref: SourceRef) -> IndexDocument | None:
                     rows = list_threads(workspace_id=wid, limit=50, offset=offset).threads
                     thread_record = next((item for item in rows if item.id == ref.object_id), None)
                     if thread_record is not None:
+                        if is_document_thread(thread_record.id):
+                            return None
                         return _doc("ai_threads", "thread", ref.object_id, wid, thread_record,
                                     revision=thread_record.last_activity_at)
                     if len(rows) < 50:
@@ -269,6 +283,10 @@ def resolve_owner_document(ref: SourceRef) -> IndexDocument | None:
                     offset += len(rows)
             if ref.object_type == "interaction":
                 interaction_record = get_interaction(workspace_id=wid, interaction_id=ref.object_id)
+                with open_sqlite_connection(read_only=True) as db:
+                    if db.execute(_DOCUMENT_THREADS + " AND target_id=(SELECT thread_id FROM ai_thread_interactions WHERE id=?)",
+                                  (ref.object_id,)).fetchone():
+                        return None
                 return _doc("ai_threads", "interaction", ref.object_id, wid, interaction_record,
                             revision=interaction_record.updated_at)
         except (AIThreadError, ValueError):
@@ -331,6 +349,9 @@ def _owner_fingerprints() -> dict[str, str]:
                 rows = connection.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
                 values.append((table, [tuple(bytes(value).hex() if isinstance(value, bytes) else value
                                                for value in row) for row in rows]))
+                if table == "ai_threads":
+                    # The marker alone must evict any already indexed messages and their summaries.
+                    values.append([row[0] for row in connection.execute(_DOCUMENT_THREADS + " ORDER BY target_id")])
             result[owner] = canonical_digest(values)
 
     from app.core.paths import build_paths

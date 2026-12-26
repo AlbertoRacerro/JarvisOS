@@ -83,6 +83,7 @@ _REPO_READ_TOOL = {
             "pack_id": {"type": "string", "maxLength": 64},
             "path": {"type": "string", "maxLength": 1024},
             "query": {"type": "string", "minLength": 1, "maxLength": 200},
+            "offset": {"type": "integer", "minimum": 0},
             "start_line": {"type": "integer", "minimum": 1},
             "max_lines": {"type": "integer", "minimum": 1, "maximum": 300},
             "limit": {"type": "integer", "minimum": 1, "maximum": 200},
