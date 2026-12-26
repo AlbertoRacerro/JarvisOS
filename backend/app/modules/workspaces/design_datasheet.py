@@ -108,8 +108,6 @@ def _parameters(connection: sqlite3.Connection, component: design_components.Com
                 workspace_id: str) -> tuple[list[SourceValue], list[str]]:
     values: list[SourceValue] = []
     unreadable: list[str] = []
-    base = dict(project_id=component.project_id, version_id=component.version_id,
-                component_id=component.id, workspace_id=workspace_id)
     if component.source_draft_id and component.source_unit_id:
         try:
             projection = draft.projection(workspace_id, component.source_draft_id)
@@ -122,9 +120,10 @@ def _parameters(connection: sqlite3.Connection, component: design_components.Com
                     item = raw if isinstance(raw, dict) else {"value": raw}
                     value = item.get("value", item.get("si"))
                     values.append(SourceValue(key=key, label=key, value=value, unit=item.get("unit"),
-                                              source_kind="process_parameter", source_id=component.source_unit_id,
-                                              timestamp=None, status="available" if value is not None else "missing",
-                                              **base))
+                                              source_kind="process_parameter", project_id=component.project_id,
+                                              version_id=component.version_id, component_id=component.id,
+                                              workspace_id=workspace_id, source_id=component.source_unit_id,
+                                              timestamp=None, status="available" if value is not None else "missing"))
         except (draft.DraftError, OSError, ValueError, KeyError, TypeError):
             unreadable.append("process_unit")
     if component.geometry_candidate_id:
@@ -134,9 +133,11 @@ def _parameters(connection: sqlite3.Connection, component: design_components.Com
             unreadable.append("geometry")
         else:
             values.append(SourceValue(key="geometry_spec", label="Attached GeometrySpec", value=raw,
-                                      source_kind="geometry", source_id=component.geometry_candidate_id,
-                                      reasons=[why] if why else [],
-                                      **{**base, "workspace_id": component.geometry_workspace_id or workspace_id}))
+                                      source_kind="geometry", project_id=component.project_id,
+                                      version_id=component.version_id, component_id=component.id,
+                                      workspace_id=component.geometry_workspace_id or workspace_id,
+                                      source_id=component.geometry_candidate_id,
+                                      reasons=[why] if why else []))
     for model in component.models:
         contract = connection.execute("SELECT sp.contract_json, mv.workspace_id FROM studio_published_versions sp "
                                       "JOIN model_versions mv ON mv.id = sp.version_id WHERE sp.version_id = ?",
@@ -149,11 +150,13 @@ def _parameters(connection: sqlite3.Connection, component: design_components.Com
             corrupt = True
             unreadable.append(f"model/{model.model_version_id}")
         values.append(SourceValue(key=f"model/{model.model_version_id}", label="Attached model",
-                                  value=settings, source_kind="studio_model", source_id=model.model_version_id,
+                                  value=settings, source_kind="studio_model", project_id=component.project_id,
+                                  version_id=component.version_id, component_id=component.id,
+                                  workspace_id=contract["workspace_id"] if contract else None,
+                                  source_id=model.model_version_id,
                                   timestamp=model.attached_at,
                                   status="unreadable" if corrupt else "available" if settings is not None else "missing",
-                                  reasons=[f"contract_sha256:{model.contract_sha256}"],
-                                  **{**base, "workspace_id": contract["workspace_id"] if contract else None}))
+                                  reasons=[f"contract_sha256:{model.contract_sha256}"]))
     return values, unreadable
 
 
