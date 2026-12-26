@@ -39,9 +39,9 @@ def design(tmp_path, monkeypatch):
 
 def _quiet_sources(monkeypatch):
     monkeypatch.setattr(sheet.case_runs, "list_runs", lambda *_args, **_kw: [])
-    monkeypatch.setattr(sheet, "list_component_generic_cfd_runs", lambda *_, **_kw: [])
+    monkeypatch.setattr(sheet, "_list_generic_cfd_runs_internal", lambda *_, **_kw: [])
     monkeypatch.setattr(sheet.design_components, "component_reduced_models", lambda *_: [])
-    monkeypatch.setattr(sheet.draft, "latest_draft_id", lambda *_: None)
+    monkeypatch.setattr(sheet.draft, "latest_draft_id", lambda *_, **_kw: None)
     monkeypatch.setattr(sheet.fem_service, "list_runs", lambda *_, **_kw: [])
 
 
@@ -73,11 +73,13 @@ def test_scope_and_version_wide_ambiguous_evidence(design, monkeypatch):
         sheet.get_datasheet(project, "foreign")
 
 
-def test_duplicate_name_requirement_does_not_claim_a_component_verdict(design, monkeypatch):
+def test_duplicate_name_requirement_preserves_verdict_and_governance_level(design, monkeypatch):
+    from app.modules.workspaces import design_governance as gov
+
     project, version, parts = design
     number = req.DesignNumber(key="flow/Twin/pressure", source="flow", where="Twin",
-                              label="Pressure", value=2, unit="Pa", component_id=parts[0],
-                              source_id="run-a")
+                              label="Pressure", value=5, unit="Pa", component_id=parts[0],
+                              source_id="run-a", stale=False)
     monkeypatch.setattr(req, "collect_numbers", lambda *_, **_kw: ([number], []))
     _quiet_sources(monkeypatch)
     with open_sqlite_connection() as connection:
@@ -88,11 +90,17 @@ def test_duplicate_name_requirement_does_not_claim_a_component_verdict(design, m
             ("requirement-a", project, "Pressure limit", "active", "2026-01-01", "2026-01-01",
              req.RULE, number.key, "<=", "3", "Pa"))
         connection.commit()
-    result = sheet.read_datasheet(project, version)
+
+    req_res = req.read_requirements(project, version)
+    assert req_res.requirements[0].verdict == "violated"
+    gov_res = gov.read_governance(project, version)
+    assert gov_res.validation_level.level == "L1_screening"
+    result = sheet.get_datasheet(project, version)
     check = result.version_requirements[0]
-    assert check.verdict == "no_result"
+    assert check.verdict == "violated"
     assert check.component_id is None
-    assert check.caution == "component association ambiguous"
+    assert result.components[0].requirements == []
+    assert result.governance.validation_level.level == "L1_screening"
     assert result.components[0].numbers[0].source_id == "run-a"
 
 
@@ -122,7 +130,7 @@ def test_other_result_families_and_unreadable_sources(design, monkeypatch):
     project, version, parts = design
     monkeypatch.setattr(req, "collect_numbers", lambda *_, **_kw: ([], []))
     _quiet_sources(monkeypatch)
-    monkeypatch.setattr(sheet, "list_component_generic_cfd_runs", lambda *_, **_kw: [
+    monkeypatch.setattr(sheet, "_list_generic_cfd_runs_internal", lambda *_, **_kw: [
         {"run_id": "generic-good", "finished_at": "2026-01-01", "state": "finished",
          "observables": {"pressure_drop_pa": 3}, "residual_converged": False, "stale": True},
         {"run_id": "generic-failed", "finished_at": "2026-01-02", "state": "failed"},
@@ -135,8 +143,8 @@ def test_other_result_families_and_unreadable_sources(design, monkeypatch):
         "run_id": "fem-good", "status": "completed", "verdict": "pass",
         "results": {"max_von_mises": {"value_mpa": 4}},
     })
-    monkeypatch.setattr(sheet.draft, "latest_draft_id", lambda *_: "draft-1")
-    monkeypatch.setattr(sheet.draft, "draft_dir", lambda *_: None)
+    monkeypatch.setattr(sheet.draft, "latest_draft_id", lambda *_, **_kw: "draft-1")
+    monkeypatch.setattr(sheet.draft, "draft_dir", lambda *_, **_kw: None)
     monkeypatch.setattr(sheet.draft, "list_runs", lambda *_, **_kw: [
         {"run_id": "process-good", "started_at": "2026-01-01", "status": "completed",
          "outcome": {"state": "converged"}},
@@ -156,7 +164,7 @@ def test_other_result_families_and_unreadable_sources(design, monkeypatch):
     assert component["generic_cfd"]["latest_result"]["residual_converged"] is False
     assert component["generic_cfd"]["latest_result"]["stale"] is True
     assert component["reduced_models"][0]["obsolete_reasons"] == ["geometry changed"]
-    monkeypatch.setattr(sheet, "list_component_generic_cfd_runs", lambda *_, **_kw: (_ for _ in ()).throw(ValueError()))
+    monkeypatch.setattr(sheet, "_list_generic_cfd_runs_internal", lambda *_, **_kw: (_ for _ in ()).throw(ValueError()))
     unreadable = sheet.get_datasheet(project, version, parts[0]).components[0]
     assert unreadable.generic_cfd.status == "unreadable"
     assert "generic_cfd" in unreadable.unreadable
@@ -170,9 +178,11 @@ def test_live_process_and_geometry_parameters_keep_source_identity(design, monke
             "source_draft_id": "draft-a", "source_unit_id": "unit-a", "geometry_candidate_id": "candidate-a",
             "geometry_workspace_id": "geometry-workspace",
         })
-        monkeypatch.setattr(sheet.draft, "projection", lambda *_: {
+        monkeypatch.setattr(sheet.draft, "projection", lambda *_, **_kw: {
             "objects": [{"id": "unit-a", "kind": "unit", "params": {
-                "diameter": {"si": 0.03, "unit": "m"}, "unknown": {"unit": "K"}}}],
+                "diameter": {"si": 0.03, "unit": "m"},
+                "fallback_si": {"value": None, "si": 0.05, "unit": "m"},
+                "unknown": {"unit": "K"}}}],
         })
         monkeypatch.setattr(sheet.design_components, "_attached_geometry_spec",
                             lambda *_: ({"spec_id": "digest-a", "bodies": []}, None))
@@ -180,8 +190,11 @@ def test_live_process_and_geometry_parameters_keep_source_identity(design, monke
     assert unreadable == []
     assert values[0].value == 0.03 and values[0].unit == "m"
     assert values[0].source_id == "unit-a" and values[0].workspace_id == "process-workspace"
-    assert values[1].status == "missing" and values[1].value is None
-    assert values[2].source_id == "candidate-a" and values[2].workspace_id == "geometry-workspace"
+    assert values[0].source_draft_id == "draft-a"
+    assert values[1].key == "fallback_si" and values[1].value == 0.05 and values[1].status == "available"
+    assert values[1].source_draft_id == "draft-a"
+    assert values[2].status == "missing" and values[2].value is None
+    assert values[3].source_id == "candidate-a" and values[3].workspace_id == "geometry-workspace"
 
 
 def test_run_owners_do_not_settle_records_in_datasheet_mode(tmp_path, monkeypatch):
@@ -272,12 +285,35 @@ def test_missing_residual_flag_stays_unknown(design, monkeypatch):
 
 
 def test_aggregation_and_desktop_reads_do_not_change_data_root(design, monkeypatch):
+    import os
     from pathlib import Path
 
     from app.modules.agents.hermes import desktop_mcp
+    from app.modules.process_stack import draft as process_draft
 
-    project, version, _ = design
+    project, version, parts = design
     root = Path(get_settings().data_root)
+    created = process_draft.create_draft(project, "Main")
+    draft_id = created["draft_id"]
+    process_draft.patch(project, draft_id, created["revision"], [
+        process_draft.AddUnit(op="add_unit", id="unit-1", type="Heater", tag="H-1", x=0, y=0),
+        process_draft.SetUnitParams(op="set_unit_params", unit="unit-1",
+                                    values={"outlet_temperature": process_draft.DraftQuantity(value=310, unit="K")}),
+    ])
+    run_dir = root / "workspaces" / project / "process" / "drafts" / draft_id / "runs" / "run-1"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "run.json").write_text(json.dumps({
+        "run_id": "run-1", "action": "run", "draft_revision": process_draft.projection(project, draft_id)["revision"],
+        "status": "completed", "started_at": "2026-01-01T00:00:00Z", "finished_at": "2026-01-01T00:01:00Z",
+        "outcome": {"state": "converged"},
+    }))
+    with open_sqlite_connection() as connection:
+        connection.execute(
+            "INSERT INTO design_component_units (component_id, version_id, draft_id, unit_id) VALUES (?, ?, ?, ?)",
+            (parts[0], version, draft_id, "unit-1"),
+        )
+        connection.commit()
+
     wal_sidecars = {"jarvisos.db-shm", "jarvisos.db-wal"}
 
     def snapshot():
@@ -288,12 +324,23 @@ def test_aggregation_and_desktop_reads_do_not_change_data_root(design, monkeypat
         }
 
     monkeypatch.setattr(desktop_mcp, "_WORKSPACE", project)
+    db_path = root / "jarvisos.db"
     before = snapshot()
-    response = sheet.get_datasheet(project, version)
-    assert response.project_id == project
-    result, ok = desktop_mcp.call_tool("jarvis_design_datasheet_read", {"project_id": project, "version_id": version})
-    assert ok and result["project_id"] == project
-    assert snapshot() == before
-    # SQLite mode=ro on a WAL-mode database may create -shm and a 0-byte -wal without writing frames.
-    wal = root / "jarvisos.db-wal"
-    assert not wal.exists() or wal.read_bytes() == b""
+    os.chmod(db_path, 0o444)
+    try:
+        response = sheet.get_datasheet(project, version)
+        assert response.project_id == project
+        assert "process" not in response.unreadable
+        assert response.process.status == "available"
+        assert "process_unit" not in response.components[0].unreadable
+        assert response.components[0].parameters[0].key == "outlet_temperature"
+        assert response.components[0].parameters[0].value == 310
+        assert response.components[0].parameters[0].source_draft_id == draft_id
+        result, ok = desktop_mcp.call_tool("jarvis_design_datasheet_read", {"project_id": project, "version_id": version})
+        assert ok and result["project_id"] == project
+        assert snapshot() == before
+        # SQLite mode=ro on a WAL-mode database may create -shm and a 0-byte -wal without writing frames.
+        wal = root / "jarvisos.db-wal"
+        assert not wal.exists() or wal.read_bytes() == b""
+    finally:
+        os.chmod(db_path, 0o644)

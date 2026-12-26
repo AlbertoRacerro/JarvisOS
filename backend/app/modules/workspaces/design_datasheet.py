@@ -16,7 +16,7 @@ from app.modules.bluecad.freecad_fem import service as fem_service
 from app.modules.bluecad.freecad_fem.execution import FemExecutionError
 from app.modules.process_stack import draft
 from app.modules.workspaces import design_components, design_governance, design_requirements
-from app.modules.workspaces.design_generic_cfd import list_component_generic_cfd_runs
+from app.modules.workspaces.design_generic_cfd import _list_generic_cfd_runs_internal
 
 router = APIRouter(prefix="/workspaces/{project_id}/design-versions/{version_id}", tags=["design"])
 
@@ -78,7 +78,7 @@ class DesignDatasheet(BaseModel):
 
 
 def _ordered(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Missing timestamps sort before dated runs; identity breaks ties."""
+    """Missing timestamps sort after dated runs; identity breaks ties."""
     return sorted(runs, key=lambda row: (str(row.get("queued_at") or row.get("started_at") or
                                             row.get("created_at") or row.get("finished_at") or ""),
                                          str(row.get("draft_id") or ""), str(row.get("run_id") or row.get("id") or "")),
@@ -110,7 +110,7 @@ def _parameters(connection: sqlite3.Connection, component: design_components.Com
     unreadable: list[str] = []
     if component.source_draft_id and component.source_unit_id:
         try:
-            projection = draft.projection(workspace_id, component.source_draft_id)
+            projection = draft.projection(workspace_id, component.source_draft_id, read_only=True)
             unit = next((item for item in projection["objects"] if item.get("id") == component.source_unit_id
                          and item.get("kind") == "unit"), None)
             if unit is None:
@@ -118,11 +118,14 @@ def _parameters(connection: sqlite3.Connection, component: design_components.Com
             else:
                 for key, raw in sorted((unit.get("params") or {}).items()):
                     item = raw if isinstance(raw, dict) else {"value": raw}
-                    value = item.get("value", item.get("si"))
+                    value = item.get("value")
+                    if value is None:
+                        value = item.get("si")
                     values.append(SourceValue(key=key, label=key, value=value, unit=item.get("unit"),
                                               source_kind="process_parameter", project_id=component.project_id,
                                               version_id=component.version_id, component_id=component.id,
                                               workspace_id=workspace_id, source_id=component.source_unit_id,
+                                              source_draft_id=component.source_draft_id,
                                               timestamp=None, status="available" if value is not None else "missing"))
         except (draft.DraftError, OSError, ValueError, KeyError, TypeError):
             unreadable.append("process_unit")
@@ -183,7 +186,7 @@ def read_datasheet(project_id: str, version_id: str, component_id: str | None = 
             for name, read, success in (
                 ("pipe_cfd", lambda component_id=component.id: case_runs.list_runs(workspace_id, component_id, limit=None, settle=False),
                  lambda r: (r.get("measurement") or {}).get("status") == "measured"),
-                ("generic_cfd", lambda component_id=component.id: list_component_generic_cfd_runs(project_id, version_id, component_id, settle=False, limit=None),
+                ("generic_cfd", lambda component_id=component.id: _list_generic_cfd_runs_internal(project_id, version_id, component_id, settle=False, limit=None),
                  lambda r: r.get("state") == "finished" and bool(r.get("observables"))),
             ):
                 try:
@@ -199,11 +202,11 @@ def read_datasheet(project_id: str, version_id: str, component_id: str | None = 
                 sheet.unreadable.append("reduced_models")
             sheets.append(sheet)
         try:
-            process_id = draft.latest_draft_id(workspace_id)
-            process_runs = draft.list_runs(draft.draft_dir(workspace_id, process_id), strict=True) if process_id else []
+            process_id = draft.latest_draft_id(workspace_id, read_only=True)
+            process_runs = draft.list_runs(draft.draft_dir(workspace_id, process_id, read_only=True), strict=True) if process_id else []
             for draft_id in sorted({part.source_draft_id for row in rows if (part := design_components._read_component(connection, row)).source_draft_id} - {process_id}):
                 process_runs.extend({**run, "draft_id": draft_id} for run in
-                                    draft.list_runs(draft.draft_dir(workspace_id, draft_id), strict=True))
+                                    draft.list_runs(draft.draft_dir(workspace_id, draft_id, read_only=True), strict=True))
             process_runs = [{**run, "draft_id": run.get("draft_id") or process_id} for run in process_runs]
             process = _family(process_runs, lambda r: r.get("status") == "completed" and
                               (r.get("outcome") or {}).get("state") == "converged")

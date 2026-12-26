@@ -59,6 +59,26 @@ export function formatConvergedFlag(converged: boolean | null | undefined): stri
   return `convergenza sconosciuta (${MISSING_DATA_TEXT})`;
 }
 
+export type NormalizedFrozenNumber = {
+  key: string;
+  where: string;
+  label: string;
+  valueText: string;
+  unitText: string;
+  calculatedAtText: string;
+};
+
+export function normalizeFrozenNumber(raw: Record<string, unknown>): NormalizedFrozenNumber {
+  const str = (v: unknown): string => (typeof v === "string" && v ? v : "");
+  const key = str(raw.key) || MISSING_DATA_TEXT;
+  const where = str(raw.where) || MISSING_DATA_TEXT;
+  const label = str(raw.label) || key;
+  const valueText = formatDatasheetValue(raw.value);
+  const unitText = formatDatasheetUnit(typeof raw.unit === "string" ? raw.unit : null);
+  const calculatedAtText = formatTimestamp(typeof raw.calculated_at === "string" ? raw.calculated_at : null);
+  return { key, where, label, valueText, unitText, calculatedAtText };
+}
+
 export function formatTimestamp(ts: string | null | undefined): string {
   if (ts === null || ts === undefined || ts === "") return MISSING_DATA_TEXT;
   return ts;
@@ -270,6 +290,12 @@ export function datasheetToMarkdown(sheet: DesignDatasheet): string {
   } else {
     lines.push(`- Etichetta: ${escapeMarkdownInline(gov.freeze.label)} · Data: ${escapeMarkdownInline(gov.freeze.frozen_at)} · Digest: ${escapeMarkdownInline(gov.freeze.snapshot_digest)}`);
     lines.push(`- Nota: ${escapeMarkdownInline(gov.freeze.note || MISSING_DATA_TEXT)} · HOLD aperti al freeze: ${gov.freeze.open_hold_count} · Numeri congelati: ${gov.freeze.numbers.length}`);
+    for (const raw of gov.freeze.numbers) {
+      const item = normalizeFrozenNumber(raw);
+      lines.push(
+        `  - Numero congelato: ${escapeMarkdownInline(item.where)} · ${escapeMarkdownInline(item.label)} (${escapeMarkdownInline(item.key)}) = ${escapeMarkdownInline(item.valueText)} ${escapeMarkdownInline(item.unitText)} · calcolato=${escapeMarkdownInline(item.calculatedAtText)}`,
+      );
+    }
     lines.push(`- Nota dati storici congelati: parametri e provenienza non inclusi nello snapshot sono ${MISSING_DATA_TEXT}.`);
     if (gov.change_impact) {
       lines.push(`- Impatto modifiche: ${escapeMarkdownInline(gov.change_impact.impact_summary)}`);

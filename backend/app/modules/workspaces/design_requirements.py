@@ -29,7 +29,7 @@ from app.modules.modeling.project_knowledge_owner import (
 from app.modules.process_kernel.errors import ProcessKernelError
 from app.modules.process_kernel.units import parse_unit_token, unit_registry
 from app.modules.process_stack import draft, results_view
-from app.modules.workspaces.design_generic_cfd import list_component_generic_cfd_runs
+from app.modules.workspaces.design_generic_cfd import _list_generic_cfd_runs_internal
 
 router = APIRouter(prefix="/workspaces/{project_id}/design-versions/{version_id}/requirements", tags=["design"])
 
@@ -185,8 +185,8 @@ def _free_shape_numbers(project_id: str, version_id: str, components: list[dict[
                         *, settle: bool = True) -> list[DesignNumber]:
     rows: list[DesignNumber] = []
     for component in components:
-        runs = (list_component_generic_cfd_runs(project_id, version_id, component["id"]) if settle else
-                list_component_generic_cfd_runs(project_id, version_id, component["id"], settle=False, limit=None))
+        runs = (_list_generic_cfd_runs_internal(project_id, version_id, component["id"]) if settle else
+                _list_generic_cfd_runs_internal(project_id, version_id, component["id"], settle=False, limit=None))
         record = next((item for item in runs
                        if item.get("state") == "finished" and item.get("observables")), None)
         if record is None:
@@ -216,7 +216,8 @@ def _setup_changed(workspace_id: str, record: dict[str, Any]) -> bool:
 def _structure_numbers(workspace_id: str, *, settle: bool = True) -> list[DesignNumber]:
     rows: list[DesignNumber] = []
     seen: set[str] = set()
-    runs = fem_service.list_runs(workspace_id) if settle else fem_service.list_runs(workspace_id, settle=False)
+    runs = (fem_service.list_runs(workspace_id) if settle else
+            fem_service.list_runs(workspace_id, limit=None, settle=False))
     for summary in runs:
         if summary.get("status") != "completed" or not summary.get("verdict"):
             continue
@@ -321,21 +322,18 @@ def _origin(row: sqlite3.Row) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _check(row: sqlite3.Row, numbers: dict[str, DesignNumber],
-           ambiguous_component_ids: set[str] | None = None) -> RequirementCheck:
+def _check(row: sqlite3.Row, numbers: dict[str, DesignNumber]) -> RequirementCheck:
     origin, key = _origin(row), str(row["criterion_output_name"])
     limit, unit = float(row["criterion_expected_value"]), str(row["criterion_expected_unit"] or "")
     margin = float(row["margin_percent"] or 0)
     found = numbers.get(key)
-    ambiguous = bool(found and found.component_id in (ambiguous_component_ids or set()))
     base: dict[str, Any] = {
         "id": row["id"], "key": key, "source": key.split("/", 1)[0], "where": origin.get("where") or "", "limit": limit, "unit": unit,
         "label": origin.get("label") or row["statement"], "operator": row["criterion_operator"], "margin_percent": margin,
         "reason": row["rationale"] or "", "updated_at": row["updated_at"],
         "set_from": {name: origin[name] for name in ("value", "unit", "calculated_at") if name in origin} or None}
-    if found is None or ambiguous:
-        return RequirementCheck(**base, verdict="no_result",
-                                caution="component association ambiguous" if ambiguous else None)
+    if found is None:
+        return RequirementCheck(**base, verdict="no_result")
     base |= {"where": found.where, "label": found.label, "stale": found.stale, "caution": found.caution,
              "calculated_at": found.calculated_at, "component_id": found.component_id}
     value = _converted(found.value, found.unit, unit, _is_difference(key))
@@ -358,18 +356,10 @@ def read(connection: sqlite3.Connection, project_id: str, version_id: str, *, se
     numbers, unreadable = (collect_numbers(connection, project_id, version) if settle else
                            collect_numbers(connection, project_id, version, settle=False))
     by_key = {item.key: item for item in numbers}
-    component_rows = connection.execute(
-        "SELECT id, name FROM design_components WHERE project_id = ? AND version_id = ?",
-        (project_id, version_id)).fetchall()
-    name_counts: dict[str, int] = {}
-    for component in component_rows:
-        name_counts[component["name"]] = name_counts.get(component["name"], 0) + 1
-    ambiguous_component_ids = {component["id"] for component in component_rows
-                               if name_counts[component["name"]] > 1}
     order = {"violated": 0, "at_limit": 1, "unit_mismatch": 2, "no_result": 3, "met": 4}
     rows = connection.execute("SELECT * FROM requirements WHERE workspace_id = ? AND criterion_rule_version = ? AND status != 'retired' "
                               "ORDER BY created_at, id", (project_id, RULE)).fetchall()
-    checks = sorted((_check(row, by_key, ambiguous_component_ids) for row in rows),
+    checks = sorted((_check(row, by_key) for row in rows),
                     key=lambda item: order[item.verdict])
     return DesignRequirements(numbers=numbers, requirements=checks, unreadable=unreadable)
 

@@ -22,6 +22,7 @@ import {
   formatProvenance,
   formatStaleFlag,
   formatTimestamp,
+  normalizeFrozenNumber,
   summarizeRunRecord,
 } from "./designDatasheetExport";
 import {
@@ -565,6 +566,37 @@ export default function DesignDatasheetModal({
                       Nota freeze: {sheet.governance.freeze.note || MISSING_DATA_TEXT}. Parametri storici e
                       provenienza non presenti nello snapshot: {MISSING_DATA_TEXT}.
                     </p>
+                    {sheet.governance.freeze.numbers.length > 0 ? (
+                      <div className="design-datasheet__table-wrap">
+                        <table className="design-datasheet__table" aria-label="Numeri congelati">
+                          <thead>
+                            <tr>
+                              <th>Dove</th>
+                              <th>Etichetta</th>
+                              <th>Chiave</th>
+                              <th>Valore</th>
+                              <th>Unità</th>
+                              <th>Calcolato alle</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {sheet.governance.freeze.numbers.map((raw, idx) => {
+                              const item = normalizeFrozenNumber(raw);
+                              return (
+                                <tr key={`${item.key}:${idx}`}>
+                                  <td>{item.where}</td>
+                                  <td>{item.label}</td>
+                                  <td>{item.key}</td>
+                                  <td>{item.valueText}</td>
+                                  <td>{item.unitText}</td>
+                                  <td>{item.calculatedAtText}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : null}
                     {sheet.governance.change_impact ? (
                       <>
                         <p>

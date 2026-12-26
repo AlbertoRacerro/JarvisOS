@@ -762,9 +762,14 @@ def generic_run_currency(project_id: str, version_id: str, component_id: str, ru
     return {**digests, "run": record, "stale_reasons": _run_stale_reasons(record, current)}
 
 
-@router.get("/{component_id}/generic-cfd-runs")
-def list_component_generic_cfd_runs(project_id: str, version_id: str, component_id: str,
-                                    *, settle: bool = True, limit: int | None = 20) -> list[dict[str, Any]]:
+def _list_generic_cfd_runs_internal(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+    *,
+    settle: bool = True,
+    limit: int | None = 20,
+) -> list[dict[str, Any]]:
     workspace_id, current = _generic_run_context(project_id, version_id, component_id)
     runs = (case_runs.list_generic_flow_runs(workspace_id, component_id) if settle else
             case_runs.list_generic_flow_runs(workspace_id, component_id, limit=limit, settle=False))
@@ -772,6 +777,11 @@ def list_component_generic_cfd_runs(project_id: str, version_id: str, component_
         _with_run_staleness(record, current)
         for record in runs
     ]
+
+
+@router.get("/{component_id}/generic-cfd-runs")
+def list_component_generic_cfd_runs(project_id: str, version_id: str, component_id: str) -> list[dict[str, Any]]:
+    return _list_generic_cfd_runs_internal(project_id, version_id, component_id)
 
 
 @router.get("/{component_id}/generic-cfd-runs/{run_id}")

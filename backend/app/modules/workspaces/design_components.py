@@ -304,7 +304,8 @@ def _tube_mapping(unit: dict, draft_revision: str) -> ProcessGeometryMapping:
     )
 
 
-def _process_unit(connection, project_id: str, version_id: str, component_id: str) -> tuple[str, dict, str]:
+def _process_unit(connection, project_id: str, version_id: str, component_id: str,
+                  *, read_only: bool = False) -> tuple[str, dict, str]:
     _component(connection, project_id, version_id, component_id)
     source = connection.execute(
         "SELECT draft_id, unit_id FROM design_component_units WHERE component_id = ?", (component_id,)
@@ -316,7 +317,7 @@ def _process_unit(connection, project_id: str, version_id: str, component_id: st
         (version_id, project_id),
     ).fetchone()
     try:
-        process = draft.projection(version["data_workspace_id"], source["draft_id"])
+        process = draft.projection(version["data_workspace_id"], source["draft_id"], read_only=read_only)
     except DraftError as error:
         raise HTTPException(error.status, detail=str(error)) from error
     unit = next((item for item in process["objects"] if item["id"] == source["unit_id"]
@@ -1262,7 +1263,7 @@ def component_reduced_models(project_id: str, version_id: str, component_id: str
         templates = _study_templates(connection, component_id)
         result = []
         try:
-            pinned_id = (_process_unit(connection, project_id, version_id, component_id)[1].get("hydraulics_model")
+            pinned_id = (_process_unit(connection, project_id, version_id, component_id, read_only=True)[1].get("hydraulics_model")
                          or {}).get("studio_version_id")
         except HTTPException:
             pinned_id = None

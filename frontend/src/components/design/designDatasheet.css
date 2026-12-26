@@ -259,7 +259,12 @@
   }
 
   .design-datasheet__section {
-    break-inside: avoid-page;
     background: #fff !important;
+  }
+
+  .design-datasheet__section h3,
+  .design-datasheet__section h4 {
+    break-inside: avoid;
+    break-after: avoid;
   }
 }

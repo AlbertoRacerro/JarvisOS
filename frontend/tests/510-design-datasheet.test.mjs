@@ -78,7 +78,16 @@ const sampleSheet = {
       note: "",
       frozen_at: "2026-12-25T10:00:00Z",
       snapshot_digest: "abcd1234",
-      numbers: [{ key: "dp", value: 100 }],
+      numbers: [
+        {
+          key: "flow/pipe-1/dp",
+          where: "pipe-1",
+          label: "Frozen Pressure Drop",
+          value: 100,
+          unit: "Pa",
+          calculated_at: "2026-12-25T09:30:00Z",
+        },
+      ],
       requirement_verdicts: { req1: "met" },
       open_hold_count: 1,
     },
@@ -295,6 +304,30 @@ assert.ok(md.includes("geometry changed"));
 assert.ok(md.includes("10%"));
 assert.ok(md.includes("-24%"));
 assert.ok(md.includes("Baseline A"));
+assert.ok(md.includes("Frozen Pressure Drop"));
+assert.ok(md.includes("flow/pipe-1/dp"));
+assert.ok(md.includes("2026-12-25T09:30:00Z"));
+
+// Parity on frozen numbers even when change_impact.changed_numbers is empty
+const cleanFreezeSheet = {
+  ...sampleSheet,
+  governance: {
+    ...sampleSheet.governance,
+    change_impact: {
+      impact_summary: "clean",
+      changed_numbers: [],
+      new_numbers: [],
+      requirement_regressions: [],
+    },
+  },
+};
+const cleanFreezeJson = JSON.parse(datasheetToJson(cleanFreezeSheet));
+const cleanFreezeMd = datasheetToMarkdown(cleanFreezeSheet);
+assert.equal(cleanFreezeJson.governance.freeze.numbers.length, 1);
+assert.ok(cleanFreezeMd.includes("Frozen Pressure Drop"));
+assert.ok(cleanFreezeMd.includes("flow/pipe-1/dp"));
+assert.ok(cleanFreezeMd.includes("100 Pa"));
+assert.ok(cleanFreezeMd.includes("2026-12-25T09:30:00Z"));
 
 assert.equal(datasheetFilename(sampleSheet, "md"), "datasheet-proj-1-ver-1-component-comp-1.md");
 assert.equal(datasheetFilename(sampleSheet, "json"), "datasheet-proj-1-ver-1-component-comp-1.json");
@@ -316,9 +349,12 @@ assert.ok(modalUi.includes("Scarica JSON (.json)"), "DesignDatasheetModal has JS
 assert.ok(modalUi.includes("Aggiorna"), "DesignDatasheetModal has Refresh button");
 assert.ok(modalUi.includes("Versione") && modalUi.includes("Componente"), "DesignDatasheetModal has scope toggle");
 assert.ok(modalUi.includes("Governance non leggibile"), "Distinguishes unreadable governance from empty HOLDs");
+assert.ok(modalUi.includes("normalizeFrozenNumber"), "View/Print renders full frozen numbers");
+assert.ok(modalUi.includes("Numeri congelati"), "View/Print labels frozen numbers table");
 
 const modalCss = readFileSync(resolve(root, "src/components/design/designDatasheet.css"), "utf8");
 assert.ok(modalCss.includes("@media print"), "Print styles are defined");
 assert.ok(modalCss.includes("overflow: visible"), "Print styles prevent clipping");
+assert.ok(!modalCss.includes("break-inside: avoid-page"), "Tall sections must not avoid-page clip in print");
 
 console.log("510 design datasheet: ok");
