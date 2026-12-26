@@ -2,6 +2,7 @@
 import type {
   GenericCfdFieldSchema,
   GenericCfdObservables,
+  GenericCfdPostprocessSetup,
   GenericCfdRun,
   GenericCfdSchema,
   GenericCfdSetup,
@@ -44,6 +45,7 @@ export const GENERIC_STALE_REASON_TEXT: Readonly<Record<string, string>> = {
   setup_changed: "the generic CFD setup was saved again after this run",
   setup_missing: "no generic CFD setup is saved now",
   mesh_run_changed: "the generic CFD setup now references a different mesh run",
+  postprocess_setup_changed: "the 3D post-process settings were saved again after this run",
 };
 
 export type GenericFlowDraft = {
@@ -419,4 +421,108 @@ export function hasChatAttribution(saved: GenericCfdSetup | null): boolean {
   if (!saved) return false;
   if (saved.source === "agent") return true;
   return Object.values(saved.settings.sources ?? {}).some((src) => src === "chat");
+}
+
+/** Spec 509: Pure state, validation, and payload helpers for 3D post-process settings. */
+export type CuttingPlaneDraft = {
+  name: string;
+  point_m: [string, string, string];
+  normal: [string, string, string];
+};
+
+export type PostprocessDraft = {
+  surfacesEnabled: boolean;
+  surfacesSource: string;
+  cuttingPlanes: CuttingPlaneDraft[];
+  planesSource: string;
+};
+
+const PLANE_NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+export function postprocessDraftFrom(saved: GenericCfdPostprocessSetup | null): PostprocessDraft {
+  const vals = saved?.settings?.values;
+  const srcs = saved?.settings?.sources ?? {};
+  const planes = Array.isArray(vals?.cutting_planes) ? vals.cutting_planes : [];
+  return {
+    surfacesEnabled: vals?.surfaces_enabled ?? true,
+    surfacesSource: srcs.surfaces_enabled ?? "default",
+    cuttingPlanes: planes.map((p) => ({
+      name: String(p.name ?? ""),
+      point_m: [String(p.point_m?.[0] ?? 0), String(p.point_m?.[1] ?? 0), String(p.point_m?.[2] ?? 0)],
+      normal: [String(p.normal?.[0] ?? 0), String(p.normal?.[1] ?? 0), String(p.normal?.[2] ?? 1)],
+    })),
+    planesSource: srcs.cutting_planes ?? "default",
+  };
+}
+
+function parsePlaneTriplet(raw: readonly [string, string, string]): [number, number, number] | null {
+  const nums = raw.map((s) => (s.trim() === "" ? NaN : Number(s)));
+  if (nums.length !== 3 || !nums.every((n) => Number.isFinite(n))) return null;
+  return [nums[0]!, nums[1]!, nums[2]!];
+}
+
+export function postprocessDraftProblems(draft: PostprocessDraft, maxPlanes = 6): string[] {
+  const problems: string[] = [];
+  if (draft.cuttingPlanes.length > maxPlanes) {
+    problems.push(`At most ${maxPlanes} cutting planes are supported.`);
+  }
+  const seen = new Set<string>();
+  draft.cuttingPlanes.forEach((plane, idx) => {
+    const label = `Cutting plane #${idx + 1}`;
+    const name = plane.name.trim();
+    if (!PLANE_NAME_RE.test(name)) {
+      problems.push(`${label}: name must match [A-Za-z][A-Za-z0-9_]* (1-64 chars).`);
+    } else if (seen.has(name)) {
+      problems.push(`${label}: duplicate plane name "${name}".`);
+    } else {
+      seen.add(name);
+    }
+    if (!parsePlaneTriplet(plane.point_m)) {
+      problems.push(`${label}: point_m must have 3 finite numbers in metres.`);
+    }
+    const normal = parsePlaneTriplet(plane.normal);
+    if (!normal) {
+      problems.push(`${label}: normal must have 3 finite numbers.`);
+    } else if (Math.hypot(normal[0], normal[1], normal[2]) <= 0) {
+      problems.push(`${label}: normal vector must be non-zero.`);
+    }
+  });
+  return problems;
+}
+
+export function postprocessPayload(draft: PostprocessDraft): { settings: Sourced } {
+  const values: Record<string, unknown> = {};
+  const sources: Record<string, string> = {};
+  if (draft.surfacesSource !== "default" || !draft.surfacesEnabled) {
+    values.surfaces_enabled = draft.surfacesEnabled;
+    sources.surfaces_enabled = draft.surfacesSource === "default" ? "user" : draft.surfacesSource;
+  }
+  if (draft.planesSource !== "default" || draft.cuttingPlanes.length > 0) {
+    values.cutting_planes = draft.cuttingPlanes.map((p) => ({
+      name: p.name.trim(),
+      point_m: parsePlaneTriplet(p.point_m) ?? [0, 0, 0],
+      normal: parsePlaneTriplet(p.normal) ?? [0, 0, 1],
+    }));
+    sources.cutting_planes = draft.planesSource === "default" ? "user" : draft.planesSource;
+  }
+  return { settings: { values, sources } };
+}
+
+export function postprocessDraftDiffers(draft: PostprocessDraft, savedDraft: PostprocessDraft): boolean {
+  const norm = (d: PostprocessDraft) =>
+    JSON.stringify({
+      surfacesEnabled: d.surfacesEnabled,
+      planes: d.cuttingPlanes.map((p) => ({
+        name: p.name.trim(),
+        point_m: p.point_m.map((v) => v.trim()),
+        normal: p.normal.map((v) => v.trim()),
+      })),
+    });
+  return norm(draft) !== norm(savedDraft);
+}
+
+export function hasPostprocessChatAttribution(saved: GenericCfdPostprocessSetup | null): boolean {
+  if (!saved) return false;
+  if (saved.source === "agent") return true;
+  return Object.values(saved.settings?.sources ?? {}).some((src) => src === "chat");
 }

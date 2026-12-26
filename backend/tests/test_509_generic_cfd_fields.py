@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -9,8 +11,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.database import initialize_database
+from app.core.database import initialize_database, open_sqlite_connection
 from app.main import app
+from app.modules.agents.hermes import broker_mcp
 from app.modules.agents.hermes.generic_cfd_tool import (
     dispatch_generic_cfd_act_tool,
     dispatch_generic_cfd_read_tool,
@@ -298,6 +301,13 @@ def test_repostprocess_cleans_stale_vtk_files(tmp_path: Path, monkeypatch: pytes
     case_dir = tmp_path / "case"
     (case_dir / "constant" / "polyMesh").mkdir(parents=True)
     (case_dir / "100").mkdir(parents=True)
+    control_path = case_dir / "system" / "controlDict"
+    control_path.parent.mkdir(parents=True, exist_ok=True)
+    original_control = "// original controlDict\n"
+    control_path.write_text(original_control, encoding="utf-8")
+    observable_file = case_dir / "postProcessing" / "wall_shear_stress" / "100" / "wallShearStress.dat"
+    observable_file.parent.mkdir(parents=True, exist_ok=True)
+    observable_file.write_text("# observable\n", encoding="utf-8")
     _write_generic_vtk_export(case_dir, time_name="100", patches=PATCHES_SINGLE_BODY, cutting_planes=["old_plane"])
     stale_vtk = case_dir / "postProcessing" / "generic_fields_3d_flow" / "100" / "plane_old_plane.vtk"
     assert stale_vtk.exists()
@@ -317,9 +327,16 @@ def test_repostprocess_cleans_stale_vtk_files(tmp_path: Path, monkeypatch: pytes
 
     def _fake_run_tool(tool_id: str, args: list[str], cwd: Path, *_a, **_kw) -> ToolRunResult:
         assert tool_id == "openfoam_postprocess"
+        assert "-dict" in args
+        assert args[args.index("-dict") + 1] == "system/postProcess3dDict"
         assert "-time" in args and "100" in args
-        # Stale directory must already be cleaned before tool runs
+        dict_text = (cwd / "system" / "postProcess3dDict").read_text(encoding="utf-8")
+        assert "generic_fields_3d_flow" in dict_text
+        assert "generic_fields_3d_wall" in dict_text
+        assert "plane_new_plane" in dict_text
+        # Stale directory must already be cleaned before tool runs, while solver observables stay intact
         assert not stale_vtk.exists()
+        assert observable_file.is_file()
         _write_generic_vtk_export(cwd, time_name="100", patches=PATCHES_SINGLE_BODY, cutting_planes=["new_plane"])
         return ToolRunResult(returncode=0, stdout="postProcess ok\n", stderr="", code=None, limit=None, usage={}, survivors=())
 
@@ -327,6 +344,8 @@ def test_repostprocess_cleans_stale_vtk_files(tmp_path: Path, monkeypatch: pytes
     res = repostprocess_generic_flow(adm, pp_new, patches=PATCHES_SINGLE_BODY, case_dir=case_dir, final_time="100")
     assert res["status"] == "finished"
     assert res["postprocess_setup_digest"] == pp_new.postprocess_setup_digest
+    assert control_path.read_text(encoding="utf-8") == original_control
+    assert observable_file.read_text(encoding="utf-8") == "# observable\n"
     assert (case_dir / "postProcess3d.log").is_file()
     assert not stale_vtk.exists()
     assert (case_dir / "postProcessing" / "generic_fields_3d_flow" / "100" / "plane_new_plane.vtk").is_file()
@@ -515,3 +534,255 @@ def test_routes_staleness_repostprocess_and_hermes_tool(monkeypatch: pytest.Monk
         f3d_cad_stale = client.get(f"{base}/{component_id}/generic-cfd-runs/{run_id}/fields-3d").json()
         assert f3d_cad_stale["stale"] is True
         assert "geometry_changed" in f3d_cad_stale["stale_reasons"]
+
+
+def test_parse_legacy_vtk_rejects_negative_polygon_indices_and_combined_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    neg_vtk = _vtk_polydata(
+        polygons=[(0, -1, 2)],
+        scalars={"p": [1.0, 2.0, 3.0]},
+        vectors={"U": [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]},
+    )
+    with pytest.raises(field_export.FieldExportError, match="degenerate or indexes a missing point"):
+        field_export.parse_legacy_vtk(neg_vtk)
+
+    case_dir = tmp_path / "case"
+    _write_generic_vtk_export(case_dir, time_name="100", patches=PATCHES_SINGLE_BODY)
+    flow_files = list((case_dir / "postProcessing" / "generic_fields_3d_flow" / "100").glob("*.vtk"))
+    max_single = max(f.stat().st_size for f in flow_files)
+    total_all = sum(
+        f.stat().st_size
+        for sub in ("generic_fields_3d_flow", "generic_fields_3d_wall")
+        for f in (case_dir / "postProcessing" / sub / "100").glob("*.vtk")
+    )
+    assert max_single < total_all
+    # Cap above every individual file yet below the combined total must trigger too_large
+    monkeypatch.setattr(field_export, "MAX_FILE_BYTES", max_single + 1)
+    combined_cap = field_export.read_generic_field_surfaces_3d(
+        case_dir, solver_mode="simpleFoam", simulation_type="RAS", patches=PATCHES_SINGLE_BODY
+    )
+    assert combined_cap["status"] == "too_large"
+    assert combined_cap["surfaces"]
+
+
+def test_postprocess_undo_concurrency_actor_locks_failures_and_broker_docs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for op in ("get_postprocess_schema", "get_postprocess_setup", "get_fields_3d"):
+        assert op in broker_mcp._GENERIC_CFD_READ_TOOL["description"]
+    for op in ("set_postprocess_setup", "repostprocess_run"):
+        assert op in broker_mcp._GENERIC_CFD_ACT_TOOL["description"]
+
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id = _project(client, "gcfd-509-fixes")
+        _add_candidate(project_id, "cand-509-fixes", SPEC)
+        _attach(client, base, project_id, component_id, "geometry", candidate_id="cand-509-fixes")
+
+        faces = client.get(f"{base}/{component_id}/cfd-mesh/faces").json()
+        rev = next(c for c in client.get(base).json() if c["id"] == component_id)["revision"]
+        assert client.put(
+            f"{base}/{component_id}/cfd-mesh/setup",
+            json={
+                "mapping": _mapping(faces),
+                "settings": {"values": {"surfaceLevel": [2, 3]}, "sources": {"surfaceLevel": "user"}},
+                "expected_revision": rev,
+                "expected_active_version_id": project_id,
+            },
+        ).status_code == 200
+
+        monkeypatch.setattr(
+            case_runs,
+            "run_snappy_mesh",
+            lambda *_a, **_kw: SnappyMeshExecution(status="meshed", settings={"values": {}}, limits={"values": {}}, cells=4200),
+        )
+        mesh_run_id = client.post(f"{base}/{component_id}/cfd-mesh-runs").json()["run_id"]
+        assert _wait(client, f"{base}/{component_id}/cfd-mesh-runs/{mesh_run_id}", {"finished"})["state"] == "finished"
+
+        rev = next(c for c in client.get(base).json() if c["id"] == component_id)["revision"]
+        assert client.put(
+            f"{base}/{component_id}/generic-cfd-setup",
+            json={
+                "mesh_run_id": mesh_run_id,
+                "settings": {"values": {"solver_mode": "simpleFoam"}, "sources": {"solver_mode": "user"}},
+                "expected_revision": rev,
+                "expected_active_version_id": project_id,
+            },
+        ).status_code == 200
+
+        def _fake_exec(admission, *, mesh_run_id, mesh_run_record, mesh_setup, mesh_case_dir, case_dir,
+                       current_candidate_digest, current_mesh_setup_digest, expected_setup_digest=None,
+                       postprocess=None, **_kw):
+            (case_dir / "constant" / "polyMesh").mkdir(parents=True, exist_ok=True)
+            (case_dir / "100").mkdir(parents=True, exist_ok=True)
+            _write_generic_vtk_export(case_dir, time_name="100", patches=PATCHES_TWO_BODY)
+            return generic_flow_execution.GenericFlowExecution(
+                status="finished",
+                solver_mode=admission.values["solver_mode"],
+                settings={"values": dict(admission.values), "sources": dict(admission.sources)},
+                setup_digest=admission.setup_digest,
+                postprocess_settings={"values": dict(postprocess.values), "sources": dict(postprocess.sources)} if postprocess else {},
+                postprocess_setup_digest=postprocess.postprocess_setup_digest if postprocess else None,
+                mesh_run_id=mesh_run_id,
+                candidate_digest=current_candidate_digest,
+                mesh_setup_digest=current_mesh_setup_digest,
+                patches=PATCHES_TWO_BODY,
+                tool_versions={"openfoam_simplefoam": "openfoam-2412"},
+                residual_converged=True,
+                final_time="100",
+            )
+
+        monkeypatch.setattr(case_runs, "execute_generic_flow", _fake_exec)
+        run_id = client.post(f"{base}/{component_id}/generic-cfd-runs").json()["run_id"]
+        assert _wait(client, f"{base}/{component_id}/generic-cfd-runs/{run_id}", {"finished"})["state"] == "finished"
+
+        # Ad-hoc override when NO saved postprocess row exists must mark fields-3d stale against default digest
+        monkeypatch.setattr(
+            generic_flow_execution, "resolve_tool",
+            lambda tid, _reg=None: {"tool_id": tid, "version_pin": "openfoam-2412"},
+        )
+        monkeypatch.setattr(
+            generic_flow_execution, "run_tool",
+            lambda _tid, _args, cwd, *_a, **_kw: (
+                _write_generic_vtk_export(cwd, time_name="100", patches=PATCHES_TWO_BODY, cutting_planes=["adhoc"]),
+                ToolRunResult(returncode=0, stdout="ok\n", stderr="", code=None, limit=None, usage={}, survivors=()),
+            )[1],
+        )
+        now = datetime.now(UTC)
+
+        def _tc(cid: str, cap: str, arguments: dict) -> StructuredToolCall:
+            return StructuredToolCall(
+                call_id=cid, capability_id=cap, grant_id="grant-509-fix",
+                correlation_id=f"corr-{cid}", arguments=arguments,
+                requested_at=now, deadline_at=now + timedelta(seconds=60),
+            )
+
+        repost_adhoc, err = dispatch_generic_cfd_act_tool(
+            _tc("c-adhoc", "jarvis.generic_cfd_act", {
+                "op": "repostprocess_run",
+                "component_id": component_id,
+                "run_id": run_id,
+                "settings": {"cutting_planes": [{"name": "adhoc", "point_m": [0, 0, 0.1], "normal": [0, 0, 1]}]},
+            }),
+            project_id,
+            "",
+            ai_job_id="job-509-actor",
+        )
+        assert err == "" and repost_adhoc is not None
+        f3d_adhoc = client.get(f"{base}/{component_id}/generic-cfd-runs/{run_id}/fields-3d").json()
+        assert f3d_adhoc["stale"] is True
+        assert "postprocess_setup_changed" in f3d_adhoc["stale_reasons"]
+
+        # Verify real actor was recorded on repostprocess event
+        with open_sqlite_connection(read_only=True) as conn:
+            ev = conn.execute(
+                "SELECT actor FROM events WHERE target_id = ? AND event_type = 'DesignComponentGenericCfdRunRepostprocessed' "
+                "ORDER BY rowid DESC LIMIT 1",
+                (component_id,),
+            ).fetchone()
+            assert ev is not None and ev["actor"] == "agent:local:job-509-actor"
+
+        # Optimistic concurrency & Undo support on set_postprocess_setup
+        rev_before = next(c for c in client.get(base).json() if c["id"] == component_id)["revision"]
+        stale_put = client.put(
+            f"{base}/{component_id}/generic-cfd-postprocess-setup",
+            json={
+                "settings": {"values": {"surfaces_enabled": False}, "sources": {"surfaces_enabled": "user"}},
+                "expected_revision": rev_before - 1,
+                "expected_active_version_id": project_id,
+            },
+        )
+        assert stale_put.status_code == 409
+
+        act_pp, err = dispatch_generic_cfd_act_tool(
+            _tc("c-pp", "jarvis.generic_cfd_act", {
+                "op": "set_postprocess_setup",
+                "component_id": component_id,
+                "settings": {"cutting_planes": [{"name": "u1", "point_m": [0, 0, 0.1], "normal": [0, 0, 1]}]},
+            }),
+            project_id,
+            "",
+            ai_job_id="job-509-actor",
+        )
+        assert err == "" and act_pp is not None
+        undo_token = act_pp["undo_token"]
+        assert act_pp["revision"] == rev_before + 1
+        assert client.get(f"{base}/{component_id}/generic-cfd-postprocess-setup").json()["active_undo_token"] == undo_token
+
+        undone = client.post(f"{base}/{component_id}/generic-cfd-postprocess-setup/undo/{undo_token}")
+        assert undone.status_code == 200
+        assert undone.json()["undone"] is True
+        assert undone.json()["revision"] == rev_before + 2
+        assert client.get(f"{base}/{component_id}/generic-cfd-postprocess-setup").json()["saved"] is False
+        # Double undo refused
+        assert client.post(f"{base}/{component_id}/generic-cfd-postprocess-setup/undo/{undo_token}").status_code == 409
+
+        # Per-run lock serializes concurrent repostprocess_generic_flow_run calls
+        in_flight = 0
+        max_concurrent = 0
+        gate = threading.Lock()
+        pp_default = admit_generic_flow_postprocess_settings(None, None)
+
+        def _slow_repost(*_a, **_kw):
+            nonlocal in_flight, max_concurrent
+            with gate:
+                in_flight += 1
+                max_concurrent = max(max_concurrent, in_flight)
+            time.sleep(0.05)
+            with gate:
+                in_flight -= 1
+            return {
+                "status": "finished",
+                "postprocess_settings": {"values": pp_default.values, "sources": pp_default.sources},
+                "postprocess_setup_digest": pp_default.postprocess_setup_digest,
+                "tool_versions": {"openfoam_postprocess": "openfoam-2412"},
+                "tool_runs": [{"tool": "openfoam_postprocess", "returncode": 0}],
+            }
+
+        monkeypatch.setattr(case_runs, "repostprocess_generic_flow", _slow_repost)
+        errors: list[Exception] = []
+
+        def _worker() -> None:
+            try:
+                case_runs.repostprocess_generic_flow_run(project_id, component_id, run_id, pp_default)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        t1 = threading.Thread(target=_worker)
+        t2 = threading.Thread(target=_worker)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+        assert not errors
+        assert max_concurrent == 1
+
+        # Failed openfoam_postprocess persists tool_runs to run.json and returns 409
+        monkeypatch.undo()
+        monkeypatch.setattr(
+            generic_flow_execution, "resolve_tool",
+            lambda tid, _reg=None: {"tool_id": tid, "version_pin": "openfoam-2412"},
+        )
+        monkeypatch.setattr(
+            generic_flow_execution, "run_tool",
+            lambda *_a, **_kw: ToolRunResult(
+                returncode=1, stdout="", stderr="boom\n", code=None, limit=None, usage={}, survivors=()
+            ),
+        )
+        before_tool_runs = len(client.get(f"{base}/{component_id}/generic-cfd-runs/{run_id}").json()["tool_runs"])
+        fail_resp = client.post(f"{base}/{component_id}/generic-cfd-runs/{run_id}/postprocess")
+        assert fail_resp.status_code == 409
+        after_tool_runs = client.get(f"{base}/{component_id}/generic-cfd-runs/{run_id}").json()["tool_runs"]
+        assert len(after_tool_runs) == before_tool_runs + 1
+        assert after_tool_runs[-1]["returncode"] == 1
+
+        # Malformed patches in run.json returns HTTP 409 (CaseRunError), not 500
+        run_json_path = case_runs._run_dir(project_id, component_id, run_id) / "run.json"
+        rec = json.loads(run_json_path.read_text(encoding="utf-8"))
+        rec["patches"] = ["not-a-dict"]
+        run_json_path.write_text(json.dumps(rec), encoding="utf-8")
+        assert client.post(f"{base}/{component_id}/generic-cfd-runs/{run_id}/postprocess").status_code == 409
+        rec["patches"] = {"inlet": "only_one_role"}
+        run_json_path.write_text(json.dumps(rec), encoding="utf-8")
+        assert client.post(f"{base}/{component_id}/generic-cfd-runs/{run_id}/postprocess").status_code == 409

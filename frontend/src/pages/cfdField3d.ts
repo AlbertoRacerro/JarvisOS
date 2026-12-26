@@ -1,4 +1,9 @@
-import type { CfdField3d, CfdField3dOperator, CfdField3dSurface } from "../api/designProject";
+import type {
+  CfdField3d,
+  CfdField3dOperator,
+  CfdField3dSurface,
+  GenericCfdField3d,
+} from "../api/designProject";
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const vec3 = (value: unknown): value is [number, number, number] => Array.isArray(value) && value.length === 3 && value.every(finite);
@@ -53,4 +58,114 @@ export function reflectedSample(surface: CfdField3dSurface, index: number, trans
   return { position: point.map((n, axis) => n * transform.position[axis]!) as [number, number, number],
     U: U.map((n, axis) => n * transform.U[axis]!) as [number, number, number],
     source: point, p: surface.fields.p.values[index]!, planes: transform.planes };
+}
+
+const cleanZero = (n: number): number => (n === 0 ? 0 : n);
+
+/** Deterministic CAD Z-up (metres) -> glTF Y-up (metres) frame transform matching build123d.export_gltf (-90 deg around X). */
+export function cadToGltf(point: readonly [number, number, number]): [number, number, number] {
+  return [cleanZero(point[0]), cleanZero(point[2]), cleanZero(-point[1])];
+}
+
+/** Exact inverse glTF Y-up (metres) -> CAD/OpenFOAM Z-up (metres) coordinate transform. */
+export function gltfToCad(point: readonly [number, number, number]): [number, number, number] {
+  return [cleanZero(point[0]), cleanZero(-point[2]), cleanZero(point[1])];
+}
+
+export type GenericFieldKey = "p" | "p_rgh" | "U" | "T" | "wallShearStress" | "yPlus";
+
+const GENERIC_SCALAR_FIELDS = new Set(["p", "p_rgh", "|U|", "T", "|wallShearStress|", "yPlus"]);
+const GENERIC_VECTOR_FIELDS = new Set(["U", "wallShearStress"]);
+
+function validGenericScalar(fieldObj: unknown, pointCount: number): boolean {
+  if (!obj(fieldObj) || !Array.isArray(fieldObj.values) || fieldObj.values.length !== pointCount) return false;
+  if (!fieldObj.values.every(finite) || !finite(fieldObj.min) || !finite(fieldObj.max) || fieldObj.min > fieldObj.max) return false;
+  return typeof fieldObj.units === "string";
+}
+
+function validGenericVector(fieldObj: unknown, pointCount: number): boolean {
+  if (!obj(fieldObj) || !Array.isArray(fieldObj.values) || fieldObj.values.length !== pointCount) return false;
+  if (!fieldObj.values.every(vec3) || !finite(fieldObj.magnitude_min) || !finite(fieldObj.magnitude_max) || fieldObj.magnitude_min > fieldObj.magnitude_max) return false;
+  return typeof fieldObj.units === "string";
+}
+
+/**
+ * Spec 509 generic 3D field payload validator: accepts ``coordinate_frame === "cad_z_up_m"``
+ * with no quarter-symmetry or reflection_operators requirement.
+ */
+export function validGenericField3d(raw: unknown): raw is Extract<GenericCfdField3d, { status: "available" }> {
+  if (!obj(raw) || raw.status !== "available" || raw.coordinate_frame !== "cad_z_up_m") return false;
+  if (!Array.isArray(raw.surfaces) || !raw.surfaces.length) return false;
+  if (raw.exported_fields !== undefined && (!Array.isArray(raw.exported_fields) || !raw.exported_fields.every((f) => typeof f === "string"))) {
+    return false;
+  }
+  for (const surface of raw.surfaces) {
+    if (!obj(surface) || surface.provenance !== "computed") return false;
+    if (!["wall", "boundary", "section"].includes(String(surface.kind)) || typeof surface.name !== "string" || !surface.name) return false;
+    if (!Array.isArray(surface.points) || !surface.points.length || !surface.points.every(vec3)) return false;
+    if (!Array.isArray(surface.polygons) || !surface.polygons.length || !obj(surface.fields)) return false;
+    const pointCount = surface.points.length;
+    if (!surface.polygons.every((poly: unknown) => Array.isArray(poly) && poly.length >= 3 && poly.every((idx) => Number.isInteger(idx) && idx >= 0 && idx < pointCount))) {
+      return false;
+    }
+    const entries = Object.entries(surface.fields);
+    if (!entries.length) return false;
+    for (const [fname, fobj] of entries) {
+      if (GENERIC_SCALAR_FIELDS.has(fname)) {
+        if (!validGenericScalar(fobj, pointCount)) return false;
+      } else if (GENERIC_VECTOR_FIELDS.has(fname)) {
+        if (!validGenericVector(fobj, pointCount)) return false;
+      } else {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+export type GenericFieldConversion = {
+  value: number;
+  unit: string;
+  rhoAttribution: string | null;
+};
+
+/**
+ * Single shared rho_ref conversion helper: converts kinematic m2/s2 fields
+ * (``p``, ``p_rgh``, ``wallShearStress``) to ``Pa`` with explicit ``rho_ref`` attribution;
+ * ``U`` / ``|U|`` stay ``m/s``, ``T`` stays ``K``, ``yPlus`` stays ``dimensionless``.
+ */
+export function convertGenericFieldValue(
+  fieldName: string,
+  rawValue: number,
+  rhoRefKgM3: number | null | undefined,
+): GenericFieldConversion {
+  const hasRho = typeof rhoRefKgM3 === "number" && Number.isFinite(rhoRefKgM3) && rhoRefKgM3 > 0;
+  if (fieldName === "p" || fieldName === "p_rgh" || fieldName === "wallShearStress" || fieldName === "|wallShearStress|") {
+    if (hasRho) {
+      return {
+        value: rawValue * rhoRefKgM3,
+        unit: "Pa",
+        rhoAttribution: `convertito con ρ_ref = ${rhoRefKgM3} kg/m³`,
+      };
+    }
+    return { value: rawValue, unit: "m²/s²", rhoAttribution: null };
+  }
+  if (fieldName === "U" || fieldName === "|U|") {
+    return { value: rawValue, unit: "m/s", rhoAttribution: null };
+  }
+  if (fieldName === "T") {
+    return { value: rawValue, unit: "K", rhoAttribution: null };
+  }
+  if (fieldName === "yPlus") {
+    return { value: rawValue, unit: "dimensionless", rhoAttribution: null };
+  }
+  return { value: rawValue, unit: "", rhoAttribution: null };
+}
+
+export function genericFieldUnit(fieldName: string, rhoRefKgM3: number | null | undefined): string {
+  return convertGenericFieldValue(fieldName, 0, rhoRefKgM3).unit;
+}
+
+export function genericFieldRhoAttribution(fieldName: string, rhoRefKgM3: number | null | undefined): string | null {
+  return convertGenericFieldValue(fieldName, 0, rhoRefKgM3).rhoAttribution;
 }

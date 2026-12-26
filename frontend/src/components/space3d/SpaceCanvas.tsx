@@ -3,9 +3,32 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { designTarget } from "../../app/designTargets";
+import { gltfToCad, type GenericFieldKey } from "../../pages/cfdField3d";
 import {
-  fieldBounds, fieldRange, fieldUnit, flowColor, flowGradient, number, openedTube, placeField, sectionScale,
-  type AvailableField, type Bounds, type FieldName, type Lens, type Motion
+  buildGenericColorArray,
+  fieldBounds,
+  fieldRange,
+  fieldUnit,
+  flowColor,
+  flowGradient,
+  GENERIC_FIELD_LABELS,
+  genericAvailableFields,
+  genericFieldBoundsGltf,
+  genericFieldRange,
+  genericFieldRhoAttribution,
+  genericFieldUnit,
+  genericSurfaceMeshes,
+  number,
+  openedTube,
+  placeField,
+  sectionScale,
+  type AvailableField,
+  type AvailableGenericField,
+  type Bounds,
+  type FieldName,
+  type GenericSurfacePatch,
+  type Lens,
+  type Motion,
 } from "./space3dLogic";
 import "./space3d.css";
 
@@ -14,9 +37,11 @@ type Props = Readonly<{
   geometryUrl: string | null; geometryState: GeometryState;
   lens: Lens;
   field: AvailableField | null;
+  genericField?: AvailableGenericField | null;
   density: number | null;
   /** The run's physical scope, repeated with every value read on the part. */
   scope?: string | null;
+  genericScope?: string | null;
   motion?: Motion | null;
   /** Position along the tube (m) shared with the charts below. */
   station: number | null;
@@ -41,12 +66,14 @@ export type GeometryState = "none" | "loading" | "failed" | "undrawn" | "ready";
 const GEOMETRY_WORD: Record<GeometryState, string | null> = { none: "Questo pezzo non ha ancora una geometria", loading: "Apro la geometria…",
   failed: "La geometria di questo pezzo non si è letta", undrawn: "La geometria di questo pezzo non ha un modello 3D da disegnare", ready: null };
 
-export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, density, scope = null, motion = null, station, onStation }: Props) {
+export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, genericField = null, density, scope = null, genericScope = null, motion = null, station, onStation }: Props) {
   const mount = useRef<HTMLDivElement>(null);
   const [part, setPart] = useState<{ url: string; root: THREE.Group; bounds: Bounds } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [noView, setNoView] = useState(false);
   const [name, setName] = useState<FieldName>("U");
+  const [genericFieldName, setGenericFieldName] = useState<GenericFieldKey>("U");
+  const [hiddenSurfaces, setHiddenSurfaces] = useState<ReadonlySet<string>>(() => new Set());
   const [closed, setClosed] = useState(false);
   const [choice, setChoice] = useState<boolean | null>(null);
   // A long tube is unreadable at true proportion only when there is a field inside it to read.
@@ -153,24 +180,48 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, d
     return () => { live = false; };
   }, [geometryUrl]);
 
-  const place = useMemo(() => part && field ? placeField(part.bounds, field) : null, [part, field]);
+  const genericPainted = lens === "fluid" && genericField ? genericField : null;
+  const genericOptions = useMemo(() => (genericPainted ? genericAvailableFields(genericPainted) : []), [genericPainted]);
+  const activeGenericField: GenericFieldKey = genericOptions.includes(genericFieldName)
+    ? genericFieldName
+    : (genericOptions[0] ?? "U");
+  const visibleGenericSurfaces = useMemo(
+    () => new Set((genericPainted?.surfaces ?? []).map((s) => s.name).filter((n) => !hiddenSurfaces.has(n))),
+    [genericPainted, hiddenSurfaces],
+  );
+  const genericRhoRef = genericPainted?.rho_ref_kg_m3 ?? density;
+  const genericRange = useMemo(
+    () => (genericPainted ? genericFieldRange(genericPainted, activeGenericField, genericRhoRef, visibleGenericSurfaces) : null),
+    [genericPainted, activeGenericField, genericRhoRef, visibleGenericSurfaces],
+  );
+  const genericPatches = useMemo(
+    () => (genericPainted ? genericSurfaceMeshes(genericPainted, activeGenericField, genericRhoRef, visibleGenericSurfaces) : []),
+    [genericPainted, activeGenericField, genericRhoRef, visibleGenericSurfaces],
+  );
+
+  const place = useMemo(() => !genericPainted && part && field ? placeField(part.bounds, field) : null, [genericPainted, part, field]);
   // Without a drawn part the computed tube still shows, alone.
-  const painted = lens === "fluid" && field && (place || geometryState === "none" || geometryState === "undrawn") ? field : null;
-  const outdated = lens === "fluid" && Boolean(field && part && !place);
+  const painted = !genericPainted && lens === "fluid" && field && (place || geometryState === "none" || geometryState === "undrawn") ? field : null;
+  const outdated = !genericPainted && lens === "fluid" && Boolean(field && part && !place);
   const range = useMemo(() => painted ? fieldRange(painted, name, density) : null, [painted, name, density]);
   const patches = useMemo(() => painted ? openedTube(painted, name, density, closed) : [], [painted, name, density, closed]);
   const bounds = useMemo<Bounds | null>(() => {
     if (part) return part.bounds;
+    if (genericPainted) return genericFieldBoundsGltf(genericPainted);
     if (!painted) return null;
     const { length, radius } = fieldBounds(painted);
     return { min: [0, -radius, -radius], max: [length, radius, radius] };
-  }, [part, painted]);
-  const ratio = bounds ? sectionScale(bounds) : 1;
+  }, [part, genericPainted, painted]);
+  const ratio = genericPainted ? 1 : bounds ? sectionScale(bounds) : 1;
   // Motion is drawn in true proportion: an enlarged section next to a true displacement would mislead.
   const moving = lens === "structure" && Boolean(motion);
-  const scale = enlarged && !moving ? ratio : 1;
+  const scale = genericPainted ? 1 : enlarged && !moving ? ratio : 1;
   const sections = useMemo(() => patches.filter((patch) => patch.role === "section"), [patches]);
   const nearest = station === null || !sections.length ? null : sections.reduce((a, b) => Math.abs(a.x! - station) <= Math.abs(b.x! - station) ? a : b).x;
+
+  useEffect(() => {
+    setHiddenSurfaces(new Set());
+  }, [genericField?.run_id, genericField?.postprocess_setup_digest]);
 
   useEffect(() => {
     const stage = view.current;
@@ -201,7 +252,54 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, d
     };
     const glass = () => new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.12, metalness: 0, transparent: true, opacity: 0.13, depthWrite: false, side: THREE.DoubleSide });
 
-    if (painted && range) {
+    if (genericPainted && genericRange) {
+      drawPart(glass);
+      const genericGroup = new THREE.Group();
+      world.add(genericGroup);
+      const targets: THREE.Mesh[] = [];
+      for (const patch of genericPatches) {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.BufferAttribute(patch.positions, 3));
+        geometry.setAttribute("color", new THREE.BufferAttribute(buildGenericColorArray(patch.values, genericRange.min, genericRange.max), 3));
+        geometry.computeVertexNormals();
+        const mesh = new THREE.Mesh(
+          geometry,
+          new THREE.MeshBasicMaterial({
+            vertexColors: true,
+            side: THREE.DoubleSide,
+            polygonOffset: patch.kind === "section",
+            polygonOffsetFactor: 1,
+          }),
+        );
+        mesh.userData = patch;
+        targets.push(mesh);
+        genericGroup.add(mesh);
+      }
+      const unit = genericFieldUnit(activeGenericField, genericRhoRef);
+      const rhoNote = genericFieldRhoAttribution(activeGenericField, genericRhoRef);
+      probe.current = {
+        targets,
+        read: (hit) => {
+          const patch = hit.object.userData as GenericSurfacePatch;
+          if (!hit.face) return null;
+          const local = hit.object.worldToLocal(hit.point.clone());
+          const at = (i: number) =>
+            new THREE.Vector3(patch.positions[i * 3]!, patch.positions[i * 3 + 1]!, patch.positions[i * 3 + 2]!);
+          const weights = THREE.Triangle.getBarycoord(local, at(hit.face.a), at(hit.face.b), at(hit.face.c), new THREE.Vector3());
+          if (!weights) return null;
+          const value =
+            patch.values[hit.face.a]! * weights.x +
+            patch.values[hit.face.b]! * weights.y +
+            patch.values[hit.face.c]! * weights.z;
+          const [cadX, cadY, cadZ] = gltfToCad([local.x, local.y, local.z]);
+          return {
+            value: `${number(value)} ${unit}${rhoNote ? ` (${rhoNote})` : ""}`,
+            x: cadX,
+            where: `${patch.name} · (${number(cadX)}, ${number(cadY)}, ${number(cadZ)}) m`,
+          };
+        },
+      };
+    } else if (painted && range) {
       drawPart(glass);
       const tube = new THREE.Group();
       if (place) {
@@ -279,17 +377,40 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, d
       }
     } else drawPart();
     scene.userData.dirty = true;
-    const key = `${geometryUrl ?? "field"}:${scale}:${lens === "structure" && motion ? "motion" : "part"}`;
+    const key = `${geometryUrl ?? "field"}:${scale}:${genericPainted ? "generic" : lens === "structure" && motion ? "motion" : "part"}`;
     if (framed.current !== key) { framed.current = key; stage.look(VIEWS[0]![2]); }
-  }, [part, bounds, painted, patches, range, place, nearest, scale, lens, motion, way, name, density, geometryUrl]);
+  }, [part, bounds, painted, patches, range, place, nearest, genericPainted, genericPatches, genericRange, activeGenericField, genericRhoRef, scale, lens, motion, way, name, density, geometryUrl]);
 
-  useEffect(() => { setHover(null); }, [lens, name, field, geometryUrl]);
+  useEffect(() => { setHover(null); }, [lens, name, activeGenericField, field, genericField, geometryUrl]);
+
+  const toggleSurface = (surfaceName: string) => {
+    setHiddenSurfaces((prev) => {
+      const next = new Set(prev);
+      if (next.has(surfaceName)) next.delete(surfaceName);
+      else next.add(surfaceName);
+      return next;
+    });
+  };
 
   const status = noView ? "Questo browser non riesce ad avviare la vista 3D." : problem ?? (geometryUrl && !part ? "Apro la geometria…" : !bounds || geometryState === "failed" ? GEOMETRY_WORD[geometryState] : null);
-  return <section className="space3d" aria-label="Pezzo in 3D" {...(painted ? designTarget("design.panel.cfd-field-3d") : {})}>
+  return <section className="space3d" aria-label="Pezzo in 3D" {...(painted || genericPainted ? designTarget("design.panel.cfd-field-3d") : {})}>
     <div ref={mount} className="space3d__canvas" />
     {status ? <p role="status" className="space3d__status">{status}</p> : null}
     {outdated ? <p role="status" className="space3d__notice">La geometria è cambiata dopo questa simulazione: rifai la mesh e il calcolo per vedere il campo sul pezzo.</p> : null}
+    {genericPainted ? <div className="space3d__legend space3d__legend--generic">
+      <div role="group" aria-label="Campo mostrato" className="space3d__switch">
+        {genericOptions.map((fname) => <button key={fname} type="button" aria-pressed={activeGenericField === fname}
+          onClick={() => setGenericFieldName(fname)}>{GENERIC_FIELD_LABELS[fname]}</button>)}
+      </div>
+      {genericRange ? <div className="space3d__scale" aria-label="Scala dei colori">
+        <span>{number(genericRange.min)}</span><i style={{ background: flowGradient }} /><span>{number(genericRange.max)} <small>{genericFieldUnit(activeGenericField, genericRhoRef)}</small></span>
+        {genericFieldRhoAttribution(activeGenericField, genericRhoRef) ? <small className="space3d__rho-note">{genericFieldRhoAttribution(activeGenericField, genericRhoRef)}</small> : null}
+      </div> : <span className="space3d__scale">Nessuna superficie visibile per questo campo</span>}
+      <div role="group" aria-label="Superfici e piani di taglio" className="space3d__surfaces">
+        {genericPainted.surfaces.map((surf) => <button key={surf.name} type="button" aria-pressed={visibleGenericSurfaces.has(surf.name)}
+          onClick={() => toggleSurface(surf.name)}>{surf.kind === "section" ? surf.name.replace(/^plane_/, "piano ") : surf.name}</button>)}
+      </div>
+    </div> : null}
     {painted && range ? <div className="space3d__legend">
       <div role="group" aria-label="Grandezza mostrata" className="space3d__switch">
         <button type="button" aria-pressed={name === "U"} onClick={() => setName("U")}>Velocità</button>
@@ -315,6 +436,6 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, d
         onClick={() => setChoice(!enlarged)}>Sezione ×{number(ratio)}</button> : null}
       {painted?.symmetry.mirror_planes.length ? <button type="button" aria-pressed={closed} title="Chiude il tubo e mostra la parete tutta intorno" onClick={() => setClosed(!closed)}>Tubo intero</button> : null}
     </div> : null}
-    {hover ? <div className="space3d__probe" data-flip={hover.flip || undefined} role="status" style={{ left: hover.left, top: hover.top }}><strong>{hover.value}</strong><span>{hover.where}</span>{scope ? <small title={scope}>{scope.split(" · ")[0]}</small> : null}</div> : null}
+    {hover ? <div className="space3d__probe" data-flip={hover.flip || undefined} role="status" style={{ left: hover.left, top: hover.top }}><strong>{hover.value}</strong><span>{hover.where}</span>{scope ? <small title={scope}>{scope.split(" · ")[0]}</small> : null}{genericPainted && genericScope ? <small title={genericScope}>{genericScope.split(" · ")[0]}</small> : null}</div> : null}
   </section>;
 }

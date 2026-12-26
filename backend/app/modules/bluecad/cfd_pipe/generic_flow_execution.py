@@ -307,6 +307,77 @@ def _wall_alphat_bc(simulation_type: str, thermal_mode: str, prt: float) -> dict
     return {"type": "fixedValue", "value": "uniform 0"}
 
 
+def _generic_3d_surface_functions(
+    solver_mode: str,
+    sim_type: str,
+    patches: Mapping[str, str],
+    resolved_post: GenericFlowPostprocessAdmission,
+) -> dict[str, Any]:
+    """Build OpenFOAM v2412 ``generic_fields_3d_flow`` and ``generic_fields_3d_wall`` function objects."""
+    if not isinstance(patches, Mapping) or set(patches) not in (set(PATCH_ROLES), set(ENCLOSURE_ONLY_ROLES)):
+        raise ValueError(f"patches must map exactly {PATCH_ROLES} or {ENCLOSURE_ONLY_ROLES}")
+    for role, patch_name in patches.items():
+        if not isinstance(patch_name, str) or not _WORD.fullmatch(patch_name) or patch_name == "background":
+            raise ValueError(f"invalid patch name {patch_name!r} for role {role!r}")
+    if solver_mode not in {"simpleFoam", "buoyantBoussinesqSimpleFoam"} or not resolved_post.values["surfaces_enabled"]:
+        return {}
+
+    inlet_p = patches["inlet"]
+    outlet_p = patches["outlet"]
+    enc_p = patches["enclosure_wall"]
+    solid_p = patches.get("solid_wall")
+    wall_patches = (enc_p,) if solid_p is None else (enc_p, solid_p)
+    flow_patches = (enc_p, inlet_p, outlet_p) if solid_p is None else (enc_p, solid_p, inlet_p, outlet_p)
+    thermal = solver_mode == "buoyantBoussinesqSimpleFoam"
+    flow_fields = ("p_rgh", "U", "T") if thermal else ("p", "U")
+    flow_surfaces: list[dict[str, Any]] = [
+        {patch_name: {"type": "patch", "patches": (patch_name,), "interpolate": "true"}}
+        for patch_name in flow_patches
+    ]
+    for plane in resolved_post.values["cutting_planes"]:
+        plane_name = f"plane_{plane['name']}"
+        flow_surfaces.append({
+            plane_name: {
+                "type": "cuttingPlane",
+                "planeType": "pointAndNormal",
+                "interpolate": "true",
+                "pointAndNormalDict": {
+                    "basePoint": tuple(plane["point_m"]),
+                    "normalVector": tuple(plane["normal"]),
+                },
+            }
+        })
+    wall_fields = ("wallShearStress", "yPlus") if sim_type == "RAS" else ("wallShearStress",)
+    wall_surfaces: list[dict[str, Any]] = [
+        {patch_name: {"type": "patch", "patches": (patch_name,), "interpolate": "true"}}
+        for patch_name in wall_patches
+    ]
+    return {
+        GENERIC_FIELDS_3D_FLOW_FUNCTION: {
+            "type": "surfaces",
+            "libs": ('"libsampling.so"',),
+            "surfaceFormat": "vtk",
+            "formatOptions": {"vtk": {"legacy": "true", "format": "ascii"}},
+            "interpolationScheme": "cellPoint",
+            "interpolate": "true",
+            "writeControl": "writeTime",
+            "fields": flow_fields,
+            "surfaces": flow_surfaces,
+        },
+        GENERIC_FIELDS_3D_WALL_FUNCTION: {
+            "type": "surfaces",
+            "libs": ('"libsampling.so"',),
+            "surfaceFormat": "vtk",
+            "formatOptions": {"vtk": {"legacy": "true", "format": "ascii"}},
+            "interpolationScheme": "cellPoint",
+            "interpolate": "true",
+            "writeControl": "writeTime",
+            "fields": wall_fields,
+            "surfaces": wall_surfaces,
+        },
+    }
+
+
 def generic_flow_dictionaries(
     admission: GenericFlowSettingsAdmission,
     patches: Mapping[str, str],
@@ -653,53 +724,7 @@ def generic_flow_dictionaries(
         if postprocess is None
         else postprocess
     )
-    if solver_mode in {"simpleFoam", "buoyantBoussinesqSimpleFoam"} and resolved_post.values["surfaces_enabled"]:
-        flow_patches = (enc_p, inlet_p, outlet_p) if solid_p is None else (enc_p, solid_p, inlet_p, outlet_p)
-        flow_fields = ("p_rgh", "U", "T") if thermal else ("p", "U")
-        flow_surfaces: list[dict[str, Any]] = [
-            {patch_name: {"type": "patch", "patches": (patch_name,), "interpolate": "true"}}
-            for patch_name in flow_patches
-        ]
-        for plane in resolved_post.values["cutting_planes"]:
-            plane_name = f"plane_{plane['name']}"
-            flow_surfaces.append({
-                plane_name: {
-                    "type": "cuttingPlane",
-                    "planeType": "pointAndNormal",
-                    "interpolate": "true",
-                    "pointAndNormalDict": {
-                        "basePoint": tuple(plane["point_m"]),
-                        "normalVector": tuple(plane["normal"]),
-                    },
-                }
-            })
-        functions[GENERIC_FIELDS_3D_FLOW_FUNCTION] = {
-            "type": "surfaces",
-            "libs": ('"libsampling.so"',),
-            "surfaceFormat": "vtk",
-            "formatOptions": {"vtk": {"legacy": "true", "format": "ascii"}},
-            "interpolationScheme": "cellPoint",
-            "interpolate": "true",
-            "writeControl": "writeTime",
-            "fields": flow_fields,
-            "surfaces": flow_surfaces,
-        }
-        wall_fields = ("wallShearStress", "yPlus") if sim_type == "RAS" else ("wallShearStress",)
-        wall_surfaces: list[dict[str, Any]] = [
-            {patch_name: {"type": "patch", "patches": (patch_name,), "interpolate": "true"}}
-            for patch_name in wall_patches
-        ]
-        functions[GENERIC_FIELDS_3D_WALL_FUNCTION] = {
-            "type": "surfaces",
-            "libs": ('"libsampling.so"',),
-            "surfaceFormat": "vtk",
-            "formatOptions": {"vtk": {"legacy": "true", "format": "ascii"}},
-            "interpolationScheme": "cellPoint",
-            "interpolate": "true",
-            "writeControl": "writeTime",
-            "fields": wall_fields,
-            "surfaces": wall_surfaces,
-        }
+    functions.update(_generic_3d_surface_functions(solver_mode, sim_type, patches, resolved_post))
 
     control = {
         "application": solver_mode,
@@ -1910,11 +1935,24 @@ def repostprocess_generic_flow(
             "reason": "Case has no reconstructed final_time directory for post-process re-sampling.",
         }
 
-    resolved_post = admit_generic_flow_postprocess_settings(
-        postprocess.values,
-        postprocess.sources,
-        reserved_patch_names=patches.values(),
-    )
+    if not isinstance(patches, Mapping):
+        return {"status": "refused", "reason": "Run record patches must be a mapping."}
+    try:
+        resolved_post = admit_generic_flow_postprocess_settings(
+            postprocess.values,
+            postprocess.sources,
+            reserved_patch_names=patches.values(),
+        )
+        sim_type = str(admission.values.get("simulationType", "RAS"))
+        surface_functions = _generic_3d_surface_functions(solver_mode, sim_type, patches, resolved_post)
+        postprocess_dict_text = (
+            render("dictionary", "system", "postProcess3dDict", {"functions": surface_functions})
+            if surface_functions
+            else None
+        )
+    except ValueError as exc:
+        return {"status": "refused", "reason": f"Invalid patches or post-process settings: {exc}"}
+
     postprocess_payload = {
         "values": dict(resolved_post.values),
         "sources": dict(resolved_post.sources),
@@ -1926,12 +1964,10 @@ def repostprocess_generic_flow(
         return {"status": "refused", "reason": f"{exc.code}: {exc}"}
 
     tool_versions = {"openfoam_postprocess": tool_info["version_pin"]}
-    control_text = generic_flow_dictionaries(
-        admission, patches, 1.0, postprocess=resolved_post
-    )["system/controlDict"]
-    control_path = case_dir / "system" / "controlDict"
-    control_path.parent.mkdir(parents=True, exist_ok=True)
-    control_path.write_text(control_text, encoding="utf-8")
+    if postprocess_dict_text is not None:
+        dict_path = case_dir / "system" / "postProcess3dDict"
+        dict_path.parent.mkdir(parents=True, exist_ok=True)
+        dict_path.write_text(postprocess_dict_text, encoding="utf-8")
 
     post_root = case_dir / "postProcessing"
     for func_name in (GENERIC_FIELDS_3D_FLOW_FUNCTION, GENERIC_FIELDS_3D_WALL_FUNCTION):
@@ -1940,7 +1976,7 @@ def repostprocess_generic_flow(
     tool_runs: list[dict[str, Any]] = []
     if resolved_post.values["surfaces_enabled"]:
         wall_seconds = float(admission.values["wall_seconds"])
-        args = ["-case", str(case_dir), "-time", str(final_time)]
+        args = ["-case", str(case_dir), "-dict", "system/postProcess3dDict", "-time", str(final_time)]
         result = run_tool(
             "openfoam_postprocess",
             args,

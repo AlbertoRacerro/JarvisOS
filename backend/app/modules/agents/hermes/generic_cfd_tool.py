@@ -44,10 +44,10 @@ from app.modules.workspaces.design_generic_cfd import (
     list_component_generic_cfd_runs,
     list_component_light_history_runs,
     perform_light_history_threshold_rerun,
+    perform_repostprocess_component_generic_cfd_run,
     record_generic_cfd_postprocess_setup,
     record_generic_cfd_setup,
     record_light_history_setup,
-    repostprocess_component_generic_cfd_run,
     start_component_generic_cfd_run,
     start_component_light_history_run,
     stop_component_generic_cfd_run,
@@ -655,6 +655,7 @@ def dispatch_generic_cfd_act_tool(
                 component_id,
                 payload,
                 actor=actor,
+                create_undo=True,
             )
             return {
                 "project_id": project_id,
@@ -677,8 +678,9 @@ def dispatch_generic_cfd_act_tool(
                     values[key] = val
                     sources[key] = "chat"
                 body = GenericCfdPostprocessRerunRequest(settings=SourcedValues(values=values, sources=sources))
-            updated = repostprocess_component_generic_cfd_run(
-                project_id, version_id, component_id, req_run_id.strip(), body
+            actor = f"agent:local:{ai_job_id}" if isinstance(ai_job_id, str) and ai_job_id.strip() else "agent:local:hermes"
+            updated = perform_repostprocess_component_generic_cfd_run(
+                project_id, version_id, component_id, req_run_id.strip(), body, actor=actor
             )
             return {
                 "project_id": project_id,

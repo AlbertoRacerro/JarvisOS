@@ -230,6 +230,7 @@ export type CfdRunCoverage = {
   state: "known" | "unknown"; reason: string | null; basis: string;
   scope: { domain: { kind: string; inner_diameter_m: number; length_m: number }; physics: { regime: string } } | null;
   entries: CfdCoverageEntry[];
+  unmodelled?: { id: string; title?: string; label?: string; detail?: string }[];
 };
 export type CfdRunMeasurement =
   | { status: "measured"; reason?: null; regime?: string; pressure_gradient_pa_m: number | null; wall_shear_pa?: number | null;
@@ -490,6 +491,7 @@ export type GenericCfdCoverage = {
     };
   } | null;
   entries: CfdCoverageEntry[];
+  unmodelled?: { id: string; title?: string; label?: string; detail?: string }[];
 };
 export type GenericCfdRun = {
   run_id: string;
@@ -525,6 +527,8 @@ export type GenericCfdRun = {
   user_stopped_kept?: boolean;
   stop_mode?: string;
   final_time?: string | null;
+  postprocess_settings?: Sourced;
+  postprocess_setup_digest?: string | null;
   velocity?: { time: string; sha256: string; polymesh_sha256?: Record<string, string> } | null;
   observables?: GenericCfdObservables;
   observable_errors?: string[];
@@ -590,6 +594,204 @@ export const stopComponentGenericCfdRun = (
     `${componentPath(projectId, versionId, componentId)}/generic-cfd-runs/${encodeURIComponent(runId)}/stop`,
     "POST",
     options?.keep_last_state !== undefined ? { keep_last_state: options.keep_last_state } : undefined,
+  );
+
+/** Spec 509: 3D post-process settings, bounded VTK surface fields, and re-sampling on finished generic CFD runs. */
+export type GenericCfdCuttingPlane = {
+  name: string;
+  point_m: [number, number, number];
+  normal: [number, number, number];
+};
+export type GenericCfdPostprocessFixedSetting = {
+  value: unknown;
+  interpolate?: boolean;
+  formatOptions?: unknown;
+  dictionary: string;
+  reason: string;
+};
+export type GenericCfdPostprocessSchema = {
+  version: string;
+  settings: {
+    surfaces_enabled: {
+      section: string;
+      dictionary: string;
+      default: boolean;
+      unit: string;
+      kind: "bool" | string;
+      domain: string;
+    };
+    cutting_planes: {
+      section: string;
+      dictionary: string;
+      default: GenericCfdCuttingPlane[];
+      unit: string;
+      kind: "cutting_plane_list" | string;
+      domain: string;
+      max_items: number;
+      item_schema: Record<string, { kind: string; unit?: string; domain: string }>;
+    };
+  };
+  fixed_settings: Record<string, GenericCfdPostprocessFixedSetting>;
+  sources: string[];
+};
+export type GenericCfdPostprocessSetup = {
+  component_id: string;
+  settings: {
+    values: {
+      surfaces_enabled: boolean;
+      cutting_planes: GenericCfdCuttingPlane[];
+    };
+    sources: Record<string, string>;
+  };
+  postprocess_setup_digest: string;
+  updated_at: string | null;
+  source: string;
+  saved: boolean;
+  revision?: number;
+  undo_token?: string;
+  active_undo_token?: string | null;
+};
+export type GenericCfdPostprocessUndoResult = {
+  undone: boolean;
+  undo_token: string;
+  revision: number;
+  postprocess_setup: GenericCfdPostprocessSetup | null;
+};
+export type GenericCfdField3dScalar = {
+  values: number[];
+  min: number;
+  max: number;
+  units: string;
+};
+export type GenericCfdField3dVector = {
+  values: [number, number, number][];
+  magnitude_min: number;
+  magnitude_max: number;
+  units: string;
+};
+export type GenericCfdField3dSurface = {
+  name: string;
+  kind: "wall" | "boundary" | "section";
+  provenance: "computed";
+  points: [number, number, number][];
+  polygons: number[][];
+  point_count: number;
+  cell_count: number;
+  source_files: string[];
+  fields: {
+    p?: GenericCfdField3dScalar;
+    p_rgh?: GenericCfdField3dScalar;
+    U?: GenericCfdField3dVector;
+    "|U|"?: GenericCfdField3dScalar;
+    T?: GenericCfdField3dScalar;
+    wallShearStress?: GenericCfdField3dVector;
+    "|wallShearStress|"?: GenericCfdField3dScalar;
+    yPlus?: GenericCfdField3dScalar;
+  };
+};
+export type GenericCfdField3dProvenance = {
+  run_id?: string;
+  solver_mode?: string;
+  final_time?: string | null;
+  mesh_run_id?: string;
+  candidate_digest?: string;
+  mesh_setup_digest?: string;
+  setup_digest?: string;
+  postprocess_setup_digest?: string | null;
+  postprocess_settings?: Sourced;
+  rho_ref_kg_m3?: number | null;
+  tool_versions?: Record<string, string>;
+  source_files?: string[];
+  residual_converged?: boolean;
+  user_stopped_kept?: boolean;
+  stale?: boolean;
+  stale_reasons?: string[];
+  coverage?: GenericCfdCoverage & { unmodelled?: { id: string; title?: string; label?: string; detail?: string }[] };
+};
+export type GenericCfdField3d =
+  | (GenericCfdField3dProvenance & {
+      status: "available";
+      time: string;
+      coordinate_frame: "cad_z_up_m";
+      surfaces: GenericCfdField3dSurface[];
+      point_count: number;
+      cell_count: number;
+      exported_fields: string[];
+    })
+  | (GenericCfdField3dProvenance & {
+      status: "too_large";
+      time?: string;
+      surfaces?: string[];
+      points?: number;
+      cells?: number;
+      bytes?: number;
+      reason: string;
+    })
+  | (GenericCfdField3dProvenance & {
+      status: "unavailable";
+      reason: string;
+    });
+export const getComponentGenericCfdPostprocessSchema = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+) =>
+  meshRequest<GenericCfdPostprocessSchema>(
+    `${componentPath(projectId, versionId, componentId)}/generic-cfd-postprocess-schema`,
+  );
+export const getComponentGenericCfdPostprocessSetup = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+) =>
+  meshRequest<GenericCfdPostprocessSetup>(
+    `${componentPath(projectId, versionId, componentId)}/generic-cfd-postprocess-setup`,
+  );
+export const setComponentGenericCfdPostprocessSetup = (
+  projectId: string,
+  versionId: string,
+  component: DesignComponent,
+  payload: { settings: Sourced },
+) =>
+  announced(meshRequest<GenericCfdPostprocessSetup>(
+    `${componentPath(projectId, versionId, component.id)}/generic-cfd-postprocess-setup`,
+    "PUT",
+    {
+      ...payload,
+      expected_revision: component.revision,
+      expected_active_version_id: versionId,
+    },
+  ));
+export const undoComponentGenericCfdPostprocessSetup = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+  undoToken: string,
+) =>
+  announced(meshRequest<GenericCfdPostprocessUndoResult>(
+    `${componentPath(projectId, versionId, componentId)}/generic-cfd-postprocess-setup/undo/${encodeURIComponent(undoToken)}`,
+    "POST",
+  ));
+export const getComponentGenericCfdRunFields3d = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+  runId: string,
+) =>
+  meshRequest<GenericCfdField3d>(
+    `${componentPath(projectId, versionId, componentId)}/generic-cfd-runs/${encodeURIComponent(runId)}/fields-3d`,
+  );
+export const repostprocessComponentGenericCfdRun = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+  runId: string,
+  payload?: { settings?: Sourced },
+) =>
+  meshRequest<GenericCfdRun>(
+    `${componentPath(projectId, versionId, componentId)}/generic-cfd-runs/${encodeURIComponent(runId)}/postprocess`,
+    "POST",
+    payload,
   );
 
 /** Spec 504: Particle tracks, collimated light rays, and radiant exposure history. */

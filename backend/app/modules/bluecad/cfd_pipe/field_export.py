@@ -173,7 +173,7 @@ def parse_legacy_vtk(text: str, expected_arrays: Mapping[str, int] | None = None
             raise FieldExportError(f"unsupported VTK section {word!r}")
     if points is None or polygons is None:
         raise FieldExportError("VTK file lacks POINTS or POLYGONS")
-    if any(len(poly) < 3 or any(i >= len(points) for i in poly) for poly in polygons):
+    if any(len(poly) < 3 or any(i < 0 or i >= len(points) for i in poly) for poly in polygons):
         raise FieldExportError("a polygon is degenerate or indexes a missing point")
     if "point" in counts and counts["point"] != len(points) or "cell" in counts and counts["cell"] != len(polygons):
         raise FieldExportError("data count does not match the geometry")
@@ -215,8 +215,11 @@ def read_field_slice(case: Path) -> dict[str, Any]:
         if not files:
             return _unavailable("the latest field export directory has no VTK file")
         merged: dict[str, Any] | None = None
+        total_bytes = 0
         for file in files:
-            if file.stat().st_size > MAX_FILE_BYTES:
+            file_bytes = file.stat().st_size
+            total_bytes += file_bytes
+            if file_bytes > MAX_FILE_BYTES or total_bytes > MAX_FILE_BYTES:
                 return {"status": "too_large", "reason": f"{file.name} exceeds {MAX_FILE_BYTES} bytes", "time": time}
             part = parse_legacy_vtk(file.read_text(encoding="utf-8"))
             if merged is None:
@@ -281,11 +284,14 @@ def read_field_surfaces_3d(case: Path) -> dict[str, Any]:
         if not files:
             return _unavailable("the latest 3D field export has no legacy VTK files")
         grouped: dict[str, list[Path]] = {name: [] for name in _SURFACE_KINDS}
+        total_bytes = 0
         for file in files:
             name = _surface_name(file.stem)
             if name is None:
                 raise FieldExportError(f"unexpected 3D surface file {file.name}")
-            if file.stat().st_size > MAX_FILE_BYTES:
+            file_bytes = file.stat().st_size
+            total_bytes += file_bytes
+            if file_bytes > MAX_FILE_BYTES or total_bytes > MAX_FILE_BYTES:
                 return {"status": "too_large", "time": time,
                         "reason": f"{file.name} exceeds {MAX_FILE_BYTES} bytes"}
             grouped[name].append(file)
@@ -509,8 +515,20 @@ def read_generic_field_surfaces_3d(
         assert flow_grouped is not None and wall_grouped is not None
 
         surfaces: list[dict[str, Any]] = []
-        total_points = total_cells = 0
+        total_points = total_cells = total_bytes = 0
         for name in flow_surface_names:
+            surface_bytes = sum(p.stat().st_size for p in flow_grouped[name])
+            if name in wall_patch_set:
+                surface_bytes += sum(p.stat().st_size for p in wall_grouped[name])
+            total_bytes += surface_bytes
+            if total_bytes > MAX_FILE_BYTES:
+                return {
+                    "status": "too_large",
+                    "time": flow_time,
+                    "surfaces": [name],
+                    "bytes": total_bytes,
+                    "reason": f"combined 3D VTK files including {name} exceed {MAX_FILE_BYTES} bytes ({total_bytes} bytes); it is not truncated",
+                }
             flow_merged = _merge_generic_surface_files(name, flow_grouped[name])
             points, polygons = flow_merged["points"], flow_merged["polygons"]
             p_count, c_count = len(points), len(polygons)

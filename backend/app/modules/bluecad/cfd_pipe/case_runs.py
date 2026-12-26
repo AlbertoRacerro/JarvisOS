@@ -88,7 +88,18 @@ _SECRET_ASSIGN_RE = re.compile(
     r"(?:\"(?:[^\"\\]|\\.)*\"?|'(?:[^'\\]|\\.)*'?|[^\s,;'\"]+)"
 )
 _lock = threading.RLock()
+_postprocess_locks: dict[str, threading.Lock] = {}
 _executor = ThreadPoolExecutor(max_workers=MAX_ACTIVE_GLOBAL, thread_name_prefix="cfd-case")
+
+
+def _run_postprocess_lock(run_dir: Path) -> threading.Lock:
+    key = str(run_dir.resolve())
+    with _lock:
+        lock = _postprocess_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _postprocess_locks[key] = lock
+        return lock
 _active: dict[str, threading.Event] = {}  # run_id -> stop request, only for runs this process is running
 _keep_last: dict[str, threading.Event] = {}  # run_id -> cooperative stop-and-keep-last-state request
 
@@ -718,53 +729,75 @@ def repostprocess_generic_flow_run(
 ) -> dict[str, Any]:
     """Re-sample 3D surfaces on a finished steady generic CFD run without re-running the solver."""
     path = _run_dir(workspace_id, component_id, run_id)
-    record = _settled(path, _read(path))
-    if record.get("kind") != "generic_flow":
-        raise CaseRunError("cfd_run_not_found", "Generic CFD run was not found", 404)
-    if record["state"] != "finished":
-        raise CaseRunError(
-            "cfd_run_not_finished",
-            f"Run is {record['state']}; 3D post-process re-sampling requires a finished run.",
-            409,
+    with _run_postprocess_lock(path):
+        record = _settled(path, _read(path))
+        if record.get("kind") != "generic_flow":
+            raise CaseRunError("cfd_run_not_found", "Generic CFD run was not found", 404)
+        if record["state"] != "finished":
+            raise CaseRunError(
+                "cfd_run_not_finished",
+                f"Run is {record['state']}; 3D post-process re-sampling requires a finished run.",
+                409,
+            )
+        solver_mode = record.get("solver_mode")
+        if solver_mode not in {"simpleFoam", "buoyantBoussinesqSimpleFoam"}:
+            raise CaseRunError(
+                "cfd_postprocess_unsupported",
+                f"3D post-process re-sampling is not supported for {solver_mode}.",
+                409,
+            )
+        patches = record.get("patches")
+        if not isinstance(patches, dict):
+            raise CaseRunError(
+                "cfd_postprocess_invalid_patches",
+                "Run record has malformed patches for 3D post-process re-sampling.",
+                409,
+            )
+        settings_obj = record.get("settings") or {}
+        admission = GenericFlowSettingsAdmission(
+            values=dict(settings_obj.get("values") or {}),
+            sources=dict(settings_obj.get("sources") or {}),
+            setup_digest=str(record.get("setup_digest") or ""),
         )
-    solver_mode = record.get("solver_mode")
-    if solver_mode not in {"simpleFoam", "buoyantBoussinesqSimpleFoam"}:
-        raise CaseRunError(
-            "cfd_postprocess_unsupported",
-            f"3D post-process re-sampling is not supported for {solver_mode}.",
-            409,
-        )
-    settings_obj = record.get("settings") or {}
-    admission = GenericFlowSettingsAdmission(
-        values=dict(settings_obj.get("values") or {}),
-        sources=dict(settings_obj.get("sources") or {}),
-        setup_digest=str(record.get("setup_digest") or ""),
-    )
-    res = repostprocess_generic_flow(
-        admission,
-        postprocess,
-        patches=record.get("patches") or {},
-        case_dir=path / "case",
-        final_time=record.get("final_time"),
-    )
-    if res.get("status") != "finished":
-        raise CaseRunError(
-            "cfd_postprocess_failed",
-            str(res.get("reason") or "3D post-process re-sampling failed"),
-            409,
-        )
-    with _lock:
-        fresh = _read(path)
-        merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
-        merged_tool_runs = [*(fresh.get("tool_runs") or []), *(res.get("tool_runs") or [])]
-        updated = {
-            **fresh,
-            "postprocess_settings": _finite(res["postprocess_settings"]),
-            "postprocess_setup_digest": res["postprocess_setup_digest"],
-            "tool_versions": merged_versions,
-            "tool_runs": merged_tool_runs,
-        }
-        _write(path / "run.json", updated)
+        try:
+            res = repostprocess_generic_flow(
+                admission,
+                postprocess,
+                patches=patches,
+                case_dir=path / "case",
+                final_time=record.get("final_time"),
+            )
+        except ValueError as exc:
+            raise CaseRunError("cfd_postprocess_invalid_patches", str(exc), 409) from exc
+
+        if res.get("status") != "finished":
+            if res.get("tool_runs") or res.get("tool_versions"):
+                with _lock:
+                    fresh = _read(path)
+                    merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
+                    merged_tool_runs = [*(fresh.get("tool_runs") or []), *(res.get("tool_runs") or [])]
+                    _write(path / "run.json", {
+                        **fresh,
+                        "tool_versions": merged_versions,
+                        "tool_runs": merged_tool_runs,
+                    })
+            raise CaseRunError(
+                "cfd_postprocess_failed",
+                str(res.get("reason") or "3D post-process re-sampling failed"),
+                409,
+            )
+        with _lock:
+            fresh = _read(path)
+            merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
+            merged_tool_runs = [*(fresh.get("tool_runs") or []), *(res.get("tool_runs") or [])]
+            updated = {
+                **fresh,
+                "postprocess_settings": _finite(res["postprocess_settings"]),
+                "postprocess_setup_digest": res["postprocess_setup_digest"],
+                "tool_versions": merged_versions,
+                "tool_runs": merged_tool_runs,
+            }
+            _write(path / "run.json", updated)
     return {**updated, "live": False}
 
 

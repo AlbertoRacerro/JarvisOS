@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listenForJarvisChange } from "../app/workspaceActionSurface";
 import CfdLightHistorySection from "./CfdLightHistorySection";
 import {
+  getComponentGenericCfdPostprocessSchema,
+  getComponentGenericCfdPostprocessSetup,
   getComponentGenericCfdRun,
   getComponentGenericCfdRunEvents,
   getComponentGenericCfdSchema,
@@ -9,14 +11,19 @@ import {
   getComponentMeshSetup,
   listComponentGenericCfdRuns,
   listComponentMeshRuns,
+  repostprocessComponentGenericCfdRun,
+  setComponentGenericCfdPostprocessSetup,
   setComponentGenericCfdSetup,
   startComponentGenericCfdRun,
   stopComponentGenericCfdRun,
+  undoComponentGenericCfdPostprocessSetup,
   undoComponentGenericCfdSetup,
   type DesignComponent,
   type GenericCfdBubbleRegime,
   type GenericCfdCoverage,
   type GenericCfdFieldSchema,
+  type GenericCfdPostprocessSchema,
+  type GenericCfdPostprocessSetup,
   type GenericCfdRun,
   type GenericCfdSchema,
   type GenericCfdSetup,
@@ -38,12 +45,17 @@ import {
   formatStaleReasons,
   formatObservableValue,
   hasChatAttribution,
+  hasPostprocessChatAttribution,
   isothermalWallConflict,
   meshDomain,
   DOMAIN_UNKNOWN_REASON,
   type MeshDomain,
   NO_INTERNAL_BODY_REASON,
   observableRows,
+  postprocessDraftDiffers,
+  postprocessDraftFrom,
+  postprocessDraftProblems,
+  postprocessPayload,
   resetSetting,
   runBlocked,
   schemaForSetup,
@@ -51,6 +63,7 @@ import {
   sectionsForSolver,
   SOLID_WALL_SECTION,
   type GenericFlowDraft,
+  type PostprocessDraft,
 } from "./cfdGenericFlowSetup";
 import { flatRows, logNotice, refusalOf, valueText, type DraftValue, type Refusal } from "./cfdMeshSetup";
 import { applyEvents, canStop, emptyConsole, isActiveState, runStateText, type ConsoleState } from "./cfdRunConsole";
@@ -342,15 +355,20 @@ function GenericCfdCoverageBlock({ coverage }: { coverage: GenericCfdCoverage | 
 
 function GenericCfdRunEvidence({
   run,
+  repostBusy,
   onEditAndRerun,
+  onRepostprocess,
 }: {
   run: GenericCfdRun;
+  repostBusy: boolean;
   onEditAndRerun: (run: GenericCfdRun) => void;
+  onRepostprocess: (run: GenericCfdRun) => void;
 }) {
   const hasBody = run.coverage?.scope?.domain?.internal_body !== false;
   const obsRows = observableRows(run.observables, run.solver_mode, hasBody);
   const lastIter = run.iterations?.length ? run.iterations[run.iterations.length - 1] : null;
   const residualFields = lastIter ? Object.keys(lastIter.initial) : [];
+  const canRepost = run.state === "finished" && run.solver_mode !== "twoPhaseEulerFoam" && Boolean(run.final_time);
   return (
     <details open aria-label="Generic CFD run evidence">
       <summary>
@@ -359,6 +377,7 @@ function GenericCfdRunEvidence({
       <p className="draft-hint" title={`${run.setup_digest} ${run.candidate_digest}`}>
         Setup {shortDigest(run.setup_digest)} · mesh {run.mesh_run_id.slice(0, 8)} · geometry{" "}
         {shortDigest(run.candidate_digest)} · saved by {run.source}
+        {run.postprocess_setup_digest ? ` · post-process ${shortDigest(run.postprocess_setup_digest)}` : ""}
         {run.final_time ? ` · final time ${run.final_time}` : ""}
         {run.solver_mode !== "twoPhaseEulerFoam" && run.residual_converged !== undefined
           ? ` · ${run.residual_converged ? "residuals converged" : "residuals not converged"}`
@@ -366,10 +385,15 @@ function GenericCfdRunEvidence({
         {run.user_stopped_kept ? " · stopped by user (last state kept, non a convergenza)" : ""}
         {run.stale ? ` · stale: ${formatStaleReasons(run.stale_reasons)}` : ""}
       </p>
-      <p>
+      <p className="design-project__context-links">
         <button type="button" onClick={() => onEditAndRerun(run)}>
           Edit &amp; Rerun
         </button>
+        {canRepost ? (
+          <button type="button" disabled={repostBusy} onClick={() => onRepostprocess(run)}>
+            {repostBusy ? "Rieseguo post-processo 3D…" : "Riesegui post-processo 3D"}
+          </button>
+        ) : null}
       </p>
       {run.reasons?.length ? (
         <p role="alert" className="design-project__error">
@@ -490,6 +514,16 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
   const [undoNotice, setUndoNotice] = useState<string | null>(null);
   const [editNotice, setEditNotice] = useState<string | null>(null);
 
+  const [ppSchema, setPpSchema] = useState<GenericCfdPostprocessSchema | null>(null);
+  const [savedPp, setSavedPp] = useState<GenericCfdPostprocessSetup | null>(null);
+  const [ppDraft, setPpDraft] = useState<PostprocessDraft | null>(null);
+  const [ppBusy, setPpBusy] = useState(false);
+  const [ppSaveError, setPpSaveError] = useState<Refusal | null>(null);
+  const [ppLoadError, setPpLoadError] = useState<string | null>(null);
+  const [ppNotice, setPpNotice] = useState<string | null>(null);
+  const [repostBusyRunId, setRepostBusyRunId] = useState<string | null>(null);
+  const [repostError, setRepostError] = useState<string | null>(null);
+
   const [runs, setRuns] = useState<GenericCfdRun[]>([]);
   const [listError, setListError] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
@@ -525,6 +559,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
     }
     shownFor.current = `${projectId}/${versionId}/${componentId}`;
     setLoadError(null);
+    setPpLoadError(null);
     Promise.all([
       getComponentGenericCfdSchema(projectId, versionId, componentId),
       getComponentGenericCfdSetup(projectId, versionId, componentId),
@@ -532,8 +567,12 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
       getComponentMeshSetup(projectId, versionId, componentId).catch((cause: unknown) => {
         throw new Error(`The mesh setup could not be read: ${errorText(cause, "read failed")}`);
       }),
+      Promise.allSettled([
+        getComponentGenericCfdPostprocessSchema(projectId, versionId, componentId),
+        getComponentGenericCfdPostprocessSetup(projectId, versionId, componentId),
+      ]),
     ])
-      .then(([loadedSchema, loadedSetup, loadedMeshRuns, loadedMeshSetup]) => {
+      .then(([loadedSchema, loadedSetup, loadedMeshRuns, loadedMeshSetup, [ppSchemaRes, ppSetupRes]]) => {
         if (!active) return;
         if (byJarvis && dirtyRef.current) {
           if (JSON.stringify(loadedSetup) !== JSON.stringify(savedRef.current))
@@ -546,6 +585,14 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
         setSaved(loadedSetup);
         setMeshRuns(loadedMeshRuns);
         setDraft(draftFrom(loadedSchema, loadedSetup, loadedMeshRuns));
+        if (ppSchemaRes.status === "fulfilled" && ppSetupRes.status === "fulfilled") {
+          setPpSchema(ppSchemaRes.value);
+          setSavedPp(ppSetupRes.value);
+          setPpDraft(postprocessDraftFrom(ppSetupRes.value));
+        } else {
+          const reason = ppSchemaRes.status === "rejected" ? ppSchemaRes.reason : ppSetupRes.status === "rejected" ? ppSetupRes.reason : null;
+          setPpLoadError(errorText(reason, "3D post-process schema or setup could not be read."));
+        }
       })
       .catch((cause: unknown) => {
         if (active) setLoadError(errorText(cause, "Generic CFD physics schema or setup is unavailable."));
@@ -788,6 +835,74 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
     setupSectionRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   };
 
+  const savedPpDraft = useMemo(() => (savedPp ? postprocessDraftFrom(savedPp) : null), [savedPp]);
+  const ppDirty = !!(ppDraft && savedPpDraft && postprocessDraftDiffers(ppDraft, savedPpDraft));
+  const ppProblems = useMemo(
+    () => (ppDraft ? postprocessDraftProblems(ppDraft, ppSchema?.settings?.cutting_planes?.max_items ?? 6) : []),
+    [ppDraft, ppSchema],
+  );
+
+  const savePostprocess = async () => {
+    if (!ppDraft || ppProblems.length) return;
+    setPpBusy(true);
+    setPpSaveError(null);
+    setPpNotice(null);
+    try {
+      const updated = await setComponentGenericCfdPostprocessSetup(
+        projectId,
+        versionId,
+        component,
+        postprocessPayload(ppDraft),
+      );
+      if (!alive.current) return;
+      setSavedPp(updated);
+      setPpDraft(postprocessDraftFrom(updated));
+      setPpNotice("3D post-process settings saved (solver setup digest unchanged).");
+      await onChanged?.();
+    } catch (cause) {
+      if (alive.current) setPpSaveError(refusalOf(cause, "The 3D post-process settings were refused."));
+    } finally {
+      if (alive.current) setPpBusy(false);
+    }
+  };
+
+  const handlePpUndo = async (token: string) => {
+    const trimmed = token.trim();
+    if (!trimmed) return;
+    setPpBusy(true);
+    setPpSaveError(null);
+    setPpNotice(null);
+    try {
+      const res = await undoComponentGenericCfdPostprocessSetup(projectId, versionId, componentId, trimmed);
+      if (!alive.current) return;
+      const nextSetup = res.postprocess_setup ?? (await getComponentGenericCfdPostprocessSetup(projectId, versionId, componentId));
+      setSavedPp(nextSetup);
+      setPpDraft(postprocessDraftFrom(nextSetup));
+      setPpNotice(`3D post-process assistant change undone (revision ${res.revision}).`);
+      await onChanged?.();
+    } catch (cause) {
+      if (alive.current) setPpSaveError(refusalOf(cause, "Could not undo assistant 3D post-process change."));
+    } finally {
+      if (alive.current) setPpBusy(false);
+    }
+  };
+
+  const handleRepostprocess = async (run: GenericCfdRun) => {
+    setRepostError(null);
+    setRepostBusyRunId(run.run_id);
+    try {
+      const updated = await repostprocessComponentGenericCfdRun(projectId, versionId, componentId, run.run_id);
+      if (!alive.current) return;
+      if (selectedRunId === run.run_id) setRunDetail(updated);
+      await loadRuns();
+      await onChanged?.();
+    } catch (cause) {
+      if (alive.current) setRepostError(errorText(cause, "3D post-process re-sampling failed."));
+    } finally {
+      if (alive.current) setRepostBusyRunId(null);
+    }
+  };
+
   const directUndoToken = saved?.undo_token ?? saved?.active_undo_token ?? "";
   const chatAttributed = hasChatAttribution(saved);
   const ceilings = schema?.host_ceilings ?? null;
@@ -983,6 +1098,230 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
         ) : null}
       </section>
 
+      <section aria-label="Generic CFD 3D post-process setup" className="design-project__fold">
+        <h3>3D surfaces &amp; cutting planes (Spec 509)</h3>
+        <p className="draft-hint">
+          Separated from solver <code>setup_digest</code>: changing cutting planes never invalidates solved flow fields.
+        </p>
+        {ppLoadError ? (
+          <p role="alert" className="design-project__error">
+            {ppLoadError}
+          </p>
+        ) : null}
+        {ppNotice ? <p role="status">{ppNotice}</p> : null}
+        {hasPostprocessChatAttribution(savedPp) ? (
+          <div role="status" aria-label="Assistant 3D post-process attribution" className="design-costs__assistant-banner">
+            <span className="design-costs__assistant-badge">chat</span>
+            <span>
+              Assistant-written 3D post-process settings are marked <code>chat</code>.
+            </span>
+            {(savedPp?.undo_token ?? savedPp?.active_undo_token) ? (
+              <button
+                type="button"
+                disabled={ppBusy}
+                onClick={() => void handlePpUndo(String(savedPp?.undo_token ?? savedPp?.active_undo_token ?? ""))}
+              >
+                Undo assistant write
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {ppDraft ? (
+          <>
+            <div style={TABLE_SCROLL}>
+              <table className="design-project__table" aria-label="3D post-process settings">
+                <thead>
+                  <tr>
+                    <th>Setting</th>
+                    <th>Value</th>
+                    <th>Default</th>
+                    <th>Unit</th>
+                    <th>Source</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td title={ppSchema?.settings?.surfaces_enabled?.dictionary ?? "system/postProcess3dDict"}>
+                      surfaces_enabled
+                    </td>
+                    <td>
+                      <label>
+                        <input
+                          type="checkbox"
+                          aria-label="surfaces_enabled"
+                          checked={ppDraft.surfacesEnabled}
+                          onChange={(event) =>
+                            setPpDraft({
+                              ...ppDraft,
+                              surfacesEnabled: event.target.checked,
+                              surfacesSource: "user",
+                            })
+                          }
+                        />{" "}
+                        {ppDraft.surfacesEnabled ? "enabled" : "disabled"}
+                      </label>
+                    </td>
+                    <td>true</td>
+                    <td>{ppSchema?.settings?.surfaces_enabled?.unit ?? "boolean"}</td>
+                    <td>
+                      <span>{ppDraft.surfacesSource}</span>{" "}
+                      {ppDraft.surfacesSource !== "default" ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPpDraft({ ...ppDraft, surfacesEnabled: true, surfacesSource: "default" })
+                          }
+                        >
+                          Reset
+                        </button>
+                      ) : null}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td title={ppSchema?.settings?.cutting_planes?.dictionary ?? "system/postProcess3dDict"}>
+                      cutting_planes ({ppDraft.cuttingPlanes.length}/{ppSchema?.settings?.cutting_planes?.max_items ?? 6})
+                    </td>
+                    <td>
+                      {ppDraft.cuttingPlanes.map((plane, idx) => (
+                        <div key={idx} style={{ marginBottom: "0.45rem" }}>
+                          <input
+                            aria-label={`Plane ${idx + 1} name`}
+                            placeholder="mid_z"
+                            value={plane.name}
+                            onChange={(event) => {
+                              const next = ppDraft.cuttingPlanes.slice();
+                              next[idx] = { ...plane, name: event.target.value };
+                              setPpDraft({ ...ppDraft, cuttingPlanes: next, planesSource: "user" });
+                            }}
+                          />{" "}
+                          <span>point (m):</span>{" "}
+                          {([0, 1, 2] as const).map((axis) => (
+                            <input
+                              key={`pt-${axis}`}
+                              aria-label={`Plane ${idx + 1} point ${["x", "y", "z"][axis]}`}
+                              style={{ width: "4.2rem" }}
+                              value={plane.point_m[axis]}
+                              onChange={(event) => {
+                                const next = ppDraft.cuttingPlanes.slice();
+                                const pt: [string, string, string] = [...plane.point_m];
+                                pt[axis] = event.target.value;
+                                next[idx] = { ...plane, point_m: pt };
+                                setPpDraft({ ...ppDraft, cuttingPlanes: next, planesSource: "user" });
+                              }}
+                            />
+                          ))}{" "}
+                          <span>normal:</span>{" "}
+                          {([0, 1, 2] as const).map((axis) => (
+                            <input
+                              key={`n-${axis}`}
+                              aria-label={`Plane ${idx + 1} normal ${["nx", "ny", "nz"][axis]}`}
+                              style={{ width: "4.2rem" }}
+                              value={plane.normal[axis]}
+                              onChange={(event) => {
+                                const next = ppDraft.cuttingPlanes.slice();
+                                const n: [string, string, string] = [...plane.normal];
+                                n[axis] = event.target.value;
+                                next[idx] = { ...plane, normal: n };
+                                setPpDraft({ ...ppDraft, cuttingPlanes: next, planesSource: "user" });
+                              }}
+                            />
+                          ))}{" "}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPpDraft({
+                                ...ppDraft,
+                                cuttingPlanes: ppDraft.cuttingPlanes.filter((_, i) => i !== idx),
+                                planesSource: "user",
+                              })
+                            }
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                      <button
+                        type="button"
+                        disabled={ppDraft.cuttingPlanes.length >= (ppSchema?.settings?.cutting_planes?.max_items ?? 6)}
+                        onClick={() =>
+                          setPpDraft({
+                            ...ppDraft,
+                            cuttingPlanes: [
+                              ...ppDraft.cuttingPlanes,
+                              {
+                                name: `plane_${ppDraft.cuttingPlanes.length + 1}`,
+                                point_m: ["0", "0", "0"],
+                                normal: ["0", "0", "1"],
+                              },
+                            ],
+                            planesSource: "user",
+                          })
+                        }
+                      >
+                        Add cutting plane
+                      </button>
+                    </td>
+                    <td>[]</td>
+                    <td>{ppSchema?.settings?.cutting_planes?.unit ?? "m"}</td>
+                    <td>
+                      <span>{ppDraft.planesSource}</span>{" "}
+                      {ppDraft.planesSource !== "default" ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPpDraft({ ...ppDraft, cuttingPlanes: [], planesSource: "default" })
+                          }
+                        >
+                          Reset
+                        </button>
+                      ) : null}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            {ppSchema?.fixed_settings ? (
+              <details className="design-project__fold" aria-label="Fixed 3D post-process settings">
+                <summary>Fixed 3D post-process settings ({Object.keys(ppSchema.fixed_settings).length})</summary>
+                <dl className="design-project__fields">
+                  {Object.entries(ppSchema.fixed_settings).map(([key, item]) => (
+                    <div key={key} title={item.dictionary}>
+                      <dt>{key} = {valueText(item.value)}</dt>
+                      <dd>{item.reason}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </details>
+            ) : null}
+            {ppProblems.map((msg) => (
+              <p key={msg} role="status" className="design-project__error">
+                {msg}
+              </p>
+            ))}
+            <p className="design-project__context-links">
+              <button type="button" disabled={ppBusy || ppProblems.length > 0} onClick={() => void savePostprocess()}>
+                Save 3D post-process setup
+              </button>
+              {ppDirty && savedPp ? (
+                <button type="button" disabled={ppBusy} onClick={() => setPpDraft(postprocessDraftFrom(savedPp))}>
+                  Discard 3D edits
+                </button>
+              ) : null}
+              {savedPp ? (
+                <span className="draft-hint">
+                  Digest {shortDigest(savedPp.postprocess_setup_digest)} · source {savedPp.source}
+                </span>
+              ) : null}
+            </p>
+            {ppSaveError ? (
+              <p role="alert" className="design-project__error">
+                {ppSaveError.text}
+              </p>
+            ) : null}
+          </>
+        ) : null}
+      </section>
+
       <section aria-label="Generic CFD runs">
         <h3>Flow &amp; heat runs</h3>
         <p>
@@ -991,6 +1330,11 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
           </button>
           {blocked ? <span role="status"> {blocked}</span> : null}
         </p>
+        {repostError ? (
+          <p role="alert" className="design-project__error">
+            {repostError}
+          </p>
+        ) : null}
         {runError ? (
           <p role="alert" className="design-project__error">
             {runError}
@@ -1071,6 +1415,18 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
                       <button type="button" onClick={() => handleEditAndRerun(item)}>
                         Edit &amp; Rerun
                       </button>
+                      {item.state === "finished" && item.solver_mode !== "twoPhaseEulerFoam" && item.final_time ? (
+                        <>
+                          {" "}
+                          <button
+                            type="button"
+                            disabled={repostBusyRunId === item.run_id}
+                            onClick={() => void handleRepostprocess(item)}
+                          >
+                            {repostBusyRunId === item.run_id ? "Rieseguo…" : "Riesegui post-processo 3D"}
+                          </button>
+                        </>
+                      ) : null}
                     </td>
                   </tr>
                 ))
@@ -1157,7 +1513,12 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
         ) : null}
 
         {runDetail && runDetail.run_id === selectedRunId ? (
-          <GenericCfdRunEvidence run={runDetail} onEditAndRerun={handleEditAndRerun} />
+          <GenericCfdRunEvidence
+            run={runDetail}
+            repostBusy={repostBusyRunId === runDetail.run_id}
+            onEditAndRerun={handleEditAndRerun}
+            onRepostprocess={(r) => void handleRepostprocess(r)}
+          />
         ) : null}
       </section>
 

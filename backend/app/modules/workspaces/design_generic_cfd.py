@@ -755,7 +755,11 @@ def _generic_run_context(project_id: str, version_id: str, component_id: str) ->
         "mesh_setup_digest": mesh_row["setup_digest"] if mesh_row else None,
         "setup_digest": setup_row["setup_digest"] if setup_row else None,
         "mesh_run_id": setup_row["mesh_run_id"] if setup_row else None,
-        "postprocess_setup_digest": post_row["postprocess_setup_digest"] if post_row else None,
+        "postprocess_setup_digest": (
+            post_row["postprocess_setup_digest"]
+            if post_row
+            else admit_generic_flow_postprocess_settings(None, None).postprocess_setup_digest
+        ),
     }
 
 
@@ -894,7 +898,13 @@ def _reserved_patch_names_from_mesh(connection: Any, component_id: str) -> list[
     return names
 
 
-def _postprocess_setup_view(component_id: str, row: Any) -> dict[str, Any]:
+def _postprocess_setup_view(
+    connection: Any,
+    component_id: str,
+    row: Any,
+    *,
+    component_revision: int | None = None,
+) -> dict[str, Any]:
     if row is None:
         default_adm = admit_generic_flow_postprocess_settings(None, None)
         return {
@@ -904,7 +914,16 @@ def _postprocess_setup_view(component_id: str, row: Any) -> dict[str, Any]:
             "updated_at": None,
             "source": "default",
             "saved": False,
+            "active_undo_token": None,
         }
+    active_undo = None
+    if component_revision is not None:
+        active_undo = connection.execute(
+            "SELECT undo_token FROM design_component_generic_cfd_postprocess_undo "
+            "WHERE component_id = ? AND created_revision = ? AND created_setup_digest = ? AND consumed_at IS NULL "
+            "ORDER BY rowid DESC LIMIT 1",
+            (component_id, int(component_revision), row["postprocess_setup_digest"]),
+        ).fetchone()
     return {
         "component_id": row["component_id"],
         "settings": json.loads(row["settings_json"]),
@@ -912,6 +931,7 @@ def _postprocess_setup_view(component_id: str, row: Any) -> dict[str, Any]:
         "updated_at": row["updated_at"],
         "source": _template_source(row["updated_by"]),
         "saved": True,
+        "active_undo_token": str(active_undo["undo_token"]) if active_undo is not None else None,
     }
 
 
@@ -935,12 +955,12 @@ def get_component_generic_cfd_postprocess_setup(
 ) -> dict[str, Any]:
     """Return the saved 3D post-process settings for a component, or defaults if not yet saved."""
     with open_sqlite_connection() as connection:
-        _component(connection, project_id, version_id, component_id)
+        comp = _component(connection, project_id, version_id, component_id)
         row = connection.execute(
             "SELECT * FROM design_component_generic_cfd_postprocess_setups WHERE component_id = ?",
             (component_id,),
         ).fetchone()
-        return _postprocess_setup_view(component_id, row)
+        return _postprocess_setup_view(connection, component_id, row, component_revision=int(comp["revision"]))
 
 
 def record_generic_cfd_postprocess_setup(
@@ -950,9 +970,12 @@ def record_generic_cfd_postprocess_setup(
     payload: GenericCfdPostprocessSetupSet,
     *,
     actor: str,
+    create_undo: bool = False,
 ) -> dict[str, Any]:
     """Validate and persist 3D post-process settings independently of solver setup_digest."""
+    undo_token: str | None = None
     with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         _active_version(connection, project_id, version_id, payload.expected_active_version_id)
         current = _component(connection, project_id, version_id, component_id)
         if int(current["revision"]) != payload.expected_revision:
@@ -978,6 +1001,30 @@ def record_generic_cfd_postprocess_setup(
             sort_keys=True,
         )
         now = utc_now()
+        if create_undo:
+            existing = connection.execute(
+                "SELECT * FROM design_component_generic_cfd_postprocess_setups WHERE component_id = ?",
+                (component_id,),
+            ).fetchone()
+            previous_row_json = (
+                json.dumps(dict(existing), sort_keys=True, separators=(",", ":"), allow_nan=False)
+                if existing is not None
+                else None
+            )
+            undo_token = uuid4().hex
+            connection.execute(
+                "INSERT INTO design_component_generic_cfd_postprocess_undo "
+                "(undo_token, component_id, previous_row_json, created_revision, created_setup_digest, "
+                "created_at, consumed_at) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                (
+                    undo_token,
+                    component_id,
+                    previous_row_json,
+                    payload.expected_revision + 1,
+                    admission.postprocess_setup_digest,
+                    now,
+                ),
+            )
         connection.execute(
             "INSERT INTO design_component_generic_cfd_postprocess_setups "
             "(component_id, settings_json, postprocess_setup_digest, updated_at, updated_by) "
@@ -989,6 +1036,18 @@ def record_generic_cfd_postprocess_setup(
             "updated_by = excluded.updated_by",
             (component_id, settings_json, admission.postprocess_setup_digest, now, actor),
         )
+        connection.execute(
+            "UPDATE design_components SET revision = revision + 1, updated_at = ? WHERE id = ?",
+            (now, component_id),
+        )
+        event_payload: dict[str, Any] = {
+            "component_id": component_id,
+            "version_id": version_id,
+            "postprocess_setup_digest": admission.postprocess_setup_digest,
+            "revision": payload.expected_revision + 1,
+        }
+        if undo_token is not None:
+            event_payload["undo_token"] = undo_token
         log_event(
             connection,
             event_type="DesignComponentGenericCfdPostprocessSetupSet",
@@ -996,18 +1055,20 @@ def record_generic_cfd_postprocess_setup(
             target_type="DesignComponent",
             target_id=component_id,
             workspace_id=project_id,
-            payload={
-                "component_id": component_id,
-                "version_id": version_id,
-                "postprocess_setup_digest": admission.postprocess_setup_digest,
-            },
+            payload=event_payload,
         )
-        connection.commit()
         row = connection.execute(
             "SELECT * FROM design_component_generic_cfd_postprocess_setups WHERE component_id = ?",
             (component_id,),
         ).fetchone()
-        return _postprocess_setup_view(component_id, row)
+        view = _postprocess_setup_view(
+            connection, component_id, row, component_revision=payload.expected_revision + 1
+        )
+        connection.commit()
+    view["revision"] = payload.expected_revision + 1
+    if undo_token is not None:
+        view["undo_token"] = undo_token
+    return view
 
 
 @router.put("/{component_id}/generic-cfd-postprocess-setup")
@@ -1018,8 +1079,109 @@ def set_component_generic_cfd_postprocess_setup(
     payload: GenericCfdPostprocessSetupSet,
 ) -> dict[str, Any]:
     return record_generic_cfd_postprocess_setup(
-        project_id, version_id, component_id, payload, actor="local-user"
+        project_id, version_id, component_id, payload, actor="local-user", create_undo=False
     )
+
+
+@router.post("/{component_id}/generic-cfd-postprocess-setup/undo/{undo_token}")
+def undo_component_generic_cfd_postprocess_setup(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+    undo_token: str,
+) -> dict[str, Any]:
+    """Atomically restore the previous 3D post-process setup (or remove it when none existed before)."""
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        _active_version(connection, project_id, version_id, version_id)
+        current = _component(connection, project_id, version_id, component_id)
+        undo_row = connection.execute(
+            "SELECT * FROM design_component_generic_cfd_postprocess_undo WHERE undo_token = ? AND component_id = ?",
+            (undo_token, component_id),
+        ).fetchone()
+        if undo_row is None:
+            raise HTTPException(404, detail={"code": "undo_token_not_found", "message": "Undo token was not found."})
+        if undo_row["consumed_at"] is not None:
+            raise HTTPException(
+                409,
+                detail={"code": "undo_already_consumed", "message": "Undo token was already consumed."},
+            )
+        cur_setup = connection.execute(
+            "SELECT postprocess_setup_digest FROM design_component_generic_cfd_postprocess_setups WHERE component_id = ?",
+            (component_id,),
+        ).fetchone()
+        if (
+            int(current["revision"]) != int(undo_row["created_revision"])
+            or cur_setup is None
+            or str(cur_setup["postprocess_setup_digest"]) != str(undo_row["created_setup_digest"])
+        ):
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "undo_superseded",
+                    "message": "Component or post-process setup was modified after this change; reload before undoing.",
+                },
+            )
+        now = utc_now()
+        updated = connection.execute(
+            "UPDATE design_component_generic_cfd_postprocess_undo SET consumed_at = ? "
+            "WHERE undo_token = ? AND component_id = ? AND consumed_at IS NULL",
+            (now, undo_token, component_id),
+        )
+        if updated.rowcount != 1:
+            raise HTTPException(
+                409,
+                detail={"code": "undo_already_consumed", "message": "Undo token was already consumed."},
+            )
+
+        previous_raw = undo_row["previous_row_json"]
+        if previous_raw is None:
+            connection.execute(
+                "DELETE FROM design_component_generic_cfd_postprocess_setups WHERE component_id = ?",
+                (component_id,),
+            )
+        else:
+            prev = json.loads(previous_raw)
+            connection.execute(
+                "INSERT INTO design_component_generic_cfd_postprocess_setups "
+                "(component_id, settings_json, postprocess_setup_digest, updated_at, updated_by) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(component_id) DO UPDATE SET settings_json = excluded.settings_json, "
+                "postprocess_setup_digest = excluded.postprocess_setup_digest, "
+                "updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+                (
+                    component_id,
+                    prev["settings_json"],
+                    prev["postprocess_setup_digest"],
+                    prev["updated_at"],
+                    prev["updated_by"],
+                ),
+            )
+
+        next_revision = int(current["revision"]) + 1
+        connection.execute(
+            "UPDATE design_components SET revision = ?, updated_at = ? WHERE id = ?",
+            (next_revision, now, component_id),
+        )
+        log_event(
+            connection,
+            event_type="DesignComponentGenericCfdPostprocessSetupUndone",
+            actor="local-user",
+            target_type="DesignComponent",
+            target_id=component_id,
+            workspace_id=project_id,
+            payload={"version_id": version_id, "undo_token": undo_token, "revision": next_revision},
+        )
+        restored_row = connection.execute(
+            "SELECT * FROM design_component_generic_cfd_postprocess_setups WHERE component_id = ?",
+            (component_id,),
+        ).fetchone()
+        restored = _postprocess_setup_view(
+            connection, component_id, restored_row, component_revision=next_revision
+        )
+        connection.commit()
+
+    return {"undone": True, "undo_token": undo_token, "revision": next_revision, "postprocess_setup": restored}
 
 
 @router.get("/{component_id}/generic-cfd-runs/{run_id}/fields-3d")
@@ -1048,13 +1210,14 @@ def get_component_generic_cfd_run_fields_3d(
     }
 
 
-@router.post("/{component_id}/generic-cfd-runs/{run_id}/postprocess")
-def repostprocess_component_generic_cfd_run(
+def perform_repostprocess_component_generic_cfd_run(
     project_id: str,
     version_id: str,
     component_id: str,
     run_id: str,
     body: GenericCfdPostprocessRerunRequest | None = None,
+    *,
+    actor: str = "local-user",
 ) -> dict[str, Any]:
     """Re-sample 3D surfaces on a finished steady generic CFD run without re-running the solver."""
     with open_sqlite_connection() as connection:
@@ -1071,7 +1234,15 @@ def repostprocess_component_generic_cfd_run(
     except case_runs.CaseRunError as error:
         raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
 
-    patches = record.get("patches") or {}
+    patches = record.get("patches")
+    if not isinstance(patches, dict):
+        raise HTTPException(
+            409,
+            detail={
+                "code": "cfd_postprocess_invalid_patches",
+                "message": "Run record has malformed patches for 3D post-process re-sampling.",
+            },
+        )
     if body is not None and body.settings is not None:
         raw_values, raw_sources = body.settings.values, body.settings.sources
     elif post_row is not None:
@@ -1096,7 +1267,7 @@ def repostprocess_component_generic_cfd_run(
         log_event(
             connection,
             event_type="DesignComponentGenericCfdRunRepostprocessed",
-            actor="local-user",
+            actor=actor,
             target_type="DesignComponent",
             target_id=component_id,
             workspace_id=project_id,
@@ -1111,6 +1282,20 @@ def repostprocess_component_generic_cfd_run(
 
     _, current = _generic_run_context(project_id, version_id, component_id)
     return _with_run_staleness(updated, current)
+
+
+@router.post("/{component_id}/generic-cfd-runs/{run_id}/postprocess")
+def repostprocess_component_generic_cfd_run(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+    run_id: str,
+    body: GenericCfdPostprocessRerunRequest | None = None,
+) -> dict[str, Any]:
+    """Re-sample 3D surfaces on a finished steady generic CFD run without re-running the solver."""
+    return perform_repostprocess_component_generic_cfd_run(
+        project_id, version_id, component_id, run_id, body, actor="local-user"
+    )
 
 
 # --- Spec 504: Light exposure along CFD particle paths -------------------------------------------------------------
