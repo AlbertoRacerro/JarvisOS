@@ -45,6 +45,20 @@ export type CadSketchOutcome = {
   draft_note: string;
   parts: CadSketchPartSummary[];
 };
+export type PaperDimension = {
+  key: string; label: string; value: number | null; unit: string | null;
+  provenance: "read_from_sketch" | "assumed" | "unreadable" | "user_corrected";
+  basis?: string | null; original?: { provenance?: string; value?: number | null; unit?: string | null; basis?: string | null } | null;
+  required_for: Array<"cad" | "process">;
+};
+export type PaperSketch = {
+  workspace_id: string; thread_id: string; revision: string; sketch_id: string;
+  name: string; draft_note: string; view: "top" | "front" | "side";
+  preview_url: string; dimensions: PaperDimension[]; missing_cad: string[]; missing_process: string[];
+  confirmed_destination: "cad" | "process" | null;
+  handoff_state: "idle" | "reserved" | "done" | "dismissed" | "failed";
+  handoff_error?: string | null;
+};
 export type ActionOutcome = {
   action_id: string;
   workspace_id: string;
@@ -98,6 +112,42 @@ export class WorkspaceActionRequestError extends Error {
 }
 
 const basePath = (workspaceId: string) => `/workspaces/${encodeURIComponent(workspaceId)}/actions`;
+const paperPath = (workspaceId: string, threadId: string) =>
+  `/ai/threads/${encodeURIComponent(threadId)}/paper-sketch?workspace_id=${encodeURIComponent(workspaceId)}`;
+const paperOperationPath = (workspaceId: string, threadId: string, operation: string) =>
+  `/ai/threads/${encodeURIComponent(threadId)}/paper-sketch/${operation}?workspace_id=${encodeURIComponent(workspaceId)}`;
+
+export function getPaperSketch(workspaceId: string, threadId: string): Promise<PaperSketch> {
+  return requestJson(paperPath(workspaceId, threadId));
+}
+
+export function correctPaperSketch(sketch: PaperSketch, key: string, value: number, unit: string): Promise<PaperSketch> {
+  return requestJson(paperOperationPath(sketch.workspace_id, sketch.thread_id, "correct"), {
+    method: "POST", body: JSON.stringify({ revision: sketch.revision, key, value, unit })
+  });
+}
+
+export function confirmPaperSketch(sketch: PaperSketch, destination: "cad" | "process",
+                                   baseRevision?: string | null, draftId?: string | null): Promise<PaperSketch> {
+  return requestJson(paperOperationPath(sketch.workspace_id, sketch.thread_id, "confirm"), {
+    method: "POST", body: JSON.stringify({ revision: sketch.revision, destination,
+      base_revision: baseRevision ?? null, draft_id: draftId ?? null })
+  });
+}
+
+export function handoffPaperSketch(sketch: PaperSketch, destination: "cad" | "process",
+                                   baseRevision?: string | null, draftId?: string | null): Promise<{ destination: string; candidate_id?: string; draft_id?: string; result_revision?: string }> {
+  return requestJson(paperOperationPath(sketch.workspace_id, sketch.thread_id, "handoff"), {
+    method: "POST", body: JSON.stringify({ revision: sketch.revision, destination,
+      base_revision: baseRevision ?? null, draft_id: draftId ?? null, run: false })
+  });
+}
+
+export function dismissPaperSketch(sketch: PaperSketch): Promise<PaperSketch> {
+  return requestJson(paperOperationPath(sketch.workspace_id, sketch.thread_id, "dismiss"), {
+    method: "POST", body: JSON.stringify({ revision: sketch.revision })
+  });
+}
 
 export function getSurfaceBrief(workspaceId: string, surface: SurfaceRef): Promise<SurfaceBrief> {
   return requestJson(`${basePath(workspaceId)}/brief`, { method: "POST", body: JSON.stringify(surface) });

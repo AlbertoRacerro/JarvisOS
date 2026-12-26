@@ -2,7 +2,7 @@ import { API_BASE_URL } from "./client";
 import type { NumberProvenance } from "./generated/numberProvenance";
 export type { NumberProvenance, NumberProvenanceEntry } from "./generated/numberProvenance";
 import type { KnowledgeContextPreview } from "./knowledgeActions";
-import type { ActionOutcome, SurfaceRef } from "./workspaceActions";
+import type { ActionOutcome, PaperSketch, SurfaceRef } from "./workspaceActions";
 import type { ActiveModel, Effort, TurnInputs, TurnUsage } from "./chatTools";
 
 export type HermesRoleOption = {
@@ -111,6 +111,7 @@ export type ThreadInteraction = {
   /** BUBU-2: screenshots sent with the turn, and whether the answering model could not see them. */
   image_count?: number;
   images_unsupported?: boolean;
+  paper_sketch?: PaperSketch | null;
   model_id?: string | null;
   provider_id?: string | null;
   input_tokens?: number | null;

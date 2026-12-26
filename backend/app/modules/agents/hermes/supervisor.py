@@ -1872,6 +1872,13 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
             read = brief.model_dump(mode="json")
             return {**read, "catalogue": service.flowsheet_catalogue()} if expected_surface == "process" else read, error
         surface = str((constraints or {})["surface"])
+        if surface == "process":
+            from app.modules.ai.paper_sketch import blocks_direct_action
+
+            ref = call.session_ref
+            thread_id = ref.jarvis_thread_id if ref else "unknown"
+            if blocks_direct_action(workspace_id, thread_id, interaction_id):
+                return None, "paper_sketch_process_requires_confirmed_draft_only_handoff"
         # The grant, not the model, names the surface and (for Process) the draft.
         scoped = {**call.arguments, "surface": surface}
         draft_id = (constraints or {}).get("draft_id")
@@ -1961,6 +1968,12 @@ def _cad_draft_tool(call: Any, workspace_id: str, error: str, interaction_id: st
             })
         return {"candidates": items}, error
 
+    from app.modules.ai.paper_sketch import (
+        PaperSketchInput,
+        blocks_direct_action,
+        create_from_image,
+        interaction_has_local_image,
+    )
     from app.modules.workspace_actions import service
     from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
 
@@ -1970,6 +1983,20 @@ def _cad_draft_tool(call: Any, workspace_id: str, error: str, interaction_id: st
         if base_revision != "new":
             return None, "invalid_arguments"
         op = args.get("op", "render_sketch")
+        ref = call.session_ref
+        thread_id = ref.jarvis_thread_id if ref else "unknown"
+        photo_turn = interaction_has_local_image(workspace_id, thread_id, interaction_id)
+        if op == "interpret_paper_sketch":
+            if not photo_turn or not interaction_id:
+                return None, "paper_sketch_requires_local_photo_in_current_turn"
+            interpretation = PaperSketchInput.model_validate(args["interpretation"])
+            stored = create_from_image(workspace_id, thread_id, interaction_id, interpretation)
+            return {"state": "interpretation_ready", "revision": stored["revision"],
+                    "missing_cad": stored["missing_cad"], "missing_process": stored["missing_process"],
+                    "preview_url": stored["preview_url"],
+                    "summary": "The operator must correct required unreadable values, choose CAD or Process, and confirm the displayed revision."}, error
+        if blocks_direct_action(workspace_id, thread_id, interaction_id):
+            return None, "paper_sketch_requires_revision_bound_user_confirmation"
         if op not in {"render_sketch", "create_draft"}:
             return None, "invalid_arguments"
         action_payload: dict[str, Any] = {
@@ -1992,7 +2019,6 @@ def _cad_draft_tool(call: Any, workspace_id: str, error: str, interaction_id: st
         if args.get("rationale") is not None:
             req_payload["rationale"] = args["rationale"]
         request = ActionRequest.model_validate(req_payload)
-        ref = call.session_ref
         if interaction_id:
             previous = service.find_local_duplicate(workspace_id, interaction_id, request)
             if previous is not None:
@@ -2559,10 +2585,21 @@ class HermesSupervisor:
                                                         else {})})
 
                 # The step is one text for the model, so the turn's images go with each of its steps. Never to a cloud route.
-                sees_images = (self.active_turn_images and is_local_route(selected_route)
-                               and envelope.task_kind == "general")
-                runner = (functools.partial(self.runner, images=list(self.active_turn_images))
-                          if sees_images else self.runner)
+                sees_images = bool(self.active_turn_images and envelope.task_kind == "general")
+                if sees_images:
+                    from app.modules.ai.image_dispatch import image_dispatch_allowed
+
+                    if (self.selected_turn_route() != selected_route
+                            or not image_dispatch_allowed(selected_route, getattr(self, "image_submission_guard", None))):
+                        raise RuntimeError("Attached image was withheld: the local vision route or model changed. "
+                                           "Select a local vision-capable model and attach the image again.")
+                    if envelope.route_class != selected_route:
+                        raise RuntimeError("Attached image was withheld: Hermes inference route changed.")
+                image_args = ({"images": list(self.active_turn_images),
+                               **({"expected_image_dispatch": self.image_submission_guard}
+                                  if getattr(self, "image_submission_guard", None) else {})}
+                              if sees_images else {})
+                runner = functools.partial(self.runner, **image_args) if sees_images else self.runner
                 session = chat_session(self.session.jarvis_thread_id) if self.session and (answering or aside) else None
                 if session and aside:  # read as it is written, so it has no length limit and Stop reaches it
                     session = side_session(session)

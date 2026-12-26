@@ -60,8 +60,8 @@ SCHEMA_RESULT_REQUIREMENTS_MIGRATION_ID = "0049_requirements_on_results"
 SCHEMA_RESULT_REQUIREMENTS_MIGRATION_NAME = "Requirement margin and the calculated result it was set on"
 SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_ID = "0050_design_component_light_setups"
 SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_NAME = "Design component light history setups and undo snapshots"
-CURRENT_SCHEMA_MIGRATION_ID = SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_ID
-CURRENT_SCHEMA_MIGRATION_NAME = SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_NAME
+CURRENT_SCHEMA_MIGRATION_ID = "0051_paper_sketch_chat"
+CURRENT_SCHEMA_MIGRATION_NAME = "Conversation-bound paper sketch revisions and confirmation"
 
 SCHEMA_MIGRATION_RECORDS = [
     {

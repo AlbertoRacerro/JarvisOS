@@ -1665,6 +1665,16 @@ def _submit_environment(
 
 
 def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
+    if origin.model != "paper-sketch-confirmed" and request.surface in {"bluecad", "process"}:
+        from app.modules.ai.paper_sketch import blocks_direct_action
+
+        if blocks_direct_action(
+            workspace_id,
+            origin.thread_id,
+            origin.interaction_id if origin.kind == "local" else None,
+        ):
+            raise ActionError("paper_sketch_confirmation_required",
+                              "Photo-derived drafts require a confirmed stored interpretation", 409)
     request = request.model_copy(update={"actions": _unique_actions(request)})
     digest = _digest(request.model_dump(mode="json"))
     if origin.kind == "relay" and not origin.relay_run_id:

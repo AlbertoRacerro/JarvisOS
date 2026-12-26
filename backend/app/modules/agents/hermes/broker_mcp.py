@@ -404,17 +404,52 @@ _CAD_DRAFT_READ_TOOL = {
 _CAD_DRAFT_TOOL = {
     "name": "jarvis_cad_draft",
     "description": (
-        "Render a CAD chat sketch (default op='render_sketch') or create an on-request CAD draft in Design -> CAD (op='create_draft'). "
+        "Interpret an attached paper sketch with op='interpret_paper_sketch', listing typed per-dimension values, "
+        "units, provenance and required destinations; mark illegible required values unreadable with no value. "
+        "Render an ordinary CAD chat sketch (op='render_sketch') or create an on-request CAD draft in Design -> CAD (op='create_draft'). "
         "Read stored designs first with jarvis_cad_draft_read, copy stored parts with source.stored, use typed parts where available and draft_body otherwise, "
         "default to render_sketch (mode='2d' for flat/layout sketches, mode='3d' with STL when 3D helps), "
-        "use create_draft only when the engineer asks to save a draft in Design -> CAD, and ask 'procediamo con quello che ho capito?'."
+        "Ask for a paper sketch only when a genuine geometry, layout, or connection ambiguity blocks a reliable result; "
+        "name the needed view and missing dimension or relationship. For a photo, report each dimension's provenance "
+        "and unreadable values; only a server-recorded user confirmation can authorize its CAD or Process handoff. "
+        "Use create_draft for ordinary non-photo sketches only when the engineer asks to save a draft in Design -> CAD."
     ),
     "inputSchema": {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
             "base_revision": {"const": "new"},
-            "op": {"enum": ["render_sketch", "create_draft"]},
+            "op": {"enum": ["render_sketch", "create_draft", "interpret_paper_sketch"]},
+            "interpretation": {"type": "object", "properties": {
+                "name": {"type": "string"}, "draft_note": {"type": "string"},
+                "view": {"enum": ["top", "front", "side"]},
+                "dimensions": {"type": "array", "items": {"type": "object", "properties": {
+                    "key": {"type": "string"}, "label": {"type": "string"},
+                    "value": {"type": ["number", "null"]}, "unit": {"type": ["string", "null"]},
+                    "provenance": {"enum": ["read_from_sketch", "assumed", "unreadable"]},
+                    "basis": {"type": ["string", "null"]},
+                    "required_for": {"type": "array", "items": {"enum": ["cad", "process"]}},
+                }, "required": ["key", "label", "provenance", "required_for"], "additionalProperties": False}},
+                "parts": {"type": "array", "items": {"type": "object", "properties": {
+                    "part_id": {"type": "string"}, "kind": {"type": "string"}, "label": {"type": "string"},
+                    "dimensions": {"type": "object", "additionalProperties": {"type": "string"}},
+                    "fixed": {"type": "object", "additionalProperties": {"type": "string"}},
+                }, "required": ["part_id", "kind", "dimensions"], "additionalProperties": False}},
+                "cad_connections": {"type": "array", "items": {"type": "object", "properties": {
+                    "from": {"type": "string"}, "to": {"type": "string"}},
+                    "required": ["from", "to"], "additionalProperties": False}},
+                "units": {"type": "array", "items": {"type": "object", "properties": {
+                    "type": {"type": "string"}, "tag": {"type": "string"}},
+                    "required": ["type", "tag"], "additionalProperties": False}},
+                "connections": {"type": "array", "items": {"type": "object", "properties": {
+                    "source": {"type": "string"}, "source_port": {"type": "string"},
+                    "target": {"type": "string"}, "target_port": {"type": "string"}},
+                    "required": ["source", "source_port", "target", "target_port"], "additionalProperties": False}},
+                "endpoints": {"type": "array", "items": {"type": "object", "properties": {
+                    "kind": {"enum": ["feed", "product"]}, "unit": {"type": "string"},
+                    "port": {"type": "string"}, "tag": {"type": "string"}},
+                    "required": ["kind", "unit", "port"], "additionalProperties": False}},
+            }, "required": ["name", "draft_note", "view", "dimensions"], "additionalProperties": False},
             "name": {"type": "string", "minLength": 1, "maxLength": 120},
             "draft_note": {"type": "string", "minLength": 1, "maxLength": 400},
             "mode": {"enum": ["2d", "3d"]},
@@ -423,7 +458,7 @@ _CAD_DRAFT_TOOL = {
             "connections": {"type": "array", "maxItems": 120, "items": {"type": "object"}},
             "rationale": {"type": "string", "maxLength": 600},
         },
-        "required": ["grant_id", "op", "name", "draft_note", "parts"],
+        "required": ["grant_id", "op"],
         "additionalProperties": False,
     },
 }

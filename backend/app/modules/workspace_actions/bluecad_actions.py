@@ -421,8 +421,20 @@ def execute_bluecad(workspace_id: str, request: ActionRequest, origin: ActionOri
     return _create_candidate(workspace_id, request.base_revision, transformed, origin, digest)
 
 
-def create_draft_from_sketch(workspace_id: str, sketch_id: str) -> BluecadCandidateRead:
+def create_draft_from_sketch(workspace_id: str, sketch_id: str,
+                             confirmation: object | None = None) -> BluecadCandidateRead:
     metadata = load_sketch_metadata(workspace_id, sketch_id)
+    if metadata.get("paper_revision"):
+        from app.modules.ai.paper_sketch import SketchHandoff, handoff
+
+        if confirmation is None:
+            raise ValueError("Paper sketch promotion requires a confirmed revision-bound handoff")
+        request = SketchHandoff.model_validate(confirmation)
+        result = handoff(workspace_id, metadata["paper_thread_id"], request, sketch_id=sketch_id)
+        candidate = get_candidate(workspace_id, result["candidate_id"])
+        if candidate is None:
+            raise ValueError("Confirmed candidate could not be loaded")
+        return candidate
     spec = dict(metadata["spec"])
     if "draft" not in spec:
         spec["draft"] = {"note": str(metadata.get("draft_note") or "Draft from sketch")[:400]}
@@ -433,6 +445,70 @@ def create_draft_from_sketch(workspace_id: str, sketch_id: str) -> BluecadCandid
     if candidate is None:
         raise ValueError("Created draft candidate could not be loaded.")
     return candidate
+
+
+def create_draft_from_confirmed_paper(workspace_id: str, sketch_id: str, payload: object) -> BluecadCandidateRead:
+    """Use only the server-stored dimension map of the confirmed paper revision."""
+    from app.modules.ai.paper_sketch import PaperSketchInput
+
+    if not isinstance(payload, PaperSketchInput):
+        raise ValueError("A stored paper interpretation is required")
+    metadata = load_sketch_metadata(workspace_id, sketch_id)
+    if not metadata.get("paper_revision") or not payload.parts:
+        raise ValueError("A typed paper CAD sketch is required")
+    canonical = paper_cad_spec(payload)
+    origin = ActionOrigin(kind="local", thread_id=metadata["paper_thread_id"],
+                          interaction_id=metadata["paper_revision"])
+    child_id = _create_candidate(workspace_id, None, canonical, origin,
+                                 f"paper:{metadata['paper_revision']}")
+    with open_sqlite_connection() as conn:
+        conn.execute("UPDATE bluecad_candidates SET notes=? WHERE id=? AND workspace_id=?",
+                     (json.dumps({"paper_revision": metadata["paper_revision"],
+                                  "dimensions": [d.model_dump(mode="json") for d in payload.dimensions]}),
+                      child_id, workspace_id))
+        conn.commit()
+    candidate = get_candidate(workspace_id, child_id)
+    if candidate is None:
+        raise ValueError("Created draft candidate could not be loaded")
+    return candidate
+
+
+def paper_cad_spec(payload: object) -> dict:
+    """Compile CAD parameters solely from typed, resolved sketch dimensions."""
+    from app.modules.ai.paper_sketch import PaperSketchInput
+
+    if not isinstance(payload, PaperSketchInput) or not payload.parts:
+        raise ValueError("A typed paper CAD interpretation is required")
+    dimensions = {item.key: item for item in payload.dimensions}
+    parts = []
+    for part in payload.parts:
+        params: dict[str, object] = dict(part.fixed)
+        for param, key in part.dimensions.items():
+            dim = dimensions.get(key)
+            if dim is None or "cad" not in dim.required_for or dim.value is None or dim.unit is None:
+                raise ValueError(f"CAD parameter {part.part_id}.{param} needs a confirmed typed dimension")
+            if param in _LENGTH_PARAMS:
+                if dim.unit not in {"mm", "cm", "m"}:
+                    raise ValueError(f"Unsupported length unit for {key}")
+                params[param] = _unit(dim.value, dim.unit)
+            elif param in _ANGLE_PARAMS:
+                if dim.unit not in {"deg", "°"}:
+                    raise ValueError(f"Unsupported angle unit for {key}")
+                params[param] = dim.value
+            elif param in _INTEGER_PARAMS:
+                if dim.unit not in {"count", "1"} or not dim.value.is_integer():
+                    raise ValueError(f"Unsupported count unit for {key}")
+                params[param] = int(dim.value)
+            else:
+                raise ValueError(f"Unsupported paper CAD parameter {param}")
+        parts.append({"part_id": part.part_id, "kind": part.kind, "params": params,
+                      **({"label": part.label} if part.label else {})})
+    canonical = canonicalize_geometry_spec({
+        "spec_version": "bluecad_geometry_spec_v0_1", "name": payload.name,
+        "draft": {"note": payload.draft_note}, "parts": parts,
+        "connections": [item.model_dump(by_alias=True) for item in payload.cad_connections],
+    })
+    return canonical
 
 
 def use_draft_as_starting_point(workspace_id: str, candidate_id: str) -> BluecadCandidateRead:

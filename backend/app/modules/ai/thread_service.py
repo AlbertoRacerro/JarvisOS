@@ -22,7 +22,7 @@ from app.modules.ai.context_builder import (
     build_workspace_context_bundle,
     canonical_digest,
 )
-from app.modules.ai.execution import resolve_binding, resolve_effective_route_class, run_ai_task
+from app.modules.ai.execution import resolve_effective_route_class, run_ai_task
 from app.modules.ai.jarvis_context import (
     JarvisContextConflictError,
     require_dispatchable_preview,
@@ -370,14 +370,26 @@ def submit_interaction(
         request_digest=request_digest,
     )
     _save_surface_brief(interaction_id, surface_brief)
+    image_snapshot = _image_snapshot(payload) if payload.images else None
     model_images = _record_turn_extras(
         workspace_id=workspace_id, interaction_id=interaction_id, payload=payload,
-        route_accepts_images=_route_accepts_images(payload),
+        route_accepts_images=image_snapshot is not None,
     )
     planned = TurnInputsRead(
         page=None if surface_brief.surface == "none" else surface_brief.summary,
         files=[item.name for item in payload.files], kept=[item.title for item in kept],
         records=bool(record_sources), images=len(model_images or []), project=bool(sheet))
+    if _is_local_route_class(effective_route_class, role_id=payload.role_id):
+        from app.modules.ai.paper_sketch import current as current_paper_sketch
+
+        retained = current_paper_sketch(workspace_id, thread_id)
+        if retained is not None and retained["handoff_state"] in {"idle", "reserved"}:
+            summary = {key: retained[key] for key in (
+                "revision", "view", "dimensions", "parts", "cad_connections", "units", "connections", "endpoints")}
+            context_blocks.append({"source": "jarvis:paper-sketch-summary", "content": (
+                "Server-stored paper sketch for follow-up correction; no photo re-upload is needed. "
+                "Only the operator's correction control and revision-bound confirmation can authorize a draft. "
+                + json.dumps(summary, sort_keys=True)[:8000])})
 
     if payload.route_class == "hermes:agent":
         from app.modules.agents.hermes.roles import get_role
@@ -387,6 +399,7 @@ def submit_interaction(
             request_id=request_id, request_digest=request_digest, interaction_id=interaction_id,
             reservation_flow_id=flow_id, context_blocks=context_blocks, app_state=app_state,
             route_availability=route_availability or [], surface_brief=surface_brief, images=model_images,
+            image_snapshot=image_snapshot,
             record_sent=partial(_record_sent, workspace_id, interaction_id, planned, record_sources),
         )
 
@@ -402,7 +415,12 @@ def submit_interaction(
         })
 
     # Old requests keep an identical call: no images keyword unless screenshots reach this route.
-    image_kwargs: dict[str, Any] = {"images": model_images} if model_images else {}
+    image_kwargs: dict[str, Any] = ({"images": model_images, "expected_image_dispatch": image_snapshot}
+                                    if model_images else {})
+    if payload.images and not model_images:
+        context_blocks.append({"source": "jarvis:image-unavailable", "content":
+                               "The attached image was retained locally but was not shown to this model. "
+                               "Ask the user for a text description or a local vision-capable model; do not claim to see it."})
     _record_sent(workspace_id, interaction_id, planned, record_sources, context_blocks)
     outcome = run_ai_task(
         user_prompt=prompt,
@@ -465,10 +483,12 @@ def _route_accepts_images(payload: AIThreadSubmit) -> bool:
     The synthetic responder is not a model and screenshots never leave the machine, so every other route,
     a Hermes role that answers from the cloud included, reports them unsupported.
     """
-    if not payload.images:
-        return False
+    return bool(payload.images and _image_snapshot(payload))
+
+
+def _image_snapshot(payload: AIThreadSubmit) -> tuple[str, str, str] | None:
     try:
-        from app.modules.local_ai.runtime.model_registry import active_model_reads_images
+        from app.modules.ai.image_dispatch import image_dispatch_snapshot
 
         if payload.route_class == "hermes:agent":
             from app.modules.ai.settings import resolve_role_route
@@ -476,11 +496,9 @@ def _route_accepts_images(payload: AIThreadSubmit) -> bool:
             route = resolve_role_route(payload.role_id or "isaac")
         else:
             route = resolve_effective_route_class(task_kind=payload.task_kind, route_class=payload.route_class)
-        binding, _ = resolve_binding(route)
-        return bool(binding is not None and not binding.requires_network
-                    and binding.provider_id == "local_llamacpp" and active_model_reads_images())
+        return image_dispatch_snapshot(route)
     except Exception:
-        return False
+        return None
 
 
 def _record_turn_extras(
@@ -560,7 +578,8 @@ def _submit_hermes_interaction(
     request_id: str, request_digest: str, interaction_id: str, reservation_flow_id: str,
     context_blocks: list[dict] | None, app_state: object | None,
     route_availability: list[dict[str, object]],
-    surface_brief: Any, images: list[str], record_sent: Callable[..., None] | None = None,
+    surface_brief: Any, images: list[str], image_snapshot: tuple[str, str, str] | None = None,
+    record_sent: Callable[..., None] | None = None,
 ) -> AIThreadSubmitRead:
     route = next((item for item in route_availability if item.get("route_class") == "hermes:agent"), None)
     availability = route.get("availability") if isinstance(route, dict) else None
@@ -591,6 +610,8 @@ def _submit_hermes_interaction(
             _ensure_hermes_thread_session(worker, thread_id=thread_id, workspace_id=workspace_id, role_id=payload.role_id)
             blocks = list(context_blocks or [])
             image_kwargs: dict[str, Any] = {"images": images} if images else {}
+            if images:
+                worker.image_submission_guard = image_snapshot
             result: dict[str, Any] = {}
             if (not images and not payload.files and turn_weight(prompt, has_ui_context=payload.ui_context is not None) == "light"
                     and _is_local_turn(worker)):
@@ -607,6 +628,7 @@ def _submit_hermes_interaction(
                     worker, prompt=prompt, payload=payload, interaction_id=interaction_id, blocks=blocks,
                     workspace_id=workspace_id, thread_id=thread_id, app_state=app_state,
                     route_availability=route_availability, surface_brief=surface_brief, record_sent=record_sent, **image_kwargs)
+            worker.image_submission_guard = None
             estimates = getattr(worker, "turn_estimates", False) is True
             check_route = worker.selected_turn_route() if estimates else None
             check_question = "\n\n".join([prompt, *(text for _, text in worker.turn_notes)]) if estimates else prompt
@@ -744,6 +766,15 @@ def _run_work_turn(
                     "Objections by a reader who saw the user's words but none of your answers. Weigh each one: use what "
                     f"holds, drop what does not.\n{objections}")})
     tools = _turn_tools(surface_brief.surface, prompt, ways or ())
+    if images and _is_local_turn(worker):
+        paper_tool = "mcp__jarvis__jarvis_cad_draft"
+        if paper_tool not in tools:
+            tools = [*tools[:6], paper_tool]
+        blocks.append({"source": "jarvis:paper-sketch-instruction", "content": (
+            "If the attached image is an engineering paper sketch, call jarvis_cad_draft "
+            "op=interpret_paper_sketch with typed dimension readings and explicit unreadable values. "
+            "Use the existing chat sketch card for review. Do not create a CAD or Process draft from the photo. "
+            "If it is not a paper sketch, answer the user's actual question normally.")})
     if ways is not None and changes_to_take_back(workspace_id, thread_id):
         tools.append("mcp__jarvis__jarvis_take_back")
     workspace = get_workspace(workspace_id)
@@ -2607,7 +2638,16 @@ def _interaction_from_row(
         consult_blocks=consult_blocks,
         image_count=int(row["image_count"]),
         images_unsupported=bool(row["images_unsupported"]),
+        paper_sketch=_paper_sketch_for_row(connection, row) if connection is not None else None,
     )
+
+
+def _paper_sketch_for_row(connection: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any] | None:
+    from app.modules.ai.paper_sketch import for_interaction
+
+    thread_id = str(row["thread_id"])
+    owner = connection.execute("SELECT workspace_id FROM ai_threads WHERE id=?", (thread_id,)).fetchone()
+    return for_interaction(connection, str(owner["workspace_id"]), thread_id, str(row["id"])) if owner else None
 
 
 def _elapsed_ms(started: str, completed: str | None) -> int | None:
