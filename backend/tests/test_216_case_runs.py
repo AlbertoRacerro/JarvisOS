@@ -489,3 +489,26 @@ def test_keep_last_accepted_at_natural_end_preserves_real_convergence(monkeypatc
     assert done["state"] == "finished"
     assert done["user_stopped_kept"] is False
     assert done["residual_converged"] is True
+
+
+def test_hard_stop_escalates_from_keep_last_stopping(monkeypatch, setup) -> None:
+    client, url, _ = setup
+    entered = threading.Event()
+
+    def fake(contract, case_dir, *, cancel, keep_last, **_):
+        entered.set()
+        assert keep_last.wait(10)
+        assert cancel.wait(10)
+        mesh = MeshExecution.model_construct(status="accepted", check=None, reason=None, case_manifest=None)
+        solver = SolverExecution(status="refused", reason="CANCELLED", iterations=[ROW], residual_converged=False)
+        return PipeCaseExecution.model_construct(status="refused", mesh=mesh, solver=solver)
+
+    monkeypatch.setattr(case_runs, "execute_pipe_case", fake)
+    run_url = f"{url}/{_start(client, url).json()['run_id']}"
+    assert entered.wait(10)
+    first = client.post(f"{run_url}/stop", json={"keep_last_state": True}).json()
+    assert first["stop"] == "requested" and first["stop_mode"] == "keep_last_state"
+    second = client.post(f"{run_url}/stop", json={"keep_last_state": False}).json()
+    assert second["stop"] == "requested" and second["stop_mode"] == "discard"
+    done = _wait(client, run_url, {"stopped"})
+    assert done["state"] == "stopped" and done["user_stopped_kept"] is False

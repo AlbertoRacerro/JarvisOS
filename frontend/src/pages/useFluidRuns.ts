@@ -24,6 +24,8 @@ export function useFluidRuns(projectId: string | null, versionId: string | null,
   const [past, setPast] = useState<Past>({ follow: noFollow(), failed: false });
   const wanted = useRef<string | null>(null), ended = useRef<string | null>(null);
   const activeId = active?.run_id ?? null;
+  const activeStateRef = useRef<string | null>(active?.state ?? null);
+  activeStateRef.current = active?.state ?? null;
   useEffect(() => { setFollowed(null); setState(noFollow()); setProblem(null); setStopProblem(null); setPast({ follow: noFollow(), failed: false }); wanted.current = null; }, [componentId, versionId]);
   useEffect(() => { if (activeId) setFollowed(activeId); }, [activeId]);
 
@@ -42,6 +44,9 @@ export function useFluidRuns(projectId: string | null, versionId: string | null,
         if (!live) return;
         cursor = Math.max(cursor, page.cursor);
         setState((current) => follow(current, page)); setProblem(null);
+        if (page.live && activeStateRef.current !== null && page.state !== activeStateRef.current) {
+          void refresh().catch(() => undefined);
+        }
         if (page.events.length >= 500) { void read(); return; }
         if (!page.live) { await refresh(); ended.current = followed; return; }
       } catch { if (live) setProblem("Non riesco a leggere l'avanzamento: riprovo."); }

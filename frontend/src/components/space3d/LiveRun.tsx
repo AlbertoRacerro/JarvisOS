@@ -54,7 +54,7 @@ export default function LiveRun({ run, follow, target, maxIterations, problem, o
       <strong role="status">{live ? "In attesa del risultato" : stageText(run.state, points.length, run.user_stopped_kept)}</strong>
       {live ? <span>{stageText(run.state, points.length, run.user_stopped_kept)}</span> : null}
       {live ? <>
-        <button type="button" className="space3d-live__stop" disabled={asked || run.state === "stopping"} onClick={() => { setAsked(true); void onStop(false).finally(() => setAsked(false)); }}>{asked || run.state === "stopping" ? "Si ferma…" : "Ferma"}</button>
+        <button type="button" className="space3d-live__stop" disabled={asked || (run.state === "stopping" && run.stop_mode !== "keep_last_state")} onClick={() => { setAsked(true); void onStop(false).finally(() => setAsked(false)); }}>{asked || (run.state === "stopping" && run.stop_mode !== "keep_last_state") ? "Si ferma…" : "Ferma"}</button>
         <button type="button" className="space3d-live__stop space3d-live__stop--keep" disabled={asked || run.state === "stopping" || run.state === "queued"} onClick={() => { setAsked(true); void onStop(true).finally(() => setAsked(false)); }}>{asked || run.state === "stopping" ? "Si ferma…" : "Ferma e tieni l'ultimo stato"}</button>
       </> : null}
     </div>

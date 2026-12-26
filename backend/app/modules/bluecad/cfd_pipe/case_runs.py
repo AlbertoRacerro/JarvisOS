@@ -1442,8 +1442,17 @@ def request_stop(
                 record = {**record, "state": "stopping", "stop_requested_at": _now(), "stop_mode": "keep_last_state"}
             else:
                 _active[run_id].set()
-                extra = {"stop_mode": "keep_last_state"} if keep_last_state else {}
-                record = {**record, "state": "stopping", "stop_requested_at": _now(), **extra}
+                record = {**record, "state": "stopping", "stop_requested_at": _now(), "stop_mode": "discard"}
+            _write(path / "run.json", record)
+            return {**record, "live": True, "stop": "requested"}
+        if (
+            not keep_last_state
+            and record["state"] == "stopping"
+            and record.get("stop_mode") == "keep_last_state"
+            and run_id in _active
+        ):
+            _active[run_id].set()
+            record = {**record, "state": "stopping", "stop_requested_at": _now(), "stop_mode": "discard"}
             _write(path / "run.json", record)
             return {**record, "live": True, "stop": "requested"}
     return {**record, "live": record["state"] in ACTIVE_STATES, "stop": "noop"}
