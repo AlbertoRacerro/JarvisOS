@@ -27,11 +27,11 @@ for (const pattern of [
 
 // 2. DofPanel UI coverage
 for (const pattern of [
-  "Degrees of freedom",
-  "Set",
-  "Unset",
-  "Available from a run",
-  "Not validated",
+  "Gradi di libertà",
+  "Impostati",
+  "Non impostati",
+  "Disponibile da una simulazione",
+  "Non validato",
   "red_dot",
   "getDraftDof",
   "{entry.object} · {entry.label}",
@@ -45,14 +45,14 @@ assert.ok(
   "DofPanel.tsx must call getDraftDof with workspaceId and draftId"
 );
 
-// Assert "Not validated" appears for red_dot and not "validated" alone
+// Assert "Non validato" appears for red_dot and not "validated" alone
 assert.ok(
   panel.includes("entry.design_value.validation === \"red_dot\""),
   "DofPanel.tsx must branch on red_dot validation state"
 );
 assert.ok(
-  panel.includes("Not validated"),
-  "DofPanel.tsx must show 'Not validated' when validation is red_dot"
+  panel.includes("Non validato"),
+  "DofPanel.tsx must show 'Non validato' when validation is red_dot"
 );
 assert.ok(
   !panel.includes('"validated"') && !panel.includes("'validated'"),
@@ -71,8 +71,8 @@ for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {
 assert.ok(editor.includes("DofPanel"), "ProcessDraftEditor.tsx must import DofPanel");
 assert.ok(editor.includes("<DofPanel"), "ProcessDraftEditor.tsx must render <DofPanel");
 assert.ok(
-  editor.includes("Degrees of freedom"),
-  "ProcessDraftEditor.tsx must include 'Degrees of freedom' toggle button"
+  editor.includes("Gradi di libertà"),
+  "ProcessDraftEditor.tsx must include 'Gradi di libertà' toggle button"
 );
 assert.ok(
   editor.includes("shownFindings") && editor.includes("countLabel"),

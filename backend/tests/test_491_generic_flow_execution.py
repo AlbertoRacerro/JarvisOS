@@ -984,3 +984,182 @@ def test_read_forces_falls_back_to_forces_dat_when_force_dat_lacks_final_time(tm
     assert pressure == pytest.approx([0.3, 0.0, 0.0])
     assert viscous == pytest.approx([0.2, 0.0, 0.0])
 
+
+def test_convergence_stop_rewrites_controldict_forward_dated_without_callbacks(monkeypatch, tmp_path: Path) -> None:
+    """1caf #1: 10 consecutive converged iterations rewrite controlDict with stopAt writeNow and +3600s mtime."""
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    case_dir = tmp_path / "flow_stop"
+    admission = admit_generic_flow_settings(
+        {"endTime": 500, "writeInterval": 100, "residual_target": 1e-4},
+        {"endTime": "user", "writeInterval": "user", "residual_target": "user"},
+        host_readings=HOST,
+    )
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+
+    log_text = _solver_log(12, thermal=False, turb=("k", "omega"), residual=1e-6)
+    control_mtime_before: float | None = None
+    control_mtime_after: float | None = None
+    control_text_after: str = ""
+    stop_calls = 0
+    real_ask = generic_flow_execution._ask_safe_stop
+
+    def spy_ask(*args, **kwargs):
+        nonlocal stop_calls
+        stop_calls += 1
+        return real_ask(*args, **kwargs)
+
+    monkeypatch.setattr(generic_flow_execution, "_ask_safe_stop", spy_ask)
+
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        nonlocal control_mtime_before, control_mtime_after, control_text_after
+        assert on_stdout is not None, "handle_stdout must attach even when on_log and on_residual are None"
+        ctrl = Path(cwd) / "system" / "controlDict"
+        control_mtime_before = ctrl.stat().st_mtime
+        for line in log_text.splitlines(keepends=True):
+            on_stdout(line)
+        control_mtime_after = ctrl.stat().st_mtime
+        control_text_after = ctrl.read_text(encoding="utf-8")
+        _write_fake_postprocessing(Path(cwd), final_time="12", phi_in=-0.2, phi_out=0.2, p_in_kin=0.05, p_out_kin=0.0)
+        return ToolRunResult(0, log_text, "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", fake_run)
+    res = execute_generic_flow(
+        admission,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=case_dir,
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+    )
+    assert res.status == "finished" and res.residual_converged is True
+    assert stop_calls == 1, "safe stop must be asked at most once per run"
+    assert "stopAt          writeNow;" in control_text_after or "stopAt writeNow;" in " ".join(control_text_after.split())
+    assert control_mtime_before is not None and control_mtime_after is not None
+    assert control_mtime_after - control_mtime_before >= 3599.0
+
+
+def test_convergence_stop_waits_for_full_window_and_thermal_field(monkeypatch, tmp_path: Path) -> None:
+    """Fewer than STOP_WINDOW (10) iterations or unconverged T in Boussinesq must NOT ask safe stop."""
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+
+    # 1) Only 9 converged iterations (< STOP_WINDOW=10) -> stopAt remains endTime
+    admission_short = admit_generic_flow_settings(
+        {"endTime": 500, "writeInterval": 100, "residual_target": 1e-4},
+        {"endTime": "user", "writeInterval": "user", "residual_target": "user"},
+        host_readings=HOST,
+    )
+    log_9 = _solver_log(9, thermal=False, turb=("k", "omega"), residual=1e-6)
+
+    def fake_run_short(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        if on_stdout is not None:
+            on_stdout(log_9)
+        _write_fake_postprocessing(Path(cwd), final_time="9", phi_in=-0.2, phi_out=0.2, p_in_kin=0.05, p_out_kin=0.0)
+        return ToolRunResult(0, log_9, "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", fake_run_short)
+    case_short = tmp_path / "flow_short"
+    res_short = execute_generic_flow(
+        admission_short,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=case_short,
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+    )
+    assert res_short.status == "finished"
+    assert "writeNow" not in (case_short / "system" / "controlDict").read_text(encoding="utf-8")
+
+    # 2) Boussinesq with 10 converged p/U/k/omega iterations but T above target -> no stop
+    admission_th = admit_generic_flow_settings(
+        {
+            "solver_mode": "buoyantBoussinesqSimpleFoam",
+            "endTime": 500,
+            "writeInterval": 100,
+            "residual_target": 1e-4,
+            "enclosure_wall_thermal_mode": "fixed_heat_flux",
+            "enclosure_wall_heat_flux_w_m2": 5000.0,
+            "solid_wall_thermal_mode": "fixed_temperature",
+            "solid_wall_temperature_k": 313.15,
+        },
+        {k: "user" for k in (
+            "solver_mode", "endTime", "writeInterval", "residual_target",
+            "enclosure_wall_thermal_mode", "enclosure_wall_heat_flux_w_m2",
+            "solid_wall_thermal_mode", "solid_wall_temperature_k",
+        )},
+        host_readings=HOST,
+    )
+    # Build 10 iterations where p/U/k/omega are 1e-6 but T is 1e-2 (unconverged)
+    lines = []
+    for i in range(1, 11):
+        lines.append(f"Time = {i}\n")
+        for f in ("Ux", "Uy", "Uz", "p_rgh", "k", "omega"):
+            lines.append(f"smoothSolver:  Solving for {f}, Initial residual = 1e-6, Final residual = 1e-7, No Iterations 1\n")
+        lines.append("smoothSolver:  Solving for T, Initial residual = 1e-2, Final residual = 1e-3, No Iterations 1\n")
+        lines.append(f"ExecutionTime = {i * 0.1:.2f} s  ClockTime = {i} s\n")
+    lines.append("End\n")
+    log_unconv_t = "".join(lines)
+
+    def fake_run_th(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        if on_stdout is not None:
+            on_stdout(log_unconv_t)
+        _write_fake_postprocessing(
+            Path(cwd), final_time="10", phi_in=-0.2, phi_out=0.2, p_in_kin=0.05, p_out_kin=0.0,
+            thermal=True, t_in=293.15, t_out=293.15,
+        )
+        return ToolRunResult(0, log_unconv_t, "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", fake_run_th)
+    case_th = tmp_path / "flow_th_unconv"
+    res_th = execute_generic_flow(
+        admission_th,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=case_th,
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+    )
+    assert res_th.status == "finished" and res_th.residual_converged is False
+    assert "writeNow" not in (case_th / "system" / "controlDict").read_text(encoding="utf-8")
+
+
+def test_convergence_stop_oserror_does_not_abort_run(monkeypatch, tmp_path: Path) -> None:
+    """An OSError while rewriting controlDict must not abort or refuse the run."""
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    case_dir = tmp_path / "flow_oserr"
+    admission = admit_generic_flow_settings(
+        {"endTime": 500, "writeInterval": 100, "residual_target": 1e-4},
+        {"endTime": "user", "writeInterval": "user", "residual_target": "user"},
+        host_readings=HOST,
+    )
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+    monkeypatch.setattr(generic_flow_execution.os, "replace", lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk busy")))
+
+    log_text = _solver_log(11, thermal=False, turb=("k", "omega"), residual=1e-6)
+
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        if on_stdout is not None:
+            on_stdout(log_text)
+        _write_fake_postprocessing(Path(cwd), final_time="11", phi_in=-0.2, phi_out=0.2, p_in_kin=0.05, p_out_kin=0.0)
+        return ToolRunResult(0, log_text, "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", fake_run)
+    res = execute_generic_flow(
+        admission,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=case_dir,
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+    )
+    assert res.status == "finished" and res.residual_converged is True
+
+

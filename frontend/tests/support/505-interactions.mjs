@@ -388,7 +388,7 @@ async function processEditor({ binding, stored, eligible }) {
   await pick("V-1");
   assert.equal(linked().length, 0, "another unit's link is not this one's");
   assert.ok(!disabled(link()));
-  const mode = () => one(container, "select", "Unit mode");
+  const mode = () => one(container, "select", "Modalità unità");
   await ui.type(mode(), "outlet_pressure");
   assert.equal(all(container, "button", "Collega a risultato CFD").length, 0);
   await ui.type(mode(), "pressure_drop");
@@ -483,7 +483,7 @@ async function processEditor({ binding, stored, eligible }) {
     links = [{ ...other }];
     await ui.act(() => intervals.forEach((callback) => callback()));
     await pick(tag);
-    if (tag === "R-1") await ui.click(one(container, "button", "Geometry"));
+    if (tag === "R-1") await ui.click(one(container, "button", "Geometria"));
     const input = () => all(container, "input", /^Liquid velocity$/)[0];
     assert.ok(input(), `${tag} velocity input`);
     await ui.type(input(), "0.42");

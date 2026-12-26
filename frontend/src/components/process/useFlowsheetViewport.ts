@@ -9,6 +9,214 @@ export const ZOOM_MIN = 0.25;
 export const ZOOM_MAX = 4;
 const clampZoom = (zoom: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
 
+export const FLOWSHEET_UNIT_W = 76;
+export const FLOWSHEET_UNIT_H = 44;
+export const FLOWSHEET_STREAM_R = 7;
+export const FLOWSHEET_STREAM_BOX_W = 56;
+export const FLOWSHEET_STREAM_BOX_H = 44;
+export const FLOWSHEET_MARGIN_X = 36;
+export const FLOWSHEET_MARGIN_Y = 36;
+export const FLOWSHEET_GRID_ORIGIN_X = 110;
+export const FLOWSHEET_GRID_ORIGIN_Y = 95;
+export const FLOWSHEET_GRID_STEP_X = 210;
+export const FLOWSHEET_GRID_STEP_Y = 120;
+export const FLOWSHEET_GRID_COLS = 5;
+
+export type LayoutBox = { x: number; y: number; w: number; h: number };
+export type LayoutNode = LayoutBox & { id: string; kind: "unit" | "stream" };
+export type LayoutEdge = { sourceId: string; targetId: string };
+
+/** True when two center-anchored boxes overlap (including optional clearance margins). */
+export function boxesOverlap(a: LayoutBox, b: LayoutBox, marginX = 0, marginY = 0): boolean {
+  return (
+    Math.abs(a.x - b.x) < (a.w + b.w) / 2 + marginX &&
+    Math.abs(a.y - b.y) < (a.h + b.h) / 2 + marginY
+  );
+}
+
+/** Finds the first grid position that does not overlap any existing node box. */
+export function findNonOverlappingSpot(
+  existing: ReadonlyArray<LayoutBox>,
+  size: { w: number; h: number },
+  preferredY = FLOWSHEET_GRID_ORIGIN_Y,
+  marginX = FLOWSHEET_MARGIN_X,
+  marginY = FLOWSHEET_MARGIN_Y,
+): { x: number; y: number } {
+  const stepX = Math.max(FLOWSHEET_GRID_STEP_X, size.w + marginX * 2);
+  const stepY = Math.max(FLOWSHEET_GRID_STEP_Y, size.h + marginY * 2);
+  for (let index = 0; index < existing.length + FLOWSHEET_GRID_COLS * 4; index += 1) {
+    const col = index % FLOWSHEET_GRID_COLS;
+    const row = Math.floor(index / FLOWSHEET_GRID_COLS);
+    const candidate: LayoutBox = {
+      x: Math.round(FLOWSHEET_GRID_ORIGIN_X + col * stepX),
+      y: Math.round(preferredY + row * stepY),
+      w: size.w,
+      h: size.h,
+    };
+    if (!existing.some((other) => boxesOverlap(candidate, other, marginX, marginY))) {
+      return { x: candidate.x, y: candidate.y };
+    }
+  }
+  const maxY = existing.reduce((acc, item) => Math.max(acc, item.y + item.h / 2), preferredY);
+  return { x: FLOWSHEET_GRID_ORIGIN_X, y: Math.round(maxY + size.h / 2 + marginY) };
+}
+
+/** Separates any overlapping node boxes so every pair has at least (marginX, marginY) clearance. */
+export function resolveOverlaps(
+  nodes: ReadonlyArray<LayoutNode>,
+  marginX = FLOWSHEET_MARGIN_X,
+  marginY = FLOWSHEET_MARGIN_Y,
+): Record<string, { x: number; y: number }> {
+  if (!nodes.length) return {};
+  const working = nodes.map((node, index) => ({ ...node, _idx: index }));
+  // Relax without wall clamping so clusters near the origin never oscillate against a boundary.
+  for (let pass = 0; pass < 200; pass += 1) {
+    let moved = false;
+    for (let i = 0; i < working.length; i += 1) {
+      for (let j = i + 1; j < working.length; j += 1) {
+        const a = working[i];
+        const b = working[j];
+        const reqX = (a.w + b.w) / 2 + marginX;
+        const reqY = (a.h + b.h) / 2 + marginY;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const overlapX = reqX - Math.abs(dx);
+        const overlapY = reqY - Math.abs(dy);
+        if (overlapX <= 0 || overlapY <= 0) continue;
+        moved = true;
+        if (overlapX <= overlapY) {
+          const dir = dx === 0 ? ((i + j) % 2 === 0 ? 1 : -1) : Math.sign(dx);
+          const shift = Math.ceil(overlapX / 2) + 1;
+          a.x -= dir * shift;
+          b.x += dir * shift;
+        } else {
+          const dir = dy === 0 ? ((i + j) % 2 === 0 ? 1 : -1) : Math.sign(dy);
+          const shift = Math.ceil(overlapY / 2) + 1;
+          a.y -= dir * shift;
+          b.y += dir * shift;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  // Deterministic fallback if a dense cluster still has any overlap after relaxation.
+  const accepted: LayoutBox[] = [];
+  for (const node of working) {
+    if (accepted.some((other) => boxesOverlap(node, other, marginX, marginY))) {
+      const spot = findNonOverlappingSpot(accepted, { w: node.w, h: node.h }, FLOWSHEET_GRID_ORIGIN_Y, marginX, marginY);
+      node.x = spot.x;
+      node.y = spot.y;
+    }
+    accepted.push({ x: node.x, y: node.y, w: node.w, h: node.h });
+  }
+  // Shift the whole layout into positive coordinates once after convergence (preserves all pairwise clearances).
+  const minLeft = Math.min(...working.map((n) => n.x - n.w / 2));
+  const minTop = Math.min(...working.map((n) => n.y - n.h / 2));
+  const shiftX = minLeft < 24 ? Math.ceil(24 - minLeft) : 0;
+  const shiftY = minTop < 24 ? Math.ceil(24 - minTop) : 0;
+  return Object.fromEntries(
+    working.map((node) => [node.id, { x: Math.round(node.x + shiftX), y: Math.round(node.y + shiftY) }]),
+  );
+}
+
+/** Computes a clean left-to-right non-overlapping layout for all flowsheet nodes. */
+export function autoLayoutFlowsheet(
+  nodes: ReadonlyArray<LayoutNode>,
+  edges: ReadonlyArray<LayoutEdge> = [],
+  marginX = FLOWSHEET_MARGIN_X,
+  marginY = FLOWSHEET_MARGIN_Y,
+): Record<string, { x: number; y: number }> {
+  if (!nodes.length) return {};
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const outgoing = new Map<string, string[]>();
+  const indegree = new Map<string, number>(nodes.map((n) => [n.id, 0]));
+  let validEdgeCount = 0;
+  for (const edge of edges) {
+    if (!byId.has(edge.sourceId) || !byId.has(edge.targetId) || edge.sourceId === edge.targetId) continue;
+    const list = outgoing.get(edge.sourceId) ?? [];
+    if (!list.includes(edge.targetId)) {
+      list.push(edge.targetId);
+      outgoing.set(edge.sourceId, list);
+      indegree.set(edge.targetId, (indegree.get(edge.targetId) ?? 0) + 1);
+      validEdgeCount += 1;
+    }
+  }
+
+  const layer = new Map<string, number>();
+  if (validEdgeCount === 0) {
+    // Disconnected flowsheet: wrap nodes into a clean multi-column grid rather than one vertical stack.
+    const sorted = [...nodes].sort((a, b) => a.y - b.y || a.x - b.x);
+    sorted.forEach((node, index) => {
+      layer.set(node.id, index % FLOWSHEET_GRID_COLS);
+    });
+  } else {
+    const queue = nodes
+      .filter((n) => (indegree.get(n.id) ?? 0) === 0)
+      .sort((a, b) => a.x - b.x || a.y - b.y)
+      .map((n) => n.id);
+    for (const id of queue) layer.set(id, 0);
+
+    let head = 0;
+    while (head < queue.length) {
+      const id = queue[head++];
+      const currentLayer = layer.get(id) ?? 0;
+      for (const nextId of outgoing.get(id) ?? []) {
+        layer.set(nextId, Math.max(layer.get(nextId) ?? 0, currentLayer + 1));
+        const nextDeg = (indegree.get(nextId) ?? 1) - 1;
+        indegree.set(nextId, nextDeg);
+        if (nextDeg <= 0) queue.push(nextId);
+      }
+    }
+
+    // Assign any remaining cycle nodes sequentially across columns and propagate to their downstream targets (e.g. products).
+    let nextCol = layer.size ? Math.max(...layer.values()) + 1 : 0;
+    const unplaced = nodes.filter((n) => !layer.has(n.id)).sort((a, b) => a.x - b.x || a.y - b.y);
+    for (const node of unplaced) {
+      if (layer.has(node.id)) continue;
+      // Walk forward along outgoing edges to give cycle members sequential left-to-right columns.
+      const cycleQueue: string[] = [node.id];
+      layer.set(node.id, nextCol++);
+      while (cycleQueue.length) {
+        const cur = cycleQueue.shift()!;
+        const curCol = layer.get(cur)!;
+        for (const nextId of outgoing.get(cur) ?? []) {
+          if (!layer.has(nextId)) {
+            layer.set(nextId, curCol + 1);
+            nextCol = Math.max(nextCol, curCol + 2);
+            cycleQueue.push(nextId);
+          }
+        }
+      }
+    }
+  }
+
+  const columns = new Map<number, LayoutNode[]>();
+  for (const node of nodes) {
+    const col = layer.get(node.id) ?? 0;
+    const group = columns.get(col) ?? [];
+    group.push(node);
+    columns.set(col, group);
+  }
+
+  const sortedCols = [...columns.keys()].sort((a, b) => a - b);
+  const placed: LayoutNode[] = [];
+  let cursorX = FLOWSHEET_GRID_ORIGIN_X;
+  for (const col of sortedCols) {
+    const colNodes = columns.get(col)!.sort((a, b) => a.y - b.y || a.x - b.x);
+    const maxW = Math.max(...colNodes.map((n) => n.w), FLOWSHEET_UNIT_W);
+    const colCenterX = Math.round(cursorX + maxW / 2);
+    let cursorY = FLOWSHEET_GRID_ORIGIN_Y;
+    for (const node of colNodes) {
+      const centerY = Math.round(cursorY + node.h / 2);
+      placed.push({ ...node, x: colCenterX, y: centerY });
+      cursorY += node.h + Math.max(marginY, 48);
+    }
+    cursorX += maxW + Math.max(marginX, 64);
+  }
+
+  return resolveOverlaps(placed, marginX, marginY);
+}
+
 export function useFlowsheetViewport(svgRef: MutableRefObject<SVGSVGElement | null>, content: Box) {
   const [size, setSize] = useState({ w: 800, h: 480 });
   // null follows the content ("Fit all"); an explicit view stays put while the flowsheet is edited.
