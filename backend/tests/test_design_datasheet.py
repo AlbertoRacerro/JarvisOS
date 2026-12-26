@@ -73,6 +73,29 @@ def test_scope_and_version_wide_ambiguous_evidence(design, monkeypatch):
         sheet.get_datasheet(project, "foreign")
 
 
+def test_duplicate_name_requirement_does_not_claim_a_component_verdict(design, monkeypatch):
+    project, version, parts = design
+    number = req.DesignNumber(key="flow/Twin/pressure", source="flow", where="Twin",
+                              label="Pressure", value=2, unit="Pa", component_id=parts[0],
+                              source_id="run-a")
+    monkeypatch.setattr(req, "collect_numbers", lambda *_, **_kw: ([number], []))
+    _quiet_sources(monkeypatch)
+    with open_sqlite_connection() as connection:
+        connection.execute(
+            "INSERT INTO requirements (id, workspace_id, statement, status, created_at, updated_at, "
+            "criterion_rule_version, criterion_output_name, criterion_operator, criterion_expected_value, "
+            "criterion_expected_unit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("requirement-a", project, "Pressure limit", "active", "2026-01-01", "2026-01-01",
+             req.RULE, number.key, "<=", "3", "Pa"))
+        connection.commit()
+    result = sheet.read_datasheet(project, version)
+    check = result.version_requirements[0]
+    assert check.verdict == "no_result"
+    assert check.component_id is None
+    assert check.caution == "component association ambiguous"
+    assert result.components[0].numbers[0].source_id == "run-a"
+
+
 def test_newer_failure_and_ordering(design, monkeypatch):
     project, version, parts = design
     monkeypatch.setattr(req, "collect_numbers", lambda *_, **_kw: ([], []))
@@ -225,6 +248,29 @@ def test_owner_provenance_unknown_convergence_and_desktop_dispatch(design, monke
     assert not ok and result["error"] == "project_out_of_scope"
 
 
+def test_process_value_keeps_draft_and_run_identity(design):
+    project, version, _ = design
+    number = req.DesignNumber(key="process/unit/P/power", source="process", where="P",
+                              label="Power", value=5, unit="W", source_id="run-a",
+                              source_draft_id="draft-a")
+    value = sheet._value(number, project, version, "workspace")
+    assert value.source_id == "run-a" and value.source_draft_id == "draft-a"
+
+
+def test_missing_residual_flag_stays_unknown(design, monkeypatch):
+    project, version, parts = design
+    monkeypatch.setattr(req.case_runs, "list_runs", lambda *_, **_kw: [
+        {"run_id": "pipe-a", "measurement": {"status": "measured", "wall_shear_pa": 2}}])
+    monkeypatch.setattr(req.case_runs, "read_run_contract", lambda *_, **_kw: (_ for _ in ()).throw(
+        req.case_runs.CaseRunError("unavailable", "unavailable")))
+    with open_sqlite_connection(read_only=True) as connection:
+        numbers = req._flow_numbers(connection, project, [{"id": parts[0], "name": "Twin"}], settle=False)
+    assert len(numbers) == 1
+    assert numbers[0].source_id == "pipe-a"
+    assert numbers[0].converged is None and numbers[0].caution is None
+    assert sheet._value(numbers[0], project, version, project).converged is None
+
+
 def test_aggregation_and_desktop_reads_do_not_change_data_root(design, monkeypatch):
     from pathlib import Path
 
@@ -232,8 +278,15 @@ def test_aggregation_and_desktop_reads_do_not_change_data_root(design, monkeypat
 
     project, version, _ = design
     root = Path(get_settings().data_root)
+    wal_sidecars = {"jarvisos.db-shm", "jarvisos.db-wal"}
+
     def snapshot():
-        return {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+        return {
+            str(path.relative_to(root)): path.read_bytes()
+            for path in root.rglob("*")
+            if path.is_file() and str(path.relative_to(root)) not in wal_sidecars
+        }
+
     monkeypatch.setattr(desktop_mcp, "_WORKSPACE", project)
     before = snapshot()
     response = sheet.get_datasheet(project, version)
@@ -241,3 +294,6 @@ def test_aggregation_and_desktop_reads_do_not_change_data_root(design, monkeypat
     result, ok = desktop_mcp.call_tool("jarvis_design_datasheet_read", {"project_id": project, "version_id": version})
     assert ok and result["project_id"] == project
     assert snapshot() == before
+    # SQLite mode=ro on a WAL-mode database may create -shm and a 0-byte -wal without writing frames.
+    wal = root / "jarvisos.db-wal"
+    assert not wal.exists() or wal.read_bytes() == b""

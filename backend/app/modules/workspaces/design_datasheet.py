@@ -32,6 +32,7 @@ class SourceValue(BaseModel):
     workspace_id: str | None = None
     component_id: str | None = None
     source_id: str | None = None
+    source_draft_id: str | None = None
     timestamp: str | None = None
     stale: bool | None = None
     converged: bool | None = None
@@ -79,7 +80,8 @@ class DesignDatasheet(BaseModel):
 def _ordered(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Missing timestamps sort before dated runs; identity breaks ties."""
     return sorted(runs, key=lambda row: (str(row.get("queued_at") or row.get("started_at") or
-                                            row.get("created_at") or row.get("finished_at") or ""), str(row.get("run_id") or row.get("id") or "")),
+                                            row.get("created_at") or row.get("finished_at") or ""),
+                                         str(row.get("draft_id") or ""), str(row.get("run_id") or row.get("id") or "")),
                   reverse=True)
 
 
@@ -95,7 +97,8 @@ def _value(number: design_requirements.DesignNumber, project_id: str, version_id
     return SourceValue(key=number.key, label=number.label, value=number.value, unit=number.unit,
                        source_kind=number.source, project_id=project_id, version_id=version_id,
                        workspace_id=workspace_id, component_id=number.component_id,
-                       source_id=number.source_id, timestamp=number.calculated_at, stale=None if number.source == "costs" else number.stale,
+                       source_id=number.source_id, source_draft_id=number.source_draft_id,
+                       timestamp=number.calculated_at, stale=None if number.source == "costs" else number.stale,
                        converged=number.converged,
                        reasons=[number.caution] if number.caution and not (number.caution == "residui non a convergenza"
                                                                      and number.converged is None) else [])

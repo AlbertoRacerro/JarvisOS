@@ -63,6 +63,7 @@ class DesignNumber(BaseModel):
     stale: bool = False
     caution: str | None = None
     source_id: str | None = None
+    source_draft_id: str | None = None
     converged: bool | None = None
 
 
@@ -127,7 +128,9 @@ def _process_numbers(workspace_id: str, *, settle: bool = True) -> list[DesignNu
         return []
     document = draft.load_revision(directory, run["draft_revision"])["document"]
     view = results_view.build(run, document, workspace_id=workspace_id)
-    common: dict[str, Any] = {"source": "process", "source_id": run.get("run_id"), "calculated_at": run.get("started_at"), "stale": state["state"] != "current"}
+    common: dict[str, Any] = {"source": "process", "source_id": run.get("run_id"),
+                              "source_draft_id": draft_id, "calculated_at": run.get("started_at"),
+                              "stale": state["state"] != "current"}
     rows: list[DesignNumber] = []
 
     def add(key: str, where: str, label: str, item: Any) -> None:
@@ -165,7 +168,7 @@ def _flow_numbers(connection: sqlite3.Connection, workspace_id: str, components:
             "calculated_at": record.get("finished_at"), "stale": bool(used and now and used != now),
             "source_id": record.get("run_id"),
             "converged": record.get("residual_converged") if isinstance(record.get("residual_converged"), bool) else None,
-            "caution": None if record.get("residual_converged") else "residui non a convergenza"}
+            "caution": "residui non a convergenza" if record.get("residual_converged") is False else None}
         values = [("pressure_gradient", "Perdita di carico per metro", measured.get("pressure_gradient_pa_m"), "Pa/m"),
                   ("wall_shear", "Sforzo a parete", measured.get("wall_shear_pa"), "Pa")]
         try:
@@ -194,7 +197,7 @@ def _free_shape_numbers(project_id: str, version_id: str, components: list[dict[
             "calculated_at": record.get("finished_at"), "stale": bool(record.get("stale")),
             "source_id": record.get("run_id"),
             "converged": record.get("residual_converged") if isinstance(record.get("residual_converged"), bool) else None,
-            "caution": None if record.get("residual_converged") else "residui non a convergenza"}
+            "caution": "residui non a convergenza" if record.get("residual_converged") is False else None}
         values = (("pressure_drop", "Perdita di carico, forma libera", seen.get("pressure_drop_pa"), "Pa"),
                   ("max_wall_shear", "Sforzo a parete massimo", seen.get("max_wall_shear_pa"), "Pa"),
                   ("force", "Forza sul corpo immerso", seen.get("solid_total_force_mag_n"), "N"),
@@ -228,7 +231,8 @@ def _structure_numbers(workspace_id: str, *, settle: bool = True) -> list[Design
             stale = _setup_changed(workspace_id, record)
         except (FemExecutionError, OSError, ValueError, KeyError):
             stale = True  # the part this analysis was run on is no longer there
-        common: dict[str, Any] = {"source": "structure", "where": name, "calculated_at": record.get("finished_at"), "stale": stale,
+        common: dict[str, Any] = {"source": "structure", "where": name, "source_id": record.get("run_id"),
+                                  "calculated_at": record.get("finished_at"), "stale": stale,
                                   "caution": None if summary["verdict"] == "pass" else "analisi con avvisi"}
         for key, label, raw, unit in (
             ("max_von_mises", "Tensione massima", (result.get("max_von_mises") or {}).get("value_mpa"), "MPa"),
@@ -317,18 +321,21 @@ def _origin(row: sqlite3.Row) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _check(row: sqlite3.Row, numbers: dict[str, DesignNumber]) -> RequirementCheck:
+def _check(row: sqlite3.Row, numbers: dict[str, DesignNumber],
+           ambiguous_component_ids: set[str] | None = None) -> RequirementCheck:
     origin, key = _origin(row), str(row["criterion_output_name"])
     limit, unit = float(row["criterion_expected_value"]), str(row["criterion_expected_unit"] or "")
     margin = float(row["margin_percent"] or 0)
     found = numbers.get(key)
+    ambiguous = bool(found and found.component_id in (ambiguous_component_ids or set()))
     base: dict[str, Any] = {
         "id": row["id"], "key": key, "source": key.split("/", 1)[0], "where": origin.get("where") or "", "limit": limit, "unit": unit,
         "label": origin.get("label") or row["statement"], "operator": row["criterion_operator"], "margin_percent": margin,
         "reason": row["rationale"] or "", "updated_at": row["updated_at"],
         "set_from": {name: origin[name] for name in ("value", "unit", "calculated_at") if name in origin} or None}
-    if found is None:
-        return RequirementCheck(**base, verdict="no_result")
+    if found is None or ambiguous:
+        return RequirementCheck(**base, verdict="no_result",
+                                caution="component association ambiguous" if ambiguous else None)
     base |= {"where": found.where, "label": found.label, "stale": found.stale, "caution": found.caution,
              "calculated_at": found.calculated_at, "component_id": found.component_id}
     value = _converted(found.value, found.unit, unit, _is_difference(key))
@@ -351,10 +358,19 @@ def read(connection: sqlite3.Connection, project_id: str, version_id: str, *, se
     numbers, unreadable = (collect_numbers(connection, project_id, version) if settle else
                            collect_numbers(connection, project_id, version, settle=False))
     by_key = {item.key: item for item in numbers}
+    component_rows = connection.execute(
+        "SELECT id, name FROM design_components WHERE project_id = ? AND version_id = ?",
+        (project_id, version_id)).fetchall()
+    name_counts: dict[str, int] = {}
+    for component in component_rows:
+        name_counts[component["name"]] = name_counts.get(component["name"], 0) + 1
+    ambiguous_component_ids = {component["id"] for component in component_rows
+                               if name_counts[component["name"]] > 1}
     order = {"violated": 0, "at_limit": 1, "unit_mismatch": 2, "no_result": 3, "met": 4}
     rows = connection.execute("SELECT * FROM requirements WHERE workspace_id = ? AND criterion_rule_version = ? AND status != 'retired' "
                               "ORDER BY created_at, id", (project_id, RULE)).fetchall()
-    checks = sorted((_check(row, by_key) for row in rows), key=lambda item: order[item.verdict])
+    checks = sorted((_check(row, by_key, ambiguous_component_ids) for row in rows),
+                    key=lambda item: order[item.verdict])
     return DesignRequirements(numbers=numbers, requirements=checks, unreadable=unreadable)
 
 
