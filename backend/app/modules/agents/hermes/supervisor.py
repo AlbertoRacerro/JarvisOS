@@ -25,6 +25,7 @@ from uuid import uuid4
 from app.core.database import open_sqlite_connection
 from app.core.paths import build_paths
 from app.modules.agents.hermes.broker_mcp import _TOOL_DISCOVER_TOOL
+from app.modules.agents.hermes.document_chat import document_request, document_tool, documents_only
 from app.modules.agents.hermes.effort_choice import choose_effort
 from app.modules.agents.hermes.message_budget import (
     DEFAULT_STEP_OVERHEAD,
@@ -1363,6 +1364,8 @@ def own_grant_id(live_grants: dict[str, CapabilityGrantRef], capability_id: str,
     """The permission this conversation already has for this tool, when the model miscopied its id. It never grants one:
     a tool without a live permission stays refused."""
     stated = str(given or "none")
+    if documents_only(live_grants):
+        return stated
     held = live_grants.get(stated)
     if held is not None and held.capability_id == capability_id:
         return stated
@@ -1388,6 +1391,10 @@ def dispatch_tool(
     ways: tuple[str, ...] = (),
 ) -> StructuredToolResult:
     now = datetime.now(UTC)
+    # Some tools (including external advice) normally operate without a grant.
+    if documents_only(live_grants) and call.capability_id != "jarvis.repo_read":
+        return StructuredToolResult(call_id=call.call_id, capability_id=call.capability_id,
+                                    status="refused", error_code="capability_denied", completed_at=now)
     grant = live_grants.get(call.grant_id)
     error = "capability_denied"
     process_tools = {"jarvis.process_read", "jarvis.process_act"}
@@ -2240,6 +2247,18 @@ class HermesSupervisor:
             except json.JSONDecodeError:
                 self.last_error = "invalid_worker_frame"
 
+    def isolate_documents(self) -> None:
+        """Keep Hermes session_search in ordinary chats away from document conversations."""
+        if self.home.name == "hermes-documents":
+            return
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
+            self.process.wait(timeout=5)
+        self.session = None
+        self.home = self.home.with_name("hermes-documents")
+        if self.wsl_home:
+            self.wsl_home = str(Path(self.wsl_home).with_name("hermes-documents"))
+
     def start(self) -> None:
         if self._alive():
             return
@@ -2372,7 +2391,8 @@ class HermesSupervisor:
                     if "no such table: events" not in str(exc) and "foreign key constraint failed" not in str(exc).lower():
                         raise
 
-            if not self.turn_light and selected_route.startswith("local:") and answering:
+            private = documents_only(self.live_grants)
+            if not private and not self.turn_light and selected_route.startswith("local:") and answering:
                 from app.modules.consult.config import load_consult_config
                 from app.modules.consult.sage import is_sage_available
                 from app.modules.consult.triggers import evaluate_consult_triggers
@@ -2421,7 +2441,9 @@ class HermesSupervisor:
                 _surface_from_allowed_tools(frame.get("allowed_tools")), self.active_turn_prompt
             )
             tools = _admitted_tools(frame)
-            mode = disclosure_mode()
+            if private:
+                tools = [document_tool(t) for t in tools if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read"]
+            mode = "off" if private else disclosure_mode()
             tool_protocol_suffix = ""
             if tools and mode != "off":
                 self.turn_all_admitted_tools = list(tools)
@@ -2834,7 +2856,8 @@ class HermesSupervisor:
                                    "correlation_id": self.active_interaction_id or call_id,
                                    "generation": ref.generation if ref is not None else None,
                                    "tool_name": str(tool_name)[:80],
-                                   "arguments": ({"kind": arguments.get("kind"),
+                                   "arguments": ({} if documents_only(self.live_grants) else
+                                                 {"kind": arguments.get("kind"),
                                                   "request_digest": (result.result or {}).get("request_digest")}
                                                  if result.capability_id == "jarvis.decide" and result.result
                                                  else {} if result.capability_id == "jarvis.decide"
@@ -3005,6 +3028,9 @@ class HermesSupervisor:
 
     def add_note(self, text: str) -> bool:
         """The user corrects or completes the running question; the model hears it at once."""
+        # Returning False queues this as its own turn, where the normal document boundary applies.
+        if document_request(text) and not documents_only(self.live_grants):
+            return False
         turn = self.active_interaction_id
         if turn is None or self.session is None or turn in self.stopped_turns:
             return False
@@ -3291,7 +3317,7 @@ class HermesSupervisor:
         self.turn_conversation = ways is not None and not light
         self.turn_estimates = self.turn_conversation and "calculate" not in self.turn_ways
         session = chat_session(self.session.jarvis_thread_id)
-        if ways is None:  # else the notes are heard since `read_ways`
+        if ways is None or documents_only(self.live_grants):  # otherwise notes are heard since read_ways
             with self.notes_lock:
                 self.waiting_notes, self.turn_notes, self.hears_notes = [], [], False
         begin_turn(session, interaction_id or "")
