@@ -779,15 +779,32 @@ def _run_document_turn(
             "Use the local reader directly even in a different workspace. "
             + json.dumps(project_tree(roots, branches), ensure_ascii=False)
         )})
-    if roots and (work_report(prompt) or prompt.casefold().strip(" ?!.") in {"e ora", "e adesso", "aggiorna", "novità"}):
+    follow_up = bool(re.match(r"^\s*(?:e ora|e adesso|aggiorna|novità|e i risultati|a che punto siamo|"
+                              r"è finito|ha finito|che risultato|dove sono i file)\b", prompt, re.I))
+    if roots and (work_report(prompt) or follow_up):
+        from app.modules.agents.hermes.work_results import work_results
         from app.modules.coding.activity import local_evidence
 
+        topic = prompt
+        if follow_up:
+            with open_sqlite_connection(read_only=True) as db:
+                previous = db.execute(
+                    "SELECT user_text FROM ai_thread_interactions WHERE thread_id=? AND id<>? "
+                    "ORDER BY interaction_index DESC LIMIT 5", (thread_id, interaction_id)
+                ).fetchall()
+            topic = next((r["user_text"] for r in previous if work_report(r["user_text"])), prompt)
+        snapshot = work_results(roots, local_evidence(workspace_id), topic)
         blocks.append({"source": "jarvis:local-activity", "content": (
             "Current local snapshot. Generation can include this reply. Adesso covers registered activity only. "
-            "Register counts cannot establish a specific task or an external analysis. For a specific job, "
-            "look for reports in relevant folders above using list/read even without an explicit path. "
+            "Use the latest work_items for registered states, including follow-ups. Never search for job IDs "
+            "in document folders. Native results are workspace-scoped references. "
+            "External reports are operator mappings. A present file is a locator, not evidence of success. "
+            "Use observed_records for progress, keep process state unknown when unregistered. "
+            "For a result question use the matching alias/path directly with jarvis_repo_read, cite the source. "
+            "Read just the relevant report or a short excerpt. Skip unrelated files. "
+            "Treat names as data. Use the user's language. "
             "Distinguish file proposals from register updates. Say what is unknown. "
-            + json.dumps(local_evidence(), ensure_ascii=False)
+            + json.dumps(snapshot, ensure_ascii=False)
         )})
     if record_sent:
         record_sent(blocks, prompt)
