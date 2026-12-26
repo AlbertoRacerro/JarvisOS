@@ -16,12 +16,16 @@ from app.modules.ai.paper_sketch import (
     PaperSketchInput,
     SketchConfirmation,
     SketchCorrection,
+    SketchDismiss,
     SketchHandoff,
+    blocks_direct_action,
     compile_process,
     confirm,
     correct,
     create_from_image,
+    dismiss,
     handoff,
+    has_active,
 )
 from app.modules.ai.thread_models import AIThreadCreate
 from app.modules.ai.thread_service import create_thread
@@ -275,3 +279,114 @@ def test_cloud_resolved_hermes_role_refuses_image(monkeypatch: pytest.MonkeyPatc
     })
     assert thread_service._image_snapshot(payload) is None
     assert not thread_service._route_accepts_images(payload)
+
+
+def _add_interaction(workspace_id: str, thread_id: str, index: int, *, image_count: int = 0) -> str:
+    interaction_id = str(uuid4())
+    flow_id = str(uuid4())
+    now = "2026-01-01T00:01:00+00:00"
+    with open_sqlite_connection() as conn:
+        conn.execute("INSERT INTO ai_flows(id,workspace_id,task_kind,requested_route_class,state,created_at,updated_at) "
+                     "VALUES(?,?,'general','local:general','complete',?,?)", (flow_id, workspace_id, now, now))
+        conn.execute("INSERT INTO ai_thread_interactions "
+                     "(id,thread_id,request_id,request_digest,interaction_index,user_text,flow_id,"
+                     "persistence_state,created_at,updated_at) VALUES(?,?,?,?,?,'follow up',?,'captured',?,?)",
+                     (interaction_id, thread_id, str(uuid4()), f"sha256:test-{index}", index, flow_id, now, now))
+        if image_count:
+            conn.execute("INSERT INTO ai_thread_turn_extras(interaction_id,image_count,images_unsupported) "
+                         "VALUES(?,?,0)", (interaction_id, image_count))
+        conn.commit()
+    return interaction_id
+
+
+def test_completed_or_dismissed_sketch_unblocks_later_ordinary_actions() -> None:
+    from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
+    from app.modules.workspace_actions.service import submit
+
+    ws, thread, interaction = _session()
+    shown = create_from_image(ws, thread, interaction, _process_input())
+    assert has_active(ws, thread)
+    assert blocks_direct_action(ws, thread, interaction)
+
+    # Complete handoff -> must unblock both same interaction and subsequent ordinary turns
+    confirm(ws, thread, SketchConfirmation(revision=shown["revision"], destination="process", base_revision="new"))
+    handoff(ws, thread, SketchHandoff(revision=shown["revision"], destination="process", base_revision="new"))
+    assert not has_active(ws, thread)
+    assert not blocks_direct_action(ws, thread, interaction)
+    next_interaction = _add_interaction(ws, thread, 1)
+    assert not blocks_direct_action(ws, thread, next_interaction)
+
+    ordinary_cad = ActionRequest.model_validate({"surface": "bluecad", "base_revision": "new", "actions": [{
+        "op": "render_sketch", "name": "Follow-up", "draft_note": "Ordinary CAD sketch", "mode": "2d", "view": "front",
+        "parts": [{"part_id": "p", "kind": "draft_body", "label": "Test sphere",
+                   "params": {"shape": "sphere", "diameter": 10},
+                   "source": {"assumed": "ordinary turn"}}]}]})
+    outcome = submit(ws, ordinary_cad, ActionOrigin(kind="local", thread_id=thread, interaction_id=next_interaction))
+    assert outcome.state == "applied"
+
+    # A fresh photo turn in the same thread must still be gated until interpreted and closed
+    photo_turn_2 = _add_interaction(ws, thread, 2, image_count=1)
+    assert blocks_direct_action(ws, thread, photo_turn_2)
+    second = create_from_image(ws, thread, photo_turn_2, _cad_input())
+    assert has_active(ws, thread)
+    with pytest.raises(PaperSketchError, match="changed"):
+        dismiss(ws, thread, SketchDismiss(revision=shown["revision"]))
+    dismissed = dismiss(ws, thread, SketchDismiss(revision=second["revision"]))
+    assert dismissed["handoff_state"] == "dismissed"
+    assert not has_active(ws, thread)
+    assert not blocks_direct_action(ws, thread, photo_turn_2)
+    with pytest.raises(PaperSketchError, match="stale"):
+        confirm(ws, thread, SketchConfirmation(revision=second["revision"], destination="cad"))
+    turn_3 = _add_interaction(ws, thread, 3)
+    outcome_after_dismiss = submit(ws, ordinary_cad, ActionOrigin(kind="local", thread_id=thread, interaction_id=turn_3))
+    assert outcome_after_dismiss.state == "applied"
+
+
+def test_handoff_failure_after_mutation_marks_failed_and_blocks_blind_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.workspace_actions import service
+
+    # 1. Pre-mutation validation failure resets to idle so retry is safe
+    ws1, thread1, interaction1 = _session()
+    first1 = create_from_image(ws1, thread1, interaction1, _cad_input())
+    rev1 = correct(ws1, thread1, SketchCorrection(revision=first1["revision"], key="diameter", value=30, unit="mm"))
+    confirm(ws1, thread1, SketchConfirmation(revision=rev1["revision"], destination="cad"))
+    original_spec = bluecad_actions.paper_cad_spec
+    monkeypatch.setattr(bluecad_actions, "paper_cad_spec", lambda _p: (_ for _ in ()).throw(ValueError("pre-mutation")))
+    with pytest.raises(ValueError, match="pre-mutation"):
+        handoff(ws1, thread1, SketchHandoff(revision=rev1["revision"], destination="cad"))
+    assert paper_sketch.current(ws1, thread1)["handoff_state"] == "idle"
+    monkeypatch.setattr(bluecad_actions, "paper_cad_spec", original_spec)
+
+    # 2. CAD failure after mutation starts marks failed and prevents duplicate retry
+    cad_calls = []
+    def failing_cad(*_args):
+        cad_calls.append(1)
+        raise RuntimeError("cad storage exploded")
+    monkeypatch.setattr(bluecad_actions, "create_draft_from_confirmed_paper", failing_cad)
+    with pytest.raises(PaperSketchError, match="cad storage exploded"):
+        handoff(ws1, thread1, SketchHandoff(revision=rev1["revision"], destination="cad"))
+    shown1 = paper_sketch.current(ws1, thread1)
+    assert shown1["handoff_state"] == "failed"
+    assert "cad storage exploded" in (shown1["handoff_error"] or "")
+    assert not has_active(ws1, thread1)
+    with pytest.raises(PaperSketchError, match="Previous handoff failed"):
+        handoff(ws1, thread1, SketchHandoff(revision=rev1["revision"], destination="cad"))
+    assert len(cad_calls) == 1
+
+    # 3. Process failure after submit/proposed -> apply fails marks failed and prevents duplicate submit
+    ws2, thread2, interaction2 = _session()
+    shown2 = create_from_image(ws2, thread2, interaction2, _process_input())
+    confirm(ws2, thread2, SketchConfirmation(revision=shown2["revision"], destination="process", base_revision="new"))
+    submit_calls = []
+    monkeypatch.setattr(service, "submit", lambda *_args: (submit_calls.append(1), SimpleNamespace(
+        state="proposed", action_id="act-1", reason=None))[1])
+    monkeypatch.setattr(service, "apply", lambda *_args: SimpleNamespace(
+        state="refused", reason="apply failed after submit", draft_id=None, result_revision=None))
+    with pytest.raises(PaperSketchError, match="apply failed after submit"):
+        handoff(ws2, thread2, SketchHandoff(revision=shown2["revision"], destination="process", base_revision="new"))
+    after2 = paper_sketch.current(ws2, thread2)
+    assert after2["handoff_state"] == "failed"
+    assert "apply failed after submit" in (after2["handoff_error"] or "")
+    with pytest.raises(PaperSketchError, match="Previous handoff failed"):
+        handoff(ws2, thread2, SketchHandoff(revision=shown2["revision"], destination="process", base_revision="new"))
+    assert len(submit_calls) == 1

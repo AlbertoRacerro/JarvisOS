@@ -31,9 +31,11 @@ from app.modules.ai.paper_sketch import (
     PaperSketchError,
     SketchConfirmation,
     SketchCorrection,
+    SketchDismiss,
     SketchHandoff,
     confirm,
     correct,
+    dismiss,
     handoff,
 )
 from app.modules.ai.thread_attachments import MAX_FILE_BYTES, AttachmentError, ExtractedFile, extract_file
@@ -95,6 +97,14 @@ def confirm_paper_sketch(thread_id: str, workspace_id: str, payload: SketchConfi
 def handoff_paper_sketch(thread_id: str, workspace_id: str, payload: SketchHandoff) -> dict:
     try:
         return handoff(workspace_id, thread_id, payload)
+    except PaperSketchError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/{thread_id}/paper-sketch/dismiss", dependencies=[Depends(require_runner_origin)])
+def dismiss_paper_sketch(thread_id: str, workspace_id: str, payload: SketchDismiss) -> dict:
+    try:
+        return dismiss(workspace_id, thread_id, payload)
     except PaperSketchError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

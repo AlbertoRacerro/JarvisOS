@@ -383,7 +383,7 @@ def submit_interaction(
         from app.modules.ai.paper_sketch import current as current_paper_sketch
 
         retained = current_paper_sketch(workspace_id, thread_id)
-        if retained is not None:
+        if retained is not None and retained["handoff_state"] in {"idle", "reserved"}:
             summary = {key: retained[key] for key in (
                 "revision", "view", "dimensions", "parts", "cad_connections", "units", "connections", "endpoints")}
             context_blocks.append({"source": "jarvis:paper-sketch-summary", "content": (

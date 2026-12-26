@@ -55,7 +55,9 @@ export type PaperSketch = {
   workspace_id: string; thread_id: string; revision: string; sketch_id: string;
   name: string; draft_note: string; view: "top" | "front" | "side";
   preview_url: string; dimensions: PaperDimension[]; missing_cad: string[]; missing_process: string[];
-  confirmed_destination: "cad" | "process" | null; handoff_state: "idle" | "reserved" | "done";
+  confirmed_destination: "cad" | "process" | null;
+  handoff_state: "idle" | "reserved" | "done" | "dismissed" | "failed";
+  handoff_error?: string | null;
 };
 export type ActionOutcome = {
   action_id: string;
@@ -138,6 +140,12 @@ export function handoffPaperSketch(sketch: PaperSketch, destination: "cad" | "pr
   return requestJson(paperOperationPath(sketch.workspace_id, sketch.thread_id, "handoff"), {
     method: "POST", body: JSON.stringify({ revision: sketch.revision, destination,
       base_revision: baseRevision ?? null, draft_id: draftId ?? null, run: false })
+  });
+}
+
+export function dismissPaperSketch(sketch: PaperSketch): Promise<PaperSketch> {
+  return requestJson(paperOperationPath(sketch.workspace_id, sketch.thread_id, "dismiss"), {
+    method: "POST", body: JSON.stringify({ revision: sketch.revision })
   });
 }
 

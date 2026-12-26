@@ -30,7 +30,7 @@ AI_THREAD_SCHEMA_STATEMENTS = [
         confirmed_revision TEXT,
         destination TEXT CHECK (destination IN ('cad', 'process')),
         handoff_state TEXT NOT NULL DEFAULT 'idle'
-            CHECK (handoff_state IN ('idle', 'reserved', 'done')),
+            CHECK (handoff_state IN ('idle', 'reserved', 'done', 'dismissed', 'failed')),
         handoff_result TEXT,
         base_revision TEXT,
         draft_id TEXT,

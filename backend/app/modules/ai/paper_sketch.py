@@ -131,6 +131,11 @@ class SketchHandoff(SketchConfirmation):
     actions: list[dict] | None = None
 
 
+class SketchDismiss(BaseModel):
+    model_config = _STRICT
+    revision: str
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -163,6 +168,14 @@ def _view(conn, workspace_id: str, thread_id: str) -> dict:
         (head["current_revision"],),
     ).fetchone()
     payload = _payload(conn, head["current_revision"])
+    handoff_error: str | None = None
+    if head["handoff_state"] == "failed" and head["handoff_result"]:
+        try:
+            parsed = json.loads(head["handoff_result"])
+            if isinstance(parsed, dict) and isinstance(parsed.get("error"), str):
+                handoff_error = parsed["error"]
+        except ValueError:
+            handoff_error = str(head["handoff_result"])
     return {
         **payload.model_dump(mode="json"),
         "workspace_id": workspace_id,
@@ -175,6 +188,7 @@ def _view(conn, workspace_id: str, thread_id: str) -> dict:
         "missing_cad": _missing(payload, "cad"),
         "missing_process": _missing(payload, "process"),
         "handoff_state": head["handoff_state"],
+        "handoff_error": handoff_error,
     }
 
 
@@ -196,7 +210,20 @@ def for_interaction(conn, workspace_id: str, thread_id: str, interaction_id: str
 
 def has_active(workspace_id: str, thread_id: str) -> bool:
     shown = current(workspace_id, thread_id)
-    return shown is not None and shown["handoff_state"] != "done"
+    return shown is not None and shown["handoff_state"] in {"idle", "reserved"}
+
+
+def blocks_direct_action(workspace_id: str, thread_id: str, interaction_id: str | None = None) -> bool:
+    if has_active(workspace_id, thread_id):
+        return True
+    if not interaction_has_local_image(workspace_id, thread_id, interaction_id):
+        return False
+    shown = current(workspace_id, thread_id)
+    return not (
+        shown is not None
+        and shown["source_interaction_id"] == interaction_id
+        and shown["handoff_state"] in {"done", "dismissed", "failed"}
+    )
 
 
 def interaction_has_local_image(workspace_id: str, thread_id: str, interaction_id: str | None) -> bool:
@@ -342,6 +369,26 @@ def _validate_process_base(workspace_id: str, base_revision: str | None, draft_i
         raise PaperSketchError("Process base revision changed; refresh the Process brief")
 
 
+def dismiss(workspace_id: str, thread_id: str, choice: SketchDismiss) -> dict:
+    with open_sqlite_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        head = _head(conn, workspace_id, thread_id)
+        if head["current_revision"] != choice.revision:
+            raise PaperSketchError("Sketch changed; review its current revision")
+        if head["handoff_state"] == "reserved":
+            raise PaperSketchError("A sketch handoff is in progress")
+        if head["handoff_state"] not in {"idle", "failed"}:
+            raise PaperSketchError("Sketch interpretation is already closed")
+        conn.execute(
+            "UPDATE paper_sketch_threads SET handoff_state='dismissed',confirmed_revision=NULL,"
+            "destination=NULL,base_revision=NULL,draft_id=NULL "
+            "WHERE workspace_id=? AND thread_id=? AND current_revision=?",
+            (workspace_id, thread_id, choice.revision),
+        )
+        conn.commit()
+        return _view(conn, workspace_id, thread_id)
+
+
 def confirm(workspace_id: str, thread_id: str, choice: SketchConfirmation) -> dict:
     with open_sqlite_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -439,7 +486,7 @@ def compile_process(payload: PaperSketchInput) -> list[dict]:
 
 def handoff(workspace_id: str, thread_id: str, request: SketchHandoff, *, sketch_id: str | None = None) -> dict:
     from app.modules.workspace_actions import service
-    from app.modules.workspace_actions.bluecad_actions import create_draft_from_confirmed_paper
+    from app.modules.workspace_actions.bluecad_actions import create_draft_from_confirmed_paper, paper_cad_spec
     from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
 
     if request.run:
@@ -447,6 +494,8 @@ def handoff(workspace_id: str, thread_id: str, request: SketchHandoff, *, sketch
     with open_sqlite_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         head = _head(conn, workspace_id, thread_id)
+        if head["handoff_state"] == "failed":
+            raise PaperSketchError("Previous handoff failed after mutation started; inspect drafts or dismiss this sketch")
         if (head["current_revision"] != request.revision or head["confirmed_revision"] != request.revision
                 or head["destination"] != request.destination or head["handoff_state"] != "idle"):
             raise PaperSketchError("Handoff is stale, unconfirmed, or already used")
@@ -475,8 +524,11 @@ def handoff(workspace_id: str, thread_id: str, request: SketchHandoff, *, sketch
             (workspace_id, thread_id),
         )
         conn.commit()
+    mutated = False
     try:
         if request.destination == "cad":
+            paper_cad_spec(payload)
+            mutated = True
             result = create_draft_from_confirmed_paper(workspace_id, revision_row["sketch_id"], payload)
             output = {"destination": "cad", "candidate_id": result.id}
         else:
@@ -487,6 +539,7 @@ def handoff(workspace_id: str, thread_id: str, request: SketchHandoff, *, sketch
             origin = ActionOrigin(kind="local", thread_id=thread_id,
                                   interaction_id=revision_row["source_interaction_id"],
                                   model="paper-sketch-confirmed")
+            mutated = True
             outcome = service.submit(workspace_id, action_request, origin)
             if outcome.state == "proposed":
                 outcome = service.apply(workspace_id, outcome.action_id)
@@ -494,20 +547,26 @@ def handoff(workspace_id: str, thread_id: str, request: SketchHandoff, *, sketch
                 raise PaperSketchError(outcome.reason or "Process draft handoff was refused")
             output = {"destination": "process", "draft_id": outcome.draft_id,
                       "result_revision": outcome.result_revision}
-    except Exception:
         with open_sqlite_connection() as conn:
             conn.execute(
-                "UPDATE paper_sketch_threads SET handoff_state='idle' WHERE workspace_id=? AND thread_id=? "
-                "AND current_revision=? AND handoff_state='reserved'",
-                (workspace_id, thread_id, request.revision),
+                "UPDATE paper_sketch_threads SET handoff_state='done',handoff_result=? "
+                "WHERE workspace_id=? AND thread_id=? AND current_revision=? AND handoff_state='reserved'",
+                (json.dumps(output), workspace_id, thread_id, request.revision),
             )
             conn.commit()
+    except Exception as exc:
+        next_state = "failed" if mutated else "idle"
+        error_payload = json.dumps({"error": str(exc)}) if mutated else None
+        with open_sqlite_connection() as conn:
+            conn.execute(
+                "UPDATE paper_sketch_threads SET handoff_state=?,handoff_result=? "
+                "WHERE workspace_id=? AND thread_id=? AND current_revision=? AND handoff_state='reserved'",
+                (next_state, error_payload, workspace_id, thread_id, request.revision),
+            )
+            conn.commit()
+        if mutated and not isinstance(exc, PaperSketchError):
+            raise PaperSketchError(
+                f"Draft handoff failed after mutation started; inspect drafts before retrying: {exc}"
+            ) from exc
         raise
-    with open_sqlite_connection() as conn:
-        conn.execute(
-            "UPDATE paper_sketch_threads SET handoff_state='done',handoff_result=? "
-            "WHERE workspace_id=? AND thread_id=? AND current_revision=? AND handoff_state='reserved'",
-            (json.dumps(output), workspace_id, thread_id, request.revision),
-        )
-        conn.commit()
     return output

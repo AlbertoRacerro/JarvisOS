@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { API_BASE_URL } from "../../api/client";
 import NumericInput from "../ui/NumericInput";
-import { confirmPaperSketch, correctPaperSketch, getPaperSketch, getSurfaceBrief, handoffPaperSketch } from "../../api/workspaceActions";
+import { confirmPaperSketch, correctPaperSketch, dismissPaperSketch, getPaperSketch, getSurfaceBrief, handoffPaperSketch } from "../../api/workspaceActions";
 import type { ActionOutcome, PaperSketch, SurfaceRef } from "../../api/workspaceActions";
 import { actionOriginLabel, actionStatePresentation, actionSummaryText } from "./workspaceActionPresentation";
 import { studioProposalView } from "./studioProposalPresentation";
@@ -16,16 +16,16 @@ function PaperSketchCard({ initial, processSurface, onChanged }: { initial: Pape
   const [shown, setShown] = useState(initial);
   const [destination, setDestination] = useState<"cad" | "process">("cad");
   const [edits, setEdits] = useState<Record<string, { value: string; unit: string }>>({});
-  const [processBase, setProcessBase] = useState<{ revision: string; draftId: string | null } | null>(null);
+  const [processBase, setProcessBase] = useState<{ revision: string; draftId: string | null; summary: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<string | null>(null);
-  useEffect(() => { setShown(initial); }, [initial.revision, initial.confirmed_destination, initial.handoff_state]);
+  useEffect(() => { setShown(initial); }, [initial.revision, initial.confirmed_destination, initial.handoff_state, initial.handoff_error]);
   useEffect(() => {
     if (destination !== "process") return;
     let active = true;
     void getSurfaceBrief(shown.workspace_id, processSurface?.route_id === "design-process" ? processSurface : { route_id: "design-process" })
-      .then(brief => { if (active && brief.base_revision) setProcessBase({ revision: brief.base_revision, draftId: brief.draft_id }); })
+      .then(brief => { if (active && brief.base_revision) setProcessBase({ revision: brief.base_revision, draftId: brief.draft_id, summary: brief.summary }); })
       .catch(caught => { if (active) setError(caught instanceof Error ? caught.message : "Schema Process non disponibile"); });
     return () => { active = false; };
   }, [destination, shown.workspace_id, processSurface?.route_id, processSurface?.draft_id]);
@@ -63,12 +63,25 @@ function PaperSketchCard({ initial, processSurface, onChanged }: { initial: Pape
     <label>Destinazione <select aria-label="Destinazione schizzo" value={destination} onChange={event => { setDestination(event.target.value as "cad" | "process"); setError(null); }}>
       <option value="cad">CAD</option><option value="process">Process</option>
     </select></label>
+    {destination === "process" ? (
+      <p className="jarvis-paper-sketch-base" role="status">
+        {processBase
+          ? (processBase.revision === "new" || !processBase.draftId
+            ? `Base Process: nuovo flowsheet (new)${processBase.summary ? ` · ${processBase.summary}` : ""}`
+            : `Base Process: bozza ${processBase.draftId.slice(0, 8)} · revisione ${processBase.revision.slice(0, 12)}${processBase.summary ? ` · ${processBase.summary}` : ""}`)
+          : "Caricamento base Process…"}
+      </p>
+    ) : null}
     {missing.length ? <p role="status">Dimensioni richieste ancora illeggibili: {missing.join(", ")}</p> : null}
+    {shown.handoff_state === "dismissed" ? <p role="status">Interpretazione scartata. Le normali azioni CAD e Process sono di nuovo disponibili.</p> : null}
+    {shown.handoff_state === "failed" ? <p role="alert">Creazione bozza interrotta dopo l&apos;avvio della modifica{shown.handoff_error ? `: ${shown.handoff_error}` : ""}. Verifica le bozze esistenti o scarta questo schizzo.</p> : null}
     <div className="jarvis-action-card__buttons">
       <button type="button" disabled={busy || Boolean(missing.length) || shown.handoff_state !== "idle" || Boolean(shown.confirmed_destination) || (destination === "process" && !processBase)}
         onClick={() => void act(() => confirmPaperSketch(shown, destination, baseRevision, draftId))}>Conferma revisione {shown.revision.slice(0, 8)} per {destination === "cad" ? "CAD" : "Process"}</button>
       <button type="button" disabled={busy || Boolean(missing.length) || shown.confirmed_destination !== destination || shown.handoff_state !== "idle" || (destination === "process" && !processBase)}
         onClick={() => void act(() => handoffPaperSketch(shown, destination, baseRevision, draftId))}>Crea bozza {destination === "cad" ? "CAD" : "Process"}</button>
+      <button type="button" className="jarvis-link-button" disabled={busy || (shown.handoff_state !== "idle" && shown.handoff_state !== "failed")}
+        onClick={() => void act(() => dismissPaperSketch(shown))}>Scarta schizzo</button>
     </div>
     {error ? <p role="alert">{error}</p> : null}{result ? <p role="status">{result}</p> : null}
   </section>;

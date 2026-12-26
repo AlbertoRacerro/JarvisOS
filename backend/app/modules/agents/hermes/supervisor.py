@@ -1873,11 +1873,11 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
             return {**read, "catalogue": service.flowsheet_catalogue()} if expected_surface == "process" else read, error
         surface = str((constraints or {})["surface"])
         if surface == "process":
-            from app.modules.ai.paper_sketch import has_active, interaction_has_local_image
+            from app.modules.ai.paper_sketch import blocks_direct_action
 
             ref = call.session_ref
             thread_id = ref.jarvis_thread_id if ref else "unknown"
-            if has_active(workspace_id, thread_id) or interaction_has_local_image(workspace_id, thread_id, interaction_id):
+            if blocks_direct_action(workspace_id, thread_id, interaction_id):
                 return None, "paper_sketch_process_requires_confirmed_draft_only_handoff"
         # The grant, not the model, names the surface and (for Process) the draft.
         scoped = {**call.arguments, "surface": surface}
@@ -1970,8 +1970,8 @@ def _cad_draft_tool(call: Any, workspace_id: str, error: str, interaction_id: st
 
     from app.modules.ai.paper_sketch import (
         PaperSketchInput,
+        blocks_direct_action,
         create_from_image,
-        has_active,
         interaction_has_local_image,
     )
     from app.modules.workspace_actions import service
@@ -1995,7 +1995,7 @@ def _cad_draft_tool(call: Any, workspace_id: str, error: str, interaction_id: st
                     "missing_cad": stored["missing_cad"], "missing_process": stored["missing_process"],
                     "preview_url": stored["preview_url"],
                     "summary": "The operator must correct required unreadable values, choose CAD or Process, and confirm the displayed revision."}, error
-        if photo_turn or has_active(workspace_id, thread_id):
+        if blocks_direct_action(workspace_id, thread_id, interaction_id):
             return None, "paper_sketch_requires_revision_bound_user_confirmation"
         if op not in {"render_sketch", "create_draft"}:
             return None, "invalid_arguments"
