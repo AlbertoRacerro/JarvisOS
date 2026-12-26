@@ -117,11 +117,12 @@ def _words(key: str) -> str:
 
 
 def _process_numbers(workspace_id: str, *, settle: bool = True) -> list[DesignNumber]:
-    draft_id = draft.latest_draft_id(workspace_id)
+    read_only = not settle
+    draft_id = draft.latest_draft_id(workspace_id, read_only=read_only)
     if draft_id is None:
         return []
-    directory = draft.draft_dir(workspace_id, draft_id)
-    state = draft.projection(workspace_id, draft_id)["results"]
+    directory = draft.draft_dir(workspace_id, draft_id, read_only=read_only)
+    state = draft.projection(workspace_id, draft_id, read_only=read_only)["results"]
     runs = draft.list_runs(directory) if settle else draft.list_runs(directory, strict=True)
     run = next((item for item in runs if item.get("run_id") == state.get("run_id")), None)
     if run is None:

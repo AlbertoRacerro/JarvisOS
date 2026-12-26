@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -1551,14 +1552,14 @@ def results_state(head: dict[str, Any], runs: list[dict[str, Any]], document: di
             try:
                 current = mixed.fingerprint(document, mixed.partition(document),
                                             workspace_id) == solved["process_fingerprint"]
-            except (DraftError, KeyError, TypeError, ValueError):
+            except (DraftError, KeyError, TypeError, ValueError, sqlite3.Error):
                 current = False
         elif solved.get("result_fingerprint"):
             try:
                 current = result_fingerprint(document, dwsim_version=solved["dwsim_version"],
                                              mcp_sha256=solved["mcp_sha256"],
                                              workspace_id=workspace_id) == solved["result_fingerprint"]
-            except (DraftError, KeyError, TypeError, ValueError):
+            except (DraftError, KeyError, TypeError, ValueError, sqlite3.Error):
                 current = False
         elif solved.get("process_fingerprint"):
             # Layout (positions, orientation, routes) never decides staleness; process meaning does.
@@ -1814,7 +1815,7 @@ def projection(workspace_id: str, draft_id: str, *, read_only: bool = False) -> 
             edits_since += sum(1 for op in revision.get("ops", []) if op.get("op") not in LAYOUT_OPS)
     feed_basis = pbr_validation.pbr_feed_basis(document)
     scripts = kinetics_scripts(document)
-    results = results_state(head, runs, document, edits_since, workspace_id)
+    results = results_state(head, runs, document, edits_since, None if read_only else workspace_id)
     if read_only:
         links: list[dict[str, Any]] = []
         studio_status: dict[str, Any] = {}

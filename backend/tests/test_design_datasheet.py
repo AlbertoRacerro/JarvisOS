@@ -305,7 +305,7 @@ def test_aggregation_and_desktop_reads_do_not_change_data_root(design, monkeypat
     (run_dir / "run.json").write_text(json.dumps({
         "run_id": "run-1", "action": "run", "draft_revision": process_draft.projection(project, draft_id)["revision"],
         "status": "completed", "started_at": "2026-01-01T00:00:00Z", "finished_at": "2026-01-01T00:01:00Z",
-        "outcome": {"state": "converged"},
+        "outcome": {"state": "converged", "results_available": False},
     }))
     with open_sqlite_connection() as connection:
         connection.execute(
@@ -330,7 +330,7 @@ def test_aggregation_and_desktop_reads_do_not_change_data_root(design, monkeypat
     try:
         response = sheet.get_datasheet(project, version)
         assert response.project_id == project
-        assert "process" not in response.unreadable
+        assert response.unreadable == []
         assert response.process.status == "available"
         assert "process_unit" not in response.components[0].unreadable
         assert response.components[0].parameters[0].key == "outlet_temperature"
@@ -344,3 +344,27 @@ def test_aggregation_and_desktop_reads_do_not_change_data_root(design, monkeypat
         assert not wal.exists() or wal.read_bytes() == b""
     finally:
         os.chmod(db_path, 0o644)
+
+
+def test_hermes_surface_grant_scoping_for_design_datasheet():
+    from types import SimpleNamespace
+
+    from app.modules.ai.thread_service import _install_surface_grants
+    from app.modules.workspace_actions.models import SurfaceBrief, SurfaceRef
+
+    for surface, route_id, question, expected in (
+        ("none", None, "hello", False),
+        ("process", "design-process", "check flowsheet", False),
+        ("bluecad", "design-bluecad", "check tube", False),
+        ("versions", "design-versions", "compare variants", True),
+        ("none", "design-project", "hello", True),
+        ("process", "design-process", "show the scheda tecnica", True),
+        ("none", None, "read the engineering datasheet", True),
+    ):
+        worker = SimpleNamespace(live_grants={})
+        brief = SurfaceBrief(surface=surface, route_id=route_id or "none", workspace_id="ws-510",
+                             summary="test", text="test", digest="sha256:" + "a" * 64)
+        ref = SurfaceRef(route_id=route_id) if route_id else None
+        _install_surface_grants(worker, "ws-510", "thread-510", ref, brief, question=question)
+        caps = {grant.capability_id for grant in worker.live_grants.values()}
+        assert ("jarvis.design_datasheet_read" in caps) is expected
