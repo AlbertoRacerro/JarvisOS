@@ -26,6 +26,7 @@ from app.core.database import open_sqlite_connection
 from app.core.paths import build_paths
 from app.modules.agents.hermes.broker_mcp import _TOOL_DISCOVER_TOOL
 from app.modules.agents.hermes.document_chat import document_request, document_tool, documents_only
+from app.modules.agents.hermes.document_counts import DocumentCounts, comparison_check
 from app.modules.agents.hermes.effort_choice import choose_effort
 from app.modules.agents.hermes.message_budget import (
     DEFAULT_STEP_OVERHEAD,
@@ -1384,6 +1385,7 @@ def dispatch_tool(
     patent_read_opener: Any = None,
     browser_page_runner: Any = None,
     active_plan: dict[str, Any] | None = None,
+    document_counts: DocumentCounts | None = None,
     turn_tool_outputs: list[dict[str, Any]] | None = None,
     turn_files: tuple[str, ...] = (),
     trigger_codes: list[str] | None = None,
@@ -1667,7 +1669,8 @@ def dispatch_tool(
                 elif call.capability_id == "jarvis.repo_read":
                     from app.modules.agents.hermes.repo_read_tool import dispatch_repo_read_tool
 
-                    result, error = dispatch_repo_read_tool(call, scope.workspace_id, error, grant=grant)
+                    result, error = dispatch_repo_read_tool(
+                        call, scope.workspace_id, error, grant=grant, document_counts=document_counts)
                 elif call.capability_id == "jarvis.knowledge_read":
                     from app.modules.agents.hermes.knowledge_read_tool import dispatch_knowledge_read_tool
 
@@ -2137,6 +2140,7 @@ class HermesSupervisor:
         self.turn_research_count: int = 0
         self.research_budget: int | None = DEFAULT_RESEARCH_BUDGET
         self.turn_continuations: int = 0
+        self.document_counts = DocumentCounts()
         self.turn_tool_outputs: list[dict[str, Any]] = []
         self.active_turn_plan: dict[str, Any] = {"steps": [], "findings": []}
         self.active_turn_prompt: str = ""
@@ -2534,6 +2538,12 @@ class HermesSupervisor:
                     record_event("hermes.turn_guard", payload)
 
                 def pre_answer_check(answer_text: str) -> str | None:
+                    if private:
+                        if self.turn_number_repair_used:
+                            return None
+                        message = comparison_check(answer_text, self.turn_tool_outputs)
+                        self.turn_number_repair_used = bool(message)
+                        return message
                     if self.turn_number_repair_used or self.turn_estimates:
                         return None  # estimates are checked after the answer, without keeping the user waiting
                     try:
@@ -2743,6 +2753,7 @@ class HermesSupervisor:
                                        patent_read_opener=self.patent_read_opener,
                                        browser_page_runner=self.browser_page_runner,
                                        active_plan=self.active_turn_plan,
+                                       document_counts=self.document_counts,
                                        turn_tool_outputs=self.turn_tool_outputs,
                                        turn_files=tuple(item.text for item in self.active_turn_files),
                                        trigger_codes=self.turn_fired_triggers,
@@ -3183,6 +3194,7 @@ class HermesSupervisor:
         self.active_interaction_id = interaction_id
         self.turn_research_count = 0
         self.turn_continuations = 0
+        self.document_counts = DocumentCounts()
         self.turn_tool_outputs.clear()
         self.active_turn_plan = {"steps": [], "findings": []}
         self.active_turn_prompt = prompt
@@ -3315,7 +3327,7 @@ class HermesSupervisor:
         self.active_turn_effort = effort
         self.turn_ways = list(ways or [])
         self.turn_conversation = ways is not None and not light
-        self.turn_estimates = self.turn_conversation and "calculate" not in self.turn_ways
+        self.turn_estimates = self.turn_conversation and "calculate" not in self.turn_ways and not documents_only(self.live_grants)
         session = chat_session(self.session.jarvis_thread_id)
         if ways is None or documents_only(self.live_grants):  # otherwise notes are heard since read_ways
             with self.notes_lock:
@@ -3326,6 +3338,7 @@ class HermesSupervisor:
                 prompt, interaction_id=interaction_id, context_blocks=context_blocks, allowed_tools=allowed_tools,
                 sheldon_mode=sheldon_mode, light=light, turn_timeout=turn_timeout, test_time_attempts=test_time_attempts)
         finally:
+            self.document_counts = DocumentCounts()
             abort_request(session)  # the turn is over: a step nobody waits for must not keep the model busy
             self.active_turn_images = []
             self.active_turn_files = []

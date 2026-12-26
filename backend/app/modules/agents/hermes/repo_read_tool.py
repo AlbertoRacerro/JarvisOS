@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core import packs
+from app.modules.agents.hermes.document_counts import DocumentCounts
 from app.modules.agents.hermes.ip_boundary import (
     CLOUD_IP_MODE_NO_CLOUD,
     CLOUD_IP_MODE_SANITIZED,
@@ -347,6 +348,7 @@ def dispatch_repo_read_tool(
     default_error: str,
     *,
     grant: CapabilityGrantRef | None = None,
+    document_counts: DocumentCounts | None = None,
     route_class: str | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """Execute a strictly read-only repository and private pack read operation for Hermes."""
@@ -369,7 +371,7 @@ def dispatch_repo_read_tool(
             return None, "capability_denied"
         if isinstance(document_path := raw_args.get("path"), str):
             raw_args["path"] = relative_document_path(document_path, roots)
-        return read_documents(roots, raw_args)
+        return read_documents(roots, raw_args, counts=document_counts)
 
     op = raw_args.get("op")
     if not isinstance(op, str) or op not in _ALLOWED_OPS:
