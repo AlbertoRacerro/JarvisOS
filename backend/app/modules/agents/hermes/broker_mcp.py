@@ -1358,6 +1358,104 @@ _RECORDS_ACT_TOOL = {
         "additionalProperties": False,
     },
 }
+_QUEUE_READ_TOOL = {
+    "name": "jarvis_queue_read",
+    "description": "Read the live ordered supervisor queue (active and paused directives, lane counts, optional search query). Local-only.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "lane": {"type": "string", "maxLength": 32},
+            "query": {"type": "string", "maxLength": 120},
+            "include_paused": {"type": "boolean"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 60},
+        },
+        "required": ["grant_id"],
+        "additionalProperties": False,
+    },
+}
+_QUEUE_ACT_TOOL = {
+    "name": "jarvis_queue_act",
+    "description": (
+        "Modify the supervisor queue (local-only). "
+        "Reordering (queue_move) and pause/resume (queue_set_state) apply immediately with Undo. "
+        "Adding (queue_add) or closing/splitting (queue_close) creates a 1-click confirmation card. "
+        "Do not mix immediate ops and confirm ops in one call."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "actions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                    "oneOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "queue_move"},
+                                "req_id": {"type": "string", "minLength": 1, "maxLength": 64},
+                                "lane": {"type": "string", "minLength": 1, "maxLength": 32},
+                                "first": {"type": "boolean"},
+                                "after": {"type": "string", "maxLength": 64},
+                                "reason": {"type": "string", "minLength": 1, "maxLength": 180},
+                            },
+                            "required": ["op", "req_id", "lane", "reason"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "queue_set_state"},
+                                "req_id": {"type": "string", "minLength": 1, "maxLength": 64},
+                                "queue_state": {"type": "string", "enum": ["active", "paused"]},
+                                "reason": {"type": "string", "minLength": 1, "maxLength": 240},
+                            },
+                            "required": ["op", "req_id", "queue_state", "reason"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "queue_add"},
+                                "kind": {"type": "string", "enum": ["task", "rule"]},
+                                "text": {"type": "string", "minLength": 1, "maxLength": 400},
+                                "lane": {"type": "string", "minLength": 1, "maxLength": 32},
+                                "first": {"type": "boolean"},
+                                "after": {"type": "string", "maxLength": 64},
+                                "done_criterion": {"type": "string", "maxLength": 300},
+                                "specs": {"type": "array", "items": {"type": "string", "maxLength": 32}, "maxItems": 8},
+                            },
+                            "required": ["op", "text"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "queue_close"},
+                                "req_id": {"type": "string", "minLength": 1, "maxLength": 64},
+                                "mode": {"type": "string", "enum": ["done", "partial_done", "supersede"]},
+                                "reason": {"type": "string", "minLength": 1, "maxLength": 300},
+                                "completed_text": {"type": "string", "maxLength": 400},
+                                "remaining_text": {"type": "string", "maxLength": 400},
+                                "pr": {"type": "integer"},
+                                "test_ref": {"type": "string", "maxLength": 200},
+                                "guard": {"type": "string", "maxLength": 200},
+                            },
+                            "required": ["op", "req_id", "mode", "reason"],
+                            "additionalProperties": False,
+                        },
+                    ]
+                },
+            },
+            "rationale": {"type": "string", "maxLength": 600},
+        },
+        "required": ["grant_id", "actions"],
+        "additionalProperties": False,
+    },
+}
 _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOOL, _KNOWLEDGE_READ_TOOL,
           _PROCESS_READ_TOOL, _PROCESS_ACT_TOOL,
           _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _FREECAD_PARAMS_READ_TOOL, _FREECAD_PARAMS_ACT_TOOL,
@@ -1367,7 +1465,7 @@ _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOO
           _GENERIC_CFD_READ_TOOL, _GENERIC_CFD_ACT_TOOL, _DESIGN_DATASHEET_READ_TOOL,
           _STRUCTURAL_SCREENING_READ_TOOL,
           _FREECAD_FEM_READ_TOOL, _FREECAD_FEM_ACT_TOOL,
-          _RECORDS_READ_TOOL, _RECORDS_ACT_TOOL,
+          _RECORDS_READ_TOOL, _RECORDS_ACT_TOOL, _QUEUE_READ_TOOL, _QUEUE_ACT_TOOL,
           _BLOCKER_COVERAGE_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_WEB_SEARCH_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,

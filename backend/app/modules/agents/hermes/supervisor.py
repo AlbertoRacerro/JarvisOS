@@ -61,6 +61,7 @@ from app.modules.agents.hermes.ways import (
     ESTIMATE_RULE,
     WAYS_EVENT,
     criticism,
+    needs_number_check,
     previous_ways,
     recognise_ways,
     ways_guide,
@@ -167,6 +168,8 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_freecad_fem_act", "jarvis_freecad_fem_act",
                                   "mcp__jarvis__jarvis_records_read", "jarvis_records_read",
                                   "mcp__jarvis__jarvis_records_act", "jarvis_records_act",
+                                  "mcp__jarvis__jarvis_queue_read", "jarvis_queue_read",
+                                  "mcp__jarvis__jarvis_queue_act", "jarvis_queue_act",
                                   "mcp__jarvis__jarvis_blocker_coverage_act", "jarvis_blocker_coverage_act",
                                   "mcp__jarvis__jarvis_environment_fetch", "jarvis_environment_fetch",
                                   "mcp__jarvis__jarvis_bench_read", "mcp__jarvis__jarvis_bench_run",
@@ -297,6 +300,14 @@ _HERMES_RECORDS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.records_act", route_id="ai-threads", action_class="PROPOSE",
     label="Create roadmap items, dated reminders, and project decisions immediately with Undo",
 )
+_HERMES_QUEUE_READ_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.queue_read", route_id="ai-threads", action_class="READ",
+    label="Read live ordered supervisor queue and directive counts",
+)
+_HERMES_QUEUE_ACT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.queue_act", route_id="ai-threads", action_class="PROPOSE",
+    label="Reorder/pause supervisor queue immediately with Undo or propose adding/closing directives",
+)
 _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.blocker_coverage_act", route_id="ai-threads", action_class="PROPOSE",
     label="Create, update, link, or propose measurements on project blockers",
@@ -425,6 +436,10 @@ _TOOL_CAPABILITIES = {
     "mcp__jarvis__jarvis_records_read": "jarvis.records_read",
     "jarvis_records_act": "jarvis.records_act",
     "mcp__jarvis__jarvis_records_act": "jarvis.records_act",
+    "jarvis_queue_read": "jarvis.queue_read",
+    "mcp__jarvis__jarvis_queue_read": "jarvis.queue_read",
+    "jarvis_queue_act": "jarvis.queue_act",
+    "mcp__jarvis__jarvis_queue_act": "jarvis.queue_act",
     "jarvis_blocker_coverage_act": "jarvis.blocker_coverage_act",
     "mcp__jarvis__jarvis_blocker_coverage_act": "jarvis.blocker_coverage_act",
     "jarvis_environment_fetch": "jarvis.environment_fetch",
@@ -446,7 +461,7 @@ for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABIL
                     _HERMES_DESIGN_DATASHEET_READ_CAPABILITY,
                     _HERMES_STRUCTURAL_SCREENING_READ_CAPABILITY,
                     _HERMES_FREECAD_FEM_READ_CAPABILITY, _HERMES_FREECAD_FEM_ACT_CAPABILITY,
-                    _HERMES_RECORDS_READ_CAPABILITY, _HERMES_RECORDS_ACT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
+                    _HERMES_RECORDS_READ_CAPABILITY, _HERMES_RECORDS_ACT_CAPABILITY, _HERMES_QUEUE_READ_CAPABILITY, _HERMES_QUEUE_ACT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
                     _HERMES_DEV_READ_CAPABILITY, _HERMES_REPO_READ_CAPABILITY,
                     _HERMES_KNOWLEDGE_READ_CAPABILITY,
                     _HERMES_PAPER_SEARCH_CAPABILITY,
@@ -1644,6 +1659,21 @@ def dispatch_tool(
                         interaction_id=interaction_id,
                         ai_job_id=ai_job_id,
                     )
+                elif call.capability_id == "jarvis.queue_read":
+                    from app.modules.agents.hermes.queue_tool import dispatch_queue_read_tool
+
+                    result, error = dispatch_queue_read_tool(call, scope.workspace_id, error, grant=grant)
+                elif call.capability_id == "jarvis.queue_act":
+                    from app.modules.agents.hermes.queue_tool import dispatch_queue_act_tool
+
+                    result, error = dispatch_queue_act_tool(
+                        call,
+                        scope.workspace_id,
+                        error,
+                        grant=grant,
+                        interaction_id=interaction_id,
+                        ai_job_id=ai_job_id,
+                    )
                 elif call.capability_id == "jarvis.blocker_coverage_act":
                     from app.modules.agents.hermes.blocker_coverage_tool import (
                         dispatch_blocker_coverage_act_tool,
@@ -2541,7 +2571,9 @@ class HermesSupervisor:
                     if private:
                         if self.turn_number_repair_used:
                             return None
-                        message = comparison_check(answer_text, self.turn_tool_outputs)
+                        message = comparison_check(
+                            answer_text, self.turn_tool_outputs, question=self.active_turn_prompt
+                        )
                         self.turn_number_repair_used = bool(message)
                         return message
                     if self.turn_number_repair_used or self.turn_estimates:
@@ -3322,12 +3354,17 @@ class HermesSupervisor:
                 f"{len(images)} image(s) from the user are attached to this message and you can see them. "
                 "Read what they show directly; say when a detail is not legible.")}
             context_blocks = [*(context_blocks or [])[:2], note, *(context_blocks or [])[2:]]
+        self.active_turn_prompt = prompt
         self.active_turn_images = list(images or [])
         self.active_turn_files = list(files or [])
         self.active_turn_effort = effort
         self.turn_ways = list(ways or [])
         self.turn_conversation = ways is not None and not light
-        self.turn_estimates = self.turn_conversation and "calculate" not in self.turn_ways and not documents_only(self.live_grants)
+        self.turn_estimates = (
+            self.turn_conversation
+            and not documents_only(self.live_grants)
+            and needs_number_check(prompt, self.turn_ways)
+        )
         session = chat_session(self.session.jarvis_thread_id)
         if ways is None or documents_only(self.live_grants):  # otherwise notes are heard since read_ways
             with self.notes_lock:

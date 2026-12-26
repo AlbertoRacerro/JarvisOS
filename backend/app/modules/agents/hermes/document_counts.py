@@ -133,8 +133,17 @@ class DocumentCounts:
         return {"whole_file": counts}
 
 
-def comparison_check(answer: str, outputs: list[dict[str, Any]]) -> str | None:
-    """Use the existing one-pass repair only when a quantitative comparison omits evidence."""
+_COUNT_COMPARISON_RE = re.compile(
+    r"\b(?:confront\w*|differenz\w*|duplicat\w*|intersez\w*|sovrappos\w*|somma\w*|tornano|contegg\w*|"
+    r"quanti\s+id|compare|overlap|reconcil\w*|dedup\w*|intersection|reduction|riduzion\w*|riclassific\w*)\b",
+    re.I,
+)
+
+
+def comparison_check(answer: str, outputs: list[dict[str, Any]], *, question: str | None = None) -> str | None:
+    """Use the existing one-pass repair only when the user actually asked to compare/reconcile file counts."""
+    if question is not None and not _COUNT_COMPARISON_RE.search(question):
+        return None
     if not re.search(r"\d", answer):
         return None
     facts = [out["whole_file"] for out in outputs if "whole_file" in out]
@@ -148,8 +157,7 @@ def comparison_check(answer: str, outputs: list[dict[str, Any]]) -> str | None:
         return None
     intersections = [m["intersection"] for m in matches]
     return (
-        "Review your draft against whole_file. For compatible populations, explicitly give the measured "
-        f"intersection counts {intersections} and ID-to-group reductions {reductions} "
-        "with the corresponding sources. Do not equate equal-sized sets or confuse earlier and final stages. "
-        "For incompatible domains say why the match does not establish identity. Return the full revised response starting with Answer: and keep the requested format."
+        "Check your draft against whole_file concisely: report the measured intersection counts "
+        f"{intersections} and ID-to-group reductions {reductions} without equating equal-sized sets. "
+        "Keep the response brief and start with Answer: if the requested format requires it."
     )

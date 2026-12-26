@@ -87,8 +87,8 @@ TOOL_AREAS: dict[str, dict[str, Any]] = {
         ),
     },
     "code_dev": {
-        "description": "Repository file reading and JarvisOS runtime/dev inspection.",
-        "tools": ("jarvis_dev_read", "jarvis_repo_read"),
+        "description": "Repository file reading, JarvisOS runtime/dev inspection, and editable supervisor queue.",
+        "tools": ("jarvis_dev_read", "jarvis_repo_read", "jarvis_queue_read", "jarvis_queue_act"),
     },
 }
 

@@ -103,6 +103,14 @@ def document_tool(tool: dict[str, Any]) -> dict[str, Any]:
 def work_report(prompt: str) -> bool:
     """Explicit local status intent. A bare time adverb must not privatise an ordinary chat."""
     text = " ".join(prompt.casefold().split())
+    # Requests to reorder, pause, resume, add, or close items in the supervisor queue need write-capable queue tools,
+    # not the read-only local-documents chat mode.
+    if re.search(
+        r"\b(?:sposta|riordina|priorit[àa]|metti in cima|metti in pausa|sblocca|riprendi|"
+        r"aggiungi|inserisci|chiudi|archivia|modifica|cambia)\b.{0,50}\b(?:coda|direttiv[ae]|impegni|supervisor|lane)\b",
+        text,
+    ):
+        return False
     if re.search(r"\b(?:risultat[oi]|esito|come procede|a che punto|stato|avanzamento|file|report|rapporto|"
                  r"cosa ha prodotto|ha finito|dove trovo)\b", text) and not re.search(r"\b(?:sul web|online)\b", text):
         from app.modules.agents.hermes.work_results import named_report

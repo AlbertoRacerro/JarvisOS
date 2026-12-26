@@ -263,9 +263,9 @@ CHAT_WRITE_AUTHORITY = (
 )
 FINAL_TOOL_RESULT_RULES = (
     "Copy every number exactly from tool results. Fix and retry refused or failed calls; neither means data is missing. "
-    "If data is missing but a reasonable engineering default fits, use it, say why, estimate with its reliability, "
-    "and name the datum needed for rigor. Otherwise name the missing datum, why no default fits, and concrete options; "
-    "ask how to proceed."
+    "For engineering calculations or sizing, if a parameter is missing and a reasonable default fits, use it briefly "
+    "and name the assumption; otherwise state only what is missing in one line and ask how to proceed. "
+    "Never add boilerplate disclaimers or list every file path you opened unless asked."
 )
 EARLIER_RESULTS_RULE = "Results from earlier questions show how things were then: read again what may have changed."
 RESEARCH_BUDGET_NOTICE = (

@@ -68,16 +68,24 @@ def local_counts() -> dict[str, Any]:
         if not state["requirements"] and not state["intakes"]:
             return {"available": False}
         tasks = dict.fromkeys(("open", "unverified", "done", "superseded"), 0)
+        paused = 0
         rules = dict.fromkeys(("open", "superseded"), 0)
         for item in state["requirements"].values():
-            counts = tasks if item["kind"] == "task" else rules
-            counts[item["status"]] += 1
-        return {
+            if item["kind"] == "task":
+                if item["status"] == "open" and item.get("queue_state") == "paused":
+                    paused += 1
+                else:
+                    tasks[item["status"]] += 1
+            else:
+                rules[item["status"]] += 1
+        result = {
             "available": True, "partial": bool(warnings), "intakes": len(state["intakes"]),
             "tasks_by_status": tasks, "rules_by_status": rules,
-            "scope": "Recorded states by distinct requirement ID. Directive intakes can overlap tasks and rules. "
-                     "Unverified is separate from open and done. No fresh proof check.",
+            "scope": "Recorded states by distinct requirement ID. Active queue is tasks_by_status.open.",
         }
+        if paused:
+            result["paused_tasks"] = paused
+        return result
     except Exception:  # noqa: BLE001 - malformed or unreadable local evidence contributes no counts
         return {"available": False}
 

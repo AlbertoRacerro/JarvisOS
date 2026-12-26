@@ -1506,8 +1506,26 @@ export function useJarvisSidecar(
           {running ? null : interaction.number_check ? <NumberCheckNote check={interaction.number_check} /> : renderNumberProvenance(interaction.number_provenance)}
           {notice ? <p className="jarvis-bubble__notice" role="status">{notice}</p> : null}
           {interaction.assistant_text_truncated ? <p className="jarvis-bubble__notice">Questa risposta salvata è stata accorciata.</p> : null}
-          {(interaction.verification_summary?.warning_count ?? 0) > 0 ? <span className="jarvis-verification-warning" role="status" title="Controlla unità, ordini di grandezza e limiti fisici">⚠ {interaction.verification_summary?.warning_count} {interaction.verification_summary?.warning_count === 1 ? "cosa" : "cose"} da controllare</span> : null}
-          {interaction.verification_summary?.status === "not_verified" ? <span className="jarvis-verification-warning" role="status" title="Il controllo automatico di unità, ordini di grandezza e limiti fisici non è partito">Risposta non controllata</span> : null}
+          {(interaction.verification_summary?.warning_count ?? 0) > 0 ? (
+            <details className="jarvis-check jarvis-check--warning jarvis-verification-warning" data-testid="jarvis-verification-warning">
+              <summary title="Controlla unità, ordini di grandezza e limiti fisici">
+                ⚠ {interaction.verification_summary?.warning_count} {interaction.verification_summary?.warning_count === 1 ? "controllo" : "controlli"} da rivedere
+              </summary>
+              {(interaction.verification_summary?.checks?.length ?? 0) > 0 ? (
+                <ul>
+                  {interaction.verification_summary!.checks.map((chk, idx) => (
+                    <li key={`${chk.kind}-${idx}`}>{chk.summary}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </details>
+          ) : null}
+          {interaction.verification_summary?.status === "not_verified" ? (
+            <details className="jarvis-check jarvis-verification-warning" data-testid="jarvis-verification-unverified">
+              <summary title="Il controllo automatico di unità, ordini di grandezza e limiti fisici non è partito">Risposta non controllata</summary>
+              <p>Il controllo automatico di unità, ordini di grandezza e limiti fisici non è partito per questa risposta.</p>
+            </details>
+          ) : null}
           {interaction.proposal_count ? <p className="jarvis-bubble__proposals">{interaction.proposal_count}{interaction.proposals_truncated ? "+" : ""} {interaction.proposal_count === 1 ? "proposta" : "proposte"} da rivedere: non è stato applicato nulla.</p> : null}
         </div>
         {!running ? <div className="jarvis-bubble__actions">
