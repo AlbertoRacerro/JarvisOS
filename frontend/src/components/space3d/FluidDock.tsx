@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { CfdRun } from "../../api/designProject";
 import type { Follow } from "./fluidRunLogic";
+import { stopKeptText } from "./fluidRunLogic";
 import { ResidualChart } from "./LiveRun";
 import { axialProfile, checkWord, fieldBounds, fieldUnit, number, valueOnProfile, type AvailableField, type FieldName, type Motion, type ProfilePoint } from "./space3dLogic";
 
@@ -64,7 +65,9 @@ export default function FluidDock({ run, previous, shown, before, station, onSta
     ? (drop / old.pressure_gradient_pa_m - 1) * 100 : null;
   const signed = (value: number) => `${value > 0 ? "+" : ""}${number(value, 2)}%`;
   const curves = follow?.runId === run.run_id && follow.points.length ? follow.points : null;
+  const keptNotice = stopKeptText(run);
   return <section className="space3d-dock" aria-label="Risultati lungo il tubo">
+    {keptNotice ? <p className="space3d-dock__note" role="status">{keptNotice}</p> : null}
     <dl className="space3d-dock__figures">
       {typeof drop === "number" ? <Figure label="Caduta di pressione" value={number(drop)} unit="Pa/m" alert={typeof error === "number" && Math.abs(error) > 0.1}
         note={change !== null ? `${signed(change)} rispetto alla prova prima` : typeof error === "number" ? `${signed(error * 100)} rispetto a ${reference}` : undefined} /> : null}

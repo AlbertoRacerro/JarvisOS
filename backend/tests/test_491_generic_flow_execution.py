@@ -1163,3 +1163,280 @@ def test_convergence_stop_oserror_does_not_abort_run(monkeypatch, tmp_path: Path
     assert res.status == "finished" and res.residual_converged is True
 
 
+
+
+def test_keep_last_rewrites_control_dict_and_forces_residual_converged_false(monkeypatch, tmp_path: Path) -> None:
+    """Cooperative keep-last stop rewrites controlDict with stopAt writeNow and marks residual_converged=False."""
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    case_dir = tmp_path / "flow_keep_last"
+    admission = admit_generic_flow_settings(
+        {"endTime": 500, "writeInterval": 100, "residual_target": 1e-4},
+        {"endTime": "user", "writeInterval": "user", "residual_target": "user"},
+        host_readings=HOST,
+    )
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+    keep_last = Event()
+    log_text = _solver_log(11, thermal=False, turb=("k", "omega"), residual=1e-6)
+    saw_write_now: list[bool] = []
+
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        ctrl = Path(cwd) / "system" / "controlDict"
+        lines = log_text.splitlines(keepends=True)
+        for idx, line in enumerate(lines):
+            if idx == 1:
+                keep_last.set()
+            if on_stdout is not None:
+                on_stdout(line)
+            if idx >= 2:
+                saw_write_now.append("writeNow" in ctrl.read_text(encoding="utf-8"))
+        _write_fake_postprocessing(Path(cwd), final_time="11", phi_in=-0.2, phi_out=0.2, p_in_kin=0.05, p_out_kin=0.0)
+        return ToolRunResult(0, log_text, "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", fake_run)
+    res = execute_generic_flow(
+        admission,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=case_dir,
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+        keep_last=keep_last,
+    )
+    assert res.status == "finished"
+    assert res.user_stopped_kept is True
+    assert res.residual_converged is False
+    assert saw_write_now and all(saw_write_now)
+    assert res.observables
+
+
+def test_keep_last_controldict_failure_and_natural_end_preserve_convergence(monkeypatch, tmp_path: Path) -> None:
+    """Failed controlDict rewrite or late keep_last at natural end must not set user_stopped_kept=True."""
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    admission = admit_generic_flow_settings(
+        {"endTime": 500, "writeInterval": 100, "residual_target": 1e-4},
+        {"endTime": "user", "writeInterval": "user", "residual_target": "user"},
+        host_readings=HOST,
+    )
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+    log_text = _solver_log(11, thermal=False, turb=("k", "omega"), residual=1e-6)
+
+    # 1) controlDict rewrite fails during keep_last
+    keep_last = Event()
+    logs: list[tuple[str, str]] = []
+    monkeypatch.setattr(generic_flow_execution, "_ask_safe_stop", lambda *args, **kwargs: False)
+
+    def fake_run_fail(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        for idx, line in enumerate(log_text.splitlines(keepends=True)):
+            if idx == 1:
+                keep_last.set()
+            if on_stdout is not None:
+                on_stdout(line)
+        _write_fake_postprocessing(Path(cwd), final_time="11", phi_in=-0.2, phi_out=0.2, p_in_kin=0.05, p_out_kin=0.0)
+        return ToolRunResult(0, log_text, "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", fake_run_fail)
+    res_fail = execute_generic_flow(
+        admission,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=tmp_path / "flow_fail_rewrite",
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+        keep_last=keep_last,
+        on_log=lambda tool, msg: logs.append((tool, msg)),
+    )
+    assert res_fail.status == "finished"
+    assert res_fail.user_stopped_kept is False
+    assert res_fail.residual_converged is True
+    assert any("controlDict" in msg for _, msg in logs)
+
+    # 2) keep_last set after stdout finishes (natural end)
+    keep_last_late = Event()
+
+    def fake_run_late(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        for line in log_text.splitlines(keepends=True):
+            if on_stdout is not None:
+                on_stdout(line)
+        keep_last_late.set()
+        _write_fake_postprocessing(Path(cwd), final_time="11", phi_in=-0.2, phi_out=0.2, p_in_kin=0.05, p_out_kin=0.0)
+        return ToolRunResult(0, log_text, "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", fake_run_late)
+    res_late = execute_generic_flow(
+        admission,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=tmp_path / "flow_late_keep",
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+        keep_last=keep_last_late,
+    )
+    assert res_late.status == "finished"
+    assert res_late.user_stopped_kept is False
+    assert res_late.residual_converged is True
+
+
+def test_two_phase_euler_refuses_keep_last(tmp_path: Path) -> None:
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    admission = admit_generic_flow_settings(
+        {"solver_mode": "twoPhaseEulerFoam"},
+        {"solver_mode": "user"},
+        host_readings=HOST,
+    )
+    keep_last = Event()
+    keep_last.set()
+    res = execute_generic_flow(
+        admission,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=tmp_path / "flow_euler_keep",
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+        keep_last=keep_last,
+    )
+    assert res.status == "refused"
+    assert any("keep_last" in r for r in res.reasons)
+
+
+def test_buffered_full_generic_run_preserves_convergence(monkeypatch, tmp_path: Path) -> None:
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    admission = admit_generic_flow_settings({"endTime": 10}, {"endTime": "user"}, host_readings=HOST)
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+    keep = Event()
+    log = _solver_log(10)
+
+    def run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        keep.set()  # Drain output after the full solver run has already finished.
+        on_stdout(log)
+        _write_fake_postprocessing(Path(cwd), final_time="10", phi_in=-0.2, phi_out=0.2, p_in_kin=0.05, p_out_kin=0.0)
+        return ToolRunResult(0, log, "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", run)
+    result = execute_generic_flow(admission, mesh_run_id=mesh_rec["run_id"], mesh_run_record=mesh_rec,
+                                  mesh_setup=mesh_setup, mesh_case_dir=mesh_dir, case_dir=tmp_path / "flow",
+                                  current_candidate_digest=CANDIDATE_DIGEST,
+                                  current_mesh_setup_digest=MESH_SETUP_DIGEST, keep_last=keep)
+    assert result.status == "finished"
+    assert not result.user_stopped_kept and result.residual_converged
+
+
+def test_two_phase_rejects_unset_event_but_delegates_without_one(monkeypatch, tmp_path: Path) -> None:
+    from app.modules.bluecad.cfd_pipe import euler_euler_execution
+
+    admission = admit_generic_flow_settings({"solver_mode": "twoPhaseEulerFoam"}, {"solver_mode": "user"}, host_readings=HOST)
+    called = []
+    sentinel = object()
+    monkeypatch.setattr(euler_euler_execution, "execute_euler_euler", lambda *args, **kwargs: called.append(True) or sentinel)
+    kwargs = dict(mesh_run_id="mesh", mesh_run_record={}, mesh_setup={}, mesh_case_dir=tmp_path,
+                  case_dir=tmp_path / "flow", current_candidate_digest="candidate", current_mesh_setup_digest="setup")
+    result = execute_generic_flow(admission, keep_last=Event(), **kwargs)
+    assert result.status == "refused" and "keep_last" in result.reasons[0]
+    assert not called
+    assert execute_generic_flow(admission, **kwargs) is sentinel
+    assert called == [True]
+
+
+def test_generic_keep_last_rewrites_controldict_when_solver_emits_no_further_stdout(monkeypatch, tmp_path: Path) -> None:
+    import time
+
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    admission = admit_generic_flow_settings({"endTime": 100, "writeInterval": 100}, {"endTime": "user", "writeInterval": "user"}, host_readings=HOST)
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+    keep_last = Event()
+    case_dir = tmp_path / "flow_silent_keep"
+    control = case_dir / "system" / "controlDict"
+    part1 = _solver_log(1, thermal=False, turb=("k", "omega"), residual=1e-2).removesuffix("End\n")
+    saw_rewrite_before_end = False
+
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        nonlocal saw_rewrite_before_end
+        if on_stdout is not None:
+            on_stdout(part1)
+        keep_last.set()
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            if "stopAt writeNow;" in control.read_text(encoding="utf-8"):
+                saw_rewrite_before_end = True
+                break
+            time.sleep(0.005)
+        if on_stdout is not None:
+            on_stdout("End\n")
+        _write_fake_postprocessing(Path(cwd), final_time="1", phi_in=-0.2, phi_out=0.2, p_in_kin=0.05, p_out_kin=0.0)
+        return ToolRunResult(0, part1 + "End\n", "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", fake_run)
+    res = execute_generic_flow(
+        admission,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=case_dir,
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+        keep_last=keep_last,
+    )
+    assert saw_rewrite_before_end
+    assert res.status == "finished"
+    assert res.user_stopped_kept is True
+    assert res.residual_converged is False
+
+
+def test_generic_failed_auto_convergence_rewrite_does_not_suppress_later_keep_last(monkeypatch, tmp_path: Path) -> None:
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    admission = admit_generic_flow_settings(
+        {"endTime": 100, "writeInterval": 100, "residual_target": 1e-4},
+        {"endTime": "user", "writeInterval": "user", "residual_target": "user"},
+        host_readings=HOST,
+    )
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+    real_ask = generic_flow_execution._ask_safe_stop
+    calls: list[bool] = []
+
+    def flaky_ask(*args, **kwargs):
+        if not calls:
+            calls.append(False)
+            return False
+        ok = real_ask(*args, **kwargs)
+        calls.append(ok)
+        return ok
+
+    monkeypatch.setattr(generic_flow_execution, "_ask_safe_stop", flaky_ask)
+    keep_last = Event()
+    part1 = _solver_log(10, thermal=False, turb=("k", "omega"), residual=1e-6).removesuffix("End\n")
+    iter11 = _solver_log(11, thermal=False, turb=("k", "omega"), residual=1e-6).splitlines(keepends=True)
+    tail = "".join(iter11[-8:])  # Time = 11 .. End
+
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        if on_stdout is not None:
+            on_stdout(part1)  # auto-convergence fires here and fails
+        keep_last.set()
+        if on_stdout is not None:
+            on_stdout(tail)
+        _write_fake_postprocessing(Path(cwd), final_time="11", phi_in=-0.2, phi_out=0.2, p_in_kin=0.05, p_out_kin=0.0)
+        return ToolRunResult(0, part1 + tail, "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", fake_run)
+    res = execute_generic_flow(
+        admission,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=tmp_path / "flow_retry_keep",
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+        keep_last=keep_last,
+    )
+    assert calls == [False, True]
+    assert res.status == "finished"
+    assert res.user_stopped_kept is True
+    assert res.residual_converged is False
