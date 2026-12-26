@@ -609,7 +609,7 @@ def _settled(run_dir: Path, record: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
-def list_runs(workspace_id: str, limit: int = 50, *, settle: bool = True) -> list[dict[str, Any]]:
+def list_runs(workspace_id: str, limit: int | None = 50, *, settle: bool = True) -> list[dict[str, Any]]:
     base = _root(workspace_id) / "runs"
     records = []
     if base.is_dir():
@@ -621,7 +621,7 @@ def list_runs(workspace_id: str, limit: int = 50, *, settle: bool = True) -> lis
                 raise FemExecutionError("FREECAD_FEM_RUN_UNREADABLE", "FEM run record is unreadable.")
     records.sort(key=lambda r: str(r.get("created_at")), reverse=True)
     return [{k: r.get(k) for k in ("run_id", "file_sha256", "status", "verdict", "created_at", "finished_at", "errors")}
-            for r in records[: max(1, min(limit, 200))]]
+            for r in records[: max(1, min(limit, 200)) if limit is not None else None]]
 
 
 def get_run(workspace_id: str, run_id: str, *, settle: bool = True) -> dict[str, Any]:

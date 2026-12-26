@@ -1252,7 +1252,7 @@ def _segment_status(segment) -> ReducedSegmentStatus:
 @router.get("/{component_id}/reduced-models", response_model=list[ReducedModelStatus])
 def component_reduced_models(project_id: str, version_id: str, component_id: str) -> list[ReducedModelStatus]:
     """Read-only CFD reduced-model status of the pinned Studio versions; the pin is never changed here."""
-    with open_sqlite_connection() as connection:
+    with open_sqlite_connection(read_only=True) as connection:
         _component(connection, project_id, version_id, component_id)
         workspace_id = _data_workspace_id(connection, project_id, version_id)
         attached = connection.execute(

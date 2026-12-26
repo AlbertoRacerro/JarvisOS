@@ -1381,7 +1381,7 @@ def _records(workspace_id: str, component_id: str, *, settle: bool = True) -> li
     return sorted(rows, key=lambda row: row.get("queued_at") or "", reverse=True)
 
 
-def list_runs(workspace_id: str, component_id: str, limit: int = 20, *, settle: bool = True) -> list[dict[str, Any]]:
+def list_runs(workspace_id: str, component_id: str, limit: int | None = 20, *, settle: bool = True) -> list[dict[str, Any]]:
     rows = [row for row in _records(workspace_id, component_id, settle=settle) if row.get("kind", "pipe") == "pipe"][:limit]
     return [{**row, "live": row["state"] in ACTIVE_STATES, "quality": _quality(workspace_id, component_id, row)}
             for row in rows]
@@ -1392,7 +1392,7 @@ def list_mesh_runs(workspace_id: str, component_id: str, limit: int = 20) -> lis
     return [{**row, "live": row["state"] in ACTIVE_STATES} for row in rows]
 
 
-def list_generic_flow_runs(workspace_id: str, component_id: str, limit: int = 20, *, settle: bool = True) -> list[dict[str, Any]]:
+def list_generic_flow_runs(workspace_id: str, component_id: str, limit: int | None = 20, *, settle: bool = True) -> list[dict[str, Any]]:
     rows = [row for row in _records(workspace_id, component_id, settle=settle) if row.get("kind") == "generic_flow"][:limit]
     return [{**row, "live": row["state"] in ACTIVE_STATES} for row in rows]
 

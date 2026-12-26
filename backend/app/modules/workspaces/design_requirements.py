@@ -62,6 +62,8 @@ class DesignNumber(BaseModel):
     calculated_at: str | None = None
     stale: bool = False
     caution: str | None = None
+    source_id: str | None = None
+    converged: bool | None = None
 
 
 class RequirementWrite(BaseModel):
@@ -125,7 +127,7 @@ def _process_numbers(workspace_id: str, *, settle: bool = True) -> list[DesignNu
         return []
     document = draft.load_revision(directory, run["draft_revision"])["document"]
     view = results_view.build(run, document, workspace_id=workspace_id)
-    common: dict[str, Any] = {"source": "process", "calculated_at": run.get("started_at"), "stale": state["state"] != "current"}
+    common: dict[str, Any] = {"source": "process", "source_id": run.get("run_id"), "calculated_at": run.get("started_at"), "stale": state["state"] != "current"}
     rows: list[DesignNumber] = []
 
     def add(key: str, where: str, label: str, item: Any) -> None:
@@ -151,7 +153,7 @@ def _flow_numbers(connection: sqlite3.Connection, workspace_id: str, components:
         templates = {row["regime"]: row["template_digest"] for row in connection.execute(
             "SELECT regime, template_digest FROM design_component_study_templates WHERE component_id = ?", (component["id"],))}
         runs = (case_runs.list_runs(workspace_id, component["id"], limit=50) if settle else
-                case_runs.list_runs(workspace_id, component["id"], limit=50, settle=False))
+                case_runs.list_runs(workspace_id, component["id"], limit=None, settle=False))
         record = next((item for item in runs
                        if (item.get("measurement") or {}).get("status") == "measured"), None)
         if record is None:
@@ -161,6 +163,8 @@ def _flow_numbers(connection: sqlite3.Connection, workspace_id: str, components:
         common: dict[str, Any] = {
             "source": "flow", "where": component["name"], "component_id": component["id"],
             "calculated_at": record.get("finished_at"), "stale": bool(used and now and used != now),
+            "source_id": record.get("run_id"),
+            "converged": record.get("residual_converged") if isinstance(record.get("residual_converged"), bool) else None,
             "caution": None if record.get("residual_converged") else "residui non a convergenza"}
         values = [("pressure_gradient", "Perdita di carico per metro", measured.get("pressure_gradient_pa_m"), "Pa/m"),
                   ("wall_shear", "Sforzo a parete", measured.get("wall_shear_pa"), "Pa")]
@@ -179,7 +183,7 @@ def _free_shape_numbers(project_id: str, version_id: str, components: list[dict[
     rows: list[DesignNumber] = []
     for component in components:
         runs = (list_component_generic_cfd_runs(project_id, version_id, component["id"]) if settle else
-                list_component_generic_cfd_runs(project_id, version_id, component["id"], settle=False))
+                list_component_generic_cfd_runs(project_id, version_id, component["id"], settle=False, limit=None))
         record = next((item for item in runs
                        if item.get("state") == "finished" and item.get("observables")), None)
         if record is None:
@@ -188,6 +192,8 @@ def _free_shape_numbers(project_id: str, version_id: str, components: list[dict[
         common: dict[str, Any] = {
             "source": "flow", "where": component["name"], "component_id": component["id"],
             "calculated_at": record.get("finished_at"), "stale": bool(record.get("stale")),
+            "source_id": record.get("run_id"),
+            "converged": record.get("residual_converged") if isinstance(record.get("residual_converged"), bool) else None,
             "caution": None if record.get("residual_converged") else "residui non a convergenza"}
         values = (("pressure_drop", "Perdita di carico, forma libera", seen.get("pressure_drop_pa"), "Pa"),
                   ("max_wall_shear", "Sforzo a parete massimo", seen.get("max_wall_shear_pa"), "Pa"),

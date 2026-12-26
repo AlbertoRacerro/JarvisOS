@@ -44,6 +44,7 @@ class ResultFamily(BaseModel):
     latest_result: dict[str, Any] | None = None
     status: Literal["available", "missing", "unreadable"] = "missing"
     message: str | None = "manca il dato"
+    results: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ComponentSheet(BaseModel):
@@ -77,8 +78,8 @@ class DesignDatasheet(BaseModel):
 
 def _ordered(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Missing timestamps sort before dated runs; identity breaks ties."""
-    return sorted(runs, key=lambda row: (str(row.get("finished_at") or row.get("started_at") or
-                                            row.get("created_at") or ""), str(row.get("run_id") or row.get("id") or "")),
+    return sorted(runs, key=lambda row: (str(row.get("queued_at") or row.get("started_at") or
+                                            row.get("created_at") or row.get("finished_at") or ""), str(row.get("run_id") or row.get("id") or "")),
                   reverse=True)
 
 
@@ -94,9 +95,10 @@ def _value(number: design_requirements.DesignNumber, project_id: str, version_id
     return SourceValue(key=number.key, label=number.label, value=number.value, unit=number.unit,
                        source_kind=number.source, project_id=project_id, version_id=version_id,
                        workspace_id=workspace_id, component_id=number.component_id,
-                       timestamp=number.calculated_at, stale=None if number.source == "costs" else number.stale,
-                       converged=False if number.caution == "residui non a convergenza" else None,
-                       reasons=[number.caution] if number.caution else [])
+                       source_id=number.source_id, timestamp=number.calculated_at, stale=None if number.source == "costs" else number.stale,
+                       converged=number.converged,
+                       reasons=[number.caution] if number.caution and not (number.caution == "residui non a convergenza"
+                                                                     and number.converged is None) else [])
 
 
 def _parameters(connection: sqlite3.Connection, component: design_components.ComponentRead,
@@ -171,11 +173,11 @@ def read_datasheet(project_id: str, version_id: str, component_id: str | None = 
             sheet = ComponentSheet(component=component, parameters=parameters, unreadable=missing,
                                    numbers=[_value(n, project_id, version_id, workspace_id)
                                             for n in requirements.numbers if n.component_id == component.id],
-                                   requirements=[r for r in requirements.requirements if r.component_id == component.id])
+                                   requirements=[])
             for name, read, success in (
-                ("pipe_cfd", lambda component_id=component.id: case_runs.list_runs(workspace_id, component_id, settle=False),
+                ("pipe_cfd", lambda component_id=component.id: case_runs.list_runs(workspace_id, component_id, limit=None, settle=False),
                  lambda r: (r.get("measurement") or {}).get("status") == "measured"),
-                ("generic_cfd", lambda component_id=component.id: list_component_generic_cfd_runs(project_id, version_id, component_id, settle=False),
+                ("generic_cfd", lambda component_id=component.id: list_component_generic_cfd_runs(project_id, version_id, component_id, settle=False, limit=None),
                  lambda r: r.get("state") == "finished" and bool(r.get("observables"))),
             ):
                 try:
@@ -183,11 +185,6 @@ def read_datasheet(project_id: str, version_id: str, component_id: str | None = 
                 except (case_runs.CaseRunError, HTTPException, OSError, ValueError, KeyError, TypeError):
                     setattr(sheet, name, ResultFamily(status="unreadable", message="fonte non leggibile"))
                     sheet.unreadable.append(name)
-            for value in sheet.numbers:
-                family = sheet.generic_cfd if "/free/" in value.key else sheet.pipe_cfd
-                run = family.latest_result
-                if value.source_kind == "flow" and run and value.timestamp == run.get("finished_at"):
-                    value.source_id = run.get("run_id")
             try:
                 sheet.reduced_models = design_components.component_reduced_models(project_id, version_id, component.id)
                 sheet.reduced_models_status = "available" if sheet.reduced_models else "missing"
@@ -198,31 +195,36 @@ def read_datasheet(project_id: str, version_id: str, component_id: str | None = 
         try:
             process_id = draft.latest_draft_id(workspace_id)
             process_runs = draft.list_runs(draft.draft_dir(workspace_id, process_id), strict=True) if process_id else []
+            for draft_id in sorted({part.source_draft_id for row in rows if (part := design_components._read_component(connection, row)).source_draft_id} - {process_id}):
+                process_runs.extend({**run, "draft_id": draft_id} for run in
+                                    draft.list_runs(draft.draft_dir(workspace_id, draft_id), strict=True))
+            process_runs = [{**run, "draft_id": run.get("draft_id") or process_id} for run in process_runs]
             process = _family(process_runs, lambda r: r.get("status") == "completed" and
                               (r.get("outcome") or {}).get("state") == "converged")
+            process.results = [run for run in _ordered(process_runs) if run.get("status") == "completed" and
+                               (run.get("outcome") or {}).get("state") == "converged"]
         except (draft.DraftError, OSError, ValueError, KeyError, TypeError):
             process = ResultFamily(status="unreadable", message="fonte non leggibile")
             unreadable.append("process")
         try:
-            structural = _family(fem_service.list_runs(workspace_id, settle=False),
+            fem_runs = fem_service.list_runs(workspace_id, limit=None, settle=False)
+            structural = _family(fem_runs,
                                  lambda r: r.get("status") == "completed" and bool(r.get("verdict")))
-            if structural.latest_result:
-                structural.latest_result = fem_service.get_run(
-                    workspace_id, structural.latest_result["run_id"], settle=False)
+            structural.results = [fem_service.get_run(workspace_id, run["run_id"], settle=False)
+                                  for run in _ordered(fem_runs)
+                                  if run.get("status") == "completed" and run.get("verdict")]
+            if structural.results:
+                structural.latest_result = structural.results[0]
         except (FemExecutionError, OSError, ValueError, KeyError, TypeError):
             structural = ResultFamily(status="unreadable", message="fonte non leggibile")
             unreadable.append("structural_fem")
         version_numbers = [_value(n, project_id, version_id, workspace_id)
                            for n in requirements.numbers if n.component_id is None]
-        for value in version_numbers:
-            run = process.latest_result
-            if value.source_kind == "process" and run and value.timestamp == run.get("started_at"):
-                value.source_id = run.get("run_id")
         return DesignDatasheet(project_id=project_id, version_id=version_id, component_id=component_id,
                                workspace_id=workspace_id, read_at=datetime.now(UTC).isoformat(),
                                scope="component" if component_id else "version", components=sheets,
                                version_numbers=version_numbers,
-                               version_requirements=[r for r in requirements.requirements if r.component_id is None],
+                               version_requirements=[r.model_copy(update={"component_id": None}) for r in requirements.requirements],
                                process=process, structural_fem=structural, governance=governance,
                                unreadable=sorted(set(unreadable)))
 

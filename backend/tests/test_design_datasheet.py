@@ -189,3 +189,55 @@ def test_run_owners_do_not_settle_records_in_datasheet_mode(tmp_path, monkeypatc
     corrupt_fem.write_text("{")
     with pytest.raises(sheet.FemExecutionError):
         sheet.fem_service.list_runs("workspace", settle=False)
+
+
+def test_queued_order_and_uncapped_older_result(design, monkeypatch):
+    project, version, parts = design
+    monkeypatch.setattr(req, "collect_numbers", lambda *_, **_kw: ([], []))
+    _quiet_sources(monkeypatch)
+    runs = [{"run_id": "old", "queued_at": "2025", "finished_at": "2026-01-01",
+             "measurement": {"status": "measured"}}]
+    runs += [{"run_id": str(i), "queued_at": f"2026-02-{i:02}", "measurement": {"status": "failed"}}
+             for i in range(1, 23)]
+    def read(*_args, limit=20, **_kwargs):
+        return sorted(runs, key=lambda row: row["queued_at"], reverse=True)[:limit]
+    monkeypatch.setattr(sheet.case_runs, "list_runs", read)
+    family = sheet.read_datasheet(project, version, parts[0]).components[0].pipe_cfd
+    assert family.latest_run["run_id"] == "22"
+    assert family.latest_result["run_id"] == "old"
+
+
+def test_owner_provenance_unknown_convergence_and_desktop_dispatch(design, monkeypatch):
+    from app.modules.agents.hermes import desktop_mcp
+
+    project, version, parts = design
+    number = req.DesignNumber(key="flow/Twin/pressure", source="flow", where="Twin", label="Pressure",
+                              value=2, unit="Pa", component_id=parts[0], source_id="actual-run",
+                              caution="residui non a convergenza")
+    monkeypatch.setattr(req, "collect_numbers", lambda *_, **_kw: ([number], []))
+    _quiet_sources(monkeypatch)
+    monkeypatch.setattr(desktop_mcp, "_WORKSPACE", project)
+    result, ok = desktop_mcp.call_tool("jarvis_design_datasheet_read", {"project_id": project, "version_id": version})
+    assert ok
+    value = result["components"][0]["numbers"][0]
+    assert value["source_id"] == "actual-run" and value["converged"] is None and not value["reasons"]
+    result, ok = desktop_mcp.call_tool("jarvis_design_datasheet_read", {"project_id": "foreign", "version_id": version})
+    assert not ok and result["error"] == "project_out_of_scope"
+
+
+def test_aggregation_and_desktop_reads_do_not_change_data_root(design, monkeypatch):
+    from pathlib import Path
+
+    from app.modules.agents.hermes import desktop_mcp
+
+    project, version, _ = design
+    root = Path(get_settings().data_root)
+    def snapshot():
+        return {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    monkeypatch.setattr(desktop_mcp, "_WORKSPACE", project)
+    before = snapshot()
+    response = sheet.get_datasheet(project, version)
+    assert response.project_id == project
+    result, ok = desktop_mcp.call_tool("jarvis_design_datasheet_read", {"project_id": project, "version_id": version})
+    assert ok and result["project_id"] == project
+    assert snapshot() == before
