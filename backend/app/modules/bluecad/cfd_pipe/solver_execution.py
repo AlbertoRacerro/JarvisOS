@@ -132,10 +132,11 @@ def execute_serial_solver(
     registry_path: Path | None = None, cancel: Event | None = None,
     keep_last: Event | None = None,
     on_residual: Callable[[IterationResiduals], None] | None = None,
+    on_log: Callable[[str, str], None] | None = None,
 ) -> SolverExecution:
     """Run pinned simpleFoam only for the exact case whose mesh was accepted."""
     return execute_solver(contract, case_dir, mesh, 1, registry_path=registry_path, cancel=cancel,
-                          keep_last=keep_last, on_residual=on_residual)
+                          keep_last=keep_last, on_residual=on_residual, on_log=on_log)
 
 
 def execute_solver(
@@ -230,7 +231,7 @@ def execute_solver(
                                  registry_path, cancel, on_log, version)
         if refusal is not None:
             return refusal.model_copy(update={"iterations": rows})
-    kept_stop = user_stopped_kept
+    kept_stop = user_stopped_kept and max(row.iteration for row in rows) < contract.solver.max_iterations
     passed = False if kept_stop else converged(rows, fields, contract.solver.residual_target, window=CONVERGED_WINDOW)
     return SolverExecution(status="finished", iterations=rows, residual_converged=passed,
                            user_stopped_kept=kept_stop, solver_version=version)

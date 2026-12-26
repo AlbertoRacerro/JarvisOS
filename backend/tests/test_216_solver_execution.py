@@ -302,3 +302,36 @@ def test_solver_keep_last_controldict_failure_and_natural_end_preserve_convergen
     assert res_late.status == "finished"
     assert res_late.user_stopped_kept is False
     assert res_late.residual_converged is True
+
+
+def test_buffered_full_run_keeps_convergence_and_serial_warning_reaches_caller(monkeypatch, tmp_path: Path) -> None:
+    from threading import Event
+
+    from app.modules.bluecad.cfd_pipe import case_execution
+    from tests.test_491_generic_flow_execution import _solver_log
+
+    contract, case_dir, mesh = checked_case(tmp_path)
+    contract = contract.model_copy(update={"solver": contract.solver.model_copy(update={"max_iterations": 10})})
+    monkeypatch.setattr(solver_execution, "_case_input_error", lambda *args: None)
+    monkeypatch.setattr(solver_execution, "resolve_tool", lambda *args: {"version_pin": "v2412"})
+    monkeypatch.setattr(case_execution, "prepare_checked_mesh", lambda *args, **kwargs: mesh)
+    log = _solver_log(10, turb=(), residual=1e-8)
+    keep = Event()
+
+    def run(*args, **kwargs):
+        keep.set()  # The solver has finished; its buffered output is only now being drained.
+        kwargs["on_stdout"](log)
+        return ToolRunResult(0, log, "")
+
+    monkeypatch.setattr(solver_execution, "run_tool", run)
+    result = case_execution.execute_pipe_case(contract, case_dir, keep_last=keep)
+    assert result.solver is not None and result.solver.status == "finished"
+    assert not result.solver.user_stopped_kept and result.solver.residual_converged
+
+    keep.clear()
+    monkeypatch.setattr(solver_execution, "_ask_safe_stop", lambda *args: False)
+    warnings = []
+    result = case_execution.execute_pipe_case(contract, case_dir, keep_last=keep,
+                                              on_log=lambda tool, line: warnings.append((tool, line)))
+    assert result.solver is not None and result.solver.residual_converged
+    assert any(tool == "openfoam_simplefoam" and "failed to rewrite controlDict" in line for tool, line in warnings)

@@ -43,6 +43,6 @@ def execute_pipe_case(
                                 keep_last=keep_last, on_residual=on_residual, on_log=on_log)
     else:
         solver = execute_serial_solver(contract, case_dir, mesh, registry_path=registry_path,
-                                       cancel=cancel, keep_last=keep_last, on_residual=on_residual)
+                                       cancel=cancel, keep_last=keep_last, on_residual=on_residual, on_log=on_log)
     return PipeCaseExecution(status="finished" if solver.status == "finished" else "refused",
                              mesh=mesh, solver=solver)

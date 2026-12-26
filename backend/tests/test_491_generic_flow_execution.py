@@ -1304,3 +1304,41 @@ def test_two_phase_euler_refuses_keep_last(tmp_path: Path) -> None:
     )
     assert res.status == "refused"
     assert any("keep_last" in r for r in res.reasons)
+
+
+def test_buffered_full_generic_run_preserves_convergence(monkeypatch, tmp_path: Path) -> None:
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    admission = admit_generic_flow_settings({"endTime": 10}, {"endTime": "user"}, host_readings=HOST)
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+    keep = Event()
+    log = _solver_log(10)
+
+    def run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        keep.set()  # Drain output after the full solver run has already finished.
+        on_stdout(log)
+        _write_fake_postprocessing(Path(cwd), final_time="10", phi_in=-0.2, phi_out=0.2, p_in_kin=0.05, p_out_kin=0.0)
+        return ToolRunResult(0, log, "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", run)
+    result = execute_generic_flow(admission, mesh_run_id=mesh_rec["run_id"], mesh_run_record=mesh_rec,
+                                  mesh_setup=mesh_setup, mesh_case_dir=mesh_dir, case_dir=tmp_path / "flow",
+                                  current_candidate_digest=CANDIDATE_DIGEST,
+                                  current_mesh_setup_digest=MESH_SETUP_DIGEST, keep_last=keep)
+    assert result.status == "finished"
+    assert not result.user_stopped_kept and result.residual_converged
+
+
+def test_two_phase_rejects_unset_event_but_delegates_without_one(monkeypatch, tmp_path: Path) -> None:
+    from app.modules.bluecad.cfd_pipe import euler_euler_execution
+
+    admission = admit_generic_flow_settings({"solver_mode": "twoPhaseEulerFoam"}, {"solver_mode": "user"}, host_readings=HOST)
+    called = []
+    sentinel = object()
+    monkeypatch.setattr(euler_euler_execution, "execute_euler_euler", lambda *args, **kwargs: called.append(True) or sentinel)
+    kwargs = dict(mesh_run_id="mesh", mesh_run_record={}, mesh_setup={}, mesh_case_dir=tmp_path,
+                  case_dir=tmp_path / "flow", current_candidate_digest="candidate", current_mesh_setup_digest="setup")
+    result = execute_generic_flow(admission, keep_last=Event(), **kwargs)
+    assert result.status == "refused" and "keep_last" in result.reasons[0]
+    assert not called
+    assert execute_generic_flow(admission, **kwargs) is sentinel
+    assert called == [True]

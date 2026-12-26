@@ -1443,7 +1443,7 @@ def execute_generic_flow(
 ) -> GenericFlowExecution:
     """Verify a Spec 478 mesh run fail-closed, generate the OpenFOAM case, execute the solver, and parse results."""
     if admission.values["solver_mode"] == "twoPhaseEulerFoam":
-        if keep_last is not None and keep_last.is_set():
+        if keep_last is not None:
             return GenericFlowExecution(
                 status="refused",
                 reasons=("keep_last is not supported for twoPhaseEulerFoam",),
@@ -1716,7 +1716,7 @@ def execute_generic_flow(
                 files=files, iterations=rows, coverage=coverage,
             )
 
-    kept_stop = solver_user_stopped_kept
+    kept_stop = solver_user_stopped_kept and max(row.iteration for row in rows) < int(v["endTime"])
     passed = False if kept_stop else converged(rows, req_fields, residual_target)
     final_time, observables, obs_errors = parse_generic_flow_observables(
         case_dir, admission, patches, mesh, face_areas=face_areas
