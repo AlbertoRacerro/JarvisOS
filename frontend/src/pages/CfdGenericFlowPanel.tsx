@@ -38,6 +38,7 @@ import {
   formatStaleReasons,
   formatObservableValue,
   hasChatAttribution,
+  isIateObservables,
   isothermalWallConflict,
   meshDomain,
   DOMAIN_UNKNOWN_REASON,
@@ -156,7 +157,55 @@ function ClosureNote({ regime, name, value }: { regime?: GenericCfdBubbleRegime;
   );
 }
 
+function FieldHint({ name, effective }: { name: string; effective: Record<string, unknown> }) {
+  if (name === "gas_residual_alpha" && effective.solver_mode === "twoPhaseEulerFoam") {
+    return (
+      <small className="draft-hint" style={{ display: "block" }}>
+        Phase-system gas volume-fraction floor (separate from IATE dilatation floor iate_residual_alpha).
+      </small>
+    );
+  }
+  if (name === "iate_residual_alpha") {
+    return (
+      <small className="draft-hint" style={{ display: "block" }}>
+        IATE dilatation-term floor (separate from phase-system gas_residual_alpha).
+      </small>
+    );
+  }
+  if (name === "bubble_diameter_m" && effective.diameter_model === "IATE") {
+    const d = Number(effective.bubble_diameter_m);
+    const kappai = Number.isFinite(d) && d > 0 ? ` (${(6 / d).toPrecision(4)} 1/m)` : "";
+    return (
+      <small className="draft-hint" style={{ display: "block" }}>
+        Inlet and initial diameter; writes kappai.air = 6/d{kappai}.
+      </small>
+    );
+  }
+  if (
+    (name === "iate_source_random_coalescence" || name === "iate_source_turbulent_breakup") &&
+    effective.two_phase_turbulence === "laminar"
+  ) {
+    return (
+      <small className="draft-hint" style={{ display: "block" }}>
+        Inert in laminar mode: uses liquid turbulent velocity Ut = sqrt(2k) (only wake entrainment acts).
+      </small>
+    );
+  }
+  if (
+    (name === "iate_source_random_coalescence" || name === "iate_source_turbulent_breakup") &&
+    effective.two_phase_turbulence === "kEpsilonSato"
+  ) {
+    return (
+      <small className="draft-hint" style={{ display: "block" }}>
+        With kEpsilonSato (LaheyKEpsilon Cp 0), bubble-wake k production is off, so Ut stays low where mean shear is weak.
+      </small>
+    );
+  }
+  return null;
+}
+
 function SettingSectionTable({
+  sectionId,
   title,
   fields,
   draft,
@@ -170,6 +219,7 @@ function SettingSectionTable({
   onEdit,
   onReset,
 }: {
+  sectionId: string;
   title: string;
   fields: [string, GenericCfdFieldSchema][];
   draft: Record<string, DraftValue>;
@@ -183,11 +233,31 @@ function SettingSectionTable({
   onEdit: (name: string, text: string) => void;
   onReset: (name: string) => void;
 }) {
+  const showIateNotes =
+    sectionId === "phases" &&
+    effective.solver_mode === "twoPhaseEulerFoam" &&
+    effective.diameter_model === "IATE";
   return (
     <div className="design-project__fold">
       <h4>{title}</h4>
       {unknownReason ? <p className="draft-hint" role="status">Not editable: {unknownReason}.</p> : null}
       {showRegimeNote && regime ? <BubbleRegimeNote regime={regime} /> : null}
+      {showIateNotes ? (
+        <div aria-label="IATE numerics and turbulence notes">
+          <p className="draft-hint">
+            Read-only IATE numerics (not yet editable; unvalidated alternatives): kappai.air scheme{" "}
+            <code>div(phi.air,kappai.air) Gauss vanLeer</code>, linear solver{" "}
+            <code>smoothSolver / symGaussSeidel</code>; liquid diameter fixed at <code>1e-4 m</code>; sources fixed to
+            wakeEntrainmentCoalescence, randomCoalescence, and turbulentBreakUp.
+          </p>
+          {effective.two_phase_turbulence === "kEpsilonSato" ? (
+            <p className="draft-hint">
+              kEpsilonSato (LaheyKEpsilon Cp 0) disables bubble-wake k production, so Ut = sqrt(2k) stays low where mean
+              shear is weak.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       <div style={TABLE_SCROLL}>
         <table className="design-project__table" aria-label={`${title} settings`}>
           <thead>
@@ -244,6 +314,7 @@ function SettingSectionTable({
                       />
                     )}
                     <ClosureNote regime={regime} name={name} value={enumValue} />
+                    <FieldHint name={name} effective={effective} />
                   </td>
                   <td>
                     {valueText(displayDefault) || <Empty />}
@@ -405,6 +476,39 @@ function GenericCfdRunEvidence({
           {ACTIVE.has(run.state) ? "Observables appear when the solver finishes." : "No observables were recorded."}
         </p>
       )}
+      {isIateObservables(run.observables) ? (
+        <div aria-label="IATE diameter observables detail">
+          <p className="draft-hint" aria-label="IATE single-mean diameter note">
+            IATE tracks one mean bubble diameter per cell; this is NOT a bubble size distribution.
+          </p>
+          {run.observables?.bubble_diameter_basis ? (
+            <p className="draft-hint">{String(run.observables.bubble_diameter_basis)}</p>
+          ) : null}
+          {Array.isArray(run.observables?.bubble_diameter_histogram) &&
+          run.observables.bubble_diameter_histogram.length > 0 ? (
+            <div style={TABLE_SCROLL}>
+              <table className="design-project__table" aria-label="Bubble diameter histogram">
+                <thead>
+                  <tr>
+                    <th>Min diameter (m)</th>
+                    <th>Max diameter (m)</th>
+                    <th>Gas volume fraction</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {run.observables.bubble_diameter_histogram.map((bin, idx) => (
+                    <tr key={idx}>
+                      <td>{formatObservableValue(bin.low_m)}</td>
+                      <td>{formatObservableValue(bin.high_m)}</td>
+                      <td>{formatObservableValue(bin.gas_volume_fraction)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       {run.observable_errors?.length ? (
         <p role="status" className="design-project__error">
           Unmeasured observables: {run.observable_errors.join("; ")}
@@ -664,7 +768,10 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
     () => (schema && draft ? effectiveValues(schema, draft) : {}),
     [schema, draft],
   );
-  const sections = useMemo(() => (schema ? sectionsForSolver(schema, effective.solver_mode) : []), [schema, effective]);
+  const sections = useMemo(
+    () => (schema ? sectionsForSolver(schema, effective.solver_mode, effective.diameter_model) : []),
+    [schema, effective],
+  );
   const wallConflict = !!(schema && draft && isothermalWallConflict(schema, draft, domain === "body"));
   const blocked = runBlocked(saved, dirty, live);
 
@@ -886,6 +993,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
             {sections.map((section) => (
               <SettingSectionTable
                 key={section.id}
+                sectionId={section.id}
                 title={section.title}
                 fields={section.fields}
                 draft={draft.settings}

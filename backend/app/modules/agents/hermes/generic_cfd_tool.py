@@ -518,9 +518,11 @@ def dispatch_generic_cfd_act_tool(
                 values[key] = val
                 sources[key] = "chat"
             target_mode = values.get("solver_mode", "simpleFoam")
+            target_diameter_model = values.get("diameter_model", "constant")
             if isinstance(target_mode, str):
+                diameter_arg = target_diameter_model if isinstance(target_diameter_model, str) else None
                 for key in list(values):
-                    if key not in (raw_settings or {}) and not generic_flow_setting_active(key, target_mode):
+                    if key not in (raw_settings or {}) and not generic_flow_setting_active(key, target_mode, diameter_arg):
                         values.pop(key)
                         sources.pop(key, None)
 
