@@ -1279,6 +1279,12 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
         issued_at=now, expires_at=now + lifetime,
     )
+    datasheet_grant_id = str(uuid4())
+    worker.live_grants[datasheet_grant_id] = CapabilityGrantRef(
+        grant_id=datasheet_grant_id, capability_id="jarvis.design_datasheet_read", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        issued_at=now, expires_at=now + lifetime,
+    )
     calc_line = (
         f"mcp__jarvis__jarvis_python grant_id={calc_grant_id}. "
         f"mcp__jarvis__jarvis_cad_draft_read grant_id={cad_draft_grant_id}; "
@@ -1287,6 +1293,7 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         f"mcp__jarvis__jarvis_freecad_params_act grant_id={freecad_params_act_grant_id}; "
         f"mcp__jarvis__jarvis_materials_read grant_id={materials_read_grant_id}; "
         f"mcp__jarvis__jarvis_materials_act grant_id={materials_act_grant_id}; "
+        f"mcp__jarvis__jarvis_design_datasheet_read grant_id={datasheet_grant_id}; "
         f"mcp__jarvis__jarvis_records_read grant_id={records_read_grant_id}; "
         f"mcp__jarvis__jarvis_records_act grant_id={records_act_grant_id}."
     )
@@ -1575,6 +1582,8 @@ def _turn_tools(surface: str, question: str = "", ways: Sequence[str] = ()) -> l
         specialized.extend(["economics_read", "economics_act"])
     if generic_cfd:
         specialized.extend(["generic_cfd_read", "generic_cfd_act"])
+    if surface == "versions" or words & {"datasheet", "datasheets", "scheda", "governance"}:
+        specialized.append("design_datasheet_read")
     if structural_screening:
         specialized.append("structural_screening_read")
     if words & {"patent", "patents", "prior", "claims", "invention"}:

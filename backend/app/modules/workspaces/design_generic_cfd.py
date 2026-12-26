@@ -763,11 +763,14 @@ def generic_run_currency(project_id: str, version_id: str, component_id: str, ru
 
 
 @router.get("/{component_id}/generic-cfd-runs")
-def list_component_generic_cfd_runs(project_id: str, version_id: str, component_id: str) -> list[dict[str, Any]]:
+def list_component_generic_cfd_runs(project_id: str, version_id: str, component_id: str,
+                                    *, settle: bool = True) -> list[dict[str, Any]]:
     workspace_id, current = _generic_run_context(project_id, version_id, component_id)
+    runs = (case_runs.list_generic_flow_runs(workspace_id, component_id) if settle else
+            case_runs.list_generic_flow_runs(workspace_id, component_id, settle=False))
     return [
         _with_run_staleness(record, current)
-        for record in case_runs.list_generic_flow_runs(workspace_id, component_id)
+        for record in runs
     ]
 
 

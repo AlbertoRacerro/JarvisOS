@@ -609,25 +609,27 @@ def _settled(run_dir: Path, record: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
-def list_runs(workspace_id: str, limit: int = 50) -> list[dict[str, Any]]:
+def list_runs(workspace_id: str, limit: int = 50, *, settle: bool = True) -> list[dict[str, Any]]:
     base = _root(workspace_id) / "runs"
     records = []
     if base.is_dir():
         for entry in base.iterdir():
             record = _read_json(entry / "run.json") if RUN_ID_RE.fullmatch(entry.name) else None
             if record is not None:
-                records.append(_settled(entry, record))
+                records.append(_settled(entry, record) if settle else record)
+            elif not settle and RUN_ID_RE.fullmatch(entry.name):
+                raise FemExecutionError("FREECAD_FEM_RUN_UNREADABLE", "FEM run record is unreadable.")
     records.sort(key=lambda r: str(r.get("created_at")), reverse=True)
     return [{k: r.get(k) for k in ("run_id", "file_sha256", "status", "verdict", "created_at", "finished_at", "errors")}
             for r in records[: max(1, min(limit, 200))]]
 
 
-def get_run(workspace_id: str, run_id: str) -> dict[str, Any]:
+def get_run(workspace_id: str, run_id: str, *, settle: bool = True) -> dict[str, Any]:
     run_dir = _run_dir(workspace_id, run_id)
     record = _read_json(run_dir / "run.json")
     if record is None:
         raise FemExecutionError("FREECAD_FEM_RUN_NOT_FOUND", "Analisi non trovata.", 404)
-    return public_run(_settled(run_dir, record))
+    return public_run(_settled(run_dir, record) if settle else record)
 
 
 def get_run_analysis_file(workspace_id: str, run_id: str) -> Path:

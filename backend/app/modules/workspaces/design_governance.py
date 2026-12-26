@@ -540,8 +540,10 @@ def _build_response(
     store: dict[str, Any] | None = None,
     *,
     store_corrupt: bool = False,
+    req_data: design_requirements.DesignRequirements | None = None,
 ) -> DesignGovernanceRead:
-    req_data = design_requirements.read(connection, project_id, version_id)
+    if req_data is None:
+        req_data = design_requirements.read(connection, project_id, version_id)
     if store is None:
         loaded, corrupt = _load_store(project_id, allow_corrupt_read=True)
     else:

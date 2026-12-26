@@ -1492,13 +1492,15 @@ def runs_dir(directory: Path) -> Path:
     return directory / "runs"
 
 
-def list_runs(directory: Path) -> list[dict[str, Any]]:
+def list_runs(directory: Path, *, strict: bool = False) -> list[dict[str, Any]]:
     root = runs_dir(directory)
     rows = []
     for path in root.glob("*/run.json") if root.exists() else []:
         try:
             rows.append(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, json.JSONDecodeError):
+            if strict:
+                raise DraftError("run_unreadable", "Process run record is unreadable.") from None
             continue
     for row in rows:
         if not isinstance(row.get("outcome"), dict):

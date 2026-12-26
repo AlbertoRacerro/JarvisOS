@@ -113,13 +113,14 @@ def _words(key: str) -> str:
     return key.replace("_", " ").strip().capitalize()
 
 
-def _process_numbers(workspace_id: str) -> list[DesignNumber]:
+def _process_numbers(workspace_id: str, *, settle: bool = True) -> list[DesignNumber]:
     draft_id = draft.latest_draft_id(workspace_id)
     if draft_id is None:
         return []
     directory = draft.draft_dir(workspace_id, draft_id)
     state = draft.projection(workspace_id, draft_id)["results"]
-    run = next((item for item in draft.list_runs(directory) if item.get("run_id") == state.get("run_id")), None)
+    runs = draft.list_runs(directory) if settle else draft.list_runs(directory, strict=True)
+    run = next((item for item in runs if item.get("run_id") == state.get("run_id")), None)
     if run is None:
         return []
     document = draft.load_revision(directory, run["draft_revision"])["document"]
@@ -143,12 +144,15 @@ def _process_numbers(workspace_id: str) -> list[DesignNumber]:
     return rows
 
 
-def _flow_numbers(connection: sqlite3.Connection, workspace_id: str, components: list[dict[str, str]]) -> list[DesignNumber]:
+def _flow_numbers(connection: sqlite3.Connection, workspace_id: str, components: list[dict[str, str]],
+                  *, settle: bool = True) -> list[DesignNumber]:
     rows: list[DesignNumber] = []
     for component in components:
         templates = {row["regime"]: row["template_digest"] for row in connection.execute(
             "SELECT regime, template_digest FROM design_component_study_templates WHERE component_id = ?", (component["id"],))}
-        record = next((item for item in case_runs.list_runs(workspace_id, component["id"], limit=50)
+        runs = (case_runs.list_runs(workspace_id, component["id"], limit=50) if settle else
+                case_runs.list_runs(workspace_id, component["id"], limit=50, settle=False))
+        record = next((item for item in runs
                        if (item.get("measurement") or {}).get("status") == "measured"), None)
         if record is None:
             continue
@@ -170,10 +174,13 @@ def _flow_numbers(connection: sqlite3.Connection, workspace_id: str, components:
     return rows
 
 
-def _free_shape_numbers(project_id: str, version_id: str, components: list[dict[str, str]]) -> list[DesignNumber]:
+def _free_shape_numbers(project_id: str, version_id: str, components: list[dict[str, str]],
+                        *, settle: bool = True) -> list[DesignNumber]:
     rows: list[DesignNumber] = []
     for component in components:
-        record = next((item for item in list_component_generic_cfd_runs(project_id, version_id, component["id"])
+        runs = (list_component_generic_cfd_runs(project_id, version_id, component["id"]) if settle else
+                list_component_generic_cfd_runs(project_id, version_id, component["id"], settle=False))
+        record = next((item for item in runs
                        if item.get("state") == "finished" and item.get("observables")), None)
         if record is None:
             continue
@@ -197,13 +204,15 @@ def _setup_changed(workspace_id: str, record: dict[str, Any]) -> bool:
     return bool(changed and record.get("created_at") and str(changed) > str(record["created_at"]))
 
 
-def _structure_numbers(workspace_id: str) -> list[DesignNumber]:
+def _structure_numbers(workspace_id: str, *, settle: bool = True) -> list[DesignNumber]:
     rows: list[DesignNumber] = []
     seen: set[str] = set()
-    for summary in fem_service.list_runs(workspace_id):
+    runs = fem_service.list_runs(workspace_id) if settle else fem_service.list_runs(workspace_id, settle=False)
+    for summary in runs:
         if summary.get("status") != "completed" or not summary.get("verdict"):
             continue
-        record = fem_service.get_run(workspace_id, summary["run_id"])
+        record = (fem_service.get_run(workspace_id, summary["run_id"]) if settle else
+                  fem_service.get_run(workspace_id, summary["run_id"], settle=False))
         result = record.get("results") or {}
         name = str(record.get("object_name") or "Pezzo")
         if name in seen or not isinstance(result, dict):
@@ -239,7 +248,8 @@ def _cost_numbers(connection: sqlite3.Connection, workspace_id: str) -> list[Des
             for key, label, raw, unit in values if (value := _finite(raw)) is not None]
 
 
-def collect_numbers(connection: sqlite3.Connection, project_id: str, version: sqlite3.Row) -> tuple[list[DesignNumber], list[str]]:
+def collect_numbers(connection: sqlite3.Connection, project_id: str, version: sqlite3.Row,
+                    *, settle: bool = True) -> tuple[list[DesignNumber], list[str]]:
     """Every number the newest calculations of a version hold; a source that cannot be read is named, not hidden."""
     workspace_id = version["data_workspace_id"]
     # Versions share requirements, and a copied version has new ids: a component is found again by its name, and
@@ -251,10 +261,14 @@ def collect_numbers(connection: sqlite3.Connection, project_id: str, version: sq
         components.append({"id": row["id"], "name": row["name"] if count == 1 else f"{row['name']} ({count})"})
     rows: list[DesignNumber] = []
     unreadable: list[str] = []
-    for name, read in (("Impianto", lambda: _process_numbers(workspace_id)),
-                       ("Fluido", lambda: _flow_numbers(connection, workspace_id, components)),
-                       ("Forme libere", lambda: _free_shape_numbers(project_id, version["id"], components)),
-                       ("Strutture", lambda: _structure_numbers(workspace_id)),
+    for name, read in (("Impianto", lambda: _process_numbers(workspace_id) if settle else
+                        _process_numbers(workspace_id, settle=False)),
+                       ("Fluido", lambda: _flow_numbers(connection, workspace_id, components) if settle else
+                        _flow_numbers(connection, workspace_id, components, settle=False)),
+                       ("Forme libere", lambda: _free_shape_numbers(project_id, version["id"], components) if settle else
+                        _free_shape_numbers(project_id, version["id"], components, settle=False)),
+                       ("Strutture", lambda: _structure_numbers(workspace_id) if settle else
+                        _structure_numbers(workspace_id, settle=False)),
                        ("Costi", lambda: _cost_numbers(connection, workspace_id))):
         try:
             rows.extend(read())
@@ -326,8 +340,10 @@ def _version(connection: sqlite3.Connection, project_id: str, version_id: str) -
     return row
 
 
-def read(connection: sqlite3.Connection, project_id: str, version_id: str) -> DesignRequirements:
-    numbers, unreadable = collect_numbers(connection, project_id, _version(connection, project_id, version_id))
+def read(connection: sqlite3.Connection, project_id: str, version_id: str, *, settle: bool = True) -> DesignRequirements:
+    version = _version(connection, project_id, version_id)
+    numbers, unreadable = (collect_numbers(connection, project_id, version) if settle else
+                           collect_numbers(connection, project_id, version, settle=False))
     by_key = {item.key: item for item in numbers}
     order = {"violated": 0, "at_limit": 1, "unit_mismatch": 2, "no_result": 3, "met": 4}
     rows = connection.execute("SELECT * FROM requirements WHERE workspace_id = ? AND criterion_rule_version = ? AND status != 'retired' "
