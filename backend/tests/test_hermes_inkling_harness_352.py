@@ -99,14 +99,15 @@ def _make_grant(
     workspace_id: str = "workspace-352",
     thread_id: str = "thread-352",
 ) -> CapabilityGrantRef:
+    now = datetime.now(UTC)
     return CapabilityGrantRef(
         grant_id=grant_id,
         capability_id=capability_id,
         issuer="jarvis_policy",
         scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
         constraints={"route_class": "fake", "is_local": True},
-        issued_at=NOW - timedelta(minutes=1),
-        expires_at=NOW + timedelta(minutes=10),
+        issued_at=now - timedelta(minutes=1),
+        expires_at=now + timedelta(minutes=10),
     )
 
 
