@@ -134,3 +134,6 @@ assert.deepEqual(["turbulent_rans", "laminar"].map(m.fluid.suggestedTolerance), 
   const made = m.next.planScenario(two, { profile: { ...weather, profile_id: "w2", digest: "d2" }, start: "2026-01-02", days: 2 }, ["uno"]).scenario;
   assert.deepEqual([made.profiles.map((row) => row.profile_id), made.forcing_profile_id], [["w2", "sea"], "w2"]);
 }
+assert.match(f.stageText("finished", 10, true), /non a convergenza/);
+assert.match(f.stopKeptText({ state: "finished", user_stopped_kept: true }), /non a convergenza/);
+assert.equal(f.stopKeptText({ state: "finished", user_stopped_kept: false }), null);

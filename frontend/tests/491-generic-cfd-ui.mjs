@@ -234,9 +234,15 @@ for (const token of [
   "Physical coverage",
   "Undo assistant write",
   "Edit &amp; Rerun",
+  "Ferma e tieni l'ultimo stato",
+  "non a convergenza",
 ]) {
   assert.ok(panel.includes(token), `panel missing ${token}`);
 }
+assert.match(panel, /item\.solver_mode !== "twoPhaseEulerFoam"[\s\S]*Ferma e tieni l'ultimo stato/);
+
+const liveRun = fs.readFileSync(new URL("../src/components/space3d/LiveRun.tsx", import.meta.url), "utf8");
+assert.ok(liveRun.includes("Ferma e tieni l'ultimo stato"), "LiveRun missing keep-last-state stop button");
 
 const page = fs.readFileSync(new URL("../src/pages/DesignProject.tsx", import.meta.url), "utf8");
 assert.match(page, /selectedNode === "Physics" && active \? <CfdGenericFlowPanel key=/, "CfdGenericFlowPanel mounted on Physics node");

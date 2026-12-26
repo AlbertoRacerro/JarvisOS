@@ -222,3 +222,194 @@ def test_mpi_solver_stops_on_cancel_during_decompose(monkeypatch, tmp_path: Path
     monkeypatch.setattr(solver_execution, "run_tool", run)
     result = solver_execution.execute_solver(contract, case_dir, mesh, 2, cancel=cancel)
     assert result.status == "refused" and result.reason.endswith("CANCELLED") and seen == [cancel]
+
+
+def test_solver_keep_last_rewrites_control_dict_and_marks_not_converged(monkeypatch, tmp_path: Path) -> None:
+    from threading import Event
+
+    contract, case_dir, mesh = checked_case(tmp_path)
+    monkeypatch.setattr(solver_execution, "resolve_tool", lambda *args: {"version_pin": "v2412"})
+    monkeypatch.setattr(solver_execution, "required_fields", lambda *args: ("omega",))
+    log = (FIXTURES / "simpleFoam_kOmegaSST.log").read_text(encoding="utf-8")
+    contract = contract.model_copy(update={"solver": contract.solver.model_copy(update={"residual_target": 1e-4})})
+    control = case_dir / "system/controlDict"
+    keep_last = Event()
+    saw_write_now: list[bool] = []
+
+    def fake_run(*args, **kwargs):
+        lines = log.splitlines(keepends=True)
+        for idx, line in enumerate(lines):
+            if idx == 1:
+                keep_last.set()
+            kwargs["on_stdout"](line)
+            if idx >= 2:
+                saw_write_now.append("stopAt writeNow;" in control.read_text(encoding="utf-8"))
+        return ToolRunResult(0, log, "")
+
+    monkeypatch.setattr(solver_execution, "run_tool", fake_run)
+    monkeypatch.setattr(solver_execution, "_case_input_error", lambda *args: None)
+    result = solver_execution.execute_serial_solver(contract, case_dir, mesh, keep_last=keep_last)
+    assert result.status == "finished"
+    assert result.user_stopped_kept is True
+    assert result.residual_converged is False
+    assert saw_write_now and all(saw_write_now)
+
+
+def test_solver_keep_last_controldict_failure_and_natural_end_preserve_convergence(monkeypatch, tmp_path: Path) -> None:
+    from threading import Event
+
+    contract, case_dir, mesh = checked_case(tmp_path)
+    monkeypatch.setattr(solver_execution, "resolve_tool", lambda *args: {"version_pin": "v2412"})
+    monkeypatch.setattr(solver_execution, "required_fields", lambda *args: ("omega",))
+    log = (FIXTURES / "simpleFoam_kOmegaSST.log").read_text(encoding="utf-8")
+    contract = contract.model_copy(update={"solver": contract.solver.model_copy(update={"residual_target": 1e-4})})
+    monkeypatch.setattr(solver_execution, "_case_input_error", lambda *args: None)
+
+    # 1) controlDict rewrite fails during keep_last -> no false user_stopped_kept, real convergence preserved
+    keep_last = Event()
+    logs: list[tuple[str, str]] = []
+    monkeypatch.setattr(solver_execution, "_ask_safe_stop", lambda *args, **kwargs: False)
+
+    def fake_run_fail_rewrite(*args, **kwargs):
+        for idx, line in enumerate(log.splitlines(keepends=True)):
+            if idx == 1:
+                keep_last.set()
+            kwargs["on_stdout"](line)
+        return ToolRunResult(0, log, "")
+
+    monkeypatch.setattr(solver_execution, "run_tool", fake_run_fail_rewrite)
+    res_fail = solver_execution.execute_solver(
+        contract, case_dir, mesh, 1, keep_last=keep_last, on_log=lambda tool, msg: logs.append((tool, msg)),
+    )
+    assert res_fail.status == "finished"
+    assert res_fail.user_stopped_kept is False
+    assert res_fail.residual_converged is False  # fixture log has 4 iterations (< CONVERGED_WINDOW=5)
+    assert any("controlDict" in msg for _, msg in logs)
+
+    # 2) keep_last set after stdout finishes (natural end) -> no false user_stopped_kept, real convergence preserved
+    (case_dir / "simpleFoam.log").unlink()
+    keep_last_late = Event()
+    monkeypatch.setattr(solver_execution, "converged", lambda *args, **kwargs: True)
+
+    def fake_run_late(*args, **kwargs):
+        for line in log.splitlines(keepends=True):
+            kwargs["on_stdout"](line)
+        keep_last_late.set()
+        return ToolRunResult(0, log, "")
+
+    monkeypatch.setattr(solver_execution, "run_tool", fake_run_late)
+    res_late = solver_execution.execute_serial_solver(contract, case_dir, mesh, keep_last=keep_last_late)
+    assert res_late.status == "finished"
+    assert res_late.user_stopped_kept is False
+    assert res_late.residual_converged is True
+
+
+def test_buffered_full_run_keeps_convergence_and_serial_warning_reaches_caller(monkeypatch, tmp_path: Path) -> None:
+    from threading import Event
+
+    from app.modules.bluecad.cfd_pipe import case_execution
+    from tests.test_491_generic_flow_execution import _solver_log
+
+    contract, case_dir, mesh = checked_case(tmp_path)
+    contract = contract.model_copy(update={"solver": contract.solver.model_copy(update={"max_iterations": 10})})
+    monkeypatch.setattr(solver_execution, "_case_input_error", lambda *args: None)
+    monkeypatch.setattr(solver_execution, "resolve_tool", lambda *args: {"version_pin": "v2412"})
+    monkeypatch.setattr(case_execution, "prepare_checked_mesh", lambda *args, **kwargs: mesh)
+    log = _solver_log(10, turb=(), residual=1e-8)
+    keep = Event()
+
+    def run(*args, **kwargs):
+        keep.set()  # The solver has finished; its buffered output is only now being drained.
+        kwargs["on_stdout"](log)
+        return ToolRunResult(0, log, "")
+
+    monkeypatch.setattr(solver_execution, "run_tool", run)
+    result = case_execution.execute_pipe_case(contract, case_dir, keep_last=keep)
+    assert result.solver is not None and result.solver.status == "finished"
+    assert not result.solver.user_stopped_kept and result.solver.residual_converged
+
+    keep.clear()
+    monkeypatch.setattr(solver_execution, "_ask_safe_stop", lambda *args: False)
+    warnings = []
+    result = case_execution.execute_pipe_case(contract, case_dir, keep_last=keep,
+                                              on_log=lambda tool, line: warnings.append((tool, line)))
+    assert result.solver is not None and result.solver.residual_converged
+    assert any(tool == "openfoam_simplefoam" and "failed to rewrite controlDict" in line for tool, line in warnings)
+
+
+def test_keep_last_rewrites_controldict_when_solver_emits_no_further_stdout(monkeypatch, tmp_path: Path) -> None:
+    import time
+    from threading import Event
+
+    from tests.test_491_generic_flow_execution import _solver_log
+
+    contract, case_dir, mesh = checked_case(tmp_path)
+    contract = contract.model_copy(update={"solver": contract.solver.model_copy(update={"max_iterations": 100})})
+    monkeypatch.setattr(solver_execution, "resolve_tool", lambda *args: {"version_pin": "v2412"})
+    monkeypatch.setattr(solver_execution, "_case_input_error", lambda *args: None)
+    control = case_dir / "system" / "controlDict"
+    keep_last = Event()
+    part1 = _solver_log(1, turb=("k", "omega"), residual=1e-2).removesuffix("End\n")
+    saw_rewrite_before_end = False
+
+    def fake_run(*args, **kwargs):
+        nonlocal saw_rewrite_before_end
+        kwargs["on_stdout"](part1)
+        keep_last.set()
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            if "stopAt writeNow;" in control.read_text(encoding="utf-8"):
+                saw_rewrite_before_end = True
+                break
+            time.sleep(0.005)
+        kwargs["on_stdout"]("End\n")
+        return ToolRunResult(0, part1 + "End\n", "")
+
+    monkeypatch.setattr(solver_execution, "run_tool", fake_run)
+    result = solver_execution.execute_serial_solver(contract, case_dir, mesh, keep_last=keep_last)
+    assert saw_rewrite_before_end
+    assert result.status == "finished"
+    assert result.user_stopped_kept is True
+    assert result.residual_converged is False
+
+
+def test_failed_auto_convergence_rewrite_does_not_suppress_later_keep_last(monkeypatch, tmp_path: Path) -> None:
+    from threading import Event
+
+    from tests.test_491_generic_flow_execution import _solver_log
+
+    contract, case_dir, mesh = checked_case(tmp_path)
+    contract = contract.model_copy(update={
+        "solver": contract.solver.model_copy(update={"max_iterations": 100, "residual_target": 1e-4}),
+    })
+    monkeypatch.setattr(solver_execution, "resolve_tool", lambda *args: {"version_pin": "v2412"})
+    monkeypatch.setattr(solver_execution, "_case_input_error", lambda *args: None)
+    real_ask = solver_execution._ask_safe_stop
+    calls: list[bool] = []
+
+    def flaky_ask(*args, **kwargs):
+        if not calls:
+            calls.append(False)
+            return False
+        ok = real_ask(*args, **kwargs)
+        calls.append(ok)
+        return ok
+
+    monkeypatch.setattr(solver_execution, "_ask_safe_stop", flaky_ask)
+    keep_last = Event()
+    part1 = _solver_log(10, turb=("k", "omega"), residual=1e-6).removesuffix("End\n")
+    part2 = _solver_log(11, turb=("k", "omega"), residual=1e-6).splitlines(keepends=True)
+    iter11 = "".join(part2[-7:])  # Time = 11 .. End
+
+    def fake_run(*args, **kwargs):
+        kwargs["on_stdout"](part1)  # auto-convergence fires here and fails
+        keep_last.set()
+        kwargs["on_stdout"](iter11)
+        return ToolRunResult(0, part1 + iter11, "")
+
+    monkeypatch.setattr(solver_execution, "run_tool", fake_run)
+    result = solver_execution.execute_serial_solver(contract, case_dir, mesh, keep_last=keep_last)
+    assert calls == [False, True]
+    assert result.status == "finished"
+    assert result.user_stopped_kept is True
+    assert result.residual_converged is False

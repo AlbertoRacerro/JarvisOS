@@ -1232,10 +1232,26 @@ def get_component_cfd_run_fields_3d(project_id: str, version_id: str, component_
         raise _run_failure(error) from error
 
 
+class StopRunRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    keep_last_state: bool = False
+
+
 @router.post("/{component_id}/cfd-runs/{run_id}/stop")
-def stop_component_cfd_run(project_id: str, version_id: str, component_id: str, run_id: str) -> dict:
+def stop_component_cfd_run(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+    run_id: str,
+    body: StopRunRequest | None = None,
+) -> dict:
     try:
-        return case_runs.request_stop(_run_scope(project_id, version_id, component_id), component_id, run_id)
+        return case_runs.request_stop(
+            _run_scope(project_id, version_id, component_id),
+            component_id,
+            run_id,
+            keep_last_state=bool(body and body.keep_last_state),
+        )
     except case_runs.CaseRunError as error:
         raise _run_failure(error) from error
 

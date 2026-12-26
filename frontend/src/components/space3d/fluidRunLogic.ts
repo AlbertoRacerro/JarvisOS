@@ -83,11 +83,19 @@ export function residualSeries(points: readonly ResidualPoint[], limit = 240): S
 }
 
 /** Where a run is, in the operator's words. Before the first iteration the time goes into the mesh. */
-export function stageText(state: string, iterations: number): string {
+export function stageText(state: string, iterations: number, userStoppedKept?: boolean): string {
   if (state === "queued") return "In coda";
   if (state === "stopping") return "Si sta fermando";
   if (state === "running") return iterations ? "Risolve il flusso" : "Prepara la mesh";
+  if (state === "finished" && userStoppedKept) return "Fermata (ultimo stato tenuto, non a convergenza)";
   return state === "finished" ? "Finita" : state === "stopped" ? "Fermata da te" : state === "interrupted" ? "Interrotta" : "Non riuscita";
+}
+
+/** Label when the operator stopped a run keeping the last state, marked as not converged. */
+export function stopKeptText(run: Pick<CfdRun, "state" | "user_stopped_kept">): string | null {
+  return run.state === "finished" && run.user_stopped_kept
+    ? "Fermata da te tenendo l'ultimo stato (non a convergenza)."
+    : null;
 }
 
 const REASONS: ReadonlyArray<readonly [RegExp, string]> = [
