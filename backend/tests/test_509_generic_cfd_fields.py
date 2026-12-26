@@ -878,3 +878,42 @@ def test_postprocess_undo_concurrency_actor_locks_failures_and_broker_docs(
         rec["patches"] = {"inlet": "only_one_role"}
         run_json_path.write_text(json.dumps(rec), encoding="utf-8")
         assert client.post(f"{base}/{component_id}/generic-cfd-runs/{run_id}/postprocess").status_code == 409
+
+
+def test_509_parse_legacy_vtk_allows_openfoam_fielddata_timevalue_and_rejects_other_dataset_fields() -> None:
+    from app.modules.bluecad.cfd_pipe.field_export import FieldExportError, parse_legacy_vtk
+
+    vtk_with_timevalue = """# vtk DataFile Version 2.0
+openfoam surface
+ASCII
+DATASET POLYDATA
+FIELD FieldData 1
+TimeValue 1 1 float
+100.0
+POINTS 3 float
+0 0 0
+1 0 0
+0 1 0
+POLYGONS 1 4
+3 0 1 2
+POINT_DATA 3
+SCALARS p float
+LOOKUP_TABLE default
+1.0 2.0 3.0
+"""
+    parsed = parse_legacy_vtk(
+        vtk_with_timevalue,
+        expected_arrays={"p": 1},
+        strict_arrays=True,
+        allow_cell_data=False,
+    )
+    assert parsed["point"]["p"] == [[1.0], [2.0], [3.0]]
+
+    vtk_with_unexpected_dataset_field = vtk_with_timevalue.replace("TimeValue 1 1 float", "BogusMeta 1 1 float")
+    with pytest.raises(FieldExportError, match="unexpected VTK dataset field array"):
+        parse_legacy_vtk(
+            vtk_with_unexpected_dataset_field,
+            expected_arrays={"p": 1},
+            strict_arrays=True,
+            allow_cell_data=False,
+        )

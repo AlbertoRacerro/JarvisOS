@@ -149,10 +149,23 @@ def parse_legacy_vtk(
             where = key.split("_")[0].lower()
             counts[where] = tok.integer()
         elif key == "FIELD":
-            tok.next()
+            field_block_name = tok.next()
             for _ in range(tok.integer()):
                 name, width, rows = tok.next(), tok.integer(), tok.integer()
                 tok.next()
+                if where is None:
+                    if (
+                        field_block_name == "FieldData"
+                        and name in {"TimeValue", "TIME", "CYCLE"}
+                        and width == 1
+                        and rows == 1
+                    ):
+                        tok.numbers(width * rows)
+                        continue
+                    if strict_arrays:
+                        raise FieldExportError(f"unexpected VTK dataset field array {name!r}")
+                    tok.numbers(width * rows)
+                    continue
                 if name in expected:
                     if width != expected[name]:
                         raise FieldExportError(f"array {name!r} has width {width}, expected {expected[name]}")
