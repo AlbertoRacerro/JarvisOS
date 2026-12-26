@@ -103,13 +103,27 @@ def document_tool(tool: dict[str, Any]) -> dict[str, Any]:
 def work_report(prompt: str) -> bool:
     """Explicit local status intent. A bare time adverb must not privatise an ordinary chat."""
     text = " ".join(prompt.casefold().split())
+    if re.search(r"\b(?:risultat[oi]|esito|come procede|a che punto|stato|avanzamento|file|report|rapporto|"
+                 r"cosa ha prodotto|ha finito|dove trovo)\b", text) and not re.search(r"\b(?:sul web|online)\b", text):
+        from app.modules.agents.hermes.work_results import named_report
+
+        if named_report(text):
+            return True
+    if re.search(r"\bj-\d{8}t\d{6}z-[0-9a-f]{6}\b", text):
+        return True
+    if re.search(r"\b(?:cosa sta succedendo|cosa gira|cosa è in esecuzione|quali lavori (?:hai|sono|stanno)|"
+                 r"aggiorna (?:lo stato|i risultati)|lavori (?:in corso|conclusi|terminati|attivi|recenti)|risultati (?:dei|del) (?:lavori|lavoro|job)|"
+                 r"(?:file|rapporti|risultati) (?:prodotti|generati)|dove (?:hai|sono|trovo|si trovano) .{0,40}"
+                 r"(?:risultat[oi]|report|rapport[oi])|(?:risultat[oi]|report|rapport[oi]) (?:del |dell[’']|della )"
+                 r"(?:analisi|lavoro|job|batch|ricerca|simulazione)|job (?:attivi|recenti|in corso))\b", text):
+        return True
     if re.search(r"\b(?:coding runtime|pannello adesso|runtime adesso|adesso nel runtime|"
                  r"registro (?:(?:delle|degli) )?(?:direttive|impegni)|cosa (?:mostra adesso|sta girando)|"
                  r"quali (?:lavori|processi|attività) (?:sono )?in corso|runtime status|"
                  r"direttive (?:(?:sono|restano|ancora) )*(?:aperte|chiuse|da fare|in sospeso))\b", text):
         return True
     subject = (r"(?:supervisore?|runtime|jarvis|direttiv[ae]|lavor[oi]|job|analisi|elaborazione|"
-               r"registro|batch|agenti|attività|task|worker|modello locale)\b")
+               r"registro|batch|agenti|attività|task|worker|modello locale|simulazion[ei]|ricerc[ah]e?)\b")
     return bool(
         re.search(r"\b(?:stato|status|avanzamento|progress|rendiconto) (?:d(?:el|ei|egli|elle|ella) |dell['’])?"
                   + subject, text)

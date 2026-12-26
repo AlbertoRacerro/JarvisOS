@@ -421,10 +421,17 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
           inputs: list[Path] | None = None, cores: int | None = None, root: Path | None = None,
           spawn: Callable[[list[str]], Any] | None = None, wait: float = 10.0, retry_reason: str | None = None,
           job_type: str | None = None, worker: str | None = None, resolved_model: str | None = None,
-          gpus: int | None = None) -> dict[str, Any]:
+          gpus: int | None = None, outputs: list[str] | None = None) -> dict[str, Any]:
     """Register and launch one job. Raises ValueError on a refused request; returns the job record."""
     if not argv:
         raise ValueError("no command given")
+    if outputs:
+        if worker or len(outputs) > 8 or any(
+            len(ref) > 200 or "/" not in ref or any(
+                not re.fullmatch(r"[\w-][\w .-]*", part) or part.endswith((" ", "."))
+                for part in ref.split("/")) for ref in outputs
+        ):
+            raise ValueError("expected up to eight compute output references in alias/file form")
     if not LABEL_RE.fullmatch(label):
         raise ValueError("label must be 1-80 characters of letters, digits, space and _.:/+-")
     if not authority.strip() or len(authority) > 300:
@@ -475,6 +482,8 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
         "requester": f"pid {os.getppid()}", "log": str(log), "status": "starting",
         "pid": None, "pid_start": None, "exit_code": None, "ended_at": None, "retry_reason": retry_reason,
     }
+    if outputs:
+        job["outputs"] = list(outputs)
     jobs_dir(root).mkdir(parents=True, exist_ok=True)
     with open(jobs_dir(root) / ".admission.lock", "a+") as admission:
         # Counting and registering are one step: concurrent starts cannot both take the last slot. A fresh
@@ -896,6 +905,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--wall-hours", type=float, required=True)
     p.add_argument("--cwd", type=Path, default=Path.cwd())
     p.add_argument("--input", type=Path, action="append", default=[], help="input file to digest (repeatable)")
+    p.add_argument("--output", action="append", help="expected local document alias/path (repeatable, metadata only)")
     p.add_argument("--retry-reason", help="technical reason for repeating a completed command/commit/input set")
     p.add_argument("--cores", type=int, help="CPU cores reserved at admission; no OS CPU enforcement")
     p.add_argument("--gpus", type=int, help="GPUs reserved at admission (0 for CPU-only); no OS GPU enforcement")
@@ -925,7 +935,7 @@ def main(argv: list[str] | None = None) -> int:
             job = start(command, label=args.label, authority=args.authority, cwd=args.cwd,
                         wall_hours=args.wall_hours, spec=args.spec, inputs=args.input, cores=args.cores,
                         retry_reason=args.retry_reason, job_type=args.job_type, worker=args.worker,
-                        resolved_model=args.resolved_model, gpus=args.gpus)
+                        resolved_model=args.resolved_model, gpus=args.gpus, outputs=args.output)
             print(summary(job))
             return 1 if job.get("status") == "starting" else 0  # still starting: the wrapper never came up
         if args.cmd == "resume":

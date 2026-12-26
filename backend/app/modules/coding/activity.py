@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, PrivateAttr
 
 from app.core.database import open_sqlite_connection
 from app.modules.coding import commitments_view, control_room, provider_quota, relay_monitor
@@ -63,6 +63,13 @@ class ActivityLink(BaseModel):
 
 
 class ActivityRow(BaseModel):
+    # Local chat can use these only after checking ownership. Never serialise raw declarations in the panel.
+    _workspace: str | None = PrivateAttr(default=None)
+    _reference: str | None = PrivateAttr(default=None)
+    _outputs: list[str] = PrivateAttr(default_factory=list)
+    _spec: str | None = PrivateAttr(default=None)
+    _has_result: bool = PrivateAttr(default=False)
+
     key: str
     kind: ActivityKind
     title: str
@@ -276,6 +283,10 @@ def _job_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[ActivityR
             state=kind, state_word=word, progress=None,
             step="sto elaborando" if kind == "running" else None,
             outcome=word if kind in ("done", "failed") else None, links=_spec_links(spec)))
+        rows[-1]._reference = path.stem
+        rows[-1]._spec = spec_id
+        if isinstance(job.get("outputs"), list):
+            rows[-1]._outputs = [ref for ref in job["outputs"][:8] if isinstance(ref, str)]
     return rows
 
 
@@ -296,6 +307,9 @@ def _dynamic_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[Activ
             state_word=word, progress=progress, step="sto simulando" if kind == "running" else None,
             outcome=word if kind in ("done", "failed") else None,
             links=[ActivityLink(kind="run", label="Apri il processo", target="/design/process")]))
+        rows[-1]._workspace = record.get("workspace_id")
+        rows[-1]._reference = record.get("job_id")
+        rows[-1]._has_result = bool(record.get("artifacts"))
     return rows
 
 
@@ -303,7 +317,7 @@ def _script_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[Activi
     cutoff = _iso(now - WINDOW)
     with open_sqlite_connection(read_only=True) as connection:
         found = connection.execute(
-            "SELECT status, created_at, updated_at FROM runner_jobs "
+            "SELECT workspace_id, simulation_run_id, status, created_at, updated_at FROM runner_jobs "
             "WHERE status IN ('queued', 'running') OR updated_at >= ? ORDER BY created_at DESC LIMIT ?",
             (cutoff, MAX_ROWS)).fetchall()
     rows = []
@@ -316,6 +330,8 @@ def _script_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[Activi
             progress=None, step="sto eseguendo lo script" if kind == "running" else None,
             outcome=word if kind in ("done", "failed") else None,
             links=[ActivityLink(kind="run", label="Apri le esecuzioni", target="/runs")]))
+        rows[-1]._workspace = record["workspace_id"]
+        rows[-1]._reference = record["simulation_run_id"]
     return rows
 
 
@@ -392,6 +408,9 @@ def _research_rows(now: datetime, _registry: dict[str, RegistryRow]) -> list[Act
                 links=[],
             )
         )
+        rows[-1]._workspace = rec.get("workspace_id")
+        rows[-1]._reference = rec.get("job_id")
+        rows[-1]._has_result = bool(rec.get("brief"))
     return rows
 
 
@@ -540,7 +559,37 @@ def _panel_rows(now: datetime, snapshot: Callable[[], dict[str, Any]]) -> tuple[
     return rows[:MAX_ROWS], groups
 
 
-def local_evidence() -> dict[str, Any]:
+def _work_items(rows: list[ActivityRow], workspace_id: str) -> list[dict[str, Any]]:
+    """Only native references belonging to the current workspace, plus host-wide Relay job IDs."""
+    items: list[dict[str, Any]] = []
+    for row in sorted(rows, key=lambda r: r.state != "running"):
+        if row.kind not in {"job", "dynamic", "research", "script"}:
+            continue
+        if row.kind != "job" and row._workspace != workspace_id:
+            continue
+        ref = row._reference
+        # Only the actual producer identifier formats may enter model context.
+        pattern = (r"j-\d{8}T\d{6}Z-[0-9a-f]{6}" if row.kind == "job" else
+                   r"res-[0-9a-f]{16}" if row.kind == "research" else
+                   r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+        if not isinstance(ref, str) or not re.fullmatch(pattern, ref):
+            continue
+        item: dict[str, Any] = {"kind": row.kind, "id": ref, "state": row.state}
+        if row.progress:
+            item["progress_percent"] = row.progress.done
+        if row.kind == "job":
+            item["declared_outputs"] = row._outputs
+            if row._spec:
+                item["spec"] = row._spec
+        elif row.kind == "script":
+            item["simulation_run"] = "/runs"
+        elif row._has_result:
+            item["recorded_result"] = "dynamic artifacts" if row.kind == "dynamic" else "research brief"
+        items.append(item)
+    return items
+
+
+def local_evidence(workspace_id: str | None = None) -> dict[str, Any]:
     """Offline Adesso aggregates for private chat. Exclude titles, logs, quota and wait refreshes."""
     now = datetime.now(UTC)
     supervisor = "unknown"
@@ -575,7 +624,9 @@ def local_evidence() -> dict[str, Any]:
         downloads = []
 
     running = Counter(row.kind for row in rows if row.state == "running")
+    items = _work_items(rows, workspace_id) if workspace_id else []
     return {
+        "work_items": items,
         "adesso": {
             "generated_at": _iso(now), "window_hours": int(WINDOW.total_seconds() // 3600),
             "row_limit": MAX_ROWS, "visible_rows": len(rows),
@@ -584,7 +635,7 @@ def local_evidence() -> dict[str, Any]:
             "supervisor": supervisor, "unavailable_sources": sorted(missing),
             "downloads_by_state": dict(Counter(row.state for row in downloads)),
             "scope": "Bounded panel rows, active or recently ended. Counts overlap, running includes generation "
-                     "which may be this answer. Downloads counted separately. No individual task status or proof of absence.",
+                     "which may be this answer. Downloads counted separately. Individual references are scoped and limited. Absence is inconclusive.",
         },
         "commitments": commitments_view.local_counts(),
     }
