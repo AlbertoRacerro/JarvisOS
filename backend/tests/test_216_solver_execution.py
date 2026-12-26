@@ -253,3 +253,52 @@ def test_solver_keep_last_rewrites_control_dict_and_marks_not_converged(monkeypa
     assert result.user_stopped_kept is True
     assert result.residual_converged is False
     assert saw_write_now and all(saw_write_now)
+
+
+def test_solver_keep_last_controldict_failure_and_natural_end_preserve_convergence(monkeypatch, tmp_path: Path) -> None:
+    from threading import Event
+
+    contract, case_dir, mesh = checked_case(tmp_path)
+    monkeypatch.setattr(solver_execution, "resolve_tool", lambda *args: {"version_pin": "v2412"})
+    monkeypatch.setattr(solver_execution, "required_fields", lambda *args: ("omega",))
+    log = (FIXTURES / "simpleFoam_kOmegaSST.log").read_text(encoding="utf-8")
+    contract = contract.model_copy(update={"solver": contract.solver.model_copy(update={"residual_target": 1e-4})})
+    monkeypatch.setattr(solver_execution, "_case_input_error", lambda *args: None)
+
+    # 1) controlDict rewrite fails during keep_last -> no false user_stopped_kept, real convergence preserved
+    keep_last = Event()
+    logs: list[tuple[str, str]] = []
+    monkeypatch.setattr(solver_execution, "_ask_safe_stop", lambda *args, **kwargs: False)
+
+    def fake_run_fail_rewrite(*args, **kwargs):
+        for idx, line in enumerate(log.splitlines(keepends=True)):
+            if idx == 1:
+                keep_last.set()
+            kwargs["on_stdout"](line)
+        return ToolRunResult(0, log, "")
+
+    monkeypatch.setattr(solver_execution, "run_tool", fake_run_fail_rewrite)
+    res_fail = solver_execution.execute_solver(
+        contract, case_dir, mesh, 1, keep_last=keep_last, on_log=lambda tool, msg: logs.append((tool, msg)),
+    )
+    assert res_fail.status == "finished"
+    assert res_fail.user_stopped_kept is False
+    assert res_fail.residual_converged is False  # fixture log has 4 iterations (< CONVERGED_WINDOW=5)
+    assert any("controlDict" in msg for _, msg in logs)
+
+    # 2) keep_last set after stdout finishes (natural end) -> no false user_stopped_kept, real convergence preserved
+    (case_dir / "simpleFoam.log").unlink()
+    keep_last_late = Event()
+    monkeypatch.setattr(solver_execution, "converged", lambda *args, **kwargs: True)
+
+    def fake_run_late(*args, **kwargs):
+        for line in log.splitlines(keepends=True):
+            kwargs["on_stdout"](line)
+        keep_last_late.set()
+        return ToolRunResult(0, log, "")
+
+    monkeypatch.setattr(solver_execution, "run_tool", fake_run_late)
+    res_late = solver_execution.execute_serial_solver(contract, case_dir, mesh, keep_last=keep_last_late)
+    assert res_late.status == "finished"
+    assert res_late.user_stopped_kept is False
+    assert res_late.residual_converged is True

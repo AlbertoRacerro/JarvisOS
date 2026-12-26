@@ -656,7 +656,8 @@ def test_events_log_redacts_paths_and_secrets_while_preserving_solver_text(
                 mesh_run_id=kwargs["mesh_run_id"],
                 candidate_digest=kwargs["current_candidate_digest"],
                 mesh_setup_digest=kwargs["current_mesh_setup_digest"],
-                residual_converged=True,
+                residual_converged=False,
+                user_stopped_kept=True,
                 observables={"pressure_drop_pa": 5.0},
             )
 
@@ -709,7 +710,8 @@ def test_generic_cfd_stop_keep_last_state_keeps_observables_and_marks_not_conver
                 mesh_run_id=kwargs["mesh_run_id"],
                 candidate_digest=kwargs["current_candidate_digest"],
                 mesh_setup_digest=kwargs["current_mesh_setup_digest"],
-                residual_converged=True,
+                residual_converged=False,
+                user_stopped_kept=True,
                 observables={"pressure_drop_pa": 5.0},
             )
 
@@ -728,6 +730,101 @@ def test_generic_cfd_stop_keep_last_state_keeps_observables_and_marks_not_conver
         assert done["residual_converged"] is False
         assert done["user_stopped_kept"] is True
         assert done["observables"]["pressure_drop_pa"] == 5.0
+
+
+def test_generic_cfd_two_phase_rejects_keep_last_but_allows_hard_stop(monkeypatch) -> None:
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id, mesh_run_id = _setup_component_with_mesh(client, monkeypatch, "gcfd-2ph-stop")
+        put_resp = _put_generic_setup(
+            client,
+            base,
+            project_id,
+            component_id,
+            mesh_run_id,
+            values={"solver_mode": "twoPhaseEulerFoam"},
+            sources={"solver_mode": "user"},
+        )
+        assert put_resp.status_code == 200
+        entered = threading.Event()
+        cancelled = threading.Event()
+
+        def slow_euler(admission, **kwargs):
+            assert kwargs.get("keep_last") is None
+            cancel: threading.Event = kwargs["cancel"]
+            entered.set()
+            assert cancel.wait(10)
+            cancelled.set()
+            return GenericFlowExecution(
+                status="refused",
+                reasons=("CANCELLED",),
+                solver_mode=admission.values["solver_mode"],
+                settings={"values": dict(admission.values), "sources": dict(admission.sources)},
+                setup_digest=admission.setup_digest,
+                mesh_run_id=kwargs["mesh_run_id"],
+                candidate_digest=kwargs["current_candidate_digest"],
+                mesh_setup_digest=kwargs["current_mesh_setup_digest"],
+            )
+
+        monkeypatch.setattr(case_runs, "execute_generic_flow", slow_euler)
+        run_id = client.post(f"{base}/{component_id}/generic-cfd-runs").json()["run_id"]
+        assert entered.wait(10)
+
+        keep_resp = client.post(
+            f"{base}/{component_id}/generic-cfd-runs/{run_id}/stop",
+            json={"keep_last_state": True},
+        )
+        assert keep_resp.status_code == 409
+        assert keep_resp.json()["detail"]["code"] == "cfd_keep_last_unsupported"
+
+        hard_resp = client.post(
+            f"{base}/{component_id}/generic-cfd-runs/{run_id}/stop",
+            json={"keep_last_state": False},
+        )
+        assert hard_resp.status_code == 200
+        assert hard_resp.json()["stop"] == "requested"
+        assert cancelled.wait(10)
+        done = _wait(client, f"{base}/{component_id}/generic-cfd-runs/{run_id}", {"stopped"})
+        assert done["state"] == "stopped"
+
+
+def test_generic_cfd_stop_accepted_in_gap_before_final_lock_is_not_lost(monkeypatch) -> None:
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id, mesh_run_id = _setup_component_with_mesh(client, monkeypatch, "gcfd-gap")
+        assert _put_generic_setup(client, base, project_id, component_id, mesh_run_id).status_code == 200
+        in_gap = threading.Event()
+        stop_done = threading.Event()
+
+        def slow_execute(admission, **kwargs):
+            in_gap.set()
+            assert stop_done.wait(10)
+            return GenericFlowExecution(
+                status="finished",
+                solver_mode=admission.values["solver_mode"],
+                settings={"values": dict(admission.values), "sources": dict(admission.sources)},
+                setup_digest=admission.setup_digest,
+                mesh_run_id=kwargs["mesh_run_id"],
+                candidate_digest=kwargs["current_candidate_digest"],
+                mesh_setup_digest=kwargs["current_mesh_setup_digest"],
+                residual_converged=True,
+                observables={"pressure_drop_pa": 5.0},
+            )
+
+        monkeypatch.setattr(case_runs, "execute_generic_flow", slow_execute)
+        run_id = client.post(f"{base}/{component_id}/generic-cfd-runs").json()["run_id"]
+        assert in_gap.wait(10)
+        stop_resp = client.post(
+            f"{base}/{component_id}/generic-cfd-runs/{run_id}/stop",
+            json={"keep_last_state": False},
+        )
+        stop_done.set()
+        assert stop_resp.status_code == 200
+        assert stop_resp.json()["stop"] == "requested"
+        done = _wait(client, f"{base}/{component_id}/generic-cfd-runs/{run_id}", {"stopped"})
+        assert done["state"] == "stopped"
+        assert done["residual_converged"] is False
+        assert done["user_stopped_kept"] is False
 
 
 def test_generic_cfd_setup_get_exposes_active_undo_token_for_one_click_ui(

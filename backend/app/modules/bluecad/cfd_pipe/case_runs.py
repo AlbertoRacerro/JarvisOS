@@ -263,48 +263,65 @@ def measure_run(contract: PipeStudyContract, case: Path, execution: Any) -> dict
 def _perform(path: Path, run_id: str, contract: PipeStudyContract, stop: threading.Event,
              processors: int = 1, keep_last: threading.Event | None = None) -> None:
     events = _Events(path)
+    execution: Any = None
+    measurement: dict[str, Any] | None = None
+    pre_stopped = False
+    final: dict[str, Any] = {}
     try:
         with _lock:
             record = _read(path)
             if stop.is_set() or (keep_last is not None and keep_last.is_set()):  # stopped while queued: never start tools
-                final: dict[str, Any] = {"state": "stopped", "message": "Stopped before the case started."}
+                final = {"state": "stopped", "message": "Stopped before the case started."}
+                pre_stopped = True
             else:
                 _write(path / "run.json", {**record, "state": "running", "started_at": _now()})
-                final = {}
-        if not final:
+        if not pre_stopped:
             execution = execute_pipe_case(contract, path / "case", cancel=stop, keep_last=keep_last,
                                           on_log=events.log, on_residual=events.residual, processors=processors)
-            kept_stop = bool(keep_last is not None and keep_last.is_set())
-            if stop.is_set():
-                state = "stopped"
-            elif execution.status == "finished":
-                state = "finished"
-            elif kept_stop and (
-                (execution.solver is None and "CANCELLED" in (execution.mesh.reason or ""))
-                or (execution.solver is not None and execution.solver.reason == "CANCELLED")
-            ):
-                state = "stopped"
-            else:
-                state = execution.status
-            user_stopped_kept = state == "finished" and (
-                kept_stop or bool(execution.solver and execution.solver.user_stopped_kept)
-            )
-            residual_converged = False if user_stopped_kept else bool(execution.solver and execution.solver.residual_converged)
-            summary = {"case_status": execution.status, "mesh_status": execution.mesh.status,
-                       "mesh_reason": _plain(execution.mesh.reason or "") or None,
-                       "solver_status": execution.solver.status if execution.solver else None,
-                       "solver_reason": _plain(execution.solver.reason or "") or None if execution.solver else None,
-                       "residual_converged": residual_converged,
-                       "user_stopped_kept": user_stopped_kept,
-                       "iterations": len(execution.solver.iterations) if execution.solver else 0}
-            final = {"state": state, **summary}
-            if state == "finished":
-                final["measurement"] = measure_run(contract, path / "case", execution)
+            if execution.status == "finished":
+                measurement = measure_run(contract, path / "case", execution)
     except Exception as exc:  # noqa: BLE001 - an unexpected failure ends the run truthfully, without a traceback
-        final = {"state": "stopped" if stop.is_set() else "failed",
-                 "message": _plain(str(exc)) or type(exc).__name__}
-    final.setdefault("measurement", _unmeasured(f"the run is {final['state']}; it produced no measurement"))
+        execution = None
+        measurement = None
+        pre_stopped = False
+        final = {"message": _plain(str(exc)) or type(exc).__name__}
     with _lock:
+        if not pre_stopped:
+            if execution is not None:
+                kept_stop = bool(keep_last is not None and keep_last.is_set())
+                if stop.is_set():
+                    state = "stopped"
+                elif execution.status == "finished":
+                    state = "finished"
+                elif kept_stop and (
+                    (execution.solver is None and "CANCELLED" in (execution.mesh.reason or ""))
+                    or (execution.solver is not None and execution.solver.reason == "CANCELLED")
+                ):
+                    state = "stopped"
+                else:
+                    state = execution.status
+                user_stopped_kept = state == "finished" and bool(execution.solver and execution.solver.user_stopped_kept)
+                residual_converged = (
+                    False
+                    if (user_stopped_kept or state != "finished")
+                    else bool(execution.solver and execution.solver.residual_converged)
+                )
+                summary = {
+                    "case_status": execution.status,
+                    "mesh_status": execution.mesh.status,
+                    "mesh_reason": _plain(execution.mesh.reason or "") or None,
+                    "solver_status": execution.solver.status if execution.solver else None,
+                    "solver_reason": _plain(execution.solver.reason or "") or None if execution.solver else None,
+                    "residual_converged": residual_converged,
+                    "user_stopped_kept": user_stopped_kept,
+                    "iterations": len(execution.solver.iterations) if execution.solver else 0,
+                }
+                final = {"state": state, **summary}
+                if state == "finished" and measurement is not None:
+                    final["measurement"] = measurement
+            else:
+                final["state"] = "stopped" if stop.is_set() else "failed"
+        final.setdefault("measurement", _unmeasured(f"the run is {final['state']}; it produced no measurement"))
         record = _read(path)
         _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
                                    "events_truncated": events.truncated})
@@ -428,24 +445,26 @@ def _perform_generic_flow(
     keep_last: threading.Event | None = None,
 ) -> None:
     events = _Events(path)
+    execution: Any = None
+    pre_stopped = False
+    final: dict[str, Any] = {}
     try:
         with _lock:
             record = _read(path)
             if stop.is_set() or (keep_last is not None and keep_last.is_set()):
-                final: dict[str, Any] = {"state": "stopped", "message": "Stopped before the generic flow run started."}
+                final = {"state": "stopped", "message": "Stopped before the generic flow run started."}
+                pre_stopped = True
             else:
                 _write(path / "run.json", {**record, "state": "running", "started_at": _now()})
-                final = {}
-        if not final and pre_execute_check is not None:
+        if not pre_stopped and pre_execute_check is not None:
             stale_reason = pre_execute_check()
             if stale_reason:
                 final = {
-                    "state": "failed",
                     "status": "refused",
                     "reasons": ["SETUP_CHANGED_BEFORE_START"],
                     "message": _plain(stale_reason),
                 }
-        if not final:
+        if not pre_stopped and not final:
             (path / "case").mkdir()
             execution = execute_generic_flow(
                 admission,
@@ -463,29 +482,32 @@ def _perform_generic_flow(
                 on_residual=events.residual,
                 on_progress=lambda values: events.emit("progress", **values),
             )
-            payload = _finite(execution.model_dump(mode="json"))
-            kept_stop = bool(keep_last is not None and keep_last.is_set())
-            if stop.is_set():
-                state = "stopped"
-            elif execution.status == "finished":
-                state = "finished"
-            elif kept_stop and "CANCELLED" in execution.reasons:
-                state = "stopped"
-            else:
-                state = "failed"
-            user_stopped_kept = state == "finished" and (kept_stop or bool(execution.user_stopped_kept))
-            if user_stopped_kept:
-                payload["residual_converged"] = False
-                payload["user_stopped_kept"] = True
-            else:
-                payload["user_stopped_kept"] = False
-            final = {"state": state, **payload}
-            if state in {"failed", "stopped"} and execution.reasons:
-                final["message"] = _plain("; ".join(execution.reasons))
     except Exception as exc:  # noqa: BLE001 - an unexpected failure ends the run truthfully, without a traceback
-        final = {"state": "stopped" if stop.is_set() else "failed",
-                 "message": _plain(str(exc)) or type(exc).__name__}
+        execution = None
+        pre_stopped = False
+        final = {"message": _plain(str(exc)) or type(exc).__name__}
     with _lock:
+        if not pre_stopped:
+            if execution is not None:
+                payload = _finite(execution.model_dump(mode="json"))
+                kept_stop = bool(keep_last is not None and keep_last.is_set())
+                if stop.is_set():
+                    state = "stopped"
+                elif execution.status == "finished":
+                    state = "finished"
+                elif kept_stop and "CANCELLED" in execution.reasons:
+                    state = "stopped"
+                else:
+                    state = "failed"
+                user_stopped_kept = state == "finished" and bool(execution.user_stopped_kept)
+                payload["user_stopped_kept"] = user_stopped_kept
+                if user_stopped_kept or state != "finished":
+                    payload["residual_converged"] = False
+                final = {"state": state, **payload}
+                if state in {"failed", "stopped"} and execution.reasons:
+                    final["message"] = _plain("; ".join(execution.reasons))
+            else:
+                final["state"] = "stopped" if stop.is_set() else "failed"
         record = _read(path)
         _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
                                    "events_truncated": events.truncated})
@@ -555,9 +577,10 @@ def start_generic_flow_run(
             queued_at=record["queued_at"] if isinstance(record["queued_at"], str) else None,
         )
         stop = threading.Event()
-        keep_last = threading.Event()
+        keep_last = None if admission.values["solver_mode"] == "twoPhaseEulerFoam" else threading.Event()
         _active[run_id] = stop
-        _keep_last[run_id] = keep_last
+        if keep_last is not None:
+            _keep_last[run_id] = keep_last
         try:
             _executor.submit(
                 _perform_generic_flow,
@@ -1407,6 +1430,12 @@ def request_stop(
     path = _run_dir(workspace_id, component_id, run_id)
     with _lock:
         record = _settled(path, _read(path))
+        if keep_last_state and record.get("kind") == "generic_flow" and record.get("solver_mode") == "twoPhaseEulerFoam":
+            raise CaseRunError(
+                "cfd_keep_last_unsupported",
+                "Keeping the last state is not supported for transient twoPhaseEulerFoam runs; use hard stop instead.",
+                409,
+            )
         if record["state"] in {"queued", "running"} and run_id in _active:
             if keep_last_state and record["state"] == "running" and run_id in _keep_last:
                 _keep_last[run_id].set()

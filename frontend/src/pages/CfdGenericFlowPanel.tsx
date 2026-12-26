@@ -1047,13 +1047,15 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
                           >
                             {item.state === "stopping" ? "Stopping…" : "Stop"}
                           </button>{" "}
-                          <button
-                            type="button"
-                            disabled={item.state === "stopping" || item.state === "queued"}
-                            onClick={() => void stopRun(item.run_id, true)}
-                          >
-                            {item.state === "stopping" ? "Stopping…" : "Ferma e tieni l'ultimo stato"}
-                          </button>
+                          {item.solver_mode !== "twoPhaseEulerFoam" ? (
+                            <button
+                              type="button"
+                              disabled={item.state === "stopping" || item.state === "queued"}
+                              onClick={() => void stopRun(item.run_id, true)}
+                            >
+                              {item.state === "stopping" ? "Stopping…" : "Ferma e tieni l'ultimo stato"}
+                            </button>
+                          ) : null}
                         </>
                       ) : null}{" "}
                       <button

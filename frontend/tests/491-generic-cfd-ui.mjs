@@ -239,6 +239,7 @@ for (const token of [
 ]) {
   assert.ok(panel.includes(token), `panel missing ${token}`);
 }
+assert.match(panel, /item\.solver_mode !== "twoPhaseEulerFoam"[\s\S]*Ferma e tieni l'ultimo stato/);
 
 const liveRun = fs.readFileSync(new URL("../src/components/space3d/LiveRun.tsx", import.meta.url), "utf8");
 assert.ok(liveRun.includes("Ferma e tieni l'ultimo stato"), "LiveRun missing keep-last-state stop button");

@@ -1402,12 +1402,12 @@ def _ask_safe_stop(
     patches: Mapping[str, str],
     inlet_area_m2: float,
     case_dir: Path,
-) -> None:
+) -> bool:
     """Ask OpenFOAM to write fields and stop cleanly between iterations.
 
     OpenFOAM ignores a controlDict whose mtime is within ``fileModificationSkew`` (10 s) of the
-    last read, so the rewrite is dated +3600 s forward and atomically swapped in. A failed rewrite
-    only lets the run continue to ``endTime``.
+    last read, so the rewrite is dated +3600 s forward and atomically swapped in. Returns True if
+    the rewrite succeeded, False otherwise.
     """
     path = case_dir / "system" / "controlDict"
     rewrite = path.with_suffix(".stop")
@@ -1417,8 +1417,10 @@ def _ask_safe_stop(
         later = path.stat().st_mtime + 3600
         os.utime(rewrite, (later, later))
         os.replace(rewrite, path)
+        return True
     except OSError:
-        pass
+        rewrite.unlink(missing_ok=True)
+        return False
 
 
 def execute_generic_flow(
@@ -1441,6 +1443,17 @@ def execute_generic_flow(
 ) -> GenericFlowExecution:
     """Verify a Spec 478 mesh run fail-closed, generate the OpenFOAM case, execute the solver, and parse results."""
     if admission.values["solver_mode"] == "twoPhaseEulerFoam":
+        if keep_last is not None and keep_last.is_set():
+            return GenericFlowExecution(
+                status="refused",
+                reasons=("keep_last is not supported for twoPhaseEulerFoam",),
+                solver_mode="twoPhaseEulerFoam",
+                settings={"values": dict(admission.values), "sources": dict(admission.sources)},
+                setup_digest=admission.setup_digest,
+                mesh_run_id=mesh_run_id,
+                candidate_digest=current_candidate_digest,
+                mesh_setup_digest=current_mesh_setup_digest,
+            )
         from app.modules.bluecad.cfd_pipe.euler_euler_execution import execute_euler_euler
 
         return execute_euler_euler(
@@ -1566,9 +1579,11 @@ def execute_generic_flow(
         def handle_stdout(chunk: str) -> None:
             nonlocal live_parse_failed, stop_asked, user_stopped_kept
             if allow_keep_last and keep_last is not None and keep_last.is_set() and not stop_asked:
-                _ask_safe_stop(admission, patches, inlet_area_m2, case_dir)
                 stop_asked = True
-                user_stopped_kept = True
+                if _ask_safe_stop(admission, patches, inlet_area_m2, case_dir):
+                    user_stopped_kept = True
+                elif on_log is not None:
+                    on_log(tool_id, "warning: failed to rewrite controlDict for cooperative stop; continuing to endTime")
             elif tool_id == "openfoam_decomposepar" and keep_last is not None and keep_last.is_set() and cancel is not None:
                 cancel.set()
             if on_log is not None:
@@ -1701,7 +1716,7 @@ def execute_generic_flow(
                 files=files, iterations=rows, coverage=coverage,
             )
 
-    kept_stop = solver_user_stopped_kept or (keep_last is not None and keep_last.is_set())
+    kept_stop = solver_user_stopped_kept
     passed = False if kept_stop else converged(rows, req_fields, residual_target)
     final_time, observables, obs_errors = parse_generic_flow_observables(
         case_dir, admission, patches, mesh, face_areas=face_areas

@@ -108,11 +108,11 @@ def _parallel_step(case_dir: Path, tool_id: str, args: list[str], registry_path:
     return None
 
 
-def _ask_safe_stop(contract: PipeStudyContract, case_dir: Path) -> None:
+def _ask_safe_stop(contract: PipeStudyContract, case_dir: Path) -> bool:
     """The solver re-reads controlDict between iterations: it writes the fields and ends cleanly.
 
     OpenFOAM ignores a file whose time is within ``fileModificationSkew`` (10 s) of the one it read,
-    so the rewrite is dated later. A failed rewrite only lets the run go on to its last iteration.
+    so the rewrite is dated later. Returns True if the rewrite succeeded, False otherwise.
     """
     path = case_dir / "system" / "controlDict"
     rewrite = path.with_suffix(".stop")
@@ -121,8 +121,10 @@ def _ask_safe_stop(contract: PipeStudyContract, case_dir: Path) -> None:
         later = path.stat().st_mtime + 3600
         os.utime(rewrite, (later, later))
         rewrite.replace(path)
+        return True
     except OSError:
-        return
+        rewrite.unlink(missing_ok=True)
+        return False
 
 
 def execute_serial_solver(
@@ -183,8 +185,10 @@ def execute_solver(
         nonlocal live_parse_failed, stop_asked, user_stopped_kept
         if keep_last is not None and keep_last.is_set() and not stop_asked:
             stop_asked = True
-            user_stopped_kept = True
-            _ask_safe_stop(contract, case_dir)
+            if _ask_safe_stop(contract, case_dir):
+                user_stopped_kept = True
+            elif on_log is not None:
+                on_log(solver_tool, "warning: failed to rewrite controlDict for cooperative stop; continuing to natural end")
         if live_parse_failed:
             return
         try:
@@ -226,7 +230,7 @@ def execute_solver(
                                  registry_path, cancel, on_log, version)
         if refusal is not None:
             return refusal.model_copy(update={"iterations": rows})
-    kept_stop = user_stopped_kept or (keep_last is not None and keep_last.is_set())
+    kept_stop = user_stopped_kept
     passed = False if kept_stop else converged(rows, fields, contract.solver.residual_target, window=CONVERGED_WINDOW)
     return SolverExecution(status="finished", iterations=rows, residual_converged=passed,
                            user_stopped_kept=kept_stop, solver_version=version)
