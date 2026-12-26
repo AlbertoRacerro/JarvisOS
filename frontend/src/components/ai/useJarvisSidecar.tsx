@@ -1501,6 +1501,7 @@ export function useJarvisSidecar(
                 )
               : null}
           <WorkspaceActionCards actions={interaction.actions ?? []} onApply={applyAction} onDismiss={dismissAction} onUndo={undoAction}
+            paperSketch={interaction.paper_sketch} processSurface={surfaceContext} onPaperChanged={() => { if (selectedThreadId) loadDetail(selectedThreadId, true); }}
             technicalDetails={interaction.technical_details}
             technicalInfo={unsafeAssistantText ? interaction.assistant_text : undefined} />
           {running ? null : interaction.number_check ? <NumberCheckNote check={interaction.number_check} /> : renderNumberProvenance(interaction.number_provenance)}

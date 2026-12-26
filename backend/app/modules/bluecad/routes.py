@@ -758,7 +758,8 @@ def get_bluecad_sketch_stl(workspace_id: str, sketch_id: str) -> FileResponse:
 
 
 @router.post("/sketches/{sketch_id}/promote-draft", response_model=BluecadCandidateRead, status_code=201)
-def promote_sketch_to_draft_endpoint(workspace_id: str, sketch_id: str) -> BluecadCandidateRead:
+def promote_sketch_to_draft_endpoint(workspace_id: str, sketch_id: str,
+                                     confirmation: dict[str, Any] | None = None) -> BluecadCandidateRead:
     _require_workspace(workspace_id)
     try:
         validate_sketch_id(sketch_id)
@@ -767,7 +768,7 @@ def promote_sketch_to_draft_endpoint(workspace_id: str, sketch_id: str) -> Bluec
     from app.modules.workspace_actions.bluecad_actions import create_draft_from_sketch
 
     try:
-        return create_draft_from_sketch(workspace_id, sketch_id)
+        return create_draft_from_sketch(workspace_id, sketch_id, confirmation)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail={"error": "Sketch not found."}) from None
     except ValueError as exc:

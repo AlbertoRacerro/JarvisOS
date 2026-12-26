@@ -231,6 +231,7 @@ class AIThreadInteractionRead(BaseModel):
     # Bubu: screenshots attached to this turn; unsupported = the selected model never saw them.
     image_count: int = 0
     images_unsupported: bool = False
+    paper_sketch: dict[str, Any] | None = None
     actions: list[ActionOutcome] = Field(default_factory=list)
     technical_details: str | None = None
     consult_blocks: list[ConsultBlockRead] = Field(default_factory=list)

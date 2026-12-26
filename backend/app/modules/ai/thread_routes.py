@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 
 from app.modules.ai.cloud_escalation import (
@@ -27,6 +27,15 @@ from app.modules.ai.live_usage import (
     turn_thinking,
     turn_usage,
 )
+from app.modules.ai.paper_sketch import (
+    PaperSketchError,
+    SketchConfirmation,
+    SketchCorrection,
+    SketchHandoff,
+    confirm,
+    correct,
+    handoff,
+)
 from app.modules.ai.thread_attachments import MAX_FILE_BYTES, AttachmentError, ExtractedFile, extract_file
 from app.modules.ai.thread_models import (
     ActiveModelRead,
@@ -51,8 +60,43 @@ from app.modules.ai.thread_service import (
     list_threads,
     submit_interaction,
 )
+from app.modules.runner.origin import require_runner_origin
 
 router = APIRouter(prefix="/threads", tags=["ai-threads"])
+
+
+@router.get("/{thread_id}/paper-sketch")
+def get_paper_sketch(thread_id: str, workspace_id: str) -> dict:
+    from app.modules.ai.paper_sketch import current
+
+    result = current(workspace_id, thread_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Paper sketch was not found")
+    return result
+
+
+@router.post("/{thread_id}/paper-sketch/correct", dependencies=[Depends(require_runner_origin)])
+def correct_paper_sketch(thread_id: str, workspace_id: str, payload: SketchCorrection) -> dict:
+    try:
+        return correct(workspace_id, thread_id, payload)
+    except PaperSketchError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/{thread_id}/paper-sketch/confirm", dependencies=[Depends(require_runner_origin)])
+def confirm_paper_sketch(thread_id: str, workspace_id: str, payload: SketchConfirmation) -> dict:
+    try:
+        return confirm(workspace_id, thread_id, payload)
+    except PaperSketchError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/{thread_id}/paper-sketch/handoff", dependencies=[Depends(require_runner_origin)])
+def handoff_paper_sketch(thread_id: str, workspace_id: str, payload: SketchHandoff) -> dict:
+    try:
+        return handoff(workspace_id, thread_id, payload)
+    except PaperSketchError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/{thread_id}/cloud-escalations", response_model=CloudEscalationRead)

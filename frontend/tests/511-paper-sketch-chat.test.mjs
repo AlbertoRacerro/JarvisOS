@@ -1,0 +1,23 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const cards = readFileSync(new URL("../src/components/ai/WorkspaceActionCards.tsx", import.meta.url), "utf8");
+const sidecar = readFileSync(new URL("../src/components/ai/useJarvisSidecar.tsx", import.meta.url), "utf8");
+const api = readFileSync(new URL("../src/api/workspaceActions.ts", import.meta.url), "utf8");
+
+for (const state of ["read_from_sketch", "assumed", "unreadable", "user_corrected"]) {
+  assert.match(cards, new RegExp(state), `dimension provenance ${state} is visible`);
+  assert.match(api, new RegExp(state), `dimension provenance ${state} has a typed contract`);
+}
+assert.match(cards, /shown\.preview_url/, "the stored incomplete diagram is shown");
+assert.match(cards, /missing\.length/, "required unreadable dimensions block controls");
+assert.match(cards, /Conferma revisione/, "confirmation names the displayed revision");
+assert.match(cards, /option value="cad"/);
+assert.match(cards, /option value="process"/);
+assert.match(cards, /shown\.confirmed_destination !== destination/, "handoff needs the chosen confirmation");
+assert.match(cards, /correctPaperSketch\(shown, dim\.key/, "correction carries the displayed revision");
+assert.match(api, /revision: sketch\.revision/g);
+assert.match(sidecar, /paperSketch=\{interaction\.paper_sketch\}/, "chat displays the interpretation in its turn");
+assert.doesNotMatch(cards, /dangerouslySetInnerHTML/, "the diagram is never injected as markup");
+
+console.log("511 paper sketch chat frontend checks passed");

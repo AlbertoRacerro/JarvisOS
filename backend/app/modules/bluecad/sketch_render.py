@@ -11,6 +11,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from html import escape
 from pathlib import Path
 from typing import Any, Literal
 
@@ -144,6 +145,61 @@ def render_sketch(
         meta_path=meta_path,
         canonical_spec=canonical,
     )
+
+
+def render_paper_diagram(workspace_id: str, interpretation: dict[str, Any],
+                         revision: str, thread_id: str) -> RenderedSketch:
+    """Labeled nonmetric overlay; no fabricated measurements reach the CAD kernel."""
+    sketch_id = uuid.uuid4().hex
+    root = build_paths().workspace_bluecad_sketches_dir(workspace_id)
+    root.mkdir(parents=True, exist_ok=True)
+    directory = root / sketch_id
+    directory.mkdir()
+    dimensions = interpretation.get("dimensions", [])
+    nodes = interpretation.get("parts") or interpretation.get("units") or []
+    connections = interpretation.get("connections", []) or interpretation.get("cad_connections", [])
+    rows = min(60, max(len(dimensions), len(nodes), 1))
+    height = 100 + 28 * (rows + min(len(connections), 40) + 1)
+    labels = [f'<text x="24" y="34" font-size="18">{escape(str(interpretation.get("name", "Paper sketch")))}</text>',
+              f'<text x="24" y="57" font-size="12">{escape(str(interpretation.get("view", "top")))} view · nonmetric diagram</text>']
+    for index, node in enumerate(nodes[:60]):
+        title = node.get("label") or node.get("part_id") or node.get("tag") or "?"
+        kind = node.get("kind") or node.get("type") or "part"
+        y = 90 + index * 28
+        labels.append(f'<rect x="22" y="{y - 17}" width="200" height="23" fill="#eef4fa" stroke="#52677b"/>')
+        labels.append(f'<text x="29" y="{y}" font-size="12">{escape(str(title))} ({escape(str(kind))})</text>')
+    for index, dim in enumerate(dimensions[:60]):
+        y = 90 + index * 28
+        unreadable = dim.get("provenance") == "unreadable"
+        value = "? UNREADABLE" if unreadable else f"{dim.get('value')} {dim.get('unit')}"
+        color = "#b42318" if unreadable else "#182f43"
+        labels.append(f'<text x="245" y="{y}" font-size="12" fill="{color}">'
+                      f'{escape(str(dim.get("label", dim.get("key", "dimension"))))}: {escape(value)}'
+                      f' [{escape(str(dim.get("provenance", "unknown")))}]</text>')
+    for index, connection in enumerate(connections[:40]):
+        source = connection.get("source") or connection.get("from") or "?"
+        target = connection.get("target") or connection.get("to") or "?"
+        source_port = connection.get("source_port") or ""
+        target_port = connection.get("target_port") or ""
+        y = 95 + (rows + index) * 28
+        labels.append(f'<text x="24" y="{y}" font-size="12" fill="#324d67">'
+                      f'{escape(str(source))}.{escape(str(source_port))} → '
+                      f'{escape(str(target))}.{escape(str(target_port))}</text>')
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="850" height="{height}" '
+           f'viewBox="0 0 850 {height}" role="img"><rect width="850" height="{height}" fill="white"/>'
+           + "".join(labels) + "</svg>")
+    svg_path = directory / "preview.svg"
+    svg_path.write_text(svg, encoding="utf-8")
+    meta_path = directory / "sketch.json"
+    meta_path.write_text(json.dumps({
+        "sketch_id": sketch_id, "workspace_id": workspace_id, "paper_revision": revision,
+        "paper_thread_id": thread_id, "draft_note": interpretation.get("draft_note"),
+        "mode": "2d", "view": interpretation.get("view"), "spec": None,
+        "created_at": datetime.now(UTC).isoformat(),
+    }, sort_keys=True), encoding="utf-8")
+    _prune_old_sketches(root, keep=MAX_SKETCHES_PER_WORKSPACE)
+    return RenderedSketch(sketch_id, "2d", interpretation.get("view"), directory,
+                          svg_path, None, meta_path, {})
 
 
 def _prune_old_sketches(sketches_root: Path, *, keep: int = MAX_SKETCHES_PER_WORKSPACE) -> None:

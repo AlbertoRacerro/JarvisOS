@@ -4,7 +4,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 BASE_PRESENTATION_INSTRUCTIONS = (
-    "Use LaTeX for formulas ($...$ inline, $$...$$ display); escape plain currency, e.g. \\$5."
+    "Use LaTeX for formulas ($...$ inline, $$...$$ display); escape plain currency, e.g. \\$5. "
+    "Ask for a paper sketch only when a specific geometry, layout, or connection ambiguity blocks a reliable result. "
+    "Name the view needed and the missing dimension or relationship; never make a sketch a routine step."
 )
 
 SHELDON_INSTRUCTION_BLOCK = (
