@@ -208,7 +208,7 @@ export type CfdRun = {
   run_id: string; component_id: string; regime: string; state: CfdRunState; live: boolean; retry_of: string | null; processors?: number;
   queued_at: string; started_at?: string; finished_at?: string; message?: string; qualifies_publication: boolean; authority: string;
   case_status?: string; mesh_status?: string; mesh_reason?: string | null; solver_status?: string | null;
-  solver_reason?: string | null; residual_converged?: boolean; iterations?: number; events_truncated?: boolean;
+  solver_reason?: string | null; residual_converged?: boolean; user_stopped_kept?: boolean; stop_mode?: string; iterations?: number; events_truncated?: boolean;
   /** Server-measured result of a finished run; absent on runs that predate measurement. */
   measurement?: CfdRunMeasurement;
   /** Server-derived reliability label of the run; absent on responses that predate it. */
@@ -277,8 +277,18 @@ export const getComponentCfdRun = (projectId: string, versionId: string, compone
   request<CfdRun>(`${componentPath(projectId, versionId, componentId)}/cfd-runs/${encodeURIComponent(runId)}`);
 export const getComponentCfdRunEvents = (projectId: string, versionId: string, componentId: string, runId: string, cursor: number) =>
   request<CfdRunEvents>(`${componentPath(projectId, versionId, componentId)}/cfd-runs/${encodeURIComponent(runId)}/events?cursor=${cursor}`);
-export const stopComponentCfdRun = (projectId: string, versionId: string, componentId: string, runId: string) =>
-  request<CfdRun>(`${componentPath(projectId, versionId, componentId)}/cfd-runs/${encodeURIComponent(runId)}/stop`, "POST");
+export const stopComponentCfdRun = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+  runId: string,
+  options?: { keep_last_state?: boolean },
+) =>
+  request<CfdRun>(
+    `${componentPath(projectId, versionId, componentId)}/cfd-runs/${encodeURIComponent(runId)}/stop`,
+    "POST",
+    options?.keep_last_state !== undefined ? { keep_last_state: options.keep_last_state } : undefined,
+  );
 
 /** Spec 478: the Mesh node's setup and mesh runs; refusals keep the field or faces they name. */
 export type MeshRole = "inlet" | "outlet" | "enclosure_wall" | "solid_wall";
@@ -530,6 +540,8 @@ export type GenericCfdRun = {
     max_normalized_residual?: number | null;
   }[];
   residual_converged?: boolean;
+  user_stopped_kept?: boolean;
+  stop_mode?: string;
   final_time?: string | null;
   velocity?: { time: string; sha256: string; polymesh_sha256?: Record<string, string> } | null;
   observables?: GenericCfdObservables;
@@ -585,10 +597,17 @@ export const getComponentGenericCfdRunEvents = (
   meshRequest<CfdRunEvents>(
     `${componentPath(projectId, versionId, componentId)}/generic-cfd-runs/${encodeURIComponent(runId)}/events?cursor=${cursor}`,
   );
-export const stopComponentGenericCfdRun = (projectId: string, versionId: string, componentId: string, runId: string) =>
+export const stopComponentGenericCfdRun = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+  runId: string,
+  options?: { keep_last_state?: boolean },
+) =>
   meshRequest<GenericCfdRun>(
     `${componentPath(projectId, versionId, componentId)}/generic-cfd-runs/${encodeURIComponent(runId)}/stop`,
     "POST",
+    options?.keep_last_state !== undefined ? { keep_last_state: options.keep_last_state } : undefined,
   );
 
 /** Spec 504: Particle tracks, collimated light rays, and radiant exposure history. */

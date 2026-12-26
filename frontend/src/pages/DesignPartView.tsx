@@ -53,7 +53,7 @@ export default function DesignPartView({ projectId, versionId, componentId, geom
   /** Until the list of runs is read, nothing can be said about them. */
   runsRead: "loading" | "failed" | "ready"; motion: Motion | null;
   /** The run being followed, and the ways to stop it or read an older one's residuals. */
-  follow: Follow; past: Past; problem: string | null; onStop(): Promise<void>; onLook(runId: string): void;
+  follow: Follow; past: Past; problem: string | null; onStop(keepLastState?: boolean): Promise<void>; onLook(runId: string): void;
 }>) {
   const [station, setStation] = useState<number | null>(null);
   useEffect(() => { setStation(null); }, [componentId]);
@@ -64,7 +64,7 @@ export default function DesignPartView({ projectId, versionId, componentId, geom
   const solver = useRunSolver(projectId, versionId, componentId, runs[0]?.run_id);
   const fluid = lens === "fluid";
   const message = !fluid ? null : waiting ? (first.shown ? waiting.live ? "In attesa del risultato: sul pezzo vedi la prova di prima" : "Sul pezzo vedi la prova di prima" : null) : first.state === "loading" ? "Apro il campo calcolato…" : first.state === "missing" ? "Questa simulazione non ha un campo 3D da mostrare" : first.state === "too_large" ? "Il campo 3D di questa simulazione è troppo grande per la vista" : first.state === "failed" ? "Il campo 3D di questa simulazione non si è letto"
-    : first.state === "none" ? (runsRead === "ready" ? "Nessuna simulazione finita scelta per questo pezzo" : runsRead === "failed" ? "Le simulazioni di questo pezzo non si sono lette" : "Cerco le simulazioni…") : finished[0] && notConverged(finished[0]) ? "Non a convergenza: valori dell'ultima iterazione" : null;
+    : first.state === "none" ? (runsRead === "ready" ? "Nessuna simulazione finita scelta per questo pezzo" : runsRead === "failed" ? "Le simulazioni di questo pezzo non si sono lette" : "Cerco le simulazioni…") : finished[0] && finished[0].user_stopped_kept ? "Fermata da te tenendo l'ultimo stato (non a convergenza)" : finished[0] && notConverged(finished[0]) ? "Non a convergenza: valori dell'ultima iterazione" : null;
   return <div className="space3d-part">
     <SpaceCanvas geometryUrl={geometryUrl} geometryState={geometryState} lens={lens} field={first.shown?.field ?? null} density={first.shown?.density ?? null}
       scope={finished[0] ? coverageLabel(finished[0]) : null} motion={motion} station={station} onStation={setStation} />

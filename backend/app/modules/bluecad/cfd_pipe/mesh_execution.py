@@ -41,7 +41,8 @@ def _failure(result: ToolRunResult) -> str:
 
 def prepare_checked_mesh(
     contract: PipeStudyContract, case_dir: Path, *, registry_path: Path | None = None,
-    cancel: Event | None = None, on_log: Callable[[str, str], None] | None = None, processors: int = 1,
+    cancel: Event | None = None, keep_last: Event | None = None,
+    on_log: Callable[[str, str], None] | None = None, processors: int = 1,
 ) -> MeshExecution:
     """Generate one case and run pinned blockMesh/checkMesh, refusing bad meshes."""
     case_dir = Path(case_dir).resolve()
@@ -62,7 +63,18 @@ def prepare_checked_mesh(
         ("openfoam_blockmesh", ["-case", str(case_dir)], "blockMesh.log"),
         ("openfoam_checkmesh", ["-case", str(case_dir), "-allGeometry", "-allTopology"], "checkMesh.log"),
     ):
-        live = (lambda line, tool_id=tool_id: on_log(tool_id, line)) if on_log is not None else None
+        if (cancel is not None and cancel.is_set()) or (keep_last is not None and keep_last.is_set()):
+            if cancel is not None:
+                cancel.set()
+            return MeshExecution(status="refused", check=evaluate_mesh(contract, plan, None),
+                                 reason=f"{tool_id}: CANCELLED", case_manifest=manifest)
+        live: Callable[[str], None] | None = None
+        if on_log is not None or keep_last is not None:
+            def live(line: str, tool_id: str = tool_id) -> None:
+                if keep_last is not None and keep_last.is_set() and cancel is not None:
+                    cancel.set()
+                if on_log is not None:
+                    on_log(tool_id, line)
         kwargs: dict[str, Any] = {"on_stdout": live} if live is not None else {}
         result = run_tool(tool_id, args, case_dir, timeout=120, registry_path=registry_path, cancel=cancel, **kwargs)
         (case_dir / log_name).write_text(result.stdout + result.stderr, encoding="utf-8")

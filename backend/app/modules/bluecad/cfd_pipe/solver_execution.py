@@ -12,7 +12,7 @@ import os
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock, Thread
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -53,6 +53,7 @@ class SolverExecution(BaseModel):
     reason: str | None = None
     iterations: list[IterationResiduals] = []
     residual_converged: bool = False
+    user_stopped_kept: bool = False
     solver_version: str | None = None
 
 
@@ -87,9 +88,16 @@ def _case_input_error(contract: PipeStudyContract, case_dir: Path, mesh: MeshExe
 
 
 def _parallel_step(case_dir: Path, tool_id: str, args: list[str], registry_path: Path | None, cancel: Event | None,
-                   on_log: Callable[[str, str], None] | None, version: str) -> SolverExecution | None:
+                   on_log: Callable[[str, str], None] | None, version: str,
+                   keep_last: Event | None = None) -> SolverExecution | None:
     """Run decomposePar or reconstructPar; a refusal when it did not finish cleanly, otherwise None."""
-    live = (lambda line: on_log(tool_id, line)) if on_log is not None else None
+    live: Callable[[str], None] | None = None
+    if on_log is not None or keep_last is not None:
+        def live(line: str) -> None:
+            if keep_last is not None and keep_last.is_set() and cancel is not None:
+                cancel.set()
+            if on_log is not None:
+                on_log(tool_id, line)
     kwargs: dict[str, Any] = {"on_stdout": live} if live is not None else {}
     result = run_tool(tool_id, args, case_dir, timeout=PARALLEL_STEP_TIMEOUT_S, registry_path=registry_path,
                       cancel=cancel, **kwargs)
@@ -100,11 +108,11 @@ def _parallel_step(case_dir: Path, tool_id: str, args: list[str], registry_path:
     return None
 
 
-def _ask_safe_stop(contract: PipeStudyContract, case_dir: Path) -> None:
+def _ask_safe_stop(contract: PipeStudyContract, case_dir: Path) -> bool:
     """The solver re-reads controlDict between iterations: it writes the fields and ends cleanly.
 
     OpenFOAM ignores a file whose time is within ``fileModificationSkew`` (10 s) of the one it read,
-    so the rewrite is dated later. A failed rewrite only lets the run go on to its last iteration.
+    so the rewrite is dated later. Returns True if the rewrite succeeded, False otherwise.
     """
     path = case_dir / "system" / "controlDict"
     rewrite = path.with_suffix(".stop")
@@ -113,23 +121,28 @@ def _ask_safe_stop(contract: PipeStudyContract, case_dir: Path) -> None:
         later = path.stat().st_mtime + 3600
         os.utime(rewrite, (later, later))
         rewrite.replace(path)
+        return True
     except OSError:
-        return
+        rewrite.unlink(missing_ok=True)
+        return False
 
 
 def execute_serial_solver(
     contract: PipeStudyContract, case_dir: Path, mesh: MeshExecution, *,
     registry_path: Path | None = None, cancel: Event | None = None,
+    keep_last: Event | None = None,
     on_residual: Callable[[IterationResiduals], None] | None = None,
+    on_log: Callable[[str, str], None] | None = None,
 ) -> SolverExecution:
     """Run pinned simpleFoam only for the exact case whose mesh was accepted."""
     return execute_solver(contract, case_dir, mesh, 1, registry_path=registry_path, cancel=cancel,
-                          on_residual=on_residual)
+                          keep_last=keep_last, on_residual=on_residual, on_log=on_log)
 
 
 def execute_solver(
     contract: PipeStudyContract, case_dir: Path, mesh: MeshExecution, processors: int, *,
     registry_path: Path | None = None, cancel: Event | None = None,
+    keep_last: Event | None = None,
     on_residual: Callable[[IterationResiduals], None] | None = None,
     on_log: Callable[[str, str], None] | None = None,
 ) -> SolverExecution:
@@ -143,7 +156,7 @@ def execute_solver(
     reason = _case_input_error(contract, case_dir, mesh, version, processors)
     if reason:
         return SolverExecution(status="refused", reason=reason, solver_version=version)
-    if cancel is not None and cancel.is_set():
+    if (cancel is not None and cancel.is_set()) or (keep_last is not None and keep_last.is_set()):
         return SolverExecution(status="refused", reason="CANCELLED", solver_version=version)
     solver_tool, solver_args = "openfoam_simplefoam", ["-case", str(case_dir)]
     if processors > 1:
@@ -158,21 +171,56 @@ def execute_solver(
             return SolverExecution(status="refused", reason="MPI Pstream library is missing",
                                    solver_version=version)
         refusal = _parallel_step(case_dir, "openfoam_decomposepar", ["-case", str(case_dir)], registry_path, cancel,
-                                 on_log, version)
+                                 on_log, version, keep_last=keep_last)
         if refusal is not None:
             return refusal
+        if keep_last is not None and keep_last.is_set():
+            return SolverExecution(status="refused", reason="CANCELLED", solver_version=version)
     live_stream = ResidualStream()
-    live_parse_failed = stop_asked = False
+    live_parse_failed = stop_rewritten = auto_stop_attempted = user_stop_attempted = user_stopped_kept = False
     recent: deque[IterationResiduals] = deque(maxlen=STOP_WINDOW)
     fields = required_fields(("k", "omega") if contract.turbulence_model == "kOmegaSST" else
                              ("k", "epsilon") if contract.turbulence_model == "kEpsilon" else ())
+    stop_lock = Lock()
+    solver_exited = False
+    solver_done = Event()
+
+    def _try_keep_last_stop() -> None:
+        nonlocal stop_rewritten, user_stop_attempted, user_stopped_kept
+        with stop_lock:
+            if (
+                solver_exited
+                or live_stream.solver_reported_end
+                or stop_rewritten
+                or user_stop_attempted
+                or keep_last is None
+                or not keep_last.is_set()
+            ):
+                return
+            user_stop_attempted = True
+            if _ask_safe_stop(contract, case_dir):
+                stop_rewritten = True
+                user_stopped_kept = True
+            elif on_log is not None:
+                on_log(solver_tool, "warning: failed to rewrite controlDict for cooperative stop; continuing to natural end")
+
+    def _try_auto_stop() -> None:
+        nonlocal stop_rewritten, auto_stop_attempted
+        with stop_lock:
+            if solver_exited or live_stream.solver_reported_end or stop_rewritten or auto_stop_attempted:
+                return
+            auto_stop_attempted = True
+            if _ask_safe_stop(contract, case_dir):
+                stop_rewritten = True
 
     def forward(chunk: str) -> None:
-        nonlocal live_parse_failed, stop_asked
+        nonlocal live_parse_failed
+        _try_keep_last_stop()
         if live_parse_failed:
             return
         try:
-            rows = live_stream.feed(chunk)
+            with stop_lock:
+                rows = live_stream.feed(chunk)
         except LogParseError:
             # Keep the process log for the final fail-closed parse and diagnosis.
             live_parse_failed = True
@@ -181,13 +229,31 @@ def execute_solver(
             if on_residual is not None:
                 on_residual(row)
             recent.append(row)
-            if not stop_asked and converged(recent, fields, contract.solver.residual_target, window=STOP_WINDOW):
-                stop_asked = True
-                _ask_safe_stop(contract, case_dir)
+            if not stop_rewritten and not auto_stop_attempted and converged(
+                recent, fields, contract.solver.residual_target, window=STOP_WINDOW
+            ):
+                _try_auto_stop()
 
-    result = run_tool(solver_tool, solver_args, case_dir,
-                      timeout=contract.solver.wall_time_limit_s, registry_path=registry_path, cancel=cancel,
-                      on_stdout=forward)
+    watcher: Thread | None = None
+    if keep_last is not None:
+        def _watch_keep_last() -> None:
+            while not solver_done.is_set():
+                if keep_last.wait(timeout=0.02):
+                    _try_keep_last_stop()
+                    return
+
+        watcher = Thread(target=_watch_keep_last, daemon=True)
+        watcher.start()
+    try:
+        result = run_tool(solver_tool, solver_args, case_dir,
+                          timeout=contract.solver.wall_time_limit_s, registry_path=registry_path, cancel=cancel,
+                          on_stdout=forward)
+    finally:
+        with stop_lock:
+            solver_exited = True
+        solver_done.set()
+        if watcher is not None:
+            watcher.join()
     log = result.stdout + result.stderr
     (case_dir / "simpleFoam.log").write_text(log, encoding="utf-8")
     stream = ResidualStream()
@@ -210,6 +276,7 @@ def execute_solver(
                                  registry_path, cancel, on_log, version)
         if refusal is not None:
             return refusal.model_copy(update={"iterations": rows})
-    passed = converged(rows, fields, contract.solver.residual_target, window=CONVERGED_WINDOW)
+    kept_stop = user_stopped_kept and max(row.iteration for row in rows) < contract.solver.max_iterations
+    passed = False if kept_stop else converged(rows, fields, contract.solver.residual_target, window=CONVERGED_WINDOW)
     return SolverExecution(status="finished", iterations=rows, residual_converged=passed,
-                           solver_version=version)
+                           user_stopped_kept=kept_stop, solver_version=version)

@@ -23,7 +23,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock, Thread
 from typing import Any, Literal
 
 import numpy as np
@@ -113,6 +113,7 @@ class GenericFlowExecution(BaseModel):
     files: dict[str, str] = {}
     iterations: list[IterationResiduals] = []
     residual_converged: bool = False
+    user_stopped_kept: bool = False
     final_time: str | None = None
     velocity: dict[str, Any] | None = None
     observables: dict[str, Any] = {}
@@ -1401,12 +1402,12 @@ def _ask_safe_stop(
     patches: Mapping[str, str],
     inlet_area_m2: float,
     case_dir: Path,
-) -> None:
+) -> bool:
     """Ask OpenFOAM to write fields and stop cleanly between iterations.
 
     OpenFOAM ignores a controlDict whose mtime is within ``fileModificationSkew`` (10 s) of the
-    last read, so the rewrite is dated +3600 s forward and atomically swapped in. A failed rewrite
-    only lets the run continue to ``endTime``.
+    last read, so the rewrite is dated +3600 s forward and atomically swapped in. Returns True if
+    the rewrite succeeded, False otherwise.
     """
     path = case_dir / "system" / "controlDict"
     rewrite = path.with_suffix(".stop")
@@ -1416,8 +1417,10 @@ def _ask_safe_stop(
         later = path.stat().st_mtime + 3600
         os.utime(rewrite, (later, later))
         os.replace(rewrite, path)
+        return True
     except OSError:
-        pass
+        rewrite.unlink(missing_ok=True)
+        return False
 
 
 def execute_generic_flow(
@@ -1433,12 +1436,24 @@ def execute_generic_flow(
     expected_setup_digest: str | None = None,
     registry_path: Path | None = None,
     cancel: Event | None = None,
+    keep_last: Event | None = None,
     on_log: Callable[[str, str], None] | None = None,
     on_residual: Callable[[IterationResiduals], None] | None = None,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> GenericFlowExecution:
     """Verify a Spec 478 mesh run fail-closed, generate the OpenFOAM case, execute the solver, and parse results."""
     if admission.values["solver_mode"] == "twoPhaseEulerFoam":
+        if keep_last is not None:
+            return GenericFlowExecution(
+                status="refused",
+                reasons=("keep_last is not supported for twoPhaseEulerFoam",),
+                solver_mode="twoPhaseEulerFoam",
+                settings={"values": dict(admission.values), "sources": dict(admission.sources)},
+                setup_digest=admission.setup_digest,
+                mesh_run_id=mesh_run_id,
+                candidate_digest=current_candidate_digest,
+                mesh_setup_digest=current_mesh_setup_digest,
+            )
         from app.modules.bluecad.cfd_pipe.euler_euler_execution import execute_euler_euler
 
         return execute_euler_euler(
@@ -1508,7 +1523,7 @@ def execute_generic_flow(
     else:
         mpi_args = []
 
-    if cancel is not None and cancel.is_set():
+    if (cancel is not None and cancel.is_set()) or (keep_last is not None and keep_last.is_set()):
         return refused("CANCELLED", patches=patches, tool_versions=tool_versions, coverage=coverage)
 
     inlet_start, inlet_count = mesh["patches"][patches["inlet"]]
@@ -1544,36 +1559,102 @@ def execute_generic_flow(
     def remaining_wall() -> float:
         return wall - (time.monotonic() - started)
 
-    def run_step(tool_id: str, args: list[str], log_name: str, *, parse_residuals: bool) -> tuple[Any, list[IterationResiduals], str | None]:
+    def run_step(
+        tool_id: str,
+        args: list[str],
+        log_name: str,
+        *,
+        parse_residuals: bool,
+        allow_keep_last: bool = False,
+    ) -> tuple[Any, list[IterationResiduals], str | None, bool]:
         rem = remaining_wall()
         if rem <= 0:
-            return None, [], "wall_seconds: the run limit was reached between tools"
+            return None, [], "wall_seconds: the run limit was reached between tools", False
         stream = ResidualStream() if parse_residuals else None
         recent: deque[IterationResiduals] = deque(maxlen=STOP_WINDOW)
-        stop_asked = False
+        stop_rewritten = False
+        auto_stop_attempted = False
+        user_stop_attempted = False
+        user_stopped_kept = False
         live_parse_failed = False
+        stop_lock = Lock()
+        step_exited = False
+        step_done = Event()
+
+        def _try_keep_last_stop() -> None:
+            nonlocal stop_rewritten, user_stop_attempted, user_stopped_kept
+            if not allow_keep_last or keep_last is None:
+                return
+            with stop_lock:
+                if (
+                    step_exited
+                    or (stream is not None and stream.solver_reported_end)
+                    or stop_rewritten
+                    or user_stop_attempted
+                    or not keep_last.is_set()
+                ):
+                    return
+                user_stop_attempted = True
+                if _ask_safe_stop(admission, patches, inlet_area_m2, case_dir):
+                    stop_rewritten = True
+                    user_stopped_kept = True
+                elif on_log is not None:
+                    on_log(tool_id, "warning: failed to rewrite controlDict for cooperative stop; continuing to endTime")
+
+        def _try_auto_stop() -> None:
+            nonlocal stop_rewritten, auto_stop_attempted
+            with stop_lock:
+                if step_exited or (stream is not None and stream.solver_reported_end) or stop_rewritten or auto_stop_attempted:
+                    return
+                auto_stop_attempted = True
+                if _ask_safe_stop(admission, patches, inlet_area_m2, case_dir):
+                    stop_rewritten = True
 
         def handle_stdout(chunk: str) -> None:
-            nonlocal live_parse_failed, stop_asked
+            nonlocal live_parse_failed
+            _try_keep_last_stop()
+            if tool_id == "openfoam_decomposepar" and keep_last is not None and keep_last.is_set() and cancel is not None:
+                cancel.set()
             if on_log is not None:
                 on_log(tool_id, chunk)
             if stream is not None and not live_parse_failed:
                 try:
-                    for row in stream.feed(chunk):
-                        if on_residual is not None:
-                            on_residual(row)
-                        recent.append(row)
-                        if not stop_asked and converged(recent, req_fields, residual_target, window=STOP_WINDOW):
-                            _ask_safe_stop(admission, patches, inlet_area_m2, case_dir)
-                            stop_asked = True
+                    with stop_lock:
+                        parsed = stream.feed(chunk)
                 except LogParseError:
                     live_parse_failed = True
+                    return
+                for row in parsed:
+                    if on_residual is not None:
+                        on_residual(row)
+                    recent.append(row)
+                    if not stop_rewritten and not auto_stop_attempted and converged(
+                        recent, req_fields, residual_target, window=STOP_WINDOW
+                    ):
+                        _try_auto_stop()
 
-        cb = handle_stdout if (on_log is not None or parse_residuals) else None
-        result = run_tool(
-            tool_id, args, case_dir, rem, registry_path,
-            cancel=cancel, on_stdout=cb, limits=generic_flow_run_limits(admission, case_dir, rem),
-        )
+        cb = handle_stdout if (on_log is not None or parse_residuals or allow_keep_last or tool_id == "openfoam_decomposepar") else None
+        watcher: Thread | None = None
+        if allow_keep_last and keep_last is not None:
+            def _watch_keep_last() -> None:
+                while not step_done.is_set():
+                    if keep_last.wait(timeout=0.02):
+                        _try_keep_last_stop()
+                        return
+
+            watcher = Thread(target=_watch_keep_last, daemon=True)
+            watcher.start()
+        try:
+            result = run_tool(
+                tool_id, args, case_dir, rem, registry_path,
+                cancel=cancel, on_stdout=cb, limits=generic_flow_run_limits(admission, case_dir, rem),
+            )
+        finally:
+            with stop_lock:
+                step_exited = True
+            step_done.set()
+            if watcher is not None:
+                watcher.join()
         output = result.stdout + result.stderr
         (case_dir / log_name).write_text(output, encoding="utf-8")
         tool_runs.append({
@@ -1585,10 +1666,10 @@ def execute_generic_flow(
             "usage": result.usage,
             "survivors": list(result.survivors),
         })
-        return result, [], None
+        return result, [], None, user_stopped_kept
 
     if processors > 1:
-        res_dec, _, err_dec = run_step("openfoam_decomposepar", ["-case", str(case_dir)], "decomposePar.log", parse_residuals=False)
+        res_dec, _, err_dec, _ = run_step("openfoam_decomposepar", ["-case", str(case_dir)], "decomposePar.log", parse_residuals=False)
         if err_dec is not None:
             return refused(
                 err_dec, patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
@@ -1608,7 +1689,7 @@ def execute_generic_flow(
                 files=files, coverage=coverage,
             )
 
-    if cancel is not None and cancel.is_set():
+    if (cancel is not None and cancel.is_set()) or (keep_last is not None and keep_last.is_set()):
         return refused(
             "CANCELLED", patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
             files=files, coverage=coverage,
@@ -1617,7 +1698,9 @@ def execute_generic_flow(
     exec_tool = "openfoam_mpiexec" if processors > 1 else solver_tool_id
     exec_args = mpi_args if processors > 1 else ["-case", str(case_dir)]
     solver_log_name = f"{solver_mode}.log"
-    res_sol, _, err_sol = run_step(exec_tool, exec_args, solver_log_name, parse_residuals=True)
+    res_sol, _, err_sol, solver_user_stopped_kept = run_step(
+        exec_tool, exec_args, solver_log_name, parse_residuals=True, allow_keep_last=True,
+    )
     if err_sol is not None:
         return refused(
             err_sol, patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
@@ -1660,7 +1743,7 @@ def execute_generic_flow(
         )
 
     if processors > 1:
-        res_rec, _, err_rec = run_step(
+        res_rec, _, err_rec, _ = run_step(
             "openfoam_reconstructpar", ["-latestTime", "-case", str(case_dir)],
             "reconstructPar.log", parse_residuals=False,
         )
@@ -1683,7 +1766,8 @@ def execute_generic_flow(
                 files=files, iterations=rows, coverage=coverage,
             )
 
-    passed = converged(rows, req_fields, residual_target)
+    kept_stop = solver_user_stopped_kept and max(row.iteration for row in rows) < int(v["endTime"])
+    passed = False if kept_stop else converged(rows, req_fields, residual_target)
     final_time, observables, obs_errors = parse_generic_flow_observables(
         case_dir, admission, patches, mesh, face_areas=face_areas
     )
@@ -1712,6 +1796,7 @@ def execute_generic_flow(
         files=files,
         iterations=rows,
         residual_converged=passed,
+        user_stopped_kept=kept_stop,
         final_time=final_time,
         velocity=velocity,
         observables=observables,
