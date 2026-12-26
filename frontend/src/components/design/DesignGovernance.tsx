@@ -24,6 +24,7 @@ import {
   governanceChip,
   verdictLabel,
 } from "./governanceLogic";
+import DesignDatasheetModal from "./DesignDatasheetModal";
 import "./designGovernance.css";
 
 const POLL_MS = 30_000;
@@ -36,13 +37,18 @@ export default function DesignGovernance({
   projectId,
   versionId,
   place,
+  selectedComponentId = null,
+  selectedComponentName = null,
 }: Readonly<{
   projectId: string;
   versionId: string;
   place: string;
+  selectedComponentId?: string | null;
+  selectedComponentName?: string | null;
 }>) {
   const [data, setData] = useState<DesignGovernanceRead | null>(null);
   const [open, setOpen] = useState(false);
+  const [datasheetOpen, setDatasheetOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -173,9 +179,17 @@ export default function DesignGovernance({
             >
               <header>
                 <h2>Governance</h2>
-                <button type="button" onClick={close} aria-label="Chiudi">
-                  ×
-                </button>
+                <div className="design-governance__header-actions">
+                  <button
+                    type="button"
+                    onClick={() => setDatasheetOpen(true)}
+                  >
+                    Scheda tecnica
+                  </button>
+                  <button type="button" onClick={close} aria-label="Chiudi">
+                    ×
+                  </button>
+                </div>
               </header>
 
               {error ? (
@@ -498,6 +512,16 @@ export default function DesignGovernance({
             button.current.closest(".design-project") ?? document.body,
           )
         : null}
+
+      {datasheetOpen ? (
+        <DesignDatasheetModal
+          projectId={projectId}
+          versionId={versionId}
+          selectedComponentId={selectedComponentId}
+          selectedComponentName={selectedComponentName}
+          onClose={() => setDatasheetOpen(false)}
+        />
+      ) : null}
     </>
   );
 }
