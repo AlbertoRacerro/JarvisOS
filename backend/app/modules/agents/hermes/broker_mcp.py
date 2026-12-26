@@ -654,10 +654,11 @@ _TUBE_STUDY_FIELDS = {
 _GENERIC_CFD_READ_TOOL = {
     "name": "jarvis_generic_cfd_read",
     "description": (
-        "Read the project's flow simulations and Spec 504 light history. Start with list_parts: it says which parts exist and which are one smooth "
+        "Read the project's flow simulations, Spec 509 3D surface fields, and Spec 504 light history. Start with list_parts: it says which parts exist and which are one smooth "
         "tube. A smooth tube: get_tube (its geometry, saved studies, runs), get_tube_run (pass "
         "wait_seconds up to 60 to wait for it to finish). Any other filled body: get_mesh (its faces by id, mesh settings, "
         "runs), get_mesh_run, then get_schema, get_setup, list_runs, get_run for the flow and heat solved on that mesh; "
+        "get_postprocess_schema, get_postprocess_setup, get_fields_3d for 3D surface/cutting-plane post-process settings and bounded 3D field summaries/provenance; "
         "and get_light_schema, get_light_setup, list_light_runs, get_light_run for particle tracks, light rays, and exposure."
     ),
     "inputSchema": {
@@ -666,6 +667,7 @@ _GENERIC_CFD_READ_TOOL = {
             "grant_id": {"type": "string", "maxLength": 128},
             "op": {"type": "string", "enum": ["list_parts", "get_tube", "get_tube_run", "get_mesh", "get_mesh_run",
                                              "get_schema", "get_setup", "list_runs", "get_run",
+                                             "get_postprocess_schema", "get_postprocess_setup", "get_fields_3d",
                                              "get_light_schema", "get_light_setup", "list_light_runs", "get_light_run"]},
             "component_id": {"type": "string", "maxLength": 128},
             "run_id": {"type": "string", "maxLength": 128},
@@ -694,13 +696,15 @@ _DESIGN_DATASHEET_READ_TOOL = {
 _GENERIC_CFD_ACT_TOOL = {
     "name": "jarvis_generic_cfd_act",
     "description": (
-        "Set up and run a flow simulation or Spec 504 light history; it shows on the Design page. One smooth tube: start_tube_run with "
+        "Set up and run a flow simulation, Spec 509 3D post-process, or Spec 504 light history; it shows on the Design page. One smooth tube: start_tube_run with "
         "component_id and study (the velocity or the flow, and what else the user said: the rest keeps its saved or usual "
         "value, diameter and length come from the part): it saves the study, starts, waits up to a minute and gives the "
         "result. set_tube_study only saves. Any other filled body: set_mesh with mesh = {mapping: "
         "{enclosure_id, solid_id|null, inlet: {name, faces}, outlet: {name, faces}, enclosure_wall: {name, faces}, "
         "solid_wall: {name, faces}|null}, settings: {name: value}}, start_mesh, then set_setup with the mesh_run_id "
-        "and start_run. On a finished, converged single-phase flow run: set_light_setup (with flow_run_id, tracks, light, exposure), "
+        "and start_run. For 3D surfaces and cutting planes on steady generic runs: set_postprocess_setup (saves surfaces_enabled "
+        "and cutting_planes with Undo) and repostprocess_run (re-samples a finished run via postProcess without re-running the solver). "
+        "On a finished, converged single-phase flow run: set_light_setup (with flow_run_id, tracks, light, exposure), "
         "start_light_run, stop_light_run, or rerun_light_threshold (with run_id and dark_threshold_w_m2). "
         "A run goes on by itself: read it, compare it with the known law, say how far it is from it."
     ),
@@ -710,6 +714,7 @@ _GENERIC_CFD_ACT_TOOL = {
             "grant_id": {"type": "string", "maxLength": 128},
             "op": {"type": "string", "enum": ["set_tube_study", "start_tube_run", "stop_tube_run", "set_mesh", "start_mesh",
                                              "set_setup", "start_run", "stop_run",
+                                             "set_postprocess_setup", "repostprocess_run",
                                              "set_light_setup", "start_light_run", "stop_light_run", "rerun_light_threshold"]},
             "study": {"type": "object", "additionalProperties": False, "properties": _TUBE_STUDY_FIELDS},
             "mesh": {"type": "object"},

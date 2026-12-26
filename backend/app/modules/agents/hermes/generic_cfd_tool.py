@@ -16,6 +16,7 @@ from app.modules.ai.agent_contracts import StructuredToolCall
 from app.modules.bluecad.cfd_pipe import light_settings
 from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
     NO_INTERNAL_BODY,
+    generic_flow_postprocess_schema,
     generic_flow_schema,
     generic_flow_setting_active,
 )
@@ -23,12 +24,17 @@ from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitError, read_host
 from app.modules.bluecad.cfd_pipe.streamline_case import SINGLE_PHASE_SOLVERS
 from app.modules.workspaces import design_components
 from app.modules.workspaces.design_generic_cfd import (
+    GenericCfdPostprocessRerunRequest,
+    GenericCfdPostprocessSetupSet,
     GenericCfdSetupSet,
     LightHistorySetupSet,
     LightThresholdRerunRequest,
     SourcedValues,
     _explicit_values_and_sources,
+    get_component_generic_cfd_postprocess_schema,
+    get_component_generic_cfd_postprocess_setup,
     get_component_generic_cfd_run,
+    get_component_generic_cfd_run_fields_3d,
     get_component_generic_cfd_schema,
     get_component_generic_cfd_setup,
     get_component_light_history_run,
@@ -38,6 +44,8 @@ from app.modules.workspaces.design_generic_cfd import (
     list_component_generic_cfd_runs,
     list_component_light_history_runs,
     perform_light_history_threshold_rerun,
+    perform_repostprocess_component_generic_cfd_run,
+    record_generic_cfd_postprocess_setup,
     record_generic_cfd_setup,
     record_light_history_setup,
     start_component_generic_cfd_run,
@@ -49,11 +57,13 @@ from app.modules.workspaces.design_mesh import get_component_mesh_setup
 
 _READ_OPS = frozenset({
     "get_schema", "get_setup", "list_runs", "get_run",
+    "get_postprocess_schema", "get_postprocess_setup", "get_fields_3d",
     "get_light_schema", "get_light_setup", "list_light_runs", "get_light_run",
 })
 _READ_ALLOWED_KEYS = frozenset({"op", "component_id", "run_id", "wait_seconds", "include_samples"})
 _ACT_OPS = frozenset({
     "set_setup", "start_run", "stop_run",
+    "set_postprocess_setup", "repostprocess_run",
     "set_light_setup", "start_light_run", "stop_light_run", "rerun_light_threshold",
 })
 _ACT_ALLOWED_KEYS = frozenset({
@@ -64,6 +74,8 @@ _ACT_OP_KEYS: dict[str, frozenset[str]] = {
     "set_setup": frozenset({"op", "component_id", "mesh_run_id", "settings"}),
     "start_run": frozenset({"op", "component_id"}),
     "stop_run": frozenset({"op", "component_id", "run_id"}),
+    "set_postprocess_setup": frozenset({"op", "component_id", "settings"}),
+    "repostprocess_run": frozenset({"op", "component_id", "run_id", "settings"}),
     "set_light_setup": frozenset({
         "op", "component_id", "flow_run_id", "tracks", "light", "exposure", "limits", "settings",
     }),
@@ -295,7 +307,7 @@ def dispatch_generic_cfd_read_tool(
     if req_component_id is not None and (not isinstance(req_component_id, str) or not req_component_id.strip()):
         return _refuse(call.call_id, "invalid_arguments", "component_id must be a non-empty string")
     req_run_id = args.get("run_id")
-    if op in {"get_run", "get_light_run"}:
+    if op in {"get_run", "get_light_run", "get_fields_3d"}:
         if not isinstance(req_run_id, str) or not req_run_id.strip():
             return _refuse(call.call_id, "invalid_arguments", f"{op} requires a non-empty run_id")
     elif "run_id" in args:
@@ -309,7 +321,9 @@ def dispatch_generic_cfd_read_tool(
                     "SELECT 1 FROM design_project_versions WHERE data_workspace_id = ? LIMIT 1",
                     (workspace_id,),
                 ).fetchone()
-                if is_inactive_version is None and op in {"get_schema", "get_light_schema"} and req_component_id is None:
+                if is_inactive_version is None and op in {"get_schema", "get_light_schema", "get_postprocess_schema"} and req_component_id is None:
+                    if op == "get_postprocess_schema":
+                        return generic_flow_postprocess_schema(), error
                     try:
                         readings = read_host(get_settings().data_root)
                         return (
@@ -329,10 +343,12 @@ def dispatch_generic_cfd_read_tool(
             )
             if comp_err is not None:
                 if (
-                    op in {"get_schema", "get_light_schema"}
+                    op in {"get_schema", "get_light_schema", "get_postprocess_schema"}
                     and req_component_id is None
                     and comp_err in {"component_not_found", "ambiguous_component"}
                 ):
+                    if op == "get_postprocess_schema":
+                        return generic_flow_postprocess_schema(), error
                     try:
                         readings = read_host(get_settings().data_root)
                         return (
@@ -353,16 +369,28 @@ def dispatch_generic_cfd_read_tool(
         assert component_id is not None
         if op == "get_schema":
             return get_component_generic_cfd_schema(project_id, version_id, component_id), error
+        if op == "get_postprocess_schema":
+            return get_component_generic_cfd_postprocess_schema(project_id, version_id, component_id), error
+        if op == "get_postprocess_setup":
+            return {
+                "project_id": project_id,
+                "version_id": version_id,
+                "component_id": component_id,
+                "revision": component_revision,
+                "postprocess_setup": get_component_generic_cfd_postprocess_setup(project_id, version_id, component_id),
+            }, error
         if op == "get_light_schema":
             return get_component_light_history_schema(project_id, version_id, component_id), error
         if op == "get_setup":
             setup = get_component_generic_cfd_setup(project_id, version_id, component_id)
+            postprocess_setup = get_component_generic_cfd_postprocess_setup(project_id, version_id, component_id)
             return {
                 "project_id": project_id,
                 "version_id": version_id,
                 "component_id": component_id,
                 "revision": component_revision,
                 "setup": setup,
+                "postprocess_setup": postprocess_setup,
                 "domain": _domain(project_id, version_id, component_id),
             }, error
         if op == "get_light_setup":
@@ -416,12 +444,65 @@ def dispatch_generic_cfd_read_tool(
                 "component_id": component_id,
                 "run": _compact_light_run(run, include_samples=include_samples),
             }, error
+        if op == "get_fields_3d":
+            payload = get_component_generic_cfd_run_fields_3d(
+                project_id, version_id, component_id, req_run_id.strip()  # type: ignore[union-attr]
+            )
+            surface_summaries = []
+            for surf in payload.get("surfaces") or ():
+                field_ranges = {}
+                for fname, fobj in (surf.get("fields") or {}).items():
+                    if fname.startswith("|"):
+                        continue
+                    if "min" in fobj and "max" in fobj:
+                        field_ranges[fname] = {"min": fobj["min"], "max": fobj["max"], "units": fobj.get("units")}
+                    elif "magnitude_min" in fobj and "magnitude_max" in fobj:
+                        field_ranges[fname] = {
+                            "magnitude_min": fobj["magnitude_min"],
+                            "magnitude_max": fobj["magnitude_max"],
+                            "units": fobj.get("units"),
+                        }
+                surface_summaries.append({
+                    "name": surf.get("name"),
+                    "kind": surf.get("kind"),
+                    "point_count": surf.get("point_count"),
+                    "cell_count": surf.get("cell_count"),
+                    "field_ranges": field_ranges,
+                })
+            compact = {
+                key: payload[key]
+                for key in (
+                    "status", "reason", "run_id", "solver_mode", "time", "final_time",
+                    "coordinate_frame", "point_count", "cell_count", "exported_fields",
+                    "rho_ref_kg_m3", "mesh_run_id", "candidate_digest", "mesh_setup_digest",
+                    "setup_digest", "postprocess_setup_digest", "postprocess_settings",
+                    "tool_versions", "source_files", "residual_converged", "user_stopped_kept",
+                    "stale", "stale_reasons", "coverage",
+                )
+                if key in payload
+            }
+            if surface_summaries:
+                compact["surfaces"] = surface_summaries
+            return {
+                "project_id": project_id,
+                "version_id": version_id,
+                "component_id": component_id,
+                **compact,
+            }, error
         run = get_component_generic_cfd_run(project_id, version_id, component_id, req_run_id.strip())  # type: ignore[union-attr]
+        fields_3d = get_component_generic_cfd_run_fields_3d(
+            project_id, version_id, component_id, req_run_id.strip()  # type: ignore[union-attr]
+        )
         return {
             "project_id": project_id,
             "version_id": version_id,
             "component_id": component_id,
             "run": run,
+            "fields_3d_availability": {
+                k: fields_3d[k]
+                for k in ("status", "reason", "exported_fields", "postprocess_setup_digest", "stale", "stale_reasons")
+                if k in fields_3d
+            },
         }, error
     except HTTPException as exc:
         note_refusal(call.call_id, exc)
@@ -551,6 +632,60 @@ def dispatch_generic_cfd_act_tool(
                 "project_id": project_id,
                 "version_id": version_id,
                 **started,
+            }, error
+
+        if op == "set_postprocess_setup":
+            raw_settings = args.get("settings")
+            if not isinstance(raw_settings, dict):
+                return _refuse(call.call_id, "invalid_arguments", "settings must be an object")
+            existing_pp = get_component_generic_cfd_postprocess_setup(project_id, version_id, component_id)
+            values, sources = _explicit_values_and_sources(existing_pp["settings"])
+            for key, val in raw_settings.items():
+                values[key] = val
+                sources[key] = "chat"
+            payload = GenericCfdPostprocessSetupSet(
+                settings=SourcedValues(values=values, sources=sources),
+                expected_revision=component_revision,
+                expected_active_version_id=version_id,
+            )
+            actor = f"agent:local:{ai_job_id}" if isinstance(ai_job_id, str) and ai_job_id.strip() else "agent:local:hermes"
+            saved = record_generic_cfd_postprocess_setup(
+                project_id,
+                version_id,
+                component_id,
+                payload,
+                actor=actor,
+                create_undo=True,
+            )
+            return {
+                "project_id": project_id,
+                "version_id": version_id,
+                **saved,
+            }, error
+
+        if op == "repostprocess_run":
+            req_run_id = args.get("run_id")
+            if not isinstance(req_run_id, str) or not req_run_id.strip():
+                return _refuse(call.call_id, "invalid_arguments", "repostprocess_run requires a non-empty run_id")
+            raw_settings = args.get("settings")
+            if raw_settings is not None and not isinstance(raw_settings, dict):
+                return _refuse(call.call_id, "invalid_arguments", "settings must be an object")
+            body = None
+            if raw_settings is not None:
+                existing_pp = get_component_generic_cfd_postprocess_setup(project_id, version_id, component_id)
+                values, sources = _explicit_values_and_sources(existing_pp["settings"])
+                for key, val in raw_settings.items():
+                    values[key] = val
+                    sources[key] = "chat"
+                body = GenericCfdPostprocessRerunRequest(settings=SourcedValues(values=values, sources=sources))
+            actor = f"agent:local:{ai_job_id}" if isinstance(ai_job_id, str) and ai_job_id.strip() else "agent:local:hermes"
+            updated = perform_repostprocess_component_generic_cfd_run(
+                project_id, version_id, component_id, req_run_id.strip(), body, actor=actor
+            )
+            return {
+                "project_id": project_id,
+                "version_id": version_id,
+                **updated,
             }, error
 
         if op == "set_light_setup":

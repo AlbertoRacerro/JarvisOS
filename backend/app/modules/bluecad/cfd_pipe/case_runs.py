@@ -41,9 +41,21 @@ from app.modules.bluecad.cfd_pipe import light_execution, light_settings
 from app.modules.bluecad.cfd_pipe.case_execution import execute_pipe_case
 from app.modules.bluecad.cfd_pipe.casegen import MAX_PROCESSORS, SYMMETRY, manifest_digest
 from app.modules.bluecad.cfd_pipe.contract import PipeStudyContract, contract_digest
-from app.modules.bluecad.cfd_pipe.field_export import read_field_slice, read_field_surfaces_3d
-from app.modules.bluecad.cfd_pipe.generic_flow_execution import execute_generic_flow, verify_checked_mesh
-from app.modules.bluecad.cfd_pipe.generic_flow_settings import GenericFlowSettingsAdmission
+from app.modules.bluecad.cfd_pipe.field_export import (
+    read_field_slice,
+    read_field_surfaces_3d,
+    read_generic_field_surfaces_3d,
+)
+from app.modules.bluecad.cfd_pipe.generic_flow_execution import (
+    execute_generic_flow,
+    repostprocess_generic_flow,
+    verify_checked_mesh,
+)
+from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
+    GenericFlowPostprocessAdmission,
+    GenericFlowSettingsAdmission,
+    admit_generic_flow_postprocess_settings,
+)
 from app.modules.bluecad.cfd_pipe.light_exposure import ExposureError, expose_tracks
 from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitAdmission, MeshLimitError, read_host
 from app.modules.bluecad.cfd_pipe.mesh_setup import admit_mesh_setup
@@ -76,7 +88,18 @@ _SECRET_ASSIGN_RE = re.compile(
     r"(?:\"(?:[^\"\\]|\\.)*\"?|'(?:[^'\\]|\\.)*'?|[^\s,;'\"]+)"
 )
 _lock = threading.RLock()
+_postprocess_locks: dict[str, threading.Lock] = {}
 _executor = ThreadPoolExecutor(max_workers=MAX_ACTIVE_GLOBAL, thread_name_prefix="cfd-case")
+
+
+def _run_postprocess_lock(run_dir: Path) -> threading.Lock:
+    key = str(run_dir.resolve())
+    with _lock:
+        lock = _postprocess_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _postprocess_locks[key] = lock
+        return lock
 _active: dict[str, threading.Event] = {}  # run_id -> stop request, only for runs this process is running
 _keep_last: dict[str, threading.Event] = {}  # run_id -> cooperative stop-and-keep-last-state request
 
@@ -443,6 +466,7 @@ def _perform_generic_flow(
     stop: threading.Event,
     pre_execute_check: Callable[[], str | None] | None = None,
     keep_last: threading.Event | None = None,
+    postprocess: GenericFlowPostprocessAdmission | None = None,
 ) -> None:
     events = _Events(path)
     execution: Any = None
@@ -476,6 +500,7 @@ def _perform_generic_flow(
                 current_candidate_digest=candidate_digest,
                 current_mesh_setup_digest=mesh_setup_digest,
                 expected_setup_digest=admission.setup_digest,
+                postprocess=postprocess,
                 cancel=stop,
                 keep_last=keep_last,
                 on_log=events.log,
@@ -528,12 +553,15 @@ def start_generic_flow_run(
     mesh_setup_digest: str,
     source: str = "unknown",
     pre_execute_check: Callable[[], str | None] | None = None,
+    postprocess: GenericFlowPostprocessAdmission | None = None,
 ) -> dict[str, Any]:
     """Queue one Spec 491 generic flow/heat run on a verified Spec 478 mesh."""
     resolved_mesh_case_dir = (
         mesh_case_dir if mesh_case_dir is not None else (_run_dir(workspace_id, component_id, mesh_run_id) / "case")
     )
+    resolved_post = admit_generic_flow_postprocess_settings(None, None) if postprocess is None else postprocess
     settings_payload = {"values": dict(admission.values), "sources": dict(admission.sources)}
+    postprocess_payload = {"values": dict(resolved_post.values), "sources": dict(resolved_post.sources)}
     with _lock:
         _admit_start(workspace_id, component_id)
         run_id = uuid4().hex
@@ -547,6 +575,8 @@ def start_generic_flow_run(
             "solver_mode": admission.values["solver_mode"],
             "settings": _finite(settings_payload),
             "setup_digest": admission.setup_digest,
+            "postprocess_settings": _finite(postprocess_payload),
+            "postprocess_setup_digest": resolved_post.postprocess_setup_digest,
             "mesh_run_id": mesh_run_id,
             "candidate_digest": candidate_digest,
             "mesh_setup_digest": mesh_setup_digest,
@@ -561,6 +591,8 @@ def start_generic_flow_run(
                 "mesh_run_id": mesh_run_id,
                 "settings": _finite(settings_payload),
                 "setup_digest": admission.setup_digest,
+                "postprocess_settings": _finite(postprocess_payload),
+                "postprocess_setup_digest": resolved_post.postprocess_setup_digest,
                 "candidate_digest": candidate_digest,
                 "mesh_setup_digest": mesh_setup_digest,
             },
@@ -596,6 +628,7 @@ def start_generic_flow_run(
                 stop,
                 pre_execute_check,
                 keep_last,
+                resolved_post,
             )
         except RuntimeError:
             _active.pop(run_id, None)
@@ -610,6 +643,189 @@ def read_generic_flow_run(workspace_id: str, component_id: str, run_id: str) -> 
     if record.get("kind") != "generic_flow":
         raise CaseRunError("cfd_run_not_found", "Generic CFD run was not found", 404)
     return {**record, "live": record["state"] in ACTIVE_STATES}
+
+
+def read_generic_flow_run_fields_3d(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:
+    """Read a complete export and its matching provenance under the per-run lock."""
+    path = _run_dir(workspace_id, component_id, run_id)
+    with _run_postprocess_lock(path):
+        return _read_generic_flow_run_fields_3d(path, run_id)
+
+
+def _read_generic_flow_run_fields_3d(path: Path, run_id: str) -> dict[str, Any]:
+    record = _settled(path, _read(path))
+    if record.get("kind") != "generic_flow":
+        raise CaseRunError("cfd_run_not_found", "Generic CFD run was not found", 404)
+
+    solver_mode = record.get("solver_mode")
+    settings_values = (record.get("settings") or {}).get("values") or {}
+    postprocess_settings = record.get("postprocess_settings") or {}
+    postprocess_values = postprocess_settings.get("values") or {}
+    provenance = {
+        "run_id": run_id,
+        "solver_mode": solver_mode,
+        "final_time": record.get("final_time"),
+        "mesh_run_id": record.get("mesh_run_id"),
+        "candidate_digest": record.get("candidate_digest"),
+        "mesh_setup_digest": record.get("mesh_setup_digest"),
+        "setup_digest": record.get("setup_digest"),
+        "postprocess_setup_digest": record.get("postprocess_setup_digest"),
+        "postprocess_settings": postprocess_settings,
+        "rho_ref_kg_m3": settings_values.get("rho_ref"),
+        "tool_versions": record.get("tool_versions") or {},
+        "residual_converged": bool(record.get("residual_converged", False)),
+        "user_stopped_kept": bool(record.get("user_stopped_kept", False)),
+        "coverage": record.get("coverage") or {},
+    }
+
+    if solver_mode == "twoPhaseEulerFoam":
+        return {
+            **provenance,
+            "status": "unavailable",
+            "source_files": [],
+            "reason": "3D surface field export is not supported for twoPhaseEulerFoam yet.",
+        }
+    if record["state"] != "finished":
+        return {
+            **provenance,
+            "status": "unavailable",
+            "source_files": [],
+            "reason": f"the run is {record['state']}; 3D fields exist only for a finished run",
+        }
+    postprocess_runs = [
+        run for run in record.get("tool_runs") or ()
+        if isinstance(run, dict) and run.get("tool") == "openfoam_postprocess"
+    ]
+    last_postprocess_failed = bool(postprocess_runs) and (
+        postprocess_runs[-1].get("returncode") != 0
+        or postprocess_runs[-1].get("code") is not None
+        or bool(postprocess_runs[-1].get("survivors"))
+    )
+    if record.get("postprocess_export_valid") is False or (
+        record.get("postprocess_export_valid") is None and last_postprocess_failed
+    ):
+        return {
+            **provenance,
+            "status": "unavailable",
+            "source_files": [],
+            "reason": "3D surface re-sampling did not complete; the export provenance is unavailable",
+        }
+    if postprocess_values.get("surfaces_enabled") is False:
+        return {
+            **provenance,
+            "status": "unavailable",
+            "source_files": [],
+            "reason": "3D surface export is disabled (surfaces_enabled=false) for this run",
+        }
+    case = (path / "case").resolve()
+    if not case.is_relative_to(path.resolve()):
+        return {
+            **provenance,
+            "status": "unavailable",
+            "source_files": [],
+            "reason": "the run case directory is not inside the run",
+        }
+
+    result = read_generic_field_surfaces_3d(
+        case,
+        solver_mode=str(solver_mode or ""),
+        simulation_type=str(settings_values.get("simulationType", "RAS")),
+        patches=record.get("patches") or {},
+        cutting_planes=postprocess_values.get("cutting_planes") or (),
+    )
+    source_files: list[str] = []
+    if result.get("status") == "available":
+        seen: set[str] = set()
+        for surf in result.get("surfaces") or ():
+            for fname in surf.get("source_files") or ():
+                if fname not in seen:
+                    seen.add(fname)
+                    source_files.append(fname)
+    return {**provenance, "source_files": source_files, **result}
+
+
+def repostprocess_generic_flow_run(
+    workspace_id: str,
+    component_id: str,
+    run_id: str,
+    postprocess: GenericFlowPostprocessAdmission,
+) -> dict[str, Any]:
+    """Re-sample 3D surfaces on a finished steady generic CFD run without re-running the solver."""
+    path = _run_dir(workspace_id, component_id, run_id)
+    with _run_postprocess_lock(path):
+        record = _settled(path, _read(path))
+        if record.get("kind") != "generic_flow":
+            raise CaseRunError("cfd_run_not_found", "Generic CFD run was not found", 404)
+        if record["state"] != "finished":
+            raise CaseRunError(
+                "cfd_run_not_finished",
+                f"Run is {record['state']}; 3D post-process re-sampling requires a finished run.",
+                409,
+            )
+        solver_mode = record.get("solver_mode")
+        if solver_mode not in {"simpleFoam", "buoyantBoussinesqSimpleFoam"}:
+            raise CaseRunError(
+                "cfd_postprocess_unsupported",
+                f"3D post-process re-sampling is not supported for {solver_mode}.",
+                409,
+            )
+        patches = record.get("patches")
+        if not isinstance(patches, dict):
+            raise CaseRunError(
+                "cfd_postprocess_invalid_patches",
+                "Run record has malformed patches for 3D post-process re-sampling.",
+                409,
+            )
+        settings_obj = record.get("settings") or {}
+        admission = GenericFlowSettingsAdmission(
+            values=dict(settings_obj.get("values") or {}),
+            sources=dict(settings_obj.get("sources") or {}),
+            setup_digest=str(record.get("setup_digest") or ""),
+        )
+        # A process interruption or a failed tool must leave these exports unreadable.
+        with _lock:
+            _write(path / "run.json", {**record, "postprocess_export_valid": False})
+        try:
+            res = repostprocess_generic_flow(
+                admission,
+                postprocess,
+                patches=patches,
+                case_dir=path / "case",
+                final_time=record.get("final_time"),
+            )
+        except ValueError as exc:
+            raise CaseRunError("cfd_postprocess_invalid_patches", str(exc), 409) from exc
+
+        if res.get("status") != "finished":
+            if res.get("tool_runs") or res.get("tool_versions"):
+                with _lock:
+                    fresh = _read(path)
+                    merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
+                    merged_tool_runs = [*(fresh.get("tool_runs") or []), *(res.get("tool_runs") or [])]
+                    _write(path / "run.json", {
+                        **fresh,
+                        "tool_versions": merged_versions,
+                        "tool_runs": merged_tool_runs,
+                    })
+            raise CaseRunError(
+                "cfd_postprocess_failed",
+                str(res.get("reason") or "3D post-process re-sampling failed"),
+                409,
+            )
+        with _lock:
+            fresh = _read(path)
+            merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
+            merged_tool_runs = [*(fresh.get("tool_runs") or []), *(res.get("tool_runs") or [])]
+            updated = {
+                **fresh,
+                "postprocess_settings": _finite(res["postprocess_settings"]),
+                "postprocess_setup_digest": res["postprocess_setup_digest"],
+                "postprocess_export_valid": True,
+                "tool_versions": merged_versions,
+                "tool_runs": merged_tool_runs,
+            }
+            _write(path / "run.json", updated)
+    return {**updated, "live": False}
 
 
 def light_history_coverage(

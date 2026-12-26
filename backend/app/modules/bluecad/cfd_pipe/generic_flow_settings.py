@@ -12,7 +12,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Callable, Mapping
+import re
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -651,3 +652,213 @@ def generic_flow_run_limits(
         output_bytes=int(admission.values.get("log_mb", int(LIMIT_FIELDS["output_bytes"].default) // MIB)) * MIB,
         disk_path=case_dir,
     )
+
+
+# --- Spec 509: Separate 3D post-process settings (excluded from solver setup_digest) -----------------------------
+
+GENERIC_FLOW_POSTPROCESS_SETTINGS_VERSION = "bluecad_generic_flow_postprocess_settings_v1"
+GENERIC_FIELDS_3D_FLOW_FUNCTION = "generic_fields_3d_flow"
+GENERIC_FIELDS_3D_WALL_FUNCTION = "generic_fields_3d_wall"
+MAX_CUTTING_PLANES = 6
+CUTTING_PLANE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+_POSTPROCESS_KEYS = ("surfaces_enabled", "cutting_planes")
+
+
+@dataclass(frozen=True)
+class GenericFlowPostprocessAdmission:
+    values: dict[str, Any]
+    sources: dict[str, str]
+    postprocess_setup_digest: str
+
+
+def _canonical_cutting_plane(item: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "name": str(item["name"]),
+        "point_m": [_canonical_value(float(c)) for c in item["point_m"]],
+        "normal": [_canonical_value(float(c)) for c in item["normal"]],
+    }
+
+
+def generic_flow_postprocess_setup_digest(values: Mapping[str, Any]) -> str:
+    """Deterministic SHA-256 digest of the canonical admitted 3D post-process settings."""
+    canonical = {
+        "surfaces_enabled": bool(values["surfaces_enabled"]),
+        "cutting_planes": [_canonical_cutting_plane(p) for p in values["cutting_planes"]],
+    }
+    payload = json.dumps(
+        {"version": GENERIC_FLOW_POSTPROCESS_SETTINGS_VERSION, "values": canonical},
+        sort_keys=True, separators=(",", ":"), allow_nan=False,
+    )
+    return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def admit_generic_flow_postprocess_settings(
+    values: Mapping[str, Any] | None,
+    sources: Mapping[str, str] | None,
+    *,
+    reserved_patch_names: Iterable[str] = (),
+) -> GenericFlowPostprocessAdmission:
+    """Validate 3D post-process settings (surfaces_enabled, cutting_planes) independently of solver setup_digest."""
+    raw_values = dict(values or {})
+    raw_sources = dict(sources or {})
+    for key in sorted(raw_values):
+        if key not in _POSTPROCESS_KEYS:
+            raise GenericFlowSettingError("SETTING_UNKNOWN", key, "unknown generic CFD post-process setting")
+    for key in sorted(raw_sources):
+        if key not in _POSTPROCESS_KEYS:
+            raise GenericFlowSettingError("SETTING_UNKNOWN", key, "unknown generic CFD post-process setting source")
+
+    admitted_sources: dict[str, str] = {}
+    for key in _POSTPROCESS_KEYS:
+        src = raw_sources.get(key, "default")
+        if not isinstance(src, str) or src not in SOURCES:
+            raise GenericFlowSettingError(
+                "SETTING_BAD_SOURCE", key, f"source must be one of {sorted(SOURCES)}", {"source": src}
+            )
+        admitted_sources[key] = src
+
+    surfaces_enabled = raw_values.get("surfaces_enabled", True)
+    if not isinstance(surfaces_enabled, bool):
+        raise GenericFlowSettingError(
+            "SETTING_WRONG_TYPE", "surfaces_enabled", "must be a boolean", {"value": surfaces_enabled}
+        )
+
+    raw_planes = raw_values.get("cutting_planes", [])
+    if not isinstance(raw_planes, list | tuple):
+        raise GenericFlowSettingError(
+            "SETTING_WRONG_TYPE", "cutting_planes", "must be a list of cutting planes", {"value": raw_planes}
+        )
+    if len(raw_planes) > MAX_CUTTING_PLANES:
+        raise GenericFlowSettingError(
+            "SETTING_OUT_OF_DOMAIN", "cutting_planes",
+            f"at most {MAX_CUTTING_PLANES} cutting planes are supported",
+            {"count": len(raw_planes), "maximum": MAX_CUTTING_PLANES},
+        )
+
+    reserved = {str(p) for p in reserved_patch_names if p}
+    seen_names: set[str] = set()
+    admitted_planes: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_planes):
+        if not isinstance(item, Mapping):
+            raise GenericFlowSettingError(
+                "SETTING_WRONG_TYPE", "cutting_planes", f"cutting plane #{idx + 1} must be an object", {"index": idx}
+            )
+        expected_keys = {"name", "point_m", "normal"}
+        if set(item.keys()) != expected_keys:
+            raise GenericFlowSettingError(
+                "SETTING_WRONG_TYPE", "cutting_planes",
+                f"cutting plane #{idx + 1} must have exact keys {sorted(expected_keys)}",
+                {"index": idx, "keys": sorted(str(k) for k in item.keys())},
+            )
+        name = item["name"]
+        if not isinstance(name, str):
+            raise GenericFlowSettingError(
+                "SETTING_WRONG_TYPE", "cutting_planes", f"cutting plane #{idx + 1} name must be a string",
+                {"index": idx, "name": name},
+            )
+        if not CUTTING_PLANE_NAME_RE.match(name):
+            raise GenericFlowSettingError(
+                "SETTING_OUT_OF_DOMAIN", "cutting_planes",
+                "cutting plane name must match [A-Za-z][A-Za-z0-9_]* (1 to 64 chars)",
+                {"index": idx, "name": name},
+            )
+        if name in seen_names:
+            raise GenericFlowSettingError(
+                "SETTING_OUT_OF_DOMAIN", "cutting_planes",
+                f"duplicate cutting plane name {name!r}",
+                {"index": idx, "name": name},
+            )
+        of_name = f"plane_{name}"
+        if of_name in reserved or name in reserved:
+            raise GenericFlowSettingError(
+                "SETTING_OUT_OF_DOMAIN", "cutting_planes",
+                f"cutting plane {name!r} collides with mapped patch name",
+                {"index": idx, "name": name, "openfoam_name": of_name},
+            )
+        seen_names.add(name)
+
+        point_raw = item["point_m"]
+        if not isinstance(point_raw, list | tuple) or len(point_raw) != 3:
+            raise GenericFlowSettingError(
+                "SETTING_WRONG_TYPE", "cutting_planes",
+                f"cutting plane {name!r} point_m must be 3 finite numbers [x, y, z] in m",
+                {"index": idx, "name": name},
+            )
+        point_m = [_finite_number("cutting_planes", c, False) for c in point_raw]
+
+        normal_raw = item["normal"]
+        if not isinstance(normal_raw, list | tuple) or len(normal_raw) != 3:
+            raise GenericFlowSettingError(
+                "SETTING_WRONG_TYPE", "cutting_planes",
+                f"cutting plane {name!r} normal must be 3 finite numbers [nx, ny, nz]",
+                {"index": idx, "name": name},
+            )
+        normal = [_finite_number("cutting_planes", c, False) for c in normal_raw]
+        if math.sqrt(sum(c * c for c in normal)) <= 0.0:
+            raise GenericFlowSettingError(
+                "SETTING_OUT_OF_DOMAIN", "cutting_planes",
+                f"cutting plane {name!r} normal must be non-zero",
+                {"index": idx, "name": name, "normal": normal},
+            )
+        admitted_planes.append({"name": name, "point_m": point_m, "normal": normal})
+
+    admitted_values: dict[str, Any] = {
+        "surfaces_enabled": surfaces_enabled,
+        "cutting_planes": admitted_planes,
+    }
+    return GenericFlowPostprocessAdmission(
+        values=admitted_values,
+        sources=admitted_sources,
+        postprocess_setup_digest=generic_flow_postprocess_setup_digest(admitted_values),
+    )
+
+
+def generic_flow_postprocess_schema() -> dict[str, Any]:
+    """Machine-readable schema of editable and fixed 3D post-process settings (spec 509)."""
+    return {
+        "version": GENERIC_FLOW_POSTPROCESS_SETTINGS_VERSION,
+        "settings": {
+            "surfaces_enabled": {
+                "section": "postprocess",
+                "dictionary": "system/controlDict",
+                "default": True,
+                "unit": "boolean",
+                "kind": "bool",
+                "domain": "true or false",
+            },
+            "cutting_planes": {
+                "section": "postprocess",
+                "dictionary": "system/controlDict",
+                "default": [],
+                "unit": "m",
+                "kind": "cutting_plane_list",
+                "domain": f"0 to {MAX_CUTTING_PLANES} cutting planes",
+                "max_items": MAX_CUTTING_PLANES,
+                "item_schema": {
+                    "name": {"kind": "string", "domain": "[A-Za-z][A-Za-z0-9_]* (prefixed plane_ in OpenFOAM)"},
+                    "point_m": {"kind": "real3", "unit": "m", "domain": "3 finite numbers [x, y, z]"},
+                    "normal": {"kind": "real3", "unit": "dimensionless", "domain": "3 finite numbers with non-zero norm"},
+                },
+            },
+        },
+        "fixed_settings": {
+            "interpolationScheme": {
+                "value": "cellPoint",
+                "interpolate": True,
+                "dictionary": "system/controlDict",
+                "reason": "SpaceCanvas vertex-color rendering and barycentric pointer probing require POINT_DATA.",
+            },
+            "surfaceFormat": {
+                "value": "vtk",
+                "formatOptions": {"vtk": {"legacy": True, "format": "ascii"}},
+                "dictionary": "system/controlDict",
+                "reason": "parse_legacy_vtk is strict text-only ASCII legacy VTK.",
+            },
+            "fields_and_patches": {
+                "value": "all_active_fields_and_mapped_patches",
+                "dictionary": "system/controlDict",
+                "reason": "All active-solver fields are exported on all mapped patches and toggled client-side.",
+            },
+        },
+        "sources": sorted(SOURCES),
+    }
