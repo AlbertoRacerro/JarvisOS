@@ -17,7 +17,9 @@ from app.modules.bluecad.cfd_pipe.generic_flow_execution import resolve_patch_na
 from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
     GenericFlowSettingError,
     GenericFlowSettingsAdmission,
+    admit_generic_flow_postprocess_settings,
     admit_generic_flow_settings,
+    generic_flow_postprocess_schema,
     generic_flow_schema,
     recorded_defaults,
     solid_wall_settings_without_body,
@@ -61,6 +63,18 @@ class GenericCfdSetupSet(BaseModel):
     settings: SourcedValues = Field(default_factory=SourcedValues)
     expected_revision: int
     expected_active_version_id: str
+
+
+class GenericCfdPostprocessSetupSet(BaseModel):
+    model_config = {"extra": "forbid"}
+    settings: SourcedValues = Field(default_factory=SourcedValues)
+    expected_revision: int
+    expected_active_version_id: str
+
+
+class GenericCfdPostprocessRerunRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    settings: SourcedValues | None = None
 
 
 def _setting_refusal(status: int, error: GenericFlowSettingError) -> HTTPException:
@@ -648,6 +662,20 @@ def start_component_generic_cfd_run(project_id: str, version_id: str, component_
         admission = admit_generic_flow_settings(
             values, sources, host_readings=readings, internal_body=not no_body,
             recorded=recorded_defaults(saved_settings, values.get("solver_mode", "simpleFoam")))
+        patches = resolve_patch_names(mesh_setup)
+        with open_sqlite_connection() as post_conn:
+            post_row = post_conn.execute(
+                "SELECT settings_json FROM design_component_generic_cfd_postprocess_setups WHERE component_id = ?",
+                (component_id,),
+            ).fetchone()
+        if post_row is not None:
+            post_saved = json.loads(post_row["settings_json"])
+            post_values, post_sources = _explicit_values_and_sources(post_saved)
+        else:
+            post_values, post_sources = {}, {}
+        postprocess_admission = admit_generic_flow_postprocess_settings(
+            post_values, post_sources, reserved_patch_names=patches.values()
+        )
     except GenericFlowSettingError as error:
         raise _setting_refusal(422, error) from error
 
@@ -698,6 +726,7 @@ def start_component_generic_cfd_run(project_id: str, version_id: str, component_
             mesh_setup_digest=saved_mesh_setup_digest,
             source=_template_source(saved_updated_by),
             pre_execute_check=_pre_execute_check,
+            postprocess=postprocess_admission,
         )
     except case_runs.CaseRunError as error:
         raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
@@ -716,12 +745,17 @@ def _generic_run_context(project_id: str, version_id: str, component_id: str) ->
             "SELECT setup_digest, mesh_run_id FROM design_component_generic_cfd_setups WHERE component_id = ?",
             (component_id,),
         ).fetchone()
+        post_row = connection.execute(
+            "SELECT postprocess_setup_digest FROM design_component_generic_cfd_postprocess_setups WHERE component_id = ?",
+            (component_id,),
+        ).fetchone()
     return workspace_id, {
         "candidate_digest": candidate_digest,
         "geometry_error": geom_err,
         "mesh_setup_digest": mesh_row["setup_digest"] if mesh_row else None,
         "setup_digest": setup_row["setup_digest"] if setup_row else None,
         "mesh_run_id": setup_row["mesh_run_id"] if setup_row else None,
+        "postprocess_setup_digest": post_row["postprocess_setup_digest"] if post_row else None,
     }
 
 
@@ -835,6 +869,248 @@ def stop_component_generic_cfd_run(
         )
     except case_runs.CaseRunError as error:
         raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
+
+
+# --- Spec 509: 3D post-process settings, bounded VTK fields-3d, and re-sampling ------------------------------------
+
+
+def _reserved_patch_names_from_mesh(connection: Any, component_id: str) -> list[str]:
+    mesh_row = connection.execute(
+        "SELECT mapping_json FROM design_component_mesh_setups WHERE component_id = ?",
+        (component_id,),
+    ).fetchone()
+    if mesh_row is None:
+        return []
+    try:
+        mapping = json.loads(mesh_row["mapping_json"])
+    except (ValueError, TypeError):
+        return []
+    names: list[str] = []
+    if isinstance(mapping, dict):
+        for role in ("enclosure_wall", "solid_wall", "inlet", "outlet"):
+            entry = mapping.get(role)
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"]:
+                names.append(entry["name"])
+    return names
+
+
+def _postprocess_setup_view(component_id: str, row: Any) -> dict[str, Any]:
+    if row is None:
+        default_adm = admit_generic_flow_postprocess_settings(None, None)
+        return {
+            "component_id": component_id,
+            "settings": {"values": default_adm.values, "sources": default_adm.sources},
+            "postprocess_setup_digest": default_adm.postprocess_setup_digest,
+            "updated_at": None,
+            "source": "default",
+            "saved": False,
+        }
+    return {
+        "component_id": row["component_id"],
+        "settings": json.loads(row["settings_json"]),
+        "postprocess_setup_digest": row["postprocess_setup_digest"],
+        "updated_at": row["updated_at"],
+        "source": _template_source(row["updated_by"]),
+        "saved": True,
+    }
+
+
+@router.get("/{component_id}/generic-cfd-postprocess-schema")
+def get_component_generic_cfd_postprocess_schema(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+) -> dict[str, Any]:
+    """Return editable and fixed 3D post-process settings schema (spec 509)."""
+    with open_sqlite_connection() as connection:
+        _component(connection, project_id, version_id, component_id)
+    return generic_flow_postprocess_schema()
+
+
+@router.get("/{component_id}/generic-cfd-postprocess-setup")
+def get_component_generic_cfd_postprocess_setup(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+) -> dict[str, Any]:
+    """Return the saved 3D post-process settings for a component, or defaults if not yet saved."""
+    with open_sqlite_connection() as connection:
+        _component(connection, project_id, version_id, component_id)
+        row = connection.execute(
+            "SELECT * FROM design_component_generic_cfd_postprocess_setups WHERE component_id = ?",
+            (component_id,),
+        ).fetchone()
+        return _postprocess_setup_view(component_id, row)
+
+
+def record_generic_cfd_postprocess_setup(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+    payload: GenericCfdPostprocessSetupSet,
+    *,
+    actor: str,
+) -> dict[str, Any]:
+    """Validate and persist 3D post-process settings independently of solver setup_digest."""
+    with open_sqlite_connection() as connection:
+        _active_version(connection, project_id, version_id, payload.expected_active_version_id)
+        current = _component(connection, project_id, version_id, component_id)
+        if int(current["revision"]) != payload.expected_revision:
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "stale_component_revision",
+                    "message": "Component revision changed; reload before saving post-process settings.",
+                },
+            )
+        reserved = _reserved_patch_names_from_mesh(connection, component_id)
+        try:
+            admission = admit_generic_flow_postprocess_settings(
+                payload.settings.values,
+                payload.settings.sources,
+                reserved_patch_names=reserved,
+            )
+        except GenericFlowSettingError as error:
+            raise _setting_refusal(422, error) from error
+
+        settings_json = json.dumps(
+            {"values": admission.values, "sources": admission.sources},
+            sort_keys=True,
+        )
+        now = utc_now()
+        connection.execute(
+            "INSERT INTO design_component_generic_cfd_postprocess_setups "
+            "(component_id, settings_json, postprocess_setup_digest, updated_at, updated_by) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(component_id) DO UPDATE SET "
+            "settings_json = excluded.settings_json, "
+            "postprocess_setup_digest = excluded.postprocess_setup_digest, "
+            "updated_at = excluded.updated_at, "
+            "updated_by = excluded.updated_by",
+            (component_id, settings_json, admission.postprocess_setup_digest, now, actor),
+        )
+        log_event(
+            connection,
+            event_type="DesignComponentGenericCfdPostprocessSetupSet",
+            actor=actor,
+            target_type="DesignComponent",
+            target_id=component_id,
+            workspace_id=project_id,
+            payload={
+                "component_id": component_id,
+                "version_id": version_id,
+                "postprocess_setup_digest": admission.postprocess_setup_digest,
+            },
+        )
+        connection.commit()
+        row = connection.execute(
+            "SELECT * FROM design_component_generic_cfd_postprocess_setups WHERE component_id = ?",
+            (component_id,),
+        ).fetchone()
+        return _postprocess_setup_view(component_id, row)
+
+
+@router.put("/{component_id}/generic-cfd-postprocess-setup")
+def set_component_generic_cfd_postprocess_setup(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+    payload: GenericCfdPostprocessSetupSet,
+) -> dict[str, Any]:
+    return record_generic_cfd_postprocess_setup(
+        project_id, version_id, component_id, payload, actor="local-user"
+    )
+
+
+@router.get("/{component_id}/generic-cfd-runs/{run_id}/fields-3d")
+def get_component_generic_cfd_run_fields_3d(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+    run_id: str,
+) -> dict[str, Any]:
+    """Return bounded 3D surface fields and full provenance for a generic CFD run (spec 509)."""
+    workspace_id, current = _generic_run_context(project_id, version_id, component_id)
+    try:
+        record = case_runs.read_generic_flow_run(workspace_id, component_id, run_id)
+        payload = case_runs.read_generic_flow_run_fields_3d(workspace_id, component_id, run_id)
+    except case_runs.CaseRunError as error:
+        raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
+
+    stale_reasons = _run_stale_reasons(record, current)
+    current_pp = current.get("postprocess_setup_digest")
+    if current_pp is not None and current_pp != record.get("postprocess_setup_digest"):
+        stale_reasons.append("postprocess_setup_changed")
+    return {
+        **payload,
+        "stale": bool(stale_reasons),
+        "stale_reasons": stale_reasons,
+    }
+
+
+@router.post("/{component_id}/generic-cfd-runs/{run_id}/postprocess")
+def repostprocess_component_generic_cfd_run(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+    run_id: str,
+    body: GenericCfdPostprocessRerunRequest | None = None,
+) -> dict[str, Any]:
+    """Re-sample 3D surfaces on a finished steady generic CFD run without re-running the solver."""
+    with open_sqlite_connection() as connection:
+        _active_version(connection, project_id, version_id, version_id)
+        _component(connection, project_id, version_id, component_id)
+        workspace_id = _data_workspace_id(connection, project_id, version_id)
+        post_row = connection.execute(
+            "SELECT settings_json FROM design_component_generic_cfd_postprocess_setups WHERE component_id = ?",
+            (component_id,),
+        ).fetchone()
+
+    try:
+        record = case_runs.read_generic_flow_run(workspace_id, component_id, run_id)
+    except case_runs.CaseRunError as error:
+        raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
+
+    patches = record.get("patches") or {}
+    if body is not None and body.settings is not None:
+        raw_values, raw_sources = body.settings.values, body.settings.sources
+    elif post_row is not None:
+        saved = json.loads(post_row["settings_json"])
+        raw_values, raw_sources = _explicit_values_and_sources(saved)
+    else:
+        raw_values, raw_sources = {}, {}
+
+    try:
+        admission = admit_generic_flow_postprocess_settings(
+            raw_values, raw_sources, reserved_patch_names=patches.values()
+        )
+    except GenericFlowSettingError as error:
+        raise _setting_refusal(422, error) from error
+
+    try:
+        updated = case_runs.repostprocess_generic_flow_run(workspace_id, component_id, run_id, admission)
+    except case_runs.CaseRunError as error:
+        raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
+
+    with open_sqlite_connection() as connection:
+        log_event(
+            connection,
+            event_type="DesignComponentGenericCfdRunRepostprocessed",
+            actor="local-user",
+            target_type="DesignComponent",
+            target_id=component_id,
+            workspace_id=project_id,
+            payload={
+                "component_id": component_id,
+                "version_id": version_id,
+                "run_id": run_id,
+                "postprocess_setup_digest": admission.postprocess_setup_digest,
+            },
+        )
+        connection.commit()
+
+    _, current = _generic_run_context(project_id, version_id, component_id)
+    return _with_run_staleness(updated, current)
 
 
 # --- Spec 504: Light exposure along CFD particle paths -------------------------------------------------------------

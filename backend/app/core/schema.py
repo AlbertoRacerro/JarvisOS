@@ -60,8 +60,10 @@ SCHEMA_RESULT_REQUIREMENTS_MIGRATION_ID = "0049_requirements_on_results"
 SCHEMA_RESULT_REQUIREMENTS_MIGRATION_NAME = "Requirement margin and the calculated result it was set on"
 SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_ID = "0050_design_component_light_setups"
 SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_NAME = "Design component light history setups and undo snapshots"
-CURRENT_SCHEMA_MIGRATION_ID = SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_ID
-CURRENT_SCHEMA_MIGRATION_NAME = SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_NAME
+SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_SETUPS_MIGRATION_ID = "0051_design_component_generic_cfd_postprocess_setups"
+SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_SETUPS_MIGRATION_NAME = "Design component generic CFD 3D post-process setups"
+CURRENT_SCHEMA_MIGRATION_ID = SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_SETUPS_MIGRATION_ID
+CURRENT_SCHEMA_MIGRATION_NAME = SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_SETUPS_MIGRATION_NAME
 
 SCHEMA_MIGRATION_RECORDS = [
     {
@@ -197,6 +199,11 @@ SCHEMA_MIGRATION_RECORDS = [
     {
         "migration_id": SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_ID,
         "name": SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_NAME,
+        "checksum": None,
+    },
+    {
+        "migration_id": SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_SETUPS_MIGRATION_ID,
+        "name": SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_SETUPS_MIGRATION_NAME,
         "checksum": None,
     },
 ]
@@ -348,6 +355,16 @@ SCHEMA_STATEMENTS = [
         created_setup_digest TEXT NOT NULL,
         created_at TEXT NOT NULL,
         consumed_at TEXT,
+        FOREIGN KEY (component_id) REFERENCES design_components(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS design_component_generic_cfd_postprocess_setups (
+        component_id TEXT PRIMARY KEY,
+        settings_json TEXT NOT NULL,
+        postprocess_setup_digest TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        updated_by TEXT NOT NULL,
         FOREIGN KEY (component_id) REFERENCES design_components(id)
     )
     """,
