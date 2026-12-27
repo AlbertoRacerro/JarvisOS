@@ -70,7 +70,7 @@ export type LocalWorkerPauseStatus = {
   loaded_model_ids: string[];
   unloaded?: boolean;
 };
-async function modelRequest(path: string, method?: "POST", body?: unknown): Promise<unknown> {
+async function localAiRequest(fullPath: string, method?: "POST", body?: unknown): Promise<unknown> {
   const init: RequestInit | undefined = method
     ? {
       method,
@@ -78,7 +78,7 @@ async function modelRequest(path: string, method?: "POST", body?: unknown): Prom
       body: body !== undefined ? JSON.stringify(body) : undefined,
     }
     : undefined;
-  const response = await fetch(`${API_BASE_URL}/local-ai/models${path}`, init);
+  const response = await fetch(`${API_BASE_URL}${fullPath}`, init);
   if (!response.ok) {
     let message = `HTTP ${response.status}`;
     try { const parsed: { detail?: string } = await response.json(); if (typeof parsed.detail === "string") message = parsed.detail; } catch { /* Keep status. */ }
@@ -86,10 +86,10 @@ async function modelRequest(path: string, method?: "POST", body?: unknown): Prom
   }
   return response.json();
 }
-export const readLocalModels = () => modelRequest("") as Promise<LocalModels>;
-export const activateLocalModel = (id: string) => modelRequest(`/${encodeURIComponent(id)}/activate`, "POST") as Promise<LlamaStatus>;
-export const restoreDefaultLocalModel = () => modelRequest("/restore-default", "POST") as Promise<LlamaStatus>;
-export const unloadLocalModel = () => modelRequest("/unload", "POST") as Promise<{ unloaded: boolean; stopped_models: string[] }>;
-export const readLocalWorkerPause = () => modelRequest("/worker-pause") as Promise<LocalWorkerPauseStatus>;
+export const readLocalModels = () => localAiRequest("/local-ai/models") as Promise<LocalModels>;
+export const activateLocalModel = (id: string) => localAiRequest(`/local-ai/models/${encodeURIComponent(id)}/activate`, "POST") as Promise<LlamaStatus>;
+export const restoreDefaultLocalModel = () => localAiRequest("/local-ai/models/restore-default", "POST") as Promise<LlamaStatus>;
+export const unloadLocalModel = () => localAiRequest("/local-ai/workers/unload-vram", "POST") as Promise<{ unloaded: boolean; stopped_models: string[] }>;
+export const readLocalWorkerPause = () => localAiRequest("/local-ai/workers/pause") as Promise<LocalWorkerPauseStatus>;
 export const setLocalWorkerPause = (paused: boolean, unloadModel = false) =>
-  modelRequest("/worker-pause", "POST", { paused, unload_model: unloadModel }) as Promise<LocalWorkerPauseStatus>;
+  localAiRequest("/local-ai/workers/pause", "POST", { paused, unload_model: unloadModel }) as Promise<LocalWorkerPauseStatus>;

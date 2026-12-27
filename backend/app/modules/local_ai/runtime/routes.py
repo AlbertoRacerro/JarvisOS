@@ -13,6 +13,7 @@ from app.modules.local_ai.runtime.model_registry import (
 
 router = APIRouter(prefix="/local-ai/runtime/llama-cpp", tags=["local-ai-runtime"])
 models_router = APIRouter(prefix="/local-ai/models", tags=["local-ai-runtime"])
+workers_router = APIRouter(prefix="/local-ai/workers", tags=["local-ai-runtime"])
 
 
 class LocalWorkerPauseRequest(BaseModel):
@@ -26,12 +27,12 @@ def read_models() -> dict[str, object]:
     return list_models()
 
 
-@models_router.get("/worker-pause")
+@workers_router.get("/pause")
 def read_local_worker_pause() -> dict[str, object]:
     return get_local_worker_pause_status()
 
 
-@models_router.post("/worker-pause")
+@workers_router.post("/pause")
 def update_local_worker_pause(body: LocalWorkerPauseRequest) -> dict[str, object]:
     return set_local_worker_pause(
         paused=body.paused,
@@ -40,7 +41,7 @@ def update_local_worker_pause(body: LocalWorkerPauseRequest) -> dict[str, object
     )
 
 
-@models_router.post("/unload")
+@workers_router.post("/unload-vram")
 def unload_local_model() -> dict[str, object]:
     return unload_active_model()
 
