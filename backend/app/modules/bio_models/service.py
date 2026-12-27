@@ -643,7 +643,12 @@ def resolve_growth_model(workspace_id: str, card_id: str, revision: str, digest:
                  "temperature": {"temperature.isothermal", "temperature.ctmi", "temperature.arrhenius_ref"},
                  "nutrients": ["nutrient.monod"], "combination": {"combine.multiplicative", "combine.liebig"},
                  "loss": {"loss.first_order", "loss.light_dark"}, "stoichiometry": {"stoich.photoautotrophic"}}
-    refused = [name for name, allowed in supported.items() if factors.get(name) not in (allowed if name != "nutrients" else [allowed])]
+    def _factor_allowed(name: str, value: Any, allowed: Any) -> bool:
+        if name == "nutrients":
+            return value == allowed
+        return isinstance(value, str) and value in allowed
+
+    refused = [name for name, allowed in supported.items() if not _factor_allowed(name, factors.get(name), allowed)]
     if refused:
         raise BioModelError("PBR_MODEL_CARD_FORM_UNSUPPORTED", f"T1 supports registered light forms and Monod nitrogen with photoautotrophic stoichiometry; revise: {', '.join(refused)}.", 422)
     light_symbols = {

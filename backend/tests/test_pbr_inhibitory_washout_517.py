@@ -487,3 +487,33 @@ def test_grid_point_on_root_does_not_report_duplicate_alternative_branch(
     assert sol.branch == "productive"
     assert abs(sol.x_star - x_star) <= 1e-5
     assert sol.alternative_branches == ()
+
+
+def test_unstable_washout_with_multi_crossing_map_does_not_report_coexistence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A (+ -> - -> + -> -) map with Λ > D has unstable washout, so coexistence_with_washout is False."""
+    g = _growth(
+        light_form="light.steele",
+        light_parameters=(150.0,),
+        extinction=50.0,
+        nitrogen_quota=0.05,
+        dilution_h=0.005,
+        inlet=(0.0, 0.2, 0.008),
+    )
+    assert thin_growth_rate(g) > g.dilution_h
+
+    # Piecewise-linear map with sign pattern (+ -> - -> + -> -) over [X_res, 4.0]:
+    # roots at 0.1 (stable), 0.5 (unstable), 2.0 (stable).
+    def synthetic_map(self: pbr_unit._Map, x0: float) -> float:
+        value = -(x0 - 0.1) * (x0 - 0.5) * (x0 - 2.0)
+        self.points.append((x0, value))
+        return value
+
+    monkeypatch.setattr(pbr_unit._Map, "__call__", synthetic_map)
+    sol = solve_periodic(g, _clock())
+    assert sol.branch == "productive"
+    assert sol.x_star == pytest.approx(2.0, abs=1e-4)
+    assert sol.unstable_threshold_bracket is not None
+    assert len(sol.alternative_branches) == 1
+    assert sol.coexistence_with_washout is False

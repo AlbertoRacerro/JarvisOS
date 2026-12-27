@@ -455,13 +455,13 @@ def _seeded_orbit(growth: Growth, x0: float, rhs: Callable[[float, tuple[float, 
 
 
 def _map_grids(growth: Growth) -> list[list[float]]:
-    """Minimal segment-endpoint grids for the 24-hour map (no interior output interpolation)."""
+    """Minimal segment-endpoint grids for coarse 24-hour inhibitory scans (no interior interpolation)."""
     points = growth.breakpoints()
     return [[start, stop] for start, stop in zip(points, points[1:], strict=False) if stop - start > 1e-12]
 
 
 def _map_rhs(growth: Growth) -> Callable[[float, tuple[float, ...]], list[float]]:
-    """Two-state (X, N) RHS for the periodic map; O₂ is affine and decoupled from (X, N)."""
+    """Two-state (X, N) RHS for coarse inhibitory scans; O₂ is affine and decoupled from (X, N)."""
     q = growth.nitrogen_quota
     x_in, n_in, _ = growth.inlet
     dilution = growth.dilution_h
@@ -476,18 +476,26 @@ def _map_rhs(growth: Growth) -> Callable[[float, tuple[float, ...]], list[float]
 
 
 class _Map:
-    """F(X₀) = Φ₂₄,X(X₀) − X₀ with N slaved; records every evaluation for the sign-change check."""
+    """F(X₀) = Φ₂₄,X(X₀) − X₀ with N slaved; records every evaluation for the sign-change check.
 
-    def __init__(self, growth: Growth, clock: _Clock) -> None:
-        self.growth, self.clock = growth, clock
-        self.rhs = _map_rhs(growth)
-        self.grids = _map_grids(growth)
+    ``fast=True`` uses the decoupled 2-state (X, N) RHS on minimal breakpoint grids for the coarse
+    inhibitory scan; root refinement and certification always use the exact ``_seeded_orbit`` map
+    so the certified residual matches the root residual.
+    """
+
+    def __init__(self, growth: Growth, clock: _Clock, *, fast: bool = False) -> None:
+        self.growth, self.clock, self.fast = growth, clock, fast
+        self.rhs = _map_rhs(growth) if fast else _full_rhs(growth)
+        self.grids = _map_grids(growth) if fast else _schedule(growth)
         self.points: list[tuple[float, float]] = []
 
     def __call__(self, x0: float) -> float:
         self.clock.check()
-        n0 = self.growth.z_in - self.growth.nitrogen_quota * x0
-        final = _integrate(self.rhs, [x0, n0], self.grids, self.clock)[-1][0]
+        if self.fast:
+            n0 = self.growth.z_in - self.growth.nitrogen_quota * x0
+            final = _integrate(self.rhs, [x0, n0], self.grids, self.clock)[-1][0]
+        else:
+            final = _seeded_orbit(self.growth, x0, self.rhs, self.grids, self.clock)[1][-1][0]
         value = final - x0
         self.points.append((x0, value))
         return value
@@ -716,7 +724,7 @@ def _solve_inhibitory(growth: Growth, clock: _Clock, lambda_h: float) -> _Soluti
         )
 
     grid = _inhibitory_scan_grid(x_in, x_low, x_domain_max)
-    func = _Map(growth, clock)
+    func = _Map(growth, clock, fast=True)
     trials: list[tuple[float, float | None, str | None]] = []
     for x0 in grid:
         clock.check()
@@ -757,22 +765,33 @@ def _solve_inhibitory(growth: Growth, clock: _Clock, lambda_h: float) -> _Soluti
             elif f_a < -tol_a and f_b > tol_b:
                 unstable_brackets.append((x_a, x_b))
 
-    # Refine from highest to lowest stable positive bracket.
+    # Refine from highest to lowest stable positive bracket using the exact seeded-orbit map.
+    refine_func = _Map(growth, clock)
     for idx in range(len(stable_brackets) - 1, -1, -1):
         x_a, f_a, x_b, f_b = stable_brackets[idx]
         try:
-            if x_a == x_b or abs(f_b) <= _residual_tolerance(x_b):
-                cand = _Root(x_b, (x_a, x_b), f_b, 0)
+            if x_a == x_b:
+                rf_b = refine_func(x_b)
+                if abs(rf_b) > _residual_tolerance(x_b):
+                    continue
+                cand = _Root(x_b, (x_a, x_b), rf_b, 0)
             else:
-                cand = _brent(func, x_a, f_a, x_b, f_b)
+                rf_a = refine_func(x_a)
+                rf_b = refine_func(x_b)
+                if abs(rf_b) <= _residual_tolerance(x_b):
+                    cand = _Root(x_b, (x_a, x_b), rf_b, 0)
+                elif rf_a > _residual_tolerance(x_a) and rf_b <= _residual_tolerance(x_b):
+                    cand = _brent(refine_func, x_a, rf_a, x_b, rf_b)
+                else:
+                    continue
         except PbrFailure:
             continue
         if x_in == 0.0 and cand.x <= X_RESOLUTION * (1.0 + 1e-9):
             continue
         alternatives = tuple((b[0], b[2]) for b in stable_brackets[:idx])
-        coexistence = x_in == 0.0 and (lambda_h < dilution or len(unstable_brackets) > 0)
+        coexistence = x_in == 0.0 and lambda_h <= dilution
         return _Solution(
-            "productive", lambda_h, cand.x, cand.bracket, len(func.points), cand.residual,
+            "productive", lambda_h, cand.x, cand.bracket, len(func.points) + len(refine_func.points), cand.residual,
             inhibitory_self_shading=True, scan_interval=(grid[0], grid[-1]),
             scan_points=len(grid), domain_limit=domain_limit, domain_cap_kg_m3=x_domain_max,
             lambda_upper_h=lambda_upper, alternative_branches=alternatives,

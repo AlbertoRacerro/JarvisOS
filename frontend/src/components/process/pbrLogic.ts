@@ -166,11 +166,16 @@ const SUPPORTED_LIGHT_FORMS = new Set([
 
 /** Why the PBR cannot use this card, or null when its factor forms are supported. */
 export function pbrCardRefusal(card: CardLike, formLabel: (id: string) => string = (id) => id): string | null {
-  const light = asList(card.factors.light);
-  if (light.length === 0) return "Has no light response factor; the photobioreactor needs one supported light response";
-  if (light.length !== 1) return `Has multiple light response factors (${light.map(formLabel).join(", ")}); the photobioreactor supports only one`;
-  if (!SUPPORTED_LIGHT_FORMS.has(light[0])) {
-    return `Uses ${formLabel(light[0])}; the photobioreactor supports Monod, Hill, Haldane, Steele, or Eilers–Peeters steady-state light response`;
+  const rawLight = card.factors.light;
+  if (Array.isArray(rawLight)) {
+    if (rawLight.length === 0) return "Has no light response factor; the photobioreactor needs one supported light response";
+    if (rawLight.length > 1) return `Has multiple light response factors (${rawLight.map((id) => formLabel(String(id))).join(", ")}); the photobioreactor supports only one`;
+    return "Has an invalid light response factor format; select a single light response";
+  }
+  const light = typeof rawLight === "string" && rawLight ? rawLight : "";
+  if (!light) return "Has no light response factor; the photobioreactor needs one supported light response";
+  if (!SUPPORTED_LIGHT_FORMS.has(light)) {
+    return `Uses ${formLabel(light)}; the photobioreactor supports Monod, Hill, Haldane, Steele, or Eilers–Peeters steady-state light response`;
   }
   const temperature = asList(card.factors.temperature);
   if (temperature.length !== 1 || !["temperature.isothermal", "temperature.ctmi", "temperature.arrhenius_ref"].includes(temperature[0]))

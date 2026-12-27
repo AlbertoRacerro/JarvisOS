@@ -159,6 +159,7 @@ for (const lightForm of ["light.monod", "light.hill", "light.haldane", "light.st
   assert.equal(pbrCardRefusal(card({ factors: { ...card().factors, light: lightForm } })), null, `${lightForm} should be accepted`);
 }
 assert.match(pbrCardRefusal(card({ factors: { ...card().factors, light: "light.unknown" } }), (id) => id), /light\.unknown/);
+assert.match(pbrCardRefusal(card({ factors: { ...card().factors, light: ["light.steele"] } }), (id) => id), /invalid light response/);
 assert.match(pbrCardRefusal(card({ factors: { ...card().factors, light: ["light.monod", "light.steele"] } }), (id) => id), /multiple light response/);
 assert.match(pbrCardRefusal(card({ factors: { ...card().factors, nutrients: ["nutrient.monod", "nutrient.droop"] } })), /Droop/);
 assert.match(pbrCardRefusal(card({ factors: { ...card().factors, nutrients: ["nutrient.monod", "nutrient.monod"] } })), /exactly one Monod/);
