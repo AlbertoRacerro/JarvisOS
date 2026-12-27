@@ -168,7 +168,7 @@ def test_worker_routing_picks_live_local_worker_first_on_tier1(tmp_path: Path, m
 
     # Tier 2 tasks never route to capability-1 local workers
     med = wr.decide("medium", "low", pools)
-    assert med["worker"] == "hydrogen-medium"
+    assert med["worker"] == "helium-medium"
 
     # Admission allows 1 live local worker, refuses a 2nd concurrent local worker on the single GPU
     model = next(m for m in wr.all_models() if m.key == "local-nano")

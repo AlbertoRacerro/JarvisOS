@@ -129,14 +129,14 @@ class Model:
 # agy keys are agy_worker.py aliases. Order comes from capability, pools and measured spend.
 MODELS: tuple[Model, ...] = (
     Model("luna", "codex", "gpt-6-luna", "codex", 1),
-    Model("hydrogen-low", "agy", "gemini-4-hydrogen-low", "gemini", 1),
+    Model("helium-low", "agy", "gemini-helium-low", "gemini", 1),
     Model("copilot-auto", "copilot", "auto", "copilot", 1),
     Model("haiku", "claude", "claude-haiku-5-5", "claude", 1),
-    Model("hydrogen-medium", "agy", "gemini-4-hydrogen-medium", "gemini", 2),
+    Model("helium-medium", "agy", "gemini-helium-medium", "gemini", 2),
     Model("argon-medium", "agy", "gemini-4-argon-medium", "argon", 2),
     Model("terra", "codex", "gpt-6.1-terra", "codex", 2),
     Model("sonnet", "claude", "claude-sonnet-5-6", "claude", 3),  # maintainer, 2026-12-22: on par with Opus 5.5
-    Model("hydrogen-high", "agy", "gemini-4-hydrogen-high", "gemini", 3),
+    Model("helium-high", "agy", "gemini-helium-high", "gemini", 3),
     Model("argon-high", "agy", "gemini-4-argon-high", "argon", 3),
     Model("agy-sonnet", "agy", "claude-sonnet-5-5-high", "agy3p", 3),
     Model("agy-opus", "agy", "claude-opus-5-5-high", "agy3p", 3),
