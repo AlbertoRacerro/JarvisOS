@@ -18,6 +18,27 @@ _ENGINEERING = re.compile(
     r"^(?:kg|mg|g|m|cm|mm|km|L|mL|Pa|kPa|MPa|mPa|bar|K|kelvin|°C|W|kW|MW|GW|J|kJ|MJ|s|h|mol|N|kN|MN|Hz|ppm|psi|[A-Za-z]+/(?:m|s|L))",
     re.I,
 )
+_UNAMBIGUOUS_SI_PREFIX = re.compile(r"^(?:kg|mg|cm|mm|km|kpa|mpa|kw|mw|gw|kj|mj|kn|mn|hz|psi)", re.I)
+
+
+def _is_prose_word_not_unit(token: str) -> bool:
+    """Ignore ordinary prose words (e.g. '12 mesi', '142 spin-off') and proper nouns (e.g. '2Elena') that share a unit prefix."""
+    if len(token) < 2 or _UNAMBIGUOUS_SI_PREFIX.match(token):
+        return False
+    # Ignore TitleCase proper nouns (length >= 5, e.g. 'Marco', 'Elena') glued after a digit.
+    if (
+        len(token) >= 5
+        and token.isalpha()
+        and token[0].isupper()
+        and token[1:].islower()
+        and not token.startswith("Pa")
+        and any(ch in "aeiouàèéìòù" for ch in token[1:])
+    ):
+        return True
+    segments = token.split("-")
+    if not all(seg and seg.isalpha() and seg.islower() for seg in segments):
+        return False
+    return any(ch in "aeiouàèéìòù" for seg in segments for ch in seg)
 _NONNEGATIVE = re.compile(r"\b(?:density|volume)\s*(?:is|of|=|:)?\s*(-\d+(?:\.\d+)?)\b", re.I)
 _ABSOLUTE_PRESSURE = re.compile(r"\b(?:absolute\s+pressure|pressure\s*\(absolute\))\s*(?:is|of|=|:)?\s*(-\d+(?:\.\d+)?)\b", re.I)
 _TOTAL = re.compile(r"\b(?:total|sum|combined|components?)\s*(?:is|of|=|:)?\s*(\d+(?:\.\d+)?)\s*%", re.I)
@@ -348,7 +369,8 @@ def verify_answer(final_response: str, turn_tool_outputs: list[dict[str, Any]] |
             try:
                 parse_unit_token(_normalize_unit_text(unit))
             except Exception:
-                warn("unit", "An engineering unit in the answer is unrecognised or malformed.")
+                if not _is_prose_word_not_unit(unit):
+                    warn("unit", "An engineering unit in the answer is unrecognised or malformed.")
                 continue
             quantities.append((value, unit, match.start(), match.end()))
             if value < 0 and unit.lower() in {"k", "kelvin"}:

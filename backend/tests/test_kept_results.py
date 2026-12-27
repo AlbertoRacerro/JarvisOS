@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from app.modules.agents.hermes.kept_results import HOW_TO_READ, is_shortened_file, keep_running_turn, read_shortened
+from app.modules.agents.hermes.kept_results import (
+    HOW_TO_READ,
+    compact_turn_history,
+    is_shortened_file,
+    keep_running_turn,
+    read_shortened,
+)
 
 STUB = "[jarvis_frontier_ask] (29,341 chars result) — full result: ~/cache/pruned/s1_20261225T052605Z_jarvis_frontier_ask_ab12.txt"
 
@@ -69,3 +76,87 @@ def test_only_results_of_this_conversation_are_opened(home: Path, session: str, 
 
 def test_a_consult_id_is_not_a_file() -> None:
     assert not is_shortened_file("5aee6242-d923-4c9c-8062-2a9742ba7d51")
+
+
+def test_compact_turn_history_strips_reasoning_and_creates_described_pointers(tmp_path: Path) -> None:
+    big_doc = json.dumps({
+        "path": "Atlas/docs/notes.md",
+        "title": "Appunti tecnici — Allegato A",
+        "text": "Cronologia delle note tecniche e revisione con lo studio legale. " + ("dettaglio " * 200),
+    })
+    big_calc = json.dumps({"stdout": "Re = 18500, deltaP = 3.4 kPa\n" + ("row 123\n" * 200)})
+    messages = [
+        {"role": "user", "content": "Riassumi NDA e calcola perdita di carico"},
+        {
+            "role": "assistant",
+            "content": None,
+            "reasoning_content": "lungo ragionamento interno " * 300,
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "mcp__jarvis__jarvis_repo_read",
+                        "arguments": json.dumps({"path": "Atlas/docs/notes.md", "op": "read"}),
+                    },
+                },
+                {
+                    "id": "c2",
+                    "type": "function",
+                    "function": {"name": "mcp__jarvis__jarvis_python", "arguments": json.dumps({"code": "print(1)"})},
+                },
+                {
+                    "id": "c3",
+                    "type": "function",
+                    "function": {"name": "mcp__jarvis__jarvis_records_read", "arguments": "{}"},
+                },
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": big_doc},
+        {"role": "tool", "tool_call_id": "c2", "content": big_calc},
+        {"role": "tool", "tool_call_id": "c3", "content": '{"decisions": ["Tubo 40mm"]}'},
+        {"role": "assistant", "content": "Ecco il riepilogo.", "reasoning_content": "pensiero finale " * 200},
+    ]
+
+    compacted = compact_turn_history(messages, home=tmp_path, session_id="sess_42")
+    # Reasoning stripped from closed assistant messages
+    assert "reasoning_content" not in compacted[1]
+    assert "reasoning_content" not in compacted[5]
+    # Small tool result kept verbatim
+    assert compacted[4]["content"] == '{"decisions": ["Tubo 40mm"]}'
+    # Local file turned into described path pointer without re-reading unless needed
+    doc_ptr = compacted[2]["content"]
+    assert doc_ptr.startswith("[Già letto: Atlas/docs/notes.md")
+    assert "Non rileggerlo nel dubbio" in doc_ptr
+    assert len(doc_ptr) < len(big_doc)
+    # Ephemeral python output archived losslessly and readable via read_shortened
+    calc_ptr = compacted[3]["content"]
+    assert calc_ptr.startswith("[Output archiviato: jarvis_python")
+    assert "jarvis_consult_read" in calc_ptr
+    archive_name = calc_ptr.split("Testo completo in ", 1)[1].split(" ", 1)[0]
+    opened = read_shortened(tmp_path, "sess_42", archive_name)
+    assert opened["status"] == "ok" and opened["text"] == big_calc
+    # Support doc created and readable via read_shortened
+    support = read_shortened(tmp_path, "sess_42", "sess_42_support.md")
+    assert support["status"] == "ok"
+    assert "Atlas/docs/notes.md" in support["text"]
+    assert archive_name in support["text"]
+    assert "NON riaprire questi path nel dubbio" in support["text"]
+    # Running a second time is idempotent
+    assert compact_turn_history(compacted, home=tmp_path, session_id="sess_42") == compacted
+
+
+def test_hermes_compression_tuned_to_70_percent_and_pointer_rule() -> None:
+    from app.modules.agents.hermes.supervisor import _with_compression_pointer_rule
+    from app.modules.agents.hermes.worker_shim import pinned_config
+
+    cfg = pinned_config("http://127.0.0.1:1/v1", "tok")["compression"]
+    assert cfg["threshold"] == 0.70
+    assert cfg["protect_last_n"] == 8
+    assert cfg["protect_first_n"] == 2
+    assert cfg["target_ratio"] == 0.20
+
+    msgs = [{"role": "system", "content": "You are a summarization agent."}]
+    once = _with_compression_pointer_rule(msgs)
+    assert "Consulted Sources & Paths" in once[0]["content"]
+    assert _with_compression_pointer_rule(once) == once
