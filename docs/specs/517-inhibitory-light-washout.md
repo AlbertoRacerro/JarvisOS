@@ -2,7 +2,7 @@
 
 Status: ready
 Depends on: none
-Per il maintainer: Corregge il fotobioreattore quando la luce inibisce a bassa densità ma l'auto-ombreggiamento sostiene la coltura, mostrando limiti e incertezza.
+Per il maintainer: Corregge l'unità Process se la luce inibisce a bassa densità ma l'auto-ombreggiamento sostiene la biomassa, con limiti e incertezza.
 
 ## Goal
 
@@ -27,7 +27,7 @@ Replaces the unconditional `x_in == 0.0 and lambda_h < dilution` washout shortcu
 
 ## What you will see
 
-Apri Process, seleziona il fotobioreattore e apri i risultati, quando il modello usa una curva di luce con fotoinibizione e auto-ombreggiamento:
+In Process, consultando i risultati periodici sulla biomassa per l'unità quando il modello usa una curva di luce con fotoinibizione e auto-ombreggiamento:
 - Se esiste un ramo produttivo auto-ombreggiato risolvibile, il solutore sceglie deterministicamente il ramo stabile positivo più alto e segnala eventuali rami alternativi, la coesistenza con il dilavamento (dipendenza dall'inoculo) e i limiti della ricerca.
 - Il dilavamento (`washout`) viene dichiarato solo con ingresso nullo ($X_{\text{in}} = 0$) e un limite di esclusione difendibile; se non è possibile escludere rami produttivi stretti o la scansione è troncata, il solutore fallisce con `PBR_BRANCH_UNRESOLVED` (o `PBR_OPTICS_OUT_OF_RANGE`) mostrando un messaggio limitato e azionabile con intervallo scansionato, risoluzione, motivo di terminazione e incertezza anche nell'adattatore, nella UI e nella chat.
 - Nessun comportamento cambia per i modelli di luce monotoni, senza retroazione o con sola retroazione da azoto ($k_X = 0$).
