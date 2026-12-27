@@ -39,6 +39,7 @@ class Role:
     stem: str
     effort: str = ""
     preview: bool = False
+    allow_unversioned: bool = False
 
 
 # These identities are roles, not capability or quota rankings. The caller owns those decisions.
@@ -53,6 +54,9 @@ ROLES: dict[str, Role] = {
     "worker_flash": Role("agy", "gemini-flash", "low"),
     "worker_flash-medium": Role("agy", "gemini-flash", "medium"),
     "worker_flash-high": Role("agy", "gemini-flash", "high"),
+    "worker_helium-low": Role("agy", "gemini-helium", "low", allow_unversioned=True),
+    "worker_helium-medium": Role("agy", "gemini-helium", "medium", allow_unversioned=True),
+    "worker_helium-high": Role("agy", "gemini-helium", "high", allow_unversioned=True),
     "worker_hydrogen-low": Role("agy", "gemini-hydrogen", "low"),
     "worker_hydrogen-medium": Role("agy", "gemini-hydrogen", "medium"),
     "worker_hydrogen-high": Role("agy", "gemini-hydrogen", "high"),
@@ -85,6 +89,8 @@ def _pattern(role: Role) -> re.Pattern[str]:
     effort = f"-{re.escape(role.effort)}" if role.effort else ""
     if vendor == "claude":
         body = rf"claude-{re.escape(family)}-(\d+)-(\d+){effort}"
+    elif role.allow_unversioned:
+        body = rf"{re.escape(vendor)}-(?:(\d+)(?:\.(\d+))?-)?{re.escape(family)}{effort}"
     else:
         body = rf"{re.escape(vendor)}-(\d+)(?:\.(\d+))?-{re.escape(family)}{effort}"
     return re.compile(body + r"(-preview)?\Z")
@@ -268,7 +274,7 @@ def resolve(role_name: str, binary: str, env: dict[str, str], *, exact: str | No
     for ident in ids:
         match = pattern.fullmatch(ident)
         if match and (role.preview or not match.group(3)):
-            matches.append(((int(match.group(1)), int(match.group(2) or 0), 0 if match.group(3) else 1), ident))
+            matches.append(((int(match.group(1) or 0), int(match.group(2) or 0), 0 if match.group(3) else 1), ident))
     if exact is not None:
         if exact not in ids or not pattern.fullmatch(exact) or (exact.endswith("-preview") and not role.preview):
             raise Refused("model_not_authorized")
