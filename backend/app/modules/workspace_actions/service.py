@@ -764,10 +764,11 @@ def _pbr_brief_rows(workspace_id: str, pbr_units: list[dict], last_run: dict | N
                 branch = result.get("branch", "unknown")
                 numerics = result.get("numerics") or {}
                 card_light = ((card or {}).get("factors") or {}).get("light")
-                inhibitory = bool(numerics.get("inhibitory_self_shading")) or card_light in {
+                inhibitory_form = card_light in {
                     "light.haldane", "light.steele", "light.eilers_peeters_steady"
                 }
-                meaning = _pbr_branch_meaning(branch, inhibitory, numerics)
+                meaning = _pbr_branch_meaning(branch, bool(numerics.get("inhibitory_self_shading")),
+                                            numerics, reported, inhibitory_form)
                 row += (f" Last run {status}; branch {branch}; "
                         f"HRT {_number(reported, 'hrt_d', 'd')}; thin-culture growth rate Λ "
                         f"{_number(reported, 'lambda_h', '1/h')}; dilution rate D {_number(reported, 'dilution_h', '1/h')}; "
@@ -832,12 +833,27 @@ _BRANCH_MEANING = {
 }
 
 
-def _pbr_branch_meaning(branch: str, inhibitory: bool, numerics: dict[str, Any]) -> str:
+def _pbr_branch_meaning(
+    branch: str, inhibitory: bool, numerics: dict[str, Any], reported: dict[str, Any], inhibitory_form: bool
+) -> str:
     if not inhibitory:
+        if inhibitory_form and branch == "washout":
+            if "inhibitory_self_shading" in numerics:
+                return " Washout: the reported inhibitory-light case has no biomass self-shading feedback."
+            return " Washout: this legacy result has no recorded self-shading exclusion bound."
+        if inhibitory_form and branch == "productive":
+            return " Productive: the reported inhibitory-light case holds a positive periodic steady biomass."
         return _BRANCH_MEANING.get(branch, "")
     if branch == "washout":
-        return (" Washout: no steady culture is retained in the tube (for inhibitory self-shading, peak attainable "
-                "self-shaded growth is also below D); a longer HRT or adjusted light/nitrogen may restore growth.")
+        upper = numerics.get("lambda_upper_h")
+        dilution = reported.get("dilution_h")
+        upper_value = upper.get("value") if isinstance(upper, dict) else None
+        dilution_value = dilution.get("value") if isinstance(dilution, dict) else None
+        if (isinstance(upper_value, (int, float)) and isinstance(dilution_value, (int, float))
+                and upper_value < dilution_value):
+            return (" Washout: peak attainable self-shaded growth is below D; a longer HRT or adjusted "
+                    "light/nitrogen may restore growth.")
+        return " Washout: no productive periodic branch was reported; a self-shaded growth exclusion bound is unavailable."
     if branch == "productive":
         extras = []
         if numerics.get("coexistence_with_washout"):

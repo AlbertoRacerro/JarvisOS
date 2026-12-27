@@ -26,6 +26,7 @@ from app.modules.process_stack.pbr_unit import (
     solve_periodic,
     thin_growth_rate,
 )
+from app.modules.workspace_actions import service as workspace_actions
 from app.modules.workspace_actions.service import _pbr_brief_rows
 from tests.plumbing_170_support import new_workspace, pbr_document
 
@@ -160,6 +161,47 @@ def test_true_inhibitory_washout_with_exclusion_bound() -> None:
     assert sol.x_star == 0.0
     assert sol.inhibitory_self_shading is True
     assert sol.lambda_upper_h is not None and sol.lambda_upper_h < model.dilution_h
+
+
+def test_expired_clock_preempts_inhibitory_exclusion_washout() -> None:
+    model = _growth(inlet=(0.0, 0.0, 0.008), dilution_h=0.12)
+    assert thin_growth_rate(model) < model.dilution_h
+    assert solve_periodic(model, _clock()).branch == "washout"
+    with pytest.raises(TimeoutError):
+        solve_periodic(model, _Clock(time.monotonic() - 1.0))
+
+
+def test_brief_requires_self_shading_and_bound_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
+    card = {"id": "card-1", "revision": "rev-1", "name": "Test card", "n_source": "NH3",
+            "factors": {"light": "light.steele"}}
+    monkeypatch.setattr(bio_models, "list_cards", lambda _workspace_id: [card])
+    monkeypatch.setattr(workspace_actions, "_verification_summary", lambda _workspace_id, _card: "verified")
+    unit = {"tag": "PBR-1", "model": {"card_id": "card-1", "card_revision": "rev-1"}}
+    result = {
+        "branch": "washout", "reported": {
+            "hrt_d": {"value": 1.0, "units": "d"},
+            "lambda_h": {"value": 0.005, "units": "1/h"},
+            "dilution_h": {"value": 0.015, "units": "1/h"},
+        }, "numerics": {},
+    }
+
+    def brief() -> str:
+        return _pbr_brief_rows("test-workspace", [unit], {
+            "status": "completed", "units": {"PBR-1": result},
+        })[0]
+
+    assert "legacy result" in brief()
+    assert "peak attainable" not in brief()
+    result["numerics"]["inhibitory_self_shading"] = False
+    assert "no biomass self-shading feedback" in brief()
+    assert "peak attainable" not in brief()
+    result["numerics"]["inhibitory_self_shading"] = True
+    assert "exclusion bound is unavailable" in brief()
+    assert "peak attainable" not in brief()
+    result["numerics"]["lambda_upper_h"] = {"value": 0.02, "units": "1/h"}
+    assert "exclusion bound is unavailable" in brief()
+    result["numerics"]["lambda_upper_h"]["value"] = 0.01
+    assert "peak attainable self-shaded growth is below D" in brief()
 
 
 def test_unresolved_narrow_lobe_without_exclusion_bound_never_returns_washout() -> None:

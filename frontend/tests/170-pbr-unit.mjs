@@ -220,6 +220,9 @@ assert.match(branchExplanation("productive", true, true), /coexisting with washo
 assert.match(branchExplanation("productive", true, true), /inoculum/i);
 assert.match(branchExplanation("washout", false, true), /peak self-shaded growth/i);
 assert.match(growthVersusDilution(0.05, 0.1, true, "productive"), /self-shading sustains/i);
+assert.doesNotMatch(growthVersusDilution(0.05, 0.1, true, "productive"), /low inoculum washes out/i);
+assert.match(growthVersusDilution(0.05, 0.1, true, "productive"), /biomass feed and inoculum/i);
+assert.doesNotMatch(branchExplanation("productive", false, true), /washout|sufficient inoculum/i);
 assert.match(growthVersusDilution(0.05, 0.1, true, "washout"), /peak self-shaded growth/i);
 assert.doesNotMatch(growthVersusDilution(0.05, 0.1), /the culture is washed out faster than it can grow/i);
 assert.match(resultsView, /coexistence_with_washout/);

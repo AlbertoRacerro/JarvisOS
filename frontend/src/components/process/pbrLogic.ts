@@ -325,7 +325,7 @@ export function growthVersusDilution(lambdaH: unknown, dilutionH: unknown, inhib
   const text = `Thin-culture growth Λ = ${formatSig(lambdaH)} h⁻¹ and dilution D = ${formatSig(dilutionH)} h⁻¹`;
   if (lambdaH > dilutionH) return `${text}: Λ is greater than D, so thin-culture growth can outrun washout.`;
   if (lambdaH < dilutionH) {
-    if (inhibitorySelfShading && branch === "productive") return `${text}: Λ is smaller than D in the thin-culture limit (low inoculum washes out), while self-shading sustains the resolved productive branch.`;
+    if (inhibitorySelfShading && branch === "productive") return `${text}: Λ is smaller than D in the thin-culture limit, while self-shading sustains the resolved productive branch; startup depends on the biomass feed and inoculum.`;
     if (inhibitorySelfShading && branch === "washout") return `${text}: Λ is smaller than D and peak self-shaded growth is also below D, so no productive branch can persist.`;
     return `${text}: Λ is smaller than D in the thin-culture limit; monotone cultures wash out, whereas photoinhibitory self-shading can still sustain a productive branch at higher biomass.`;
   }

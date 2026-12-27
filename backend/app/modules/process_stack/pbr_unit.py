@@ -657,6 +657,7 @@ def _inhibitory_scan_grid(x_in: float, x_low: float, x_domain_max: float) -> lis
 
 def _solve_inhibitory(growth: Growth, clock: _Clock, lambda_h: float) -> _Solution:
     """Bounded deterministic scan + highest-branch selection for inhibitory self-shading (spec 517)."""
+    clock.check()
     x_in, _, _ = growth.inlet
     q, dilution = growth.nitrogen_quota, growth.dilution_h
     cap = _tau_cap(growth)
@@ -670,6 +671,7 @@ def _solve_inhibitory(growth: Growth, clock: _Clock, lambda_h: float) -> _Soluti
         x_domain_max = cap
         domain_limit = "optical_cap"
     lambda_upper = peak_growth_rate(growth)
+    clock.check()
     if x_in == 0.0 and lambda_upper < dilution * (1.0 - TIE_REL):
         return _Solution(
             "washout", lambda_h, 0.0, (0.0, 0.0), 0, 0.0,
