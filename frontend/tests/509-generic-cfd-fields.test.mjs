@@ -37,7 +37,10 @@ const {
   genericSurfaceMeshes,
   genericProbeValue,
   genericProbeCoordinates,
-  buildGenericColorArray,
+  buildGenericUvArray,
+  buildColormapRampData,
+  formatGenericProbeNumber,
+  flowColor,
   genericFieldBoundsGltf,
 } = space3dLogic;
 
@@ -248,9 +251,16 @@ for (const tilt of [false, true]) for (const reverse of [false, true]) {
   assert.equal(area, 5);
 }
 
-const colors = buildGenericColorArray(wssMeshes[0].values, 0.01 * 998, 0.03 * 998);
-assert.ok(colors instanceof Float32Array);
-assert.equal(colors.length, 9);
+const uvs = buildGenericUvArray([0, 1, NaN], 0, 1);
+assert.deepEqual([...uvs], [0, 0.5, 1, 0.5, 0.5, 0.5]);
+assert.equal((uvs[0] + uvs[2]) / 2, 0.5);
+assert.deepEqual([...buildGenericUvArray([4], 4, 4)], [0.5, 0.5]);
+const ramp = buildColormapRampData();
+assert.equal(ramp.length, 256 * 4);
+assert.ok(Math.abs((ramp[127 * 4] + ramp[128 * 4]) / 2 / 255 - flowColor(0.5, 0, 1)[0]) < 0.005);
+assert.notEqual(flowColor(0.5, 0, 1)[0], (flowColor(0, 0, 1)[0] + flowColor(1, 0, 1)[0]) / 2);
+assert.equal(formatGenericProbeNumber(0.09999999466883071), "0.1");
+assert.notEqual(formatGenericProbeNumber(0.12341), formatGenericProbeNumber(0.12349));
 
 // Visibility toggle excludes hidden cutting plane
 const visibleOnlyWall = new Set(["enclosure_wall"]);
@@ -320,8 +330,8 @@ const canvas = fs.readFileSync(new URL("../src/components/space3d/SpaceCanvas.ts
 assert.match(canvas, /genericSurfaceMeshes/);
 assert.match(canvas, /genericProbeValue\(patch, indices, barycentric\)/);
 assert.match(canvas, /Modulo interpolato dai valori ai vertici/);
-assert.match(canvas, /\$\{cadX\}, \$\{cadY\}, \$\{cadZ\}/);
-assert.match(canvas, /buildGenericColorArray/);
+assert.match(canvas, /formatGenericProbeNumber\(cadX\).*formatGenericProbeNumber\(cadY\).*formatGenericProbeNumber\(cadZ\)/);
+assert.match(canvas, /buildGenericUvArray/);
 assert.match(canvas, /genericProbeCoordinates\(patch, indices, barycentric\)/);
 assert.match(canvas, /!genericPainted && part && field \? placeField/);
 assert.match(canvas, /genericPainted \? 1 : bounds \? sectionScale\(bounds\) : 1/);

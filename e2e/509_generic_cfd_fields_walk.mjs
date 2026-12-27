@@ -39,21 +39,16 @@ const evidence = process.argv[2] ? resolve(process.argv[2]) : "";
 
 const shortDigest = (digest) => String(digest ?? "").replace(/^sha256:/, "").slice(0, 12);
 
-// Parse Italian-formatted numbers (e.g. "1.234,5" or "-0,05") emitted by space3dLogic.ts `number()`.
-function parseItalianNumber(text) {
-  const cleaned = String(text ?? "").trim().replace(/\u00a0|\s/g, "").replace(/\./g, "").replace(",", ".");
-  assert(cleaned.length > 0, `empty Italian number from ${JSON.stringify(text)}`);
-  const value = Number(cleaned);
-  assert(Number.isFinite(value), `could not parse Italian number from ${JSON.stringify(text)}`);
-  return value;
-}
-
 function parseProbeCoords(whereText) {
   const match = whereText.trim().match(/^([^\s·]+)\s+·\s+\(([^)]+)\)\s+m$/);
   assert(match, `unexpected probe location text: ${JSON.stringify(whereText)}`);
   const parts = match[2].split(", ");
   assert(parts.length === 3, `expected 3 CAD coordinates in ${JSON.stringify(whereText)}`);
-  return { surface: match[1], cad: parts.map(parseItalianNumber) };
+  return { surface: match[1], cad: parts.map((part) => {
+    const value = Number(part);
+    assert(Number.isFinite(value), `could not parse probe coordinate from ${JSON.stringify(part)}`);
+    return value;
+  }) };
 }
 
 // Parse a binary glTF (.glb) to extract world-space vertex bounds (glTF Y-up metres) without touching product code.

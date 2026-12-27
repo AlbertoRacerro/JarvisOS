@@ -227,7 +227,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `frontend/src/components/review` | live | State logic for the Review stage. | `reviewState.ts` | 200 |
 | `frontend/src/components/runs` | live | State logic for the Runs workbench. | `state.ts` | <100 |
 | `frontend/src/components/shell` | live | Application shell: rail, top bar, navigator, contextual sidecar, analysis dock, project switcher and the Bubu launcher. | `Rail.tsx`, `TopBar.tsx`, `BubuLauncher.tsx`, `PresenceSlot.tsx` | 1100 |
-| `frontend/src/components/space3d` | live | One 3D space per part: geometry with each physics' computed result painted on it, and its charts. | `SpaceCanvas.tsx`, `FluidDock.tsx` | 1200 |
+| `frontend/src/components/space3d` | live | One 3D space per part: geometry with each physics' computed result painted on it, and its charts. | `SpaceCanvas.tsx`, `FluidDock.tsx` | 1300 |
 | `frontend/src/components/studio` | live | Studio authoring editors: Python editor, unit, geometry and procedure authoring, derived documentation and workshop drafts. | `PythonEditor.tsx`, `UnitAuthoring.tsx`, `WorkshopDraftPanel.tsx` | 800 |
 | `frontend/src/components/threads` | live | State logic for AI threads. | `threadState.ts` | 100 |
 | `frontend/src/components/ui` | live | Shared UI primitives: button, field, surface, status badge, numeric input, context menu. | `Button.tsx`, `Field.tsx`, `Surface.tsx` | 500 |

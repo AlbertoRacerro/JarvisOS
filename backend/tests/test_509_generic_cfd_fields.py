@@ -1222,6 +1222,11 @@ def test_parallel_export_failure_keeps_solved_run_and_blocks_partial_fields(tmp_
         current_mesh_setup_digest=mesh_record["setup_digest"],
     )
     assert calls == ["openfoam_decomposepar", "openfoam_mpiexec", "openfoam_reconstructpar", "openfoam_postprocess"]
+    if failure == "survivors":
+        assert result.status == "refused"
+        assert "processes 123 were left in its session" in result.reasons[0]
+        assert result.tool_runs[-1]["tool"] == "openfoam_postprocess"
+        return
     assert result.status == "finished"
     assert result.final_time == "10"
     assert result.observables["pressure_drop_pa"] is not None

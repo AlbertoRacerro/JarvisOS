@@ -330,15 +330,28 @@ export function genericSurfaceMeshes(
   return out;
 }
 
-export function buildGenericColorArray(values: ArrayLike<number>, min: number, max: number): Float32Array {
-  const colors = new Float32Array(values.length * 3);
+export function buildGenericUvArray(values: ArrayLike<number>, min: number, max: number): Float32Array {
+  const uvs = new Float32Array(values.length * 2);
   for (let i = 0; i < values.length; i++) {
-    const [r, g, b] = flowColor(values[i]!, min, max);
-    colors[i * 3] = r;
-    colors[i * 3 + 1] = g;
-    colors[i * 3 + 2] = b;
+    const value = values[i]!;
+    uvs[i * 2] = Number.isFinite(value) && max > min ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0.5;
+    uvs[i * 2 + 1] = 0.5;
   }
-  return colors;
+  return uvs;
+}
+
+export function buildColormapRampData(size = 256): Uint8Array {
+  const data = new Uint8Array(size * 4);
+  for (let i = 0; i < size; i++) {
+    const color = flowColor(i / (size - 1), 0, 1);
+    for (let channel = 0; channel < 3; channel++) data[i * 4 + channel] = Math.round(color[channel]! * 255);
+    data[i * 4 + 3] = 255;
+  }
+  return data;
+}
+
+export function formatGenericProbeNumber(value: number): string {
+  return Number(value.toPrecision(6)).toString();
 }
 
 export function genericFieldBoundsGltf(field: AvailableGenericField): Bounds {

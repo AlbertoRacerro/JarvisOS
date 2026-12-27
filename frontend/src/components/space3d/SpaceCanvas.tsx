@@ -5,7 +5,9 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { designTarget } from "../../app/designTargets";
 import { type GenericFieldKey } from "../../pages/cfdField3d";
 import {
-  buildGenericColorArray,
+  buildGenericUvArray,
+  buildColormapRampData,
+  formatGenericProbeNumber,
   fieldBounds,
   fieldRange,
   fieldUnit,
@@ -59,7 +61,10 @@ const VIEWS: ReadonlyArray<readonly [string, string, readonly [number, number, n
 const dispose = (root: THREE.Object3D) => root.traverse((item) => {
   const mesh = item as THREE.Mesh;
   mesh.geometry?.dispose?.();
-  for (const material of Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []) material.dispose();
+  if (item.userData.rampTexture instanceof THREE.Texture) item.userData.rampTexture.dispose();
+  for (const material of Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []) {
+    material.dispose();
+  }
 });
 const boundsOf = (box: THREE.Box3): Bounds => ({ min: box.min.toArray(), max: box.max.toArray() });
 
@@ -259,15 +264,22 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, g
       const genericGroup = new THREE.Group();
       world.add(genericGroup);
       const targets: THREE.Mesh[] = [];
+      const rampTexture = new THREE.DataTexture(buildColormapRampData(), 256, 1, THREE.RGBAFormat);
+      rampTexture.magFilter = THREE.LinearFilter;
+      rampTexture.minFilter = THREE.LinearFilter;
+      rampTexture.wrapS = rampTexture.wrapT = THREE.ClampToEdgeWrapping;
+      rampTexture.colorSpace = THREE.SRGBColorSpace;
+      rampTexture.needsUpdate = true;
+      genericGroup.userData.rampTexture = rampTexture;
       for (const patch of genericPatches) {
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute("position", new THREE.BufferAttribute(patch.positions, 3));
-        geometry.setAttribute("color", new THREE.BufferAttribute(buildGenericColorArray(patch.values, genericRange.min, genericRange.max), 3));
+        geometry.setAttribute("uv", new THREE.BufferAttribute(buildGenericUvArray(patch.values, genericRange.min, genericRange.max), 2));
         geometry.computeVertexNormals();
         const mesh = new THREE.Mesh(
           geometry,
           new THREE.MeshBasicMaterial({
-            vertexColors: true,
+            map: rampTexture,
             side: THREE.DoubleSide,
             polygonOffset: patch.kind === "section",
             polygonOffsetFactor: 1,
@@ -294,9 +306,9 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, g
           const value = genericProbeValue(patch, indices, barycentric);
           const [cadX, cadY, cadZ] = genericProbeCoordinates(patch, indices, barycentric);
           return {
-            value: `${value} ${unit}${rhoNote ? ` (${rhoNote})` : ""}`,
+            value: `${formatGenericProbeNumber(value)} ${unit}${rhoNote ? ` (${rhoNote})` : ""}`,
             x: cadX,
-            where: `${patch.name} · (${cadX}, ${cadY}, ${cadZ}) m`,
+            where: `${patch.name} · (${formatGenericProbeNumber(cadX)}, ${formatGenericProbeNumber(cadY)}, ${formatGenericProbeNumber(cadZ)}) m`,
           };
         },
       };

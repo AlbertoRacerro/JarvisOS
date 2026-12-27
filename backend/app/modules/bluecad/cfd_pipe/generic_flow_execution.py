@@ -1904,12 +1904,17 @@ def execute_generic_flow(
                 ],
                 "postProcess3d.log", parse_residuals=False,
             )
+            if res_post is not None and res_post.survivors:
+                return refused(
+                    f"openfoam_postprocess: processes {', '.join(map(str, res_post.survivors))} were left in its session",
+                    patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
+                    files=files, iterations=rows, limit=res_post.limit, coverage=coverage,
+                )
             if err_post is not None:
                 postprocess_export_error = f"openfoam_postprocess: {err_post}"
-            elif res_post.limit is not None or res_post.code is not None or res_post.returncode != 0 or res_post.survivors:
+            elif res_post.limit is not None or res_post.code is not None or res_post.returncode != 0:
                 post_error = (
-                    f"processes {', '.join(map(str, res_post.survivors))} were left in its session"
-                    if res_post.survivors else res_post.code
+                    res_post.code
                     or (str(res_post.limit.get("name", "limit")) if res_post.limit else f"exit_{res_post.returncode}")
                 )
                 postprocess_export_error = f"openfoam_postprocess: {post_error}"
