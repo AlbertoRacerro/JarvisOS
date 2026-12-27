@@ -1001,6 +1001,26 @@ def _discover_tool_schema() -> dict[str, Any]:
     }
 
 
+_COMPRESSION_POINTER_RULE = (
+    "\n\nJarvis memory hygiene: keep the checkpoint compact and high-signal. "
+    "Preserve exact verified numbers, decisions, constraints, and open questions without turning hypotheses into facts. "
+    "Include a concise '## Consulted Sources & Paths (do not re-read unless needed)' section listing each consulted file "
+    "path or archived result id with a one-line description of what is inside, so later turns know what is already "
+    "covered and only re-open a path when a specific detail inside it is needed."
+)
+
+
+def _with_compression_pointer_rule(messages: Any) -> Any:
+    if not isinstance(messages, list) or not messages:
+        return messages
+    updated = list(messages)
+    first = updated[0]
+    if isinstance(first, dict) and first.get("role") == "system" and isinstance(first.get("content"), str):
+        if _COMPRESSION_POINTER_RULE not in first["content"]:
+            updated[0] = {**first, "content": first["content"] + _COMPRESSION_POINTER_RULE}
+    return updated
+
+
 def infer_envelope(frame: dict[str, Any], *, deadline_seconds: int = 120,
                    route_class: str | None = None,
                    tool_protocol_suffix: str = "") -> InferenceEnvelope:
@@ -2530,6 +2550,8 @@ class HermesSupervisor:
                 if capacity is not None and step_size is not None:
                     # Half of what is free, so there is room to go on thinking.
                     room_tokens = max(0, capacity - step_size["estimated_tokens"] - self.step_overhead) // 2
+            if frame.get("task_kind") == "compression":
+                frame["messages"] = _with_compression_pointer_rule(frame.get("messages"))
             envelope = infer_envelope(frame, deadline_seconds=self.step_deadline_seconds,
                                       route_class=selected_route,
                                       tool_protocol_suffix=tool_protocol_suffix)
@@ -2631,6 +2653,7 @@ class HermesSupervisor:
                 if session and aside:  # read as it is written, so it has no length limit and Stop reaches it
                     session = side_session(session)
                     begin_turn(session, uuid4().hex)
+                is_compression = envelope.task_kind == "compression"
                 result = run_governed_inference(
                     envelope, runner=self._listening(runner) if envelope.task_kind == "general" else runner,
                     structured_output_schema=tool_response_schema(tools) if tools else None,
@@ -2638,8 +2661,8 @@ class HermesSupervisor:
                     on_outcome=record_flow,
                     reasoning_phase=reasoning_phase,
                     on_guard=record_guard,
-                    max_continuations=max(0, MAX_CONTINUATIONS - self.turn_continuations),
-                    reasoning_effort="low" if self.turn_light else self.active_turn_effort,
+                    max_continuations=0 if is_compression else max(0, MAX_CONTINUATIONS - self.turn_continuations),
+                    reasoning_effort="none" if is_compression else ("low" if self.turn_light else self.active_turn_effort),
                     allow_tool_call_finalization=not self.turn_tool_call_finalization_used,
                     pre_answer_check=pre_answer_check if not self.turn_light and tools else None,
                     session=session,
