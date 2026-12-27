@@ -78,8 +78,8 @@ _REPO_READ_TOOL = {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
-            "op": {"type": "string", "enum": ["list", "search", "read", "find", "provenance"]},
-            "scope": {"type": "string", "enum": ["public", "pack", "local"]},
+            "op": {"type": "string", "enum": ["list", "search", "read", "provenance"]},
+            "scope": {"type": "string", "enum": ["public", "pack"]},
             "pack_id": {"type": "string", "maxLength": 64},
             "path": {"type": "string", "maxLength": 1024},
             "query": {"type": "string", "minLength": 1, "maxLength": 200},

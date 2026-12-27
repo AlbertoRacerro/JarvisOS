@@ -153,6 +153,20 @@ def document_tool(tool: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def pc_repo_tool(tool: dict[str, Any]) -> dict[str, Any]:
+    """Expand ``jarvis_repo_read`` on local work turns when PC access is enabled (adds scope=local and op=find)."""
+    from copy import deepcopy
+
+    result = deepcopy(tool)
+    function = result["function"]
+    props = function["parameters"]["properties"]
+    if "op" in props and "find" not in props["op"].get("enum", []):
+        props["op"]["enum"] = [*props["op"].get("enum", []), "find"]
+    if "scope" in props and "local" not in props["scope"].get("enum", []):
+        props["scope"]["enum"] = [*props["scope"].get("enum", []), "local"]
+    return result
+
+
 def work_report(prompt: str) -> bool:
     """Explicit local status intent. A bare time adverb must not privatise an ordinary chat."""
     text = " ".join(prompt.casefold().split())

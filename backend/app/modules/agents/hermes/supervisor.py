@@ -30,6 +30,7 @@ from app.modules.agents.hermes.document_chat import (
     document_tool,
     documents_only,
     is_pc_access_enabled,
+    pc_repo_tool,
 )
 from app.modules.agents.hermes.document_counts import DocumentCounts, comparison_check
 from app.modules.agents.hermes.effort_choice import choose_effort
@@ -2567,6 +2568,11 @@ class HermesSupervisor:
                     ]
                 else:
                     tools = [document_tool(t) for t in tools if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read"]
+            elif is_pc_access_enabled() and selected_route.startswith("local:"):
+                tools = [
+                    pc_repo_tool(t) if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read" else t
+                    for t in tools
+                ]
             mode = "off" if private else disclosure_mode()
             tool_protocol_suffix = ""
             if tools and mode != "off":
