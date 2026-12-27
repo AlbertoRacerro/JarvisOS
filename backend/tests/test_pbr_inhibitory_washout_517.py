@@ -517,3 +517,136 @@ def test_unstable_washout_with_multi_crossing_map_does_not_report_coexistence(
     assert sol.unstable_threshold_bracket is not None
     assert len(sol.alternative_branches) == 1
     assert sol.coexistence_with_washout is False
+
+
+def test_coarse_to_exact_near_zero_grid_point_bridges_to_negative_neighbor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When fast(x_b) is within tol and exact(x_b) > tol, bracket spans [x_a, x_c] and resolves the root."""
+    g = _growth(
+        light_form="light.steele",
+        light_parameters=(150.0,),
+        extinction=50.0,
+        nitrogen_quota=0.05,
+        dilution_h=0.015,
+        inlet=(0.0, 0.2, 0.008),
+    )
+    x_fast_root = 1.0
+    x_exact_root = 1.0 + 1e-6
+
+    monkeypatch.setattr(
+        pbr_unit,
+        "_inhibitory_scan_grid",
+        lambda _x_in, _x_low, _x_max: [0.5, x_fast_root, 1.5],
+    )
+
+    def shifted_map(self: pbr_unit._Map, x0: float) -> float:
+        value = (x_fast_root if self.fast else x_exact_root) - x0
+        self.points.append((x0, value))
+        return value
+
+    monkeypatch.setattr(pbr_unit._Map, "__call__", shifted_map)
+    sol = solve_periodic(g, _clock())
+    assert sol.branch == "productive"
+    assert sol.x_star == pytest.approx(x_exact_root, abs=1e-9)
+    assert sol.alternative_branches == ()
+
+
+def test_coarse_to_exact_leading_near_zero_grid_point_refines_against_negative_neighbor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When not prev_positive, |fast(x_a)| <= tol, and fast(x_b) < -tol, exact refinement brackets [x_a, x_b]."""
+    g = _growth(
+        light_form="light.steele",
+        light_parameters=(150.0,),
+        extinction=50.0,
+        nitrogen_quota=0.05,
+        dilution_h=0.015,
+        inlet=(0.0, 0.2, 0.008),
+    )
+    x_fast_root = 1.0
+    x_exact_root = 1.0 + 1e-6
+
+    monkeypatch.setattr(
+        pbr_unit,
+        "_inhibitory_scan_grid",
+        lambda _x_in, _x_low, _x_max: [x_fast_root, 1.5],
+    )
+
+    def shifted_map(self: pbr_unit._Map, x0: float) -> float:
+        value = (x_fast_root if self.fast else x_exact_root) - x0
+        self.points.append((x0, value))
+        return value
+
+    monkeypatch.setattr(pbr_unit._Map, "__call__", shifted_map)
+    sol = solve_periodic(g, _clock())
+    assert sol.branch == "productive"
+    assert sol.x_star == pytest.approx(x_exact_root, abs=1e-9)
+
+
+def test_coarse_to_exact_accepts_exact_root_at_left_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When fast(x_a) > tol, fast(x_b) <= tol, and |exact(x_a)| <= tol, x_a is returned instead of dropped."""
+    g = _growth(
+        light_form="light.steele",
+        light_parameters=(150.0,),
+        extinction=50.0,
+        nitrogen_quota=0.05,
+        dilution_h=0.015,
+        inlet=(0.0, 0.2, 0.008),
+    )
+    x_a, x_b = 1.0, 1.5
+    x_fast_root = 1.25
+
+    monkeypatch.setattr(
+        pbr_unit,
+        "_inhibitory_scan_grid",
+        lambda _x_in, _x_low, _x_max: [x_a, x_b],
+    )
+
+    def left_endpoint_map(self: pbr_unit._Map, x0: float) -> float:
+        value = (x_fast_root if self.fast else x_a) - x0
+        self.points.append((x0, value))
+        return value
+
+    monkeypatch.setattr(pbr_unit._Map, "__call__", left_endpoint_map)
+    sol = solve_periodic(g, _clock())
+    assert sol.branch == "productive"
+    assert sol.x_star == x_a
+    assert abs(sol.root_residual) <= pbr_unit._residual_tolerance(x_a)
+
+
+def test_refinement_pbr_failure_code_is_recorded_in_unresolved_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A PbrFailure during exact refinement is recorded in failed_codes and affects termination_reason."""
+    g = _growth(
+        light_form="light.steele",
+        light_parameters=(150.0,),
+        extinction=50.0,
+        nitrogen_quota=0.05,
+        dilution_h=0.015,
+        inlet=(0.0, 0.2, 0.008),
+    )
+    monkeypatch.setattr(
+        pbr_unit,
+        "_inhibitory_scan_grid",
+        lambda _x_in, _x_low, _x_max: [0.5, 1.5],
+    )
+
+    def fail_on_refine(self: pbr_unit._Map, x0: float) -> float:
+        if not self.fast:
+            raise PbrFailure("PBR_PERIODIC_STEADY_FAILED", "synthetic refinement failure")
+        value = 1.0 - x0
+        self.points.append((x0, value))
+        return value
+
+    monkeypatch.setattr(pbr_unit._Map, "__call__", fail_on_refine)
+    with pytest.raises(PbrFailure) as raised:
+        solve_periodic(g, _clock())
+    exc = raised.value
+    assert exc.code == "PBR_BRANCH_UNRESOLVED"
+    assert exc.detail["failed_scan_trials"] == 1
+    assert exc.detail["failed_codes"] == ["PBR_PERIODIC_STEADY_FAILED"]
+    assert exc.detail["termination_reason"] == "scan truncated by failed trials"
