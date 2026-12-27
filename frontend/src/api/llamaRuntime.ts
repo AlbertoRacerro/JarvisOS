@@ -50,11 +50,38 @@ export type LocalModels = {
   fallback_from_id?: string | null;
   fallback_reason?: string | null;
 };
-async function modelRequest(path: string, method?: "POST"): Promise<LocalModels | LlamaStatus> {
-  const response = await fetch(`${API_BASE_URL}/local-ai/models${path}`, method ? { method } : undefined);
+export type LocalWorkerActive = {
+  worker: string;
+  model: string;
+  step: number;
+  max_steps: number;
+  state: string;
+  started_at?: string | null;
+  updated_at?: string | null;
+};
+export type LocalWorkerPauseStatus = {
+  paused: boolean;
+  requested_at: string | null;
+  reason: string | null;
+  active_worker: LocalWorkerActive | null;
+  checkpointing: boolean;
+  safe_to_use_gpu: boolean;
+  model_loaded: boolean;
+  loaded_model_ids: string[];
+  unloaded?: boolean;
+};
+async function modelRequest(path: string, method?: "POST", body?: unknown): Promise<unknown> {
+  const init: RequestInit | undefined = method
+    ? {
+      method,
+      headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    }
+    : undefined;
+  const response = await fetch(`${API_BASE_URL}/local-ai/models${path}`, init);
   if (!response.ok) {
     let message = `HTTP ${response.status}`;
-    try { const body: { detail?: string } = await response.json(); if (typeof body.detail === "string") message = body.detail; } catch { /* Keep status. */ }
+    try { const parsed: { detail?: string } = await response.json(); if (typeof parsed.detail === "string") message = parsed.detail; } catch { /* Keep status. */ }
     throw new Error(message);
   }
   return response.json();
@@ -62,3 +89,7 @@ async function modelRequest(path: string, method?: "POST"): Promise<LocalModels 
 export const readLocalModels = () => modelRequest("") as Promise<LocalModels>;
 export const activateLocalModel = (id: string) => modelRequest(`/${encodeURIComponent(id)}/activate`, "POST") as Promise<LlamaStatus>;
 export const restoreDefaultLocalModel = () => modelRequest("/restore-default", "POST") as Promise<LlamaStatus>;
+export const unloadLocalModel = () => modelRequest("/unload", "POST") as Promise<{ unloaded: boolean; stopped_models: string[] }>;
+export const readLocalWorkerPause = () => modelRequest("/worker-pause") as Promise<LocalWorkerPauseStatus>;
+export const setLocalWorkerPause = (paused: boolean, unloadModel = false) =>
+  modelRequest("/worker-pause", "POST", { paused, unload_model: unloadModel }) as Promise<LocalWorkerPauseStatus>;

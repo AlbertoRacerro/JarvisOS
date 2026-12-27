@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Info } from "@phosphor-icons/react";
+import { Info, Pause, Play } from "@phosphor-icons/react";
 
 import { getLiveUsage, type ActiveModel, type Effort, type LiveUsage, type Thinking, type TurnUsage } from "../../api/chatTools";
-import type { LocalModelEntry, LocalModels } from "../../api/llamaRuntime";
+import type { LocalModelEntry, LocalModels, LocalWorkerPauseStatus } from "../../api/llamaRuntime";
 import { compactTokens, contextFill } from "./chatPresentation";
 import { shortModelLabel } from "./modelDisplayName";
 
@@ -192,12 +192,30 @@ export type ChatHudProps = Readonly<{
   last: TurnUsage | null | undefined;
   localModels?: LocalModels | null;
   switchingModelId?: string | null;
+  unloadingModel?: boolean;
+  workerPause?: LocalWorkerPauseStatus | null;
+  togglingWorkerPause?: boolean;
   disabled?: boolean;
   onSelectModel?: (modelId: string) => void;
+  onUnloadModel?: () => void;
+  onToggleWorkerPause?: (paused: boolean, unloadModel?: boolean) => void;
 }>;
 
-/** One line that is always there: which model answers (with quick switcher + info dot), and memory fill. */
-export function ChatHud({ model, live, last, localModels, switchingModelId, disabled, onSelectModel }: ChatHudProps) {
+/** One line that is always there: which model answers (with quick switcher + info dot), local worker pause, and memory fill. */
+export function ChatHud({
+  model,
+  live,
+  last,
+  localModels,
+  switchingModelId,
+  unloadingModel,
+  workerPause,
+  togglingWorkerPause,
+  disabled,
+  onSelectModel,
+  onUnloadModel,
+  onToggleWorkerPause,
+}: ChatHudProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [expandedInfoId, setExpandedInfoId] = useState<string | null>(null);
@@ -345,7 +363,73 @@ export function ChatHud({ model, live, last, localModels, switchingModelId, disa
             </ul>
           </>
         ) : null}
+        {onUnloadModel ? (
+          <>
+            <div className="jarvis-model-menu__divider">GPU / VRAM</div>
+            <ul className="jarvis-model-menu__list" role="menu">
+              <li className="jarvis-model-menu__item">
+                <div className="jarvis-model-menu__row">
+                  <button
+                    type="button"
+                    className="jarvis-model-menu__select"
+                    role="menuitem"
+                    data-testid="jarvis-model-unload-btn"
+                    disabled={Boolean(disabled) || Boolean(switchingModelId) || Boolean(unloadingModel)}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onUnloadModel();
+                    }}
+                  >
+                    <span className="jarvis-model-menu__check" aria-hidden="true">○</span>
+                    <span className="jarvis-model-menu__name">{unloadingModel ? "Scarico VRAM…" : "Nessuno (libera VRAM)"}</span>
+                  </button>
+                </div>
+              </li>
+            </ul>
+          </>
+        ) : null}
       </AnchoredPopover>
+    ) : null}
+
+    {onToggleWorkerPause ? (
+      <div className="jarvis-hud__worker-group">
+        <button
+          type="button"
+          className={`jarvis-hud__worker-btn${workerPause?.checkpointing ? " is-checkpointing" : workerPause?.paused ? " is-paused" : ""}`}
+          data-testid="jarvis-worker-pause-btn"
+          aria-pressed={Boolean(workerPause?.paused)}
+          disabled={Boolean(togglingWorkerPause)}
+          title={
+            workerPause?.checkpointing
+              ? `Il worker locale (${workerPause.active_worker?.worker ?? "locale"}) sta finendo il passo corrente per fare checkpoint sicuro.`
+              : workerPause?.paused
+                ? "Worker locali del supervisor in pausa: GPU pronta per app esterne (es. trascrizione). Clicca per riattivarli."
+                : "Metti in pausa i worker locali del supervisor al primo checkpoint sicuro (per usare trascrizione o altre app GPU)."
+          }
+          onClick={() => onToggleWorkerPause(!workerPause?.paused, false)}
+        >
+          {workerPause?.paused ? <Play size={11} weight="fill" aria-hidden="true" /> : <Pause size={11} weight="fill" aria-hidden="true" />}
+          <span>
+            {workerPause?.checkpointing
+              ? `Checkpoint… (${workerPause.active_worker?.step ?? 0}/${workerPause.active_worker?.max_steps ?? "?"})`
+              : workerPause?.safe_to_use_gpu
+                ? "Worker in pausa · GPU pronta"
+                : "Pausa worker"}
+          </span>
+        </button>
+        {workerPause?.safe_to_use_gpu && workerPause.model_loaded && onUnloadModel ? (
+          <button
+            type="button"
+            className="jarvis-hud__vram-btn"
+            data-testid="jarvis-hud-free-vram-btn"
+            disabled={Boolean(unloadingModel) || Boolean(disabled)}
+            title="Scarica il modello locale dalla GPU per liberare tutta la VRAM (es. per trascrizione CUDA)"
+            onClick={() => onUnloadModel()}
+          >
+            {unloadingModel ? "Scarico…" : "Libera VRAM"}
+          </button>
+        ) : null}
+      </div>
     ) : null}
 
     {infoOpen ? (

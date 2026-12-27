@@ -1,15 +1,48 @@
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 
 from app.modules.local_ai.runtime.llama_cpp import get_llama_cpp_runtime_owner
-from app.modules.local_ai.runtime.model_registry import activate_model, list_models, restore_default
+from app.modules.local_ai.runtime.model_registry import (
+    activate_model,
+    get_local_worker_pause_status,
+    list_models,
+    restore_default,
+    set_local_worker_pause,
+    unload_active_model,
+)
 
 router = APIRouter(prefix="/local-ai/runtime/llama-cpp", tags=["local-ai-runtime"])
 models_router = APIRouter(prefix="/local-ai/models", tags=["local-ai-runtime"])
 
 
+class LocalWorkerPauseRequest(BaseModel):
+    paused: bool
+    reason: str | None = None
+    unload_model: bool = False
+
+
 @models_router.get("")
 def read_models() -> dict[str, object]:
     return list_models()
+
+
+@models_router.get("/worker-pause")
+def read_local_worker_pause() -> dict[str, object]:
+    return get_local_worker_pause_status()
+
+
+@models_router.post("/worker-pause")
+def update_local_worker_pause(body: LocalWorkerPauseRequest) -> dict[str, object]:
+    return set_local_worker_pause(
+        paused=body.paused,
+        reason=body.reason,
+        unload_model=body.unload_model,
+    )
+
+
+@models_router.post("/unload")
+def unload_local_model() -> dict[str, object]:
+    return unload_active_model()
 
 
 @models_router.post("/restore-default")

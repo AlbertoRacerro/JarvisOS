@@ -1213,4 +1213,23 @@ button.jarvis-way:hover { color: var(--color-text-primary); border-color: curren
 .jarvis-file-diff { margin: 6px 0; border: 1px solid var(--color-border-default); border-radius: 6px; padding: 4px 8px; }
 .jarvis-file-diff summary { cursor: pointer; font-size: 12px; color: var(--color-text-secondary); }
 .jarvis-file-diff pre { margin: 6px 0 2px; max-height: 220px; overflow: auto; font-size: 11px; line-height: 1.4; white-space: pre-wrap; }
+.jarvis-diff { margin: 6px 0 2px; max-height: 260px; overflow: auto; border: 1px solid var(--color-border-default); border-radius: 5px; font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: 11.5px; line-height: 1.45; background: var(--color-surface-base, #fff); }
+.jarvis-diff__line { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 6px; padding: 1px 8px 1px 4px; white-space: pre-wrap; word-break: break-word; border-left: 3px solid transparent; }
+.jarvis-diff__gutter { text-align: center; user-select: none; font-weight: 700; opacity: 0.85; }
+.jarvis-diff__code { min-width: 0; }
+.jarvis-diff__line--add { background: rgba(34, 160, 82, 0.14); border-left-color: #1f883d; color: var(--color-text-primary); }
+.jarvis-diff__line--add .jarvis-diff__gutter { color: #1a7f37; }
+.jarvis-diff__line--del { background: rgba(218, 54, 51, 0.14); border-left-color: #cf222e; color: var(--color-text-primary); }
+.jarvis-diff__line--del .jarvis-diff__gutter { color: #cf222e; }
+.jarvis-diff__line--hunk { background: rgba(37, 99, 235, 0.10); border-left-color: #2563eb; color: var(--color-text-secondary); font-weight: 600; }
+.jarvis-diff__line--hunk .jarvis-diff__gutter { color: #2563eb; font-size: 10px; }
+.jarvis-diff__line--file { background: var(--color-surface-subtle, rgba(128, 128, 128, 0.09)); color: var(--color-text-muted); font-weight: 600; font-size: 11px; }
+.jarvis-diff__line--ctx { color: var(--color-text-secondary); }
+.jarvis-hud__worker-group { display: inline-flex; align-items: center; gap: 4px; }
+.jarvis-hud__worker-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--color-border-default); background: var(--color-surface-subtle, rgba(128, 128, 128, 0.08)); color: var(--color-text-secondary); font-size: 11px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.jarvis-hud__worker-btn:hover:not(:disabled) { border-color: var(--color-accent-primary, currentColor); color: var(--color-text-primary); }
+.jarvis-hud__worker-btn.is-checkpointing { background: rgba(212, 167, 44, 0.18); border-color: rgba(212, 167, 44, 0.55); color: #9a6700; font-weight: 600; }
+.jarvis-hud__worker-btn.is-paused { background: rgba(34, 160, 82, 0.16); border-color: rgba(34, 160, 82, 0.5); color: #1a7f37; font-weight: 600; }
+.jarvis-hud__vram-btn { padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(37, 99, 235, 0.45); background: rgba(37, 99, 235, 0.10); color: #1d4ed8; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.jarvis-hud__vram-btn:hover:not(:disabled) { background: rgba(37, 99, 235, 0.18); }
 .jarvis-bypass-badge { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--color-status-warning-text, #9a6700); background: var(--color-status-warning-bg, rgba(212, 167, 44, 0.16)); border: 1px solid var(--color-status-warning-border, rgba(212, 167, 44, 0.4)); }

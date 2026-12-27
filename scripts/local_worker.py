@@ -203,6 +203,61 @@ def default_config_path() -> Path:
     return Path.home() / "jarvis-control" / "work" / "local-workers.json"
 
 
+def pause_file() -> Path:
+    override = os.environ.get("JARVISOS_LOCAL_WORKERS_PAUSE_FILE")
+    if override:
+        return Path(override).expanduser()
+    return default_config_path().with_name("local-workers-pause.json")
+
+
+def active_worker_file() -> Path:
+    override = os.environ.get("JARVISOS_LOCAL_WORKER_ACTIVE_FILE")
+    if override:
+        return Path(override).expanduser()
+    return default_config_path().with_name("local-worker-active.json")
+
+
+def read_pause_state() -> dict[str, Any]:
+    path = pause_file()
+    if not path.is_file():
+        return {"paused": False, "requested_at": None, "reason": None}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"paused": False, "requested_at": None, "reason": None}
+    if not isinstance(raw, dict):
+        return {"paused": False, "requested_at": None, "reason": None}
+    return {
+        "paused": bool(raw.get("paused")),
+        "requested_at": raw.get("requested_at") if isinstance(raw.get("requested_at"), str) else None,
+        "reason": raw.get("reason") if isinstance(raw.get("reason"), str) else None,
+    }
+
+
+def is_operator_paused() -> bool:
+    return bool(read_pause_state().get("paused"))
+
+
+def _write_active_state(payload: dict[str, Any]) -> None:
+    path = active_worker_file()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def _clear_active_state() -> None:
+    path = active_worker_file()
+    try:
+        if path.exists():
+            path.unlink()
+    except OSError:
+        pass
+
+
 def load_worker_configs(path: Path | None = None) -> dict[str, dict[str, Any]]:
     cfg_path = path or default_config_path()
     configs: dict[str, dict[str, Any]] = {}
@@ -265,6 +320,13 @@ def _http_json(url: str, *, payload: dict[str, Any] | None = None, headers: dict
 
 
 def probe_endpoint(cfg: dict[str, Any], *, timeout: float = 1.5, http_fn: Any = _http_json) -> dict[str, Any]:
+    if is_operator_paused():
+        return {
+            "ready": False,
+            "reason": "operator_paused",
+            "detail": "Paused by operator for GPU/transcription use",
+            "chat_busy": False,
+        }
     origin = _loopback_origin(cfg["host"], int(cfg["port"]))
     expected = cfg["model"]
     try:
@@ -572,6 +634,9 @@ def run_worker(
     if not worktree.is_dir():
         raise Refused("worktree_missing", str(worktree))
 
+    if is_operator_paused():
+        raise Refused("operator_paused", "Local workers paused by operator")
+
     preflight = _wait_if_chat_busy(cfg, http_fn=http_fn)
     if not preflight["ready"]:
         raise Refused(str(preflight["reason"] or "model_not_loaded"), str(preflight.get("detail") or ""))
@@ -597,70 +662,109 @@ def run_worker(
     status_code = "completed"
     failure_reason: str | None = None
 
-    with transcript_path.open("w", encoding="utf-8") as tlog:
-        for step in range(1, max_steps + 1):
-            if time.monotonic() >= deadline:
-                status_code = "timeout"
-                failure_reason = "wall_timeout"
-                break
-            busy_check = _wait_if_chat_busy(cfg, max_wait_s=15.0, http_fn=http_fn)
-            if not busy_check["ready"]:
-                status_code = "aborted"
-                failure_reason = str(busy_check["reason"] or "endpoint_lost")
-                break
-            steps = step
-            payload: dict[str, Any] = {
-                "model": cfg["model"],
-                "messages": messages,
-                "tools": TOOLS_SPEC,
-                "temperature": cfg["temperature"],
-                "max_tokens": cfg["max_tokens"],
-                "stream": False,
-            }
-            effort = cfg.get("reasoning_effort")
-            if effort:
-                payload["reasoning_effort"] = effort
-            remaining = max(10.0, deadline - time.monotonic())
-            try:
-                resp = http_fn(f"{origin}/v1/chat/completions", payload=payload, timeout=min(300.0, remaining))
-            except Exception as exc:  # noqa: BLE001
-                status_code = "failed"
-                failure_reason = f"http_error:{type(exc).__name__}"
-                tlog.write(json.dumps({"step": step, "error": str(exc)}) + "\n")
-                break
+    active_payload: dict[str, Any] = {
+        "worker": model_key,
+        "model": cfg["model"],
+        "pid": os.getpid(),
+        "step": 0,
+        "max_steps": max_steps,
+        "state": "running",
+        "started_at": iso(started_at),
+        "updated_at": iso(started_at),
+        "evidence_dir": str(ev_dir),
+    }
+    _write_active_state(active_payload)
 
-            usage = resp.get("usage") if isinstance(resp, dict) else None
-            if isinstance(usage, dict):
-                total_prompt_tokens += int(usage.get("prompt_tokens") or 0)
-                total_completion_tokens += int(usage.get("completion_tokens") or 0)
+    try:
+        with transcript_path.open("w", encoding="utf-8") as tlog:
+            for step in range(1, max_steps + 1):
+                if is_operator_paused():
+                    active_payload.update(state="checkpointing", updated_at=iso(now_utc()))
+                    _write_active_state(active_payload)
+                    status_code = "paused_checkpoint"
+                    failure_reason = "operator_paused"
+                    tlog.write(json.dumps({"step": step, "event": "operator_paused_checkpoint"}) + "\n")
+                    break
+                if time.monotonic() >= deadline:
+                    status_code = "timeout"
+                    failure_reason = "wall_timeout"
+                    break
+                busy_check = _wait_if_chat_busy(cfg, max_wait_s=15.0, http_fn=http_fn)
+                if not busy_check["ready"]:
+                    if busy_check.get("reason") == "operator_paused":
+                        active_payload.update(state="checkpointing", updated_at=iso(now_utc()))
+                        _write_active_state(active_payload)
+                        status_code = "paused_checkpoint"
+                        failure_reason = "operator_paused"
+                        tlog.write(json.dumps({"step": step, "event": "operator_paused_checkpoint"}) + "\n")
+                        break
+                    status_code = "aborted"
+                    failure_reason = str(busy_check["reason"] or "endpoint_lost")
+                    break
+                steps = step
+                active_payload.update(step=step, state="running", updated_at=iso(now_utc()))
+                _write_active_state(active_payload)
+                payload: dict[str, Any] = {
+                    "model": cfg["model"],
+                    "messages": messages,
+                    "tools": TOOLS_SPEC,
+                    "temperature": cfg["temperature"],
+                    "max_tokens": cfg["max_tokens"],
+                    "stream": False,
+                }
+                effort = cfg.get("reasoning_effort")
+                if effort:
+                    payload["reasoning_effort"] = effort
+                remaining = max(10.0, deadline - time.monotonic())
+                try:
+                    resp = http_fn(f"{origin}/v1/chat/completions", payload=payload, timeout=min(300.0, remaining))
+                except Exception as exc:  # noqa: BLE001
+                    status_code = "failed"
+                    failure_reason = f"http_error:{type(exc).__name__}"
+                    tlog.write(json.dumps({"step": step, "error": str(exc)}) + "\n")
+                    break
 
-            choices = resp.get("choices") if isinstance(resp, dict) else None
-            msg = choices[0].get("message", {}) if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
-            content = msg.get("content") if isinstance(msg.get("content"), str) else ""
-            tool_calls = msg.get("tool_calls") if isinstance(msg.get("tool_calls"), list) else []
-            tlog.write(json.dumps({"step": step, "content": content[:2000], "tool_calls": tool_calls, "usage": usage}, ensure_ascii=False) + "\n")
-            tlog.flush()
+                usage = resp.get("usage") if isinstance(resp, dict) else None
+                if isinstance(usage, dict):
+                    total_prompt_tokens += int(usage.get("prompt_tokens") or 0)
+                    total_completion_tokens += int(usage.get("completion_tokens") or 0)
 
-            assistant_msg: dict[str, Any] = {"role": "assistant", "content": content}
-            if tool_calls:
-                assistant_msg["tool_calls"] = tool_calls
-            messages.append(assistant_msg)
+                choices = resp.get("choices") if isinstance(resp, dict) else None
+                msg = choices[0].get("message", {}) if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+                content = msg.get("content") if isinstance(msg.get("content"), str) else ""
+                tool_calls = msg.get("tool_calls") if isinstance(msg.get("tool_calls"), list) else []
+                tlog.write(json.dumps({"step": step, "content": content[:2000], "tool_calls": tool_calls, "usage": usage}, ensure_ascii=False) + "\n")
+                tlog.flush()
 
-            if not tool_calls:
-                final_answer = content
-                break
+                assistant_msg: dict[str, Any] = {"role": "assistant", "content": content}
+                if tool_calls:
+                    assistant_msg["tool_calls"] = tool_calls
+                messages.append(assistant_msg)
 
-            for tc in tool_calls:
-                tc_id = str(tc.get("id") or f"call_{step}")
-                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
-                fn_name = str(fn.get("name") or "")
-                fn_args = fn.get("arguments")
-                tool_out = dispatch_tool(worktree, fn_name, fn_args)
-                tlog.write(json.dumps({"step": step, "tool_result": fn_name, "output": tool_out[:2000]}, ensure_ascii=False) + "\n")
-                messages.append({"role": "tool", "tool_call_id": tc_id, "name": fn_name, "content": tool_out})
-        else:
-            status_code = "max_steps"
-            failure_reason = "max_steps_reached"
+                if not tool_calls:
+                    final_answer = content
+                    break
+
+                for tc in tool_calls:
+                    tc_id = str(tc.get("id") or f"call_{step}")
+                    fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                    fn_name = str(fn.get("name") or "")
+                    fn_args = fn.get("arguments")
+                    tool_out = dispatch_tool(worktree, fn_name, fn_args)
+                    tlog.write(json.dumps({"step": step, "tool_result": fn_name, "output": tool_out[:2000]}, ensure_ascii=False) + "\n")
+                    messages.append({"role": "tool", "tool_call_id": tc_id, "name": fn_name, "content": tool_out})
+                if is_operator_paused():
+                    active_payload.update(state="checkpointing", updated_at=iso(now_utc()))
+                    _write_active_state(active_payload)
+                    status_code = "paused_checkpoint"
+                    failure_reason = "operator_paused"
+                    tlog.write(json.dumps({"step": step, "event": "operator_paused_after_tools"}) + "\n")
+                    break
+            else:
+                status_code = "max_steps"
+                failure_reason = "max_steps_reached"
+    finally:
+        _clear_active_state()
 
     elapsed_s = round(time.monotonic() - t0, 2)
     diff_text = _git_diff(worktree)
@@ -733,7 +837,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"schema": SCHEMA, "status": "refused", "reason": exc.reason, "detail": exc.detail}))
         return 3
     print(json.dumps(res, indent=2, ensure_ascii=False))
-    return 0 if res["status"] == "completed" else 1
+    if res["status"] == "completed":
+        return 0
+    if res["status"] == "paused_checkpoint":
+        return 4
+    return 1
 
 
 if __name__ == "__main__":

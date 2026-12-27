@@ -357,16 +357,25 @@ def temp_models(outcomes: list[dict[str, Any]] | None = None) -> tuple[Model, ..
                        temp_capability(entry, records)) for entry in load_temp_pools())
 
 
+_local_worker_lock = threading.Lock()
+
+
 def _local_worker_module() -> Any:
-    spec = importlib.util.spec_from_file_location(
-        "routing_local_worker", Path(__file__).resolve().with_name("local_worker.py")
-    )
-    assert spec and spec.loader
-    mod = sys.modules.get("routing_local_worker") or importlib.util.module_from_spec(spec)
-    if "routing_local_worker" not in sys.modules:
-        sys.modules["routing_local_worker"] = mod
+    cached = sys.modules.get("routing_local_worker")
+    if cached is not None and hasattr(cached, "probe_endpoint"):
+        return cached
+    with _local_worker_lock:
+        cached = sys.modules.get("routing_local_worker")
+        if cached is not None and hasattr(cached, "probe_endpoint"):
+            return cached
+        spec = importlib.util.spec_from_file_location(
+            "routing_local_worker", Path(__file__).resolve().with_name("local_worker.py")
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-    return mod
+        sys.modules["routing_local_worker"] = mod
+        return mod
 
 
 def local_workers_file(control_dir: Path | None = None) -> Path | None:

@@ -6,6 +6,54 @@ import { studioProposalView } from "./studioProposalPresentation";
 
 type Props = { actions: ActionOutcome[]; onApply(actionId: string): Promise<void>; onDismiss(actionId: string): Promise<void>; onUndo(actionId: string): Promise<void>; technicalDetails?: string | null; technicalInfo?: unknown };
 
+function ColoredDiff({ text }: Readonly<{ text: string }>) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  return (
+    <div className="jarvis-diff" role="region" aria-label="Diff colorato">
+      {lines.map((line, index) => {
+        if (line.startsWith("+++") || line.startsWith("---")) {
+          return (
+            <div key={index} className="jarvis-diff__line jarvis-diff__line--file">
+              <span className="jarvis-diff__gutter" aria-hidden="true">·</span>
+              <span className="jarvis-diff__code">{line}</span>
+            </div>
+          );
+        }
+        if (line.startsWith("@@")) {
+          return (
+            <div key={index} className="jarvis-diff__line jarvis-diff__line--hunk">
+              <span className="jarvis-diff__gutter" aria-hidden="true">@@</span>
+              <span className="jarvis-diff__code">{line}</span>
+            </div>
+          );
+        }
+        if (line.startsWith("+")) {
+          return (
+            <div key={index} className="jarvis-diff__line jarvis-diff__line--add">
+              <span className="jarvis-diff__gutter" aria-label="Aggiunta">+</span>
+              <span className="jarvis-diff__code">{line.slice(1) || " "}</span>
+            </div>
+          );
+        }
+        if (line.startsWith("-")) {
+          return (
+            <div key={index} className="jarvis-diff__line jarvis-diff__line--del">
+              <span className="jarvis-diff__gutter" aria-label="Rimossa">−</span>
+              <span className="jarvis-diff__code">{line.slice(1) || " "}</span>
+            </div>
+          );
+        }
+        return (
+          <div key={index} className="jarvis-diff__line jarvis-diff__line--ctx">
+            <span className="jarvis-diff__gutter" aria-hidden="true"> </span>
+            <span className="jarvis-diff__code">{line.startsWith(" ") ? line.slice(1) || " " : line || " "}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function studioProposal(action: ActionOutcome) {
   const view = studioProposalView(action);
   if (!view) return null;
@@ -14,7 +62,7 @@ function studioProposal(action: ActionOutcome) {
     {view.question ? <p>{view.question}</p> : null}
     <div><strong>Engineering contract</strong>{view.groups.length ? view.groups.map((group) => <section key={group.title}><h4>{group.title}</h4><ul>{group.rows.map((row, index) => <li key={index}>{row}</li>)}</ul></section>) : <p>Review the proposed contract in technical details.</p>}</div>
     <div><strong>Assumptions and limits</strong><p>{view.assumptions}</p><p>Apply creates a draft only. Test and Publish remain separate actions; scientific status is unqualified.</p></div>
-    <details><summary>Python source diff</summary><pre>{view.sourceDiff}</pre></details>
+    <details className="jarvis-file-diff"><summary>Python source diff</summary><ColoredDiff text={view.sourceDiff} /></details>
   </div>;
 }
 
@@ -154,7 +202,7 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
         {action.surface === "local_files" && action.changes.length > 0 && action.changes.map((change, index) => (
           <details key={`${change.label}-${index}`} className="jarvis-file-diff" open={action.state === "proposed"}>
             <summary>Diff · <code>{change.label}</code></summary>
-            <pre>{change.after ?? ""}</pre>
+            <ColoredDiff text={change.after ?? ""} />
           </details>
         ))}
         {action.surface !== "studio" && action.surface !== "local_files" && !action.sketch && action.changes.length > 0 && <ul>{action.changes.map((change, index) => <li key={`${change.label}-${index}`}><strong>{change.label}</strong>: {change.before ? `${change.before} → ` : ""}{change.after ?? "—"}</li>)}</ul>}
