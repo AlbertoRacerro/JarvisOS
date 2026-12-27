@@ -61,6 +61,7 @@ _READ_TOOL_NAMES = frozenset({
     "jarvis_economics_read",
     "jarvis_materials_read",
     "jarvis_generic_cfd_read",
+    "jarvis_design_datasheet_read",
     "jarvis_structural_screening_read",
     "jarvis_freecad_fem_read",
     "jarvis_records_read",
@@ -505,6 +506,8 @@ def derive_source_ref_and_route(
     # Generic CFD tools -> /design/project
     if norm_name in {"jarvis_generic_cfd_read", "jarvis_generic_cfd_act"}:
         return f"generic_cfd:{call_id}"[:MAX_SOURCE_REF_LEN], "/design/project"
+    if norm_name == "jarvis_design_datasheet_read":
+        return f"design_datasheet:{call_id}"[:MAX_SOURCE_REF_LEN], "/design/project"
 
     # Structural screening tool -> /design/project
     if norm_name == "jarvis_structural_screening_read":

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
@@ -17,6 +18,7 @@ from app.core.spa_static import SpaStaticFiles, derive_reserved_roots
 from app.core.vault import load_vault
 from app.modules.agents.hermes.routes import router as hermes_router
 from app.modules.agents.hermes.session_pool import HermesSessionPool, configured_supervisor
+from app.modules.ai.local_file_open_routes import router as local_file_open_router
 from app.modules.ai.memory_routes import router as memory_search_router
 from app.modules.ai.routes import router as ai_router
 from app.modules.ai.sensitivity_routes import router as sensitivity_router
@@ -39,6 +41,7 @@ from app.modules.local_ai.runtime.lifecycle import create_local_ai_runtime_lifec
 from app.modules.local_ai.runtime.llama_cpp import get_llama_cpp_runtime_owner
 from app.modules.local_ai.runtime.routes import models_router as local_ai_models_router
 from app.modules.local_ai.runtime.routes import router as local_ai_runtime_router
+from app.modules.local_ai.runtime.routes import workers_router as local_ai_workers_router
 from app.modules.materials.routes import router as materials_router
 from app.modules.memory.literature_routes import router as literature_router
 from app.modules.memory.research_routes import router as research_jobs_router
@@ -64,6 +67,7 @@ from app.modules.voice.routes import router as voice_router
 from app.modules.voice.service import get_dictation_owner
 from app.modules.workspace_actions.routes import router as workspace_actions_router
 from app.modules.workspaces.design_components import router as design_components_router
+from app.modules.workspaces.design_datasheet import router as design_datasheet_router
 from app.modules.workspaces.design_generic_cfd import router as design_generic_cfd_router
 from app.modules.workspaces.design_governance import router as design_governance_router
 from app.modules.workspaces.design_mesh import router as design_mesh_router
@@ -125,11 +129,23 @@ def _warm_pbr_imports() -> None:
         logging.getLogger(__name__).warning("Photobioreactor import warm-up failed", exc_info=True)
 
 
+async def _gpu_auto_resume_loop() -> None:
+    from app.modules.local_ai.runtime.model_registry import tick_local_worker_auto_resume
+
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await asyncio.to_thread(tick_local_worker_auto_resume)
+        except Exception:  # noqa: BLE001 - background watcher must never crash server
+            logging.getLogger(__name__).debug("GPU auto-resume tick failed", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     lifecycle = create_local_ai_runtime_lifecycle_from_env()
     app.state.local_ai_runtime_lifecycle = lifecycle
     recovery_task: asyncio.Task[None] | None = None
+    auto_resume_task: asyncio.Task[None] | None = None
     try:
         try:
             app.state.runtime_startup_snapshot = await asyncio.to_thread(
@@ -156,7 +172,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await asyncio.to_thread(_warm_pbr_imports)
         from app.modules.local_ai.runtime.model_registry import start_configured_model
 
-        await asyncio.to_thread(start_configured_model)
+        await asyncio.to_thread(start_configured_model, respect_pause=True)
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            auto_resume_task = asyncio.create_task(_gpu_auto_resume_loop())
         live_working_dirs = live_stranded_runner_working_dirs()
         reconcile_stranded_runner_jobs()
         if live_working_dirs:
@@ -165,6 +183,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
         yield
     finally:
+        if auto_resume_task is not None:
+            auto_resume_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await auto_resume_task
         if recovery_task is not None:
             recovery_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -212,6 +234,7 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(system_router)
     app.include_router(ai_router)
+    app.include_router(local_file_open_router)
     app.include_router(memory_search_router)
     app.include_router(hermes_router)
     app.include_router(sensitivity_router)
@@ -226,6 +249,7 @@ def create_app() -> FastAPI:
     app.include_router(design_generic_cfd_router)
     app.include_router(design_requirements_router)
     app.include_router(design_governance_router)
+    app.include_router(design_datasheet_router)
     app.include_router(environment_router)
     app.include_router(modeling_router)
     app.include_router(memory_router)
@@ -246,6 +270,7 @@ def create_app() -> FastAPI:
     app.include_router(coding_runtime_router)
     app.include_router(local_ai_runtime_router)
     app.include_router(local_ai_models_router)
+    app.include_router(local_ai_workers_router)
     app.include_router(development_router)
     app.include_router(relay_gateway_router)
     app.include_router(voice_router)

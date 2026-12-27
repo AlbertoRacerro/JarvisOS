@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core import packs
+from app.modules.agents.hermes.document_counts import DocumentCounts
 from app.modules.agents.hermes.ip_boundary import (
     CLOUD_IP_MODE_NO_CLOUD,
     CLOUD_IP_MODE_SANITIZED,
@@ -347,6 +348,7 @@ def dispatch_repo_read_tool(
     default_error: str,
     *,
     grant: CapabilityGrantRef | None = None,
+    document_counts: DocumentCounts | None = None,
     route_class: str | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """Execute a strictly read-only repository and private pack read operation for Hermes."""
@@ -356,6 +358,23 @@ def dispatch_repo_read_tool(
     raw_args = dict(call.arguments)
     raw_args.pop("tool_name", None)
     raw_args.pop("grant_id", None)
+
+    if grant is not None and (
+        grant.constraints.get("local_documents") is True
+        or (raw_args.get("scope") == "local" and grant.constraints.get("pc_access") is True)
+    ):
+        from app.modules.agents.hermes.document_chat import pc_document_roots, relative_document_path
+        from app.modules.agents.hermes.local_documents import read_documents
+
+        if (grant.issuer != "jarvis_policy" or not grant.scope.jarvis_thread_id
+                or not _is_local_route(None, grant) or grant.constraints.get("route_class") == "fake"):
+            return None, "capability_denied"
+        roots = pc_document_roots()
+        if not roots:
+            return None, "capability_denied"
+        if isinstance(document_path := raw_args.get("path"), str):
+            raw_args["path"] = relative_document_path(document_path, roots)
+        return read_documents(roots, raw_args, counts=document_counts)
 
     op = raw_args.get("op")
     if not isinstance(op, str) or op not in _ALLOWED_OPS:

@@ -45,7 +45,8 @@
   text-align: left;
 }
 .design-governance:focus { outline: none; }
-.design-governance > header { display: flex; align-items: center; justify-content: space-between; }
+.design-governance > header { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.design-governance__header-actions { display: flex; align-items: center; gap: .35rem; }
 .design-governance h2 { margin: 0; font-size: 1.05rem; }
 .design-governance h3 { margin: 0; font-size: .92rem; }
 .design-governance h4 { margin: .35rem 0 .2rem; font-size: .84rem; color: var(--color-text-secondary); }

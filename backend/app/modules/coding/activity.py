@@ -9,15 +9,16 @@ from __future__ import annotations
 import functools
 import json
 import re
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, PrivateAttr
 
 from app.core.database import open_sqlite_connection
-from app.modules.coding import control_room, provider_quota, relay_monitor
+from app.modules.coding import commitments_view, control_room, provider_quota, relay_monitor
 from app.modules.coding.control_room import RegistryRow, parse_registry, short_title
 from app.modules.coding.runtime_truth import CANONICAL_RUNTIME_REPOSITORY
 from app.modules.coding.waits import ActivityWait, read_waits
@@ -62,6 +63,13 @@ class ActivityLink(BaseModel):
 
 
 class ActivityRow(BaseModel):
+    # Local chat can use these only after checking ownership. Never serialise raw declarations in the panel.
+    _workspace: str | None = PrivateAttr(default=None)
+    _reference: str | None = PrivateAttr(default=None)
+    _outputs: list[str] = PrivateAttr(default_factory=list)
+    _spec: str | None = PrivateAttr(default=None)
+    _has_result: bool = PrivateAttr(default=False)
+
     key: str
     kind: ActivityKind
     title: str
@@ -275,6 +283,10 @@ def _job_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[ActivityR
             state=kind, state_word=word, progress=None,
             step="sto elaborando" if kind == "running" else None,
             outcome=word if kind in ("done", "failed") else None, links=_spec_links(spec)))
+        rows[-1]._reference = path.stem
+        rows[-1]._spec = spec_id
+        if isinstance(job.get("outputs"), list):
+            rows[-1]._outputs = [ref for ref in job["outputs"][:8] if isinstance(ref, str)]
     return rows
 
 
@@ -295,6 +307,9 @@ def _dynamic_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[Activ
             state_word=word, progress=progress, step="sto simulando" if kind == "running" else None,
             outcome=word if kind in ("done", "failed") else None,
             links=[ActivityLink(kind="run", label="Apri il processo", target="/design/process")]))
+        rows[-1]._workspace = record.get("workspace_id")
+        rows[-1]._reference = record.get("job_id")
+        rows[-1]._has_result = bool(record.get("artifacts"))
     return rows
 
 
@@ -302,7 +317,7 @@ def _script_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[Activi
     cutoff = _iso(now - WINDOW)
     with open_sqlite_connection(read_only=True) as connection:
         found = connection.execute(
-            "SELECT status, created_at, updated_at FROM runner_jobs "
+            "SELECT workspace_id, simulation_run_id, status, created_at, updated_at FROM runner_jobs "
             "WHERE status IN ('queued', 'running') OR updated_at >= ? ORDER BY created_at DESC LIMIT ?",
             (cutoff, MAX_ROWS)).fetchall()
     rows = []
@@ -315,6 +330,8 @@ def _script_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[Activi
             progress=None, step="sto eseguendo lo script" if kind == "running" else None,
             outcome=word if kind in ("done", "failed") else None,
             links=[ActivityLink(kind="run", label="Apri le esecuzioni", target="/runs")]))
+        rows[-1]._workspace = record["workspace_id"]
+        rows[-1]._reference = record["simulation_run_id"]
     return rows
 
 
@@ -391,6 +408,9 @@ def _research_rows(now: datetime, _registry: dict[str, RegistryRow]) -> list[Act
                 links=[],
             )
         )
+        rows[-1]._workspace = rec.get("workspace_id")
+        rows[-1]._reference = rec.get("job_id")
+        rows[-1]._has_result = bool(rec.get("brief"))
     return rows
 
 
@@ -524,12 +544,10 @@ def _download_rows(now: datetime) -> list[ActivityRow]:
     return rows[:MAX_ROWS]
 
 
-def read(now: datetime | None = None) -> ActivityRead:
-    now = now or datetime.now(UTC)
+def _panel_rows(now: datetime, snapshot: Callable[[], dict[str, Any]]) -> tuple[list[ActivityRow], list[ActivityGroup]]:
     registry = _registry()
     rows: list[ActivityRow] = []
     groups: list[ActivityGroup] = []
-    snapshot = functools.cache(lambda: relay_monitor.snapshot(now))  # read once for the rows and for the waits
     for source_id, title, reader in SOURCES:
         try:
             rows.extend(_supervisor_rows(now, registry, snapshot) if source_id == "supervisor" else reader(now, registry))
@@ -538,8 +556,95 @@ def read(now: datetime | None = None) -> ActivityRead:
             reason = "stato del supervisore non leggibile" if source_id == "supervisor" else "lettura non riuscita"
             groups.append(ActivityGroup(id=source_id, title=title, state=UNAVAILABLE, reason=reason))
     rows.sort(key=_sort_key, reverse=True)
-    rows = rows[:MAX_ROWS]
+    return rows[:MAX_ROWS], groups
 
+
+def _work_items(rows: list[ActivityRow], workspace_id: str) -> list[dict[str, Any]]:
+    """Only native references belonging to the current workspace, plus host-wide Relay job IDs."""
+    items: list[dict[str, Any]] = []
+    for row in sorted(rows, key=lambda r: r.state != "running"):
+        if row.kind not in {"job", "dynamic", "research", "script"}:
+            continue
+        if row.kind != "job" and row._workspace != workspace_id:
+            continue
+        ref = row._reference
+        # Only the actual producer identifier formats may enter model context.
+        pattern = (r"j-\d{8}T\d{6}Z-[0-9a-f]{6}" if row.kind == "job" else
+                   r"res-[0-9a-f]{16}" if row.kind == "research" else
+                   r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+        if not isinstance(ref, str) or not re.fullmatch(pattern, ref):
+            continue
+        item: dict[str, Any] = {"kind": row.kind, "id": ref, "state": row.state}
+        if row.progress:
+            item["progress_percent"] = row.progress.done
+        if row.kind == "job":
+            item["declared_outputs"] = row._outputs
+            if row._spec:
+                item["spec"] = row._spec
+        elif row.kind == "script":
+            item["simulation_run"] = "/runs"
+        elif row._has_result:
+            item["recorded_result"] = "dynamic artifacts" if row.kind == "dynamic" else "research brief"
+        items.append(item)
+    return items
+
+
+def local_evidence(workspace_id: str | None = None) -> dict[str, Any]:
+    """Offline Adesso aggregates for private chat. Exclude titles, logs, quota and wait refreshes."""
+    now = datetime.now(UTC)
+    supervisor = "unknown"
+
+    def offline_snapshot() -> dict[str, Any]:
+        nonlocal supervisor
+        root = relay_monitor.control_root()
+        if not any((root / name).exists() for name in ("serve.lock", "missions", "STOP", "roadmap.json")):
+            raise OSError("owner_state_missing")
+        # The panel's full monitor resolves the checkout and enriches the ledger via Git.
+        snap = relay_monitor.observe().snapshot(root, relay_monitor.REPO_ROOT, now, ledger=lambda _: [])
+        state = snap.get("state")
+        if state in MISSION_WORDS or state in ("idle", "verified_complete"):
+            supervisor = state
+        if snap.get("stop") and snap.get("owner") is True:
+            supervisor = "stop_requested"
+        return snap
+
+    rows, groups = _panel_rows(now, offline_snapshot)
+    missing = {group.id for group in groups if group.state != "ok"}
+    if supervisor == "unknown":
+        missing.add("supervisor")
+    try:
+        root = relay_monitor.control_root()
+        if not (root / "jobs").is_dir():
+            missing.add("jobs")
+        if not (root / "downloads").is_dir():
+            missing.add("downloads")
+        downloads = _download_rows(now)
+    except Exception:  # noqa: BLE001 - separate from the main panel
+        missing.add("downloads")
+        downloads = []
+
+    running = Counter(row.kind for row in rows if row.state == "running")
+    items = _work_items(rows, workspace_id) if workspace_id else []
+    return {
+        "work_items": items,
+        "adesso": {
+            "generated_at": _iso(now), "window_hours": int(WINDOW.total_seconds() // 3600),
+            "row_limit": MAX_ROWS, "visible_rows": len(rows),
+            "running": sum(running.values()), "running_by_kind": dict(running),
+            "by_state": dict(Counter(row.state for row in rows)),
+            "supervisor": supervisor, "unavailable_sources": sorted(missing),
+            "downloads_by_state": dict(Counter(row.state for row in downloads)),
+            "scope": "Bounded panel rows, active or recently ended. Counts overlap, running includes generation "
+                     "which may be this answer. Downloads counted separately. Individual references are scoped and limited. Absence is inconclusive.",
+        },
+        "commitments": commitments_view.local_counts(),
+    }
+
+
+def read(now: datetime | None = None) -> ActivityRead:
+    now = now or datetime.now(UTC)
+    snapshot = functools.cache(lambda: relay_monitor.snapshot(now))  # read once for the rows and for the waits
+    rows, groups = _panel_rows(now, snapshot)
     downloads: list[ActivityRow] = []
     try:
         downloads = _download_rows(now)

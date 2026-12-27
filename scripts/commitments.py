@@ -29,6 +29,7 @@ V2_ROOT = "991641988a9080ad78fd6c2d0d255c3e03a965dc"
 KINDS = ("task", "rule")
 SURFACES = ("non-ui", "ui")
 STATUSES = ("open", "unverified", "done", "superseded")
+QUEUE_STATES = ("active", "paused")
 MAX_TEXT_CHARS = 400
 MAX_TEXT_LINES = 3
 DEFAULT_LANE = "default"
@@ -171,6 +172,14 @@ def _validate_event(item: Any) -> str | None:
             return "move has invalid 'first'"
         if "reason" in item and not _is_nonempty_str(item["reason"]):
             return "move has invalid 'reason'"
+        return None
+    if op == "queue_state":
+        if not _is_nonempty_str(item.get("id")):
+            return "queue_state missing 'id'"
+        if item.get("queue_state") not in QUEUE_STATES:
+            return f"queue_state has invalid state {item.get('queue_state')!r}"
+        if "reason" in item and item["reason"] is not None and not isinstance(item["reason"], str):
+            return "queue_state has invalid 'reason'"
         return None
     if op == "link_origin":
         if not _is_nonempty_str(item.get("id")) or not _is_nonempty_str(item.get("origin")):
@@ -319,6 +328,8 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 "done_criterion": ev.get("done_criterion", "") if kind == "task" else None,
                 "specs": list(ev.get("specs") or []),
                 "status": initial_status,
+                "queue_state": "active" if kind == "task" else None,
+                "queue_state_reason": "",
                 "created_at": ev.get("ts", ""),
                 "touched_at": ev.get("ts", ""),
                 "proof": None,
@@ -399,6 +410,13 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                     lane_list.append(req_id)
                 if ev.get("reason"):
                     moves.append({"id": req_id, "ts": ev.get("ts", ""), "reason": ev["reason"]})
+
+        elif op == "queue_state":
+            req = requirements.get(ev.get("id", ""))
+            if req and req["kind"] == "task" and req["status"] != "superseded":
+                req["queue_state"] = ev["queue_state"]
+                req["queue_state_reason"] = str(ev.get("reason") or "").strip()
+                req["touched_at"] = ev.get("ts", req["touched_at"])
 
         elif op == "link_origin":
             req = requirements.get(ev.get("id", ""))
@@ -1762,6 +1780,274 @@ def move_requirement(
 
     events, warnings = _locked_mutate(control, _op)
     return events[0], warnings
+
+
+def set_queue_state(
+    control: Path,
+    req_id: str,
+    *,
+    queue_state: str,
+    reason: str = "",
+    now: datetime | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Pause or resume a live task in the supervisor queue without changing completion status."""
+    if queue_state not in QUEUE_STATES:
+        raise ValueError(f"queue_state must be one of {QUEUE_STATES}")
+    clean_reason = " ".join(_reject_secret((reason or "").strip(), "queue_state reason").split())
+    if queue_state == "paused" and not clean_reason:
+        raise ValueError("pause requires a non-empty --reason")
+    ts = iso(now or now_utc())
+
+    def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
+        req = state["requirements"].get(req_id)
+        if not req:
+            raise ValueError(f"unknown requirement {req_id!r}")
+        if req["kind"] != "task":
+            raise ValueError(f"requirement {req_id!r} is a rule; only tasks sit in the queue")
+        if req["status"] in ("done", "superseded"):
+            raise ValueError(f"requirement {req_id!r} has status {req['status']!r}, cannot change queue state")
+        ev: dict[str, Any] = {
+            "schema": SCHEMA,
+            "op": "queue_state",
+            "id": req_id,
+            "queue_state": queue_state,
+            "ts": ts,
+        }
+        if clean_reason:
+            ev["reason"] = clean_reason
+        return [ev]
+
+    events, warnings = _locked_mutate(control, _op)
+    return events[0], warnings
+
+
+def partial_done(
+    control: Path,
+    req_id: str,
+    *,
+    completed_text: str,
+    remaining_text: str,
+    pr: int | None = None,
+    test_ref: str | None = None,
+    guard: str = "",
+    ui_evidence: str | None = None,
+    ai_evidence: str | None = None,
+    ui: bool = False,
+    repo: Path | None = None,
+    gh: Callable[[list[str]], Any] | None = None,
+    now: datetime | None = None,
+    maintainer_reason: str | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Split a partially completed task: move only the verified completed part to done and keep the remainder open."""
+    clean_done = _validate_text(completed_text)
+    clean_rem = _validate_text(remaining_text)
+    if clean_done.casefold() == clean_rem.casefold():
+        raise ValueError("completed_text and remaining_text must differ")
+    repo_root = (repo or Path(__file__).resolve().parents[1]).resolve()
+    state_snapshot, _ = load_state(control)
+    req_snapshot = state_snapshot["requirements"].get(req_id)
+    if not req_snapshot:
+        raise ValueError(f"unknown requirement {req_id!r}")
+    if req_snapshot["kind"] != "task":
+        raise ValueError(f"requirement {req_id!r} is a rule; rules never become partially done")
+    if req_snapshot["status"] not in ("open", "unverified"):
+        raise ValueError(f"requirement {req_id!r} has status {req_snapshot['status']!r}, cannot partial-done")
+    if maintainer_reason is not None and pr is None:
+        proof: dict[str, Any] = {
+            "kind": "maintainer_chat_confirmed",
+            "reason": maintainer_reason.strip()[:240] or "Conferma parziale da chat",
+        }
+    else:
+        proof = _validate_done_proof(
+            repo_root,
+            req_snapshot,
+            pr=pr,
+            test_ref=test_ref,
+            guard=guard,
+            ui_evidence=ui_evidence,
+            ai_evidence=ai_evidence,
+            ui=ui,
+            gh=gh,
+        )
+    ts = iso(now or now_utc())
+
+    def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
+        reqs = state["requirements"]
+        req = reqs.get(req_id)
+        if not req:
+            raise ValueError(f"unknown requirement {req_id!r}")
+        if req["kind"] != "task" or req["status"] not in ("open", "unverified"):
+            raise ValueError(f"requirement {req_id!r} is not an open or unverified task")
+        reserved: set[str] = set()
+        done_id = _new_req_id(reqs, reserved)
+        reserved.add(done_id)
+        rem_id = _new_req_id(reqs, reserved)
+        lane = req.get("lane") or DEFAULT_LANE
+        origins = list(req.get("origins") or [])
+        specs = list(req.get("specs") or [])
+        surface = req.get("surface") or ("ui" if lane in UI_LANES else "non-ui")
+        add_done: dict[str, Any] = {
+            "schema": SCHEMA,
+            "op": "add",
+            "id": done_id,
+            "kind": "task",
+            "text": clean_done,
+            "origins": origins,
+            "lane": lane,
+            "surface": surface,
+            "specs": specs,
+            "done_criterion": req.get("done_criterion") or "",
+            "status": "open",
+            "ts": ts,
+        }
+        ev_done: dict[str, Any] = {
+            "schema": SCHEMA,
+            "op": "done",
+            "id": done_id,
+            "proof": proof,
+            "ts": ts,
+        }
+        add_rem: dict[str, Any] = {
+            "schema": SCHEMA,
+            "op": "add",
+            "id": rem_id,
+            "kind": "task",
+            "text": clean_rem,
+            "origins": origins,
+            "lane": lane,
+            "after": req_id,
+            "surface": surface,
+            "specs": specs,
+            "done_criterion": req.get("done_criterion") or "",
+            "status": "open",
+            "ts": ts,
+        }
+        ev_sup: dict[str, Any] = {
+            "schema": SCHEMA,
+            "op": "supersede",
+            "new_id": rem_id,
+            "replaces": [req_id],
+            "reason": f"Completata in parte ({done_id}); resta aperto solo il residuo",
+            "ts": ts,
+        }
+        evs: list[dict[str, Any]] = [add_done, ev_done, add_rem, ev_sup]
+        if req.get("queue_state") == "paused":
+            evs.append({
+                "schema": SCHEMA,
+                "op": "queue_state",
+                "id": rem_id,
+                "queue_state": "paused",
+                "reason": req.get("queue_state_reason") or "Ereditata pausa da voce originale",
+                "ts": ts,
+            })
+        return evs
+
+    written, warnings = _locked_mutate(control, _op)
+    done_id = written[0]["id"]
+    rem_id = written[2]["id"]
+    return {
+        "replaced_id": req_id,
+        "done_id": done_id,
+        "remaining_id": rem_id,
+        "proof": proof,
+        "ts": ts,
+    }, warnings
+
+
+def list_queue(
+    control: Path,
+    *,
+    lane: str | None = None,
+    include_paused: bool = False,
+    limit: int | None = None,
+    repo: Path | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Return ordered open/unverified tasks in lane order, excluding paused items by default."""
+    state, warnings = load_state(control)
+    spec_statuses = read_spec_statuses(repo) if repo else {}
+    lanes = [lane] if lane else sorted(state["lanes"])
+    items: list[dict[str, Any]] = []
+    for lane_name in lanes:
+        for rid in state["lanes"].get(lane_name, []):
+            req = state["requirements"][rid]
+            if req["status"] not in ("open", "unverified"):
+                continue
+            if not include_paused and req.get("queue_state") == "paused":
+                continue
+            items.append(enrich_with_specs(req, spec_statuses) if spec_statuses else dict(req))
+            if limit and len(items) >= limit and lane:
+                break
+    if limit:
+        items = items[:limit]
+    return items, warnings
+
+
+def export_live_markdown(
+    control: Path,
+    out_path: Path,
+    *,
+    repo: Path | None = None,
+) -> dict[str, int]:
+    """Write a clean Italian Markdown projection directly from live events.jsonl state."""
+    state, _ = load_state(control)
+    reqs = state["requirements"]
+    active_by_lane: dict[str, list[dict[str, Any]]] = {}
+    paused_items: list[dict[str, Any]] = []
+    done_count = sup_count = unverified_count = rule_count = 0
+    for req in reqs.values():
+        if req["kind"] == "rule":
+            if req["status"] != "superseded":
+                rule_count += 1
+            continue
+        if req["status"] == "done":
+            done_count += 1
+        elif req["status"] == "superseded":
+            sup_count += 1
+        elif req["status"] == "unverified":
+            unverified_count += 1
+    for lane_name in sorted(state["lanes"]):
+        for rid in state["lanes"][lane_name]:
+            req = reqs[rid]
+            if req["status"] not in ("open", "unverified"):
+                continue
+            if req.get("queue_state") == "paused":
+                paused_items.append(req)
+            else:
+                active_by_lane.setdefault(lane_name, []).append(req)
+    active_total = sum(len(v) for v in active_by_lane.values())
+    lines = [
+        "# JarvisOS — Coda Viva del Supervisor (da `events.jsonl`)",
+        "",
+        f"*Generato automaticamente il {iso(now_utc())} dal registro canonico.*",
+        "",
+        f"- **Coda attiva (`open`):** {active_total} | **In pausa (`paused`):** {len(paused_items)} | **Da verificare (`unverified`):** {unverified_count}",
+        f"- **Completati (`done`):** {done_count} | **Superati/Archiviati (`superseded`):** {sup_count} | **Regole attive (`rule`):** {rule_count}",
+        "",
+    ]
+    for lane_name, items in active_by_lane.items():
+        lines.append(f"## Lane `{lane_name}` ({len(items)})")
+        lines.append("")
+        for idx, req in enumerate(items, start=1):
+            specs = f" · Spec: `{', '.join(req['specs'])}`" if req.get("specs") else ""
+            lines.append(f"{idx}. **`{req['id']}`**{specs} — {req['text']}")
+        lines.append("")
+    if paused_items:
+        lines.append(f"## In Pausa / HOLD ({len(paused_items)})")
+        lines.append("")
+        for req in paused_items:
+            why = f" *(motivo: {req['queue_state_reason']})*" if req.get("queue_state_reason") else ""
+            lines.append(f"- **`{req['id']}`** (`{req.get('lane')}`) — {req['text']}{why}")
+        lines.append("")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+    return {
+        "active": active_total,
+        "paused": len(paused_items),
+        "unverified": unverified_count,
+        "done": done_count,
+        "superseded": sup_count,
+        "rules": rule_count,
+    }
 
 
 def read_spec_statuses(repo: Path | None) -> dict[str, str]:
@@ -3413,7 +3699,40 @@ def main(argv: list[str] | None = None) -> int:
     p_next = sub.add_parser("next", help="show next open or unverified tasks in lane order")
     p_next.add_argument("--lane")
     p_next.add_argument("--limit", type=int, default=10)
+    p_next.add_argument("--include-paused", action="store_true")
     p_next.add_argument("--json", action="store_true")
+
+    p_queue = sub.add_parser("queue", help="show ordered supervisor queue (active tasks, optional paused)")
+    p_queue.add_argument("--lane")
+    p_queue.add_argument("--limit", type=int, default=50)
+    p_queue.add_argument("--include-paused", action="store_true")
+    p_queue.add_argument("--json", action="store_true")
+
+    p_pause = sub.add_parser("pause", help="pause a task in the queue without changing its open status")
+    p_pause.add_argument("req_id")
+    p_pause.add_argument("--reason", required=True)
+    p_pause.add_argument("--json", action="store_true")
+
+    p_resume = sub.add_parser("resume", help="resume a paused task in the queue")
+    p_resume.add_argument("req_id")
+    p_resume.add_argument("--reason", default="")
+    p_resume.add_argument("--json", action="store_true")
+
+    p_pdone = sub.add_parser("partial-done", help="close only the completed part of a task and keep the remainder open")
+    p_pdone.add_argument("req_id")
+    p_pdone.add_argument("--completed", required=True)
+    p_pdone.add_argument("--remaining", required=True)
+    p_pdone.add_argument("--pr", type=int)
+    p_pdone.add_argument("--test", dest="test_ref")
+    p_pdone.add_argument("--guard", required=True)
+    p_pdone.add_argument("--ui", action="store_true")
+    p_pdone.add_argument("--ui-evidence", dest="ui_evidence")
+    p_pdone.add_argument("--ai-evidence", dest="ai_evidence")
+    p_pdone.add_argument("--json", action="store_true")
+
+    p_exp = sub.add_parser("export-md", help="export a clean Italian Markdown view of the live queue")
+    p_exp.add_argument("--out", type=Path, required=True)
+    p_exp.add_argument("--json", action="store_true")
 
     p_done = sub.add_parser("done", help="mark a task done with proof")
     p_done.add_argument("req_id")
@@ -3515,25 +3834,47 @@ def main(argv: list[str] | None = None) -> int:
             items = stale_tasks(control, repo, days=args.days)
             print(json.dumps(items, ensure_ascii=False) if args.json else "\n".join(item["proposal"] for item in items))
 
-        elif args.action == "next":
-            state, warnings = load_state(control)
-            spec_statuses = read_spec_statuses(repo)
-            lanes = [args.lane] if args.lane else sorted(state["lanes"])
-            items: list[dict[str, Any]] = []
-            for lane_name in lanes:
-                for rid in state["lanes"].get(lane_name, []):
-                    req = state["requirements"][rid]
-                    if req["status"] in ("open", "unverified"):
-                        items.append(enrich_with_specs(req, spec_statuses))
-                        if args.limit and len(items) >= args.limit and args.lane:
-                            break
-            if args.limit:
-                items = items[: args.limit]
+        elif args.action in ("next", "queue"):
+            items, warnings = list_queue(
+                control,
+                lane=args.lane,
+                include_paused=bool(getattr(args, "include_paused", False)),
+                limit=args.limit,
+                repo=repo,
+            )
             if args.json:
                 print(json.dumps(items, indent=1, ensure_ascii=False))
             else:
                 for req in items:
                     print(format_req_line(req))
+
+        elif args.action == "pause":
+            ev, warnings = set_queue_state(control, args.req_id, queue_state="paused", reason=args.reason)
+            print(json.dumps(ev, indent=1, ensure_ascii=False) if args.json else ev["id"])
+
+        elif args.action == "resume":
+            ev, warnings = set_queue_state(control, args.req_id, queue_state="active", reason=args.reason)
+            print(json.dumps(ev, indent=1, ensure_ascii=False) if args.json else ev["id"])
+
+        elif args.action == "partial-done":
+            res, warnings = partial_done(
+                control,
+                args.req_id,
+                completed_text=args.completed,
+                remaining_text=args.remaining,
+                pr=args.pr,
+                test_ref=args.test_ref,
+                guard=args.guard,
+                ui_evidence=args.ui_evidence,
+                ai_evidence=args.ai_evidence,
+                ui=args.ui,
+                repo=repo,
+            )
+            print(json.dumps(res, indent=1, ensure_ascii=False) if args.json else f"{res['done_id']} / {res['remaining_id']}")
+
+        elif args.action == "export-md":
+            counts = export_live_markdown(control, args.out, repo=repo)
+            print(json.dumps(counts, indent=1, ensure_ascii=False) if args.json else f"exported {args.out}")
 
         elif args.action == "done":
             ev, warnings = mark_done(

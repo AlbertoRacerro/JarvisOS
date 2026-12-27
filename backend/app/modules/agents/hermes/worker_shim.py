@@ -188,9 +188,13 @@ ADMITTED_TOOLS = frozenset({"mcp__jarvis__jarvis_context_preview",
                             "mcp__jarvis__jarvis_economics_read", "mcp__jarvis__jarvis_economics_act",
                             "mcp__jarvis__jarvis_materials_read", "mcp__jarvis__jarvis_materials_act",
                             "mcp__jarvis__jarvis_generic_cfd_read", "mcp__jarvis__jarvis_generic_cfd_act",
+                            "mcp__jarvis__jarvis_design_datasheet_read",
                             "mcp__jarvis__jarvis_structural_screening_read",
                             "mcp__jarvis__jarvis_freecad_fem_read", "mcp__jarvis__jarvis_freecad_fem_act",
                             "mcp__jarvis__jarvis_records_read", "mcp__jarvis__jarvis_records_act",
+                            "mcp__jarvis__jarvis_queue_read", "mcp__jarvis__jarvis_queue_act",
+                            "mcp__jarvis__jarvis_memory_read", "mcp__jarvis__jarvis_memory_act",
+                            "mcp__jarvis__jarvis_file_edit",
                             "mcp__jarvis__jarvis_blocker_coverage_act",
                             "mcp__jarvis__jarvis_environment_fetch",
                             "mcp__jarvis__jarvis_bench_read", "mcp__jarvis__jarvis_bench_run",
@@ -788,7 +792,14 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
                                  if name == "compression" else {})}
                       for name in AUXILIARY_TASKS},
         # A summary that fails must not cost the oldest part of the conversation: Jarvis then shortens the request.
-        "compression": {"context_timeout_seconds": 0, "abort_on_summary_failure": True},
+        "compression": {
+            "threshold": 0.70,
+            "protect_first_n": 2,
+            "protect_last_n": 8,
+            "target_ratio": 0.20,
+            "context_timeout_seconds": 0,
+            "abort_on_summary_failure": True,
+        },
         "delegation": {**route, "base_url": base_url + "/delegation", "fallback_providers": [],
                        "max_spawn_depth": 1, "orchestrator_enabled": False, "max_concurrent_children": 2,
                        "subagent_auto_approve": False, "inherit_mcp_toolsets": True},
@@ -815,9 +826,13 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
                                   "jarvis_economics_read", "jarvis_economics_act",
                                   "jarvis_materials_read", "jarvis_materials_act",
                                   "jarvis_generic_cfd_read", "jarvis_generic_cfd_act",
+                                  "jarvis_design_datasheet_read",
                                   "jarvis_structural_screening_read",
                                   "jarvis_freecad_fem_read", "jarvis_freecad_fem_act",
                                   "jarvis_records_read", "jarvis_records_act",
+                                  "jarvis_queue_read", "jarvis_queue_act",
+                                  "jarvis_memory_read", "jarvis_memory_act",
+                                  "jarvis_file_edit",
                                   "jarvis_blocker_coverage_act", "jarvis_environment_fetch",
                                   "jarvis_bench_read", "jarvis_bench_run", "jarvis_python",
                                   "jarvis_paper_search", "jarvis_patent_read", "jarvis_web_search",
@@ -1302,9 +1317,20 @@ class Worker:
             if self.context_window:
                 self._size_compaction(self.context_window)
             result = self._converse(prompt)
-            next_history = (list(result.get("messages") or self.history) if bench_preserve_context_enabled()
-                            else (carried_history if self.context_window else compact_history)(
-                                result.get("messages") or self.history))
+            raw_messages = result.get("messages") or self.history
+            if bench_preserve_context_enabled():
+                next_history = list(raw_messages)
+            elif self.context_window:
+                from app.modules.agents.hermes.kept_results import compact_turn_history
+
+                hermes_home = Path(os.environ["HERMES_HOME"]) if os.environ.get("HERMES_HOME") else None
+                next_history = compact_turn_history(
+                    carried_history(raw_messages),
+                    home=hermes_home,
+                    session_id=self.session_id() if self.session is not None else None,
+                )
+            else:
+                next_history = compact_history(raw_messages)
             next_history = with_notes_kept(next_history, self.turn_notes)
             if ephemeral_attempt:
                 candidate_histories = getattr(self, "candidate_histories", None)
