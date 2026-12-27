@@ -1455,3 +1455,77 @@ def test_fields_require_export_at_recorded_final_time(tmp_path, monkeypatch, inc
     record["final_time"] = None
     case_runs._write(path / "run.json", record)
     assert case_runs.read_generic_flow_run_fields_3d("w", "c", "r", include_geometry=include_geometry)["status"] == "unavailable"
+
+
+def test_repostprocess_precondition_refusal_keeps_valid_export_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Audit 94786c P2 #1: precondition failures leave an existing valid 3D export untouched."""
+    from types import SimpleNamespace
+
+    from app.modules.bluecad.registry import ToolRegistryError
+
+    path = tmp_path / "run_precond"
+    path.mkdir()
+    case_dir = path / "case"
+    (case_dir / "constant" / "polyMesh").mkdir(parents=True)
+    (case_dir / "100").mkdir(parents=True)
+    _write_generic_vtk_export(case_dir, patches=PATCHES_SINGLE_BODY)
+
+    adm = admit_generic_flow_settings({"solver_mode": "simpleFoam"}, {"solver_mode": "user"}, internal_body=False)
+    post = admit_generic_flow_postprocess_settings(None, None)
+    record = {
+        "kind": "generic_flow",
+        "state": "finished",
+        "solver_mode": "simpleFoam",
+        "final_time": "100",
+        "settings": {"values": adm.values, "sources": adm.sources},
+        "setup_digest": adm.setup_digest,
+        "postprocess_settings": {"values": post.values, "sources": post.sources},
+        "postprocess_setup_digest": post.postprocess_setup_digest,
+        "postprocess_export_valid": True,
+        "postprocess_export_error": None,
+        "patches": PATCHES_SINGLE_BODY,
+    }
+    case_runs._write(path / "run.json", record)
+    monkeypatch.setattr(case_runs, "_run_dir", lambda *_args: path)
+
+    # 1. Missing openfoam_postprocess tool in registry -> refused before invalidating export.
+    def _missing_tool(*_args, **_kwargs):
+        raise ToolRegistryError("TOOL_NOT_FOUND", "openfoam_postprocess not registered")
+
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", _missing_tool)
+    with pytest.raises(case_runs.CaseRunError, match="TOOL_NOT_FOUND"):
+        case_runs.repostprocess_generic_flow_run("w", "c", "r", post)
+    assert case_runs._read(path)["postprocess_export_valid"] is True
+    assert case_runs._read(path)["postprocess_export_error"] is None
+    assert case_runs.read_generic_flow_run_fields_3d("w", "c", "r")["status"] == "available"
+
+    # 2. Missing final_time directory -> refused before invalidating export.
+    monkeypatch.setattr(
+        generic_flow_execution, "resolve_tool",
+        lambda *_args, **_kwargs: {"version_pin": "v2412"},
+    )
+    case_runs._write(path / "run.json", {**record, "final_time": "999"})
+    with pytest.raises(case_runs.CaseRunError, match="final_time"):
+        case_runs.repostprocess_generic_flow_run("w", "c", "r", post)
+    assert case_runs._read(path)["postprocess_export_valid"] is True
+    assert case_runs._read(path)["postprocess_export_error"] is None
+
+    # 3. Missing wall_seconds in admission.values uses safe default fallback, and tool failure
+    # persists postprocess_export_error and marks postprocess_export_valid False.
+    values_no_wall = {k: v for k, v in adm.values.items() if k != "wall_seconds"}
+    case_runs._write(path / "run.json", {
+        **record,
+        "settings": {"values": values_no_wall, "sources": adm.sources},
+    })
+
+    def _fail_tool(*_args, **_kwargs):
+        return SimpleNamespace(stdout="", stderr="boom", returncode=2, code=None, limit=None, usage={}, survivors=())
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", _fail_tool)
+    with pytest.raises(case_runs.CaseRunError, match="exit_2"):
+        case_runs.repostprocess_generic_flow_run("w", "c", "r", post)
+    failed = case_runs._read(path)
+    assert failed["postprocess_export_valid"] is False
+    assert "exit_2" in (failed.get("postprocess_export_error") or "")

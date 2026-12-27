@@ -643,7 +643,7 @@ def generic_flow_run_limits(
     admission: GenericFlowSettingsAdmission, case_dir: Path, remaining_wall_seconds: float | None = None
 ) -> RunLimits:
     """Convert admitted limits into registry ``RunLimits``."""
-    wall = float(admission.values["wall_seconds"])
+    wall = float(admission.values.get("wall_seconds", LIMIT_FIELDS["wall_seconds"].default))
     effective_wall = wall if remaining_wall_seconds is None else min(wall, float(remaining_wall_seconds))
     return RunLimits(
         wall_seconds=effective_wall,

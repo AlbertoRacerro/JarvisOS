@@ -383,6 +383,8 @@ await runProof(
         await featureInspector.getByRole("button", { name: "Rebuild geometry", exact: true }).click();
         await lineage.getByText(/Feature history revision 1 /).waitFor({ timeout: 120_000 });
         await page.getByRole("region", { name: "Component viewport" }).locator("canvas").waitFor({ timeout: 120_000 });
+        await page.getByText("Apro la geometria…").waitFor({ state: "hidden", timeout: 120_000 });
+        await waitRenderFrames();
         const component = (await get(`/workspaces/${ids.project}/design-versions/${ids.version}/components`)).find(
           (item) => item.name === COMPONENT,
         );
@@ -419,7 +421,9 @@ await runProof(
         );
         const record = (await get(`${compPath()}/cfd-mesh-runs`)).find((item) => item.run_id === meshRunId);
         assert(record.state === "finished" && record.mesh?.status === "meshed", `mesh failed: ${JSON.stringify(record)}`);
-        await view("checked-mesh-finished", meshRunsRegion);
+        await meshRunsRegion.scrollIntoViewIfNeeded();
+        await waitRenderFrames();
+        await shot("checked-mesh-finished");
         return { mesh_run_id: meshRunId, cells: record.mesh.cells };
       });
 
@@ -455,7 +459,9 @@ await runProof(
         setupBeforeRun = await get(`${compPath()}/generic-cfd-setup`);
         ppBeforeRun = await get(`${compPath()}/generic-cfd-postprocess-setup`);
         assert(ppBeforeRun.settings.sources.cutting_planes === "user", "cutting_planes source should be user");
-        await view("physics-and-postprocess-saved", ppSetup);
+        await ppSetup.scrollIntoViewIfNeeded();
+        await waitRenderFrames();
+        await shot("physics-and-postprocess-saved");
         return {
           setup_digest: setupBeforeRun.setup_digest,
           postprocess_setup_digest: ppBeforeRun.postprocess_setup_digest,

@@ -40,6 +40,7 @@ from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
     admit_generic_flow_postprocess_settings,
     generic_flow_run_limits,
 )
+from app.modules.bluecad.cfd_pipe.mesh_limits import LIMIT_FIELDS
 from app.modules.bluecad.cfd_pipe.mesh_reading import (
     MeshReadingError,
     cell_geometry,
@@ -1996,25 +1997,36 @@ def repostprocess_generic_flow(
     case_dir: Path,
     final_time: str | None,
     registry_path: Path | None = None,
+    before_run: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Re-sample 3D surfaces on a finished, reconstructed steady generic CFD case via ``openfoam_postprocess``."""
     solver_mode = str(admission.values.get("solver_mode", ""))
     if solver_mode not in {"simpleFoam", "buoyantBoussinesqSimpleFoam"}:
         return {
             "status": "refused",
+            "precondition_failed": True,
             "reason": f"3D surface post-process re-sampling is not supported for {solver_mode}.",
         }
     case_dir = Path(case_dir).resolve()
     if not (case_dir / "constant" / "polyMesh").is_dir():
-        return {"status": "refused", "reason": "Case directory has no constant/polyMesh."}
+        return {
+            "status": "refused",
+            "precondition_failed": True,
+            "reason": "Case directory has no constant/polyMesh.",
+        }
     if not final_time or not (case_dir / str(final_time)).is_dir():
         return {
             "status": "refused",
+            "precondition_failed": True,
             "reason": "Case has no reconstructed final_time directory for post-process re-sampling.",
         }
 
     if not isinstance(patches, Mapping):
-        return {"status": "refused", "reason": "Run record patches must be a mapping."}
+        return {
+            "status": "refused",
+            "precondition_failed": True,
+            "reason": "Run record patches must be a mapping.",
+        }
     try:
         resolved_post = admit_generic_flow_postprocess_settings(
             postprocess.values,
@@ -2029,7 +2041,11 @@ def repostprocess_generic_flow(
             else None
         )
     except ValueError as exc:
-        return {"status": "refused", "reason": f"Invalid patches or post-process settings: {exc}"}
+        return {
+            "status": "refused",
+            "precondition_failed": True,
+            "reason": f"Invalid patches or post-process settings: {exc}",
+        }
 
     postprocess_payload = {
         "values": dict(resolved_post.values),
@@ -2040,13 +2056,21 @@ def repostprocess_generic_flow(
         tool_info = resolve_tool("openfoam_postprocess", registry_path)
     except ToolRegistryError as exc:
         safe_msg = re.sub(r"(?:[A-Za-z]:[\\/][^\s'\"]+|/[^\s'\"]+)", "<path>", exc.message)
-        return {"status": "refused", "reason": f"{exc.code}: {safe_msg}"}
+        return {
+            "status": "refused",
+            "precondition_failed": True,
+            "reason": f"{exc.code}: {safe_msg}",
+        }
 
     tool_versions = {"openfoam_postprocess": tool_info["version_pin"]}
     if postprocess_dict_text is not None:
         dict_path = case_dir / "system" / "postProcess3dDict"
         dict_path.parent.mkdir(parents=True, exist_ok=True)
         dict_path.write_text(postprocess_dict_text, encoding="utf-8")
+
+    # Preconditions passed: notify caller right before touching existing 3D surface exports.
+    if before_run is not None:
+        before_run()
 
     try:
         _clean_generic_3d_surface_outputs(case_dir)
@@ -2055,7 +2079,9 @@ def repostprocess_generic_flow(
 
     tool_runs: list[dict[str, Any]] = []
     if resolved_post.values["surfaces_enabled"]:
-        wall_seconds = float(admission.values["wall_seconds"])
+        wall_seconds = float(
+            admission.values.get("wall_seconds", LIMIT_FIELDS["wall_seconds"].default)
+        )
         post_fields = (
             *surface_functions[GENERIC_FIELDS_3D_FLOW_FUNCTION]["fields"],
             *surface_functions[GENERIC_FIELDS_3D_WALL_FUNCTION]["fields"],

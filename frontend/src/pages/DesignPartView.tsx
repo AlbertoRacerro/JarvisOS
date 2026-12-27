@@ -206,12 +206,16 @@ export default function DesignPartView({ projectId, versionId, componentId, geom
       scope={finished[0] ? coverageLabel(finished[0]) : null}
       genericScope={useGeneric ? genericScopeText : null}
       motion={motion} station={station} onStation={setStation} />
-    {fluid && useGeneric && genericStale ? (
-      <p role="alert" className="design-project__error space3d-part__message">
-        Campo 3D obsoleto: {formatStaleReasons(genericStaleReasons)}.
-      </p>
+    {(fluid && useGeneric && genericStale) || message ? (
+      <div className="space3d-part__messages">
+        {fluid && useGeneric && genericStale ? (
+          <p role="alert" className="design-project__error space3d-part__message">
+            Campo 3D obsoleto: {formatStaleReasons(genericStaleReasons)}.
+          </p>
+        ) : null}
+        {message ? <p role="status" className="space3d-part__message">{message}</p> : null}
+      </div>
     ) : null}
-    {message ? <p role="status" className="space3d-part__message">{message}</p> : null}
     {fluid && useGeneric ? (
       <section className="space3d-dock" aria-label="Risultati CFD 3D">
         {orderedGeneric.length > 1 ? (

@@ -342,8 +342,16 @@ assert.match(panel, /surfaces_enabled/);
 assert.match(panel, /cutting_planes/);
 assert.match(panel, /Riesegui post-processo 3D/);
 assert.match(panel, /Fixed 3D post-process settings/);
+assert.match(panel, /finally\s*\{\s*if\s*\(alive\.current\)\s*\{\s*onRepostprocessBusy\?\.\(false\);/);
+
+const designCss = fs.readFileSync(new URL("../src/pages/designProject.css", import.meta.url), "utf8");
+assert.match(designCss, /\.space3d-part__messages\s*\{[^}]*display:\s*grid[^}]*gap:/);
+const msgRule = designCss.match(/\.space3d-part__message\s*\{[^}]*\}/);
+assert.ok(msgRule && !/position:\s*absolute/.test(msgRule[0]), "space3d-part__message must stay in normal flow");
+assert.match(designCss, /\.space3d-part__message\.design-project__error\s*\{[^}]*--color-status-danger-text/);
 
 const partView = fs.readFileSync(new URL("../src/pages/DesignPartView.tsx", import.meta.url), "utf8");
+assert.match(partView, /className="space3d-part__messages"/);
 assert.match(partView, /validGenericField3d/);
 assert.match(partView, /Campo 3D obsoleto/);
 assert.match(partView, /Non a convergenza: valori dell'ultima iterazione/);
@@ -461,15 +469,20 @@ const baseRun = (over = {}) => ({
   const alertNode = one(ui.container, "p", /Campo 3D obsoleto/);
   assert.match(alertNode.textContent, /3D post-process settings were saved again/);
 
-  // activeGenericRun.stale === true must still show alert even if /fields-3d returned stale: false
+  // activeGenericRun.stale === true must still show alert even if /fields-3d returned stale: false,
+  // and both alert and non-converged status must be stacked inside .space3d-part__messages.
   fieldsResponse = () => ({ ...genericPayload, stale: false, stale_reasons: [] });
   await renderView({
-    genericRuns: [baseRun({ stale: true, stale_reasons: ["setup_changed"] })],
+    genericRuns: [baseRun({ stale: true, stale_reasons: ["setup_changed"], residual_converged: false })],
     genericRunsLoading: false,
     genericRefreshKey: "v1:c1:3:Results:2",
   });
-  const setupAlert = one(ui.container, "p", /Campo 3D obsoleto/);
+  const msgContainer = all(ui.container, "div").find((n) => n.getAttribute("class") === "space3d-part__messages");
+  assert.ok(msgContainer, "expected .space3d-part__messages stack container");
+  const setupAlert = one(msgContainer, "p", /Campo 3D obsoleto/);
   assert.match(setupAlert.textContent, /setup was saved again/);
+  const statusMsg = one(msgContainer, "p", /Non a convergenza: valori dell'ultima iterazione/);
+  assert.equal(statusMsg.getAttribute("role"), "status");
   await ui.unmount();
 }
 

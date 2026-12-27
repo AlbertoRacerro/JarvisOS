@@ -799,9 +799,15 @@ def repostprocess_generic_flow_run(
             sources=dict(settings_obj.get("sources") or {}),
             setup_digest=str(record.get("setup_digest") or ""),
         )
-        # A process interruption or a failed tool must leave these exports unreadable.
-        with _lock:
-            _write(path / "run.json", {**record, "postprocess_export_valid": False})
+        # Only invalidate existing 3D exports once preconditions pass and we are about to clean/resample.
+        invalidated = False
+
+        def _invalidate_export() -> None:
+            nonlocal invalidated
+            with _lock:
+                _write(path / "run.json", {**record, "postprocess_export_valid": False})
+            invalidated = True
+
         try:
             res = repostprocess_generic_flow(
                 admission,
@@ -809,26 +815,29 @@ def repostprocess_generic_flow_run(
                 patches=patches,
                 case_dir=path / "case",
                 final_time=record.get("final_time"),
+                before_run=_invalidate_export,
             )
         except ValueError as exc:
             raise CaseRunError("cfd_postprocess_invalid_patches", _plain(str(exc)), 409) from exc
 
         if res.get("status") != "finished":
-            if res.get("tool_runs") or res.get("tool_versions"):
+            reason = _plain(str(res.get("reason") or "3D post-process re-sampling failed"))
+            precondition_failed = bool(res.get("precondition_failed")) and not invalidated
+            if not precondition_failed or res.get("tool_runs") or res.get("tool_versions"):
                 with _lock:
                     fresh = _read(path)
                     merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
                     merged_tool_runs = [*(fresh.get("tool_runs") or []), *(res.get("tool_runs") or [])]
-                    _write(path / "run.json", {
+                    update: dict[str, Any] = {
                         **fresh,
                         "tool_versions": merged_versions,
                         "tool_runs": merged_tool_runs,
-                    })
-            raise CaseRunError(
-                "cfd_postprocess_failed",
-                _plain(str(res.get("reason") or "3D post-process re-sampling failed")),
-                409,
-            )
+                    }
+                    if not precondition_failed:
+                        update["postprocess_export_valid"] = False
+                        update["postprocess_export_error"] = reason
+                    _write(path / "run.json", update)
+            raise CaseRunError("cfd_postprocess_failed", reason, 409)
         with _lock:
             fresh = _read(path)
             merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
