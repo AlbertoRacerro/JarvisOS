@@ -44,6 +44,7 @@ import {
   type ConsultBlock
 } from "../../api/threads";
 import { answerNow, sendNote, stopThread, type ActiveModel, type Effort, type Thinking } from "../../api/chatTools";
+import { activateLocalModel, readLocalModels, type LocalModels } from "../../api/llamaRuntime";
 import { useDictation } from "../bubu/useDictation";
 import AnswerText from "./AnswerText";
 import { AttachmentChips, useChatAttachments, type ChatAttachment } from "./chatAttachments";
@@ -349,6 +350,8 @@ export function useJarvisSidecar(
   const [routeClass, setRouteClass] = useState("");
   const [optionsError, setOptionsError] = useState(false);
   const [activeModel, setActiveModel] = useState<ActiveModel | null>(null);
+  const [localModels, setLocalModels] = useState<LocalModels | null>(null);
+  const [switchingModelId, setSwitchingModelId] = useState<string | null>(null);
   const [effort, setEffort] = useState<Effort | null>(storedEffort);
   const [wide, setWide] = useState(() => { try { return window.localStorage.getItem(WIDE_STORAGE_KEY) === "1"; } catch { return false; } });
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
@@ -374,24 +377,63 @@ export function useJarvisSidecar(
     ? (currentRoleOption.unavailable_reason ?? `The configured model for ${currentRoleOption.display_name} is unavailable.`)
     : null;
 
-  useEffect(() => {
-    let alive = true;
-    const refresh = () => void getConversationOptions().then(result => {
-      if (!alive) return;
-      setRoutes(result.routes);
-      setActiveModel(result.active_model ?? null);
-      const incomingRoles = result.roles ?? result.routes.find(r => r.execution_class === "agent")?.roles;
-      if (incomingRoles && incomingRoles.length > 0) {
-        setHermesRoles(incomingRoles);
-      }
-      setRoutesLoaded(true);
-      setOptionsError(false);
-      setRouteClass(current => preferredRoute(result.routes, current));
-    }).catch(() => { if (alive) setOptionsError(true); });
-    refresh();
-    const timer = window.setInterval(refresh, 5000);
-    return () => { alive = false; window.clearInterval(timer); };
+  const refreshOptionsAndModels = useCallback(() => {
+    return Promise.all([
+      getConversationOptions().then(result => {
+        setRoutes(result.routes);
+        setActiveModel(result.active_model ?? null);
+        const incomingRoles = result.roles ?? result.routes.find(r => r.execution_class === "agent")?.roles;
+        if (incomingRoles && incomingRoles.length > 0) {
+          setHermesRoles(incomingRoles);
+        }
+        setRoutesLoaded(true);
+        setOptionsError(false);
+        setRouteClass(current => preferredRoute(result.routes, current));
+      }).catch(() => { setOptionsError(true); }),
+      readLocalModels().then(result => {
+        setLocalModels(result);
+        setSwitchingModelId(current => {
+          if (!current) return null;
+          const target = result.models.find(item => item.id === current);
+          if (!target) return null;
+          if (target.state === "ready" || target.state === "failed" || target.state === "requires host start") {
+            return null;
+          }
+          return current;
+        });
+      }).catch(() => {}),
+    ]);
   }, []);
+
+  const anyLocalModelLoading = Boolean(
+    switchingModelId || localModels?.models.some(item => item.id === localModels.active_id && item.state === "loading")
+  );
+
+  useEffect(() => {
+    void refreshOptionsAndModels();
+    const timer = window.setInterval(() => { void refreshOptionsAndModels(); }, anyLocalModelLoading ? 2000 : 5000);
+    return () => { window.clearInterval(timer); };
+  }, [refreshOptionsAndModels, anyLocalModelLoading]);
+
+  const switchLocalModel = useCallback(async (modelId: string) => {
+    if (switchingModelId) return;
+    setSwitchingModelId(modelId);
+    setError(null);
+    try {
+      const nextStatus = await activateLocalModel(modelId);
+      await refreshOptionsAndModels();
+      if (nextStatus.reason_code && !["LLAMACPP_LOADING", "LLAMACPP_RECOVERING"].includes(nextStatus.reason_code)) {
+        setError(nextStatus.message || `Cambio modello non riuscito (${nextStatus.reason_code}).`);
+        setSwitchingModelId(null);
+      } else if (nextStatus.model_loaded && nextStatus.runtime_reachable) {
+        setSwitchingModelId(null);
+      }
+    } catch (caught) {
+      setSwitchingModelId(null);
+      setError(caught instanceof Error ? caught.message : "Impossibile cambiare il modello locale.");
+      void refreshOptionsAndModels();
+    }
+  }, [switchingModelId, refreshOptionsAndModels]);
 
   // Relay availability and the allowed agent list are host configuration, not
   // per-workspace state; fetch once and let the agent select pick up a default.
@@ -1717,7 +1759,15 @@ export function useJarvisSidecar(
       </div>
       <div className="jarvis-sidecar__composer-bar">
         <ResponderMenu items={optionItems} disabled={submitting || relayWorking}>{activeResponderName} ▾</ResponderMenu>
-        <ChatHud model={isAgent || activeRoute?.execution_class === "local_compute" ? activeModel : null} live={live} last={lastUsage} />
+        <ChatHud
+          model={isAgent || activeRoute?.execution_class === "local_compute" ? activeModel : null}
+          live={live}
+          last={lastUsage}
+          localModels={localModels}
+          switchingModelId={switchingModelId}
+          disabled={turnRunning || submitting || relayWorking}
+          onSelectModel={(id) => { void switchLocalModel(id); }}
+        />
         {sendDisabledReason && !effectiveRouteAvailable && composerTarget === "jarvis" ? <small className="jarvis-sidecar__hint">{roleUnavailableReason ?? sendDisabledReason}</small> : null}
       </div>
     </form>

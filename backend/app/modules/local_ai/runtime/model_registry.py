@@ -56,6 +56,21 @@ class ModelEntry:
     binary_path: str | None = None
     library_dirs: tuple[str, ...] | None = None
     pinned_build_id: str | None = None
+    engine: str | None = None
+
+
+def engine_label_for_entry(entry: ModelEntry) -> str:
+    """Human-readable engine/version name for UI info disclosure (never a host path or pinned build id)."""
+    if entry.engine:
+        return entry.engine
+    match = re.search(r"\(([^()]+)\)", entry.label)
+    if match:
+        candidate = match.group(1).strip()
+        if candidate:
+            return candidate
+    if entry.runtime == "llama_cpp":
+        return "llama.cpp"
+    return "Strata"
 
 
 def _has_control_char(value: str) -> bool:
@@ -360,6 +375,10 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
             library_dirs_raw = row.get("library_dirs")
             pinned_build_id_raw = row.get("pinned_build_id")
             served_model_raw = row.get("served_model")
+            engine_raw = row.get("engine")
+            engine: str | None = None
+            if engine_raw is not None:
+                engine = _validate_short_token(engine_raw, "engine")
 
             binary_path: str | None = None
             library_dirs: tuple[str, ...] | None = None
@@ -418,6 +437,7 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
                 binary_path=binary_path,
                 library_dirs=library_dirs,
                 pinned_build_id=pinned_build_id,
+                engine=engine,
             )
             if (
                 not isinstance(entry.id, str)
@@ -600,8 +620,16 @@ def list_models() -> dict[str, Any]:
                 "id": entry.id,
                 "label": entry.label,
                 "runtime": entry.runtime,
+                "engine": engine_label_for_entry(entry),
                 "qualification": entry.qualification,
                 "model_file": model_file,
+                "served_model": entry.served_model,
+                "ctx_size": entry.ctx_size,
+                "vision": entry.vision,
+                "thinking": entry.thinking,
+                "native_tools": entry.native_tools,
+                "port": entry.port,
+                "unit": entry.unit,
                 "installed": installed,
                 "digest_state": digest_state,
                 "state": state,
@@ -638,12 +666,20 @@ def list_models() -> dict[str, Any]:
                     state = "stopped"
             else:
                 state = "stopped"
+            shared_cfg = llama_cpp_runtime_config()
             models.append({
                 "id": entry.id,
                 "label": entry.label,
                 "runtime": entry.runtime,
+                "engine": engine_label_for_entry(entry),
                 "qualification": entry.qualification,
                 "model_file": Path(entry.model_path).name,
+                "served_model": entry.served_model,
+                "ctx_size": entry.ctx_size or getattr(shared_cfg, "ctx_size", None),
+                "vision": entry.vision if entry.vision is not None else getattr(shared_cfg, "vision", None),
+                "thinking": entry.thinking or getattr(shared_cfg, "thinking", None),
+                "native_tools": entry.native_tools,
+                "port": getattr(shared_cfg, "port", None),
                 "installed": installed,
                 "digest_state": digest_state,
                 "state": state,

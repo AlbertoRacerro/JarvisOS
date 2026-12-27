@@ -39,3 +39,13 @@ export function modelDisplayName(modelId: string | null | undefined, agent?: str
 function capitalise(word: string): string {
   return word ? word[0].toUpperCase() + word.slice(1) : word;
 }
+
+/** Short human model name for the chat selector, stripping engine tags like "(Basalt)" and "- superato". */
+export function shortModelLabel(label: string | null | undefined, modelId?: string | null): string {
+  const cleaned = (label ?? "")
+    .replace(/\s*-\s*superato\b.*$/i, "")
+    .replace(/\s*\([^()]*\)\s*$/, "")
+    .trim();
+  if (cleaned) return modelDisplayName(cleaned);
+  return modelDisplayName(modelId);
+}

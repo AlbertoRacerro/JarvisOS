@@ -26,8 +26,17 @@ export const controlLlama = (action: LlamaAction) => request(action);
 
 export type LocalModelEntry = {
   id: string; label: string; runtime: "llama_cpp" | "strata";
+  engine?: string | null;
   qualification: "default" | "qualified" | "under_qualification";
-  model_file: string; installed: boolean;
+  model_file: string;
+  served_model?: string | null;
+  ctx_size?: number | null;
+  vision?: boolean | null;
+  thinking?: string | null;
+  native_tools?: boolean | null;
+  port?: number | null;
+  unit?: string | null;
+  installed: boolean;
   digest_state: "missing" | "hashing" | "not_verified" | "verified" | "mismatch";
   state?: "loading" | "ready" | "stopped" | "failed" | "requires host start" | string;
   state_reason?: string | null;
