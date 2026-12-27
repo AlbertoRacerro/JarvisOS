@@ -804,3 +804,471 @@ def test_c4_partial_during_other_flows_never_counts_as_pass(
     assert res["partial"] is True
     assert res["passed"] is False
     assert res["stopped_reason"] == "suite_budget_exhausted"
+
+
+def test_fit_inlet_diameter_exhausted_nonconvergent_changing_guess_returns_executed_diameter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    val = _load_iate_val()
+    target_020 = 0.002355
+    executed_diameters: list[float] = []
+
+    def fake_run_cfd(**kwargs: Any) -> tuple[dict[str, Any], Path]:
+        idx = len(executed_diameters) + 1
+        d_val = float(kwargs["values"]["bubble_diameter_m"])
+        executed_diameters.append(d_val)
+        case_dir = tmp_path / f"fit_case_{idx}"
+        case_dir.mkdir(parents=True, exist_ok=True)
+        return (
+            _fake_detail(
+                run_id=f"fit-run-{idx}",
+                component_id=kwargs["component"]["id"],
+                mesh_run_id=kwargs["mesh_id"],
+                state="finished",
+                status="finished",
+                observables={"dispersion_gas_holdup": 0.02, "liquid_volume_drift_rel": 0.001, "final_time_s": 60.0},
+            ),
+            case_dir,
+        )
+
+    def fake_plane_d32(case_dir: Path, z_plane_m: float, *_a: Any, **_kw: Any) -> dict[str, Any]:
+        idx = int(case_dir.name.split("_")[-1])
+        d_used = executed_diameters[idx - 1]
+        if z_plane_m == val.PRADES_PLANE_020_M:
+            # Stay >5% below target_020 while nudging upward so every iteration generates a new next_guess.
+            return {"central_d32_m": round(0.00220 + 0.00001 * (idx - 1), 7), "half_window_rel_diff": 0.01}
+        return {"central_d32_m": round(d_used + 0.0004, 7), "half_window_rel_diff": 0.01}
+
+    monkeypatch.setattr(val, "_run_cfd", fake_run_cfd)
+    monkeypatch.setattr(val, "_plane_d32", fake_plane_d32)
+
+    base_settings = val._prades_base_settings(40, _args())
+    fit = val._fit_inlet_diameter(
+        project_id="p1",
+        version_id="v1",
+        component={"id": "comp-fit", "revision": 1},
+        mesh_id="mesh-fit",
+        base_settings=base_settings,
+        target_020=target_020,
+        d_slice=0.02,
+        timeout_s=120.0,
+        max_iters=3,
+    )
+
+    assert fit["converged"] is False
+    assert len(fit["history"]) == 3
+    assert len(set(executed_diameters)) == 3
+    pairs = [(item["bubble_diameter_m"], item["d32_020_m"]) for item in fit["history"]]
+    unexecuted_next = val._next_diameter_guess(pairs, target_020)
+    assert unexecuted_next != executed_diameters[-1]
+    assert fit["bubble_diameter_m"] == pytest.approx(executed_diameters[-1])
+    assert fit["bubble_diameter_m"] == pytest.approx(fit["history"][-1]["bubble_diameter_m"])
+    assert fit["plane_020"]["central_d32_m"] == pytest.approx(fit["history"][-1]["d32_020_m"])
+
+    # Also verify _run_c4 records the actual executed diameter in trial settings & fitted_bubble_diameter_m.
+    executed_diameters.clear()
+    monkeypatch.setattr(
+        val,
+        "_setup_and_mesh",
+        lambda **kw: ({"id": f"comp-{kw['label']}", "revision": 1}, f"mesh-{kw['label']}"),
+    )
+    orig_fit = val._fit_inlet_diameter
+    monkeypatch.setattr(val, "_fit_inlet_diameter", lambda **kw: orig_fit(**{**kw, "max_iters": 3}))
+    ckpt = tmp_path / "nonconv_ckpt.json"
+    res = val._run_c4("proj", "ver", "ws", _args(), include_other_flows=False, checkpoint_path=ckpt)
+    assert res["passed"] is False
+    first_trial = res["completed_trials"][0]
+    assert first_trial["fit_converged"] is False
+    assert len(first_trial["fit_iterations"]) == 3
+    last_exec_d = first_trial["fit_iterations"][-1]["bubble_diameter_m"]
+    assert first_trial["fitted_bubble_diameter_m"] == pytest.approx(last_exec_d)
+    assert first_trial["settings"]["bubble_diameter_m"] == pytest.approx(last_exec_d)
+    assert first_trial["measured"]["plane_020"]["central_d32_m"] == pytest.approx(
+        first_trial["fit_iterations"][-1]["d32_020_m"]
+    )
+
+
+@pytest.mark.parametrize("post_stop_state", ["stopped", "stopping"])
+def test_c4_suite_expiry_mid_cfd_first_iteration_preserves_active_ids_settings_termination(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, post_stop_state: str
+) -> None:
+    val = _load_iate_val()
+    now = [0.0]
+    budget = val.SuiteBudget(overall_budget_s=10.0, per_call_ceiling_s=10.0, clock=lambda: now[0])
+    ckpt = tmp_path / f"c4_first_iter_{post_stop_state}.json"
+    stopped_calls: list[tuple[str, str, str, str]] = []
+
+    monkeypatch.setattr(
+        val,
+        "_setup_and_mesh",
+        lambda **kw: ({"id": f"comp-{kw['label']}", "revision": 1}, f"mesh-{kw['label']}"),
+    )
+
+    fake_design_comps = types.ModuleType("app.modules.workspaces.design_components")
+    fake_design_comps.list_design_components = lambda _p, _v: [
+        types.SimpleNamespace(id="comp-c4_prades_base", model_dump=lambda: {"id": "comp-c4_prades_base", "revision": 2})
+    ]
+
+    fake_generic_cfd = types.ModuleType("app.modules.workspaces.design_generic_cfd")
+
+    class _FakeSetupSet:
+        @staticmethod
+        def model_validate(payload: dict[str, Any]) -> dict[str, Any]:
+            return payload
+
+    poll_count = 0
+
+    def fake_get_run(*_a: Any) -> dict[str, Any]:
+        nonlocal poll_count
+        poll_count += 1
+        if poll_count == 1:
+            now[0] += 12.0  # exhaust 10s overall suite budget during first CFD poll
+            return {"run_id": "cfd-iter0-run", "state": "running", "reasons": []}
+        return {"run_id": "cfd-iter0-run", "state": post_stop_state, "reasons": []}
+
+    def fake_stop_run(p: str, v: str, c: str, r: str) -> dict[str, Any]:
+        stopped_calls.append((p, v, c, r))
+        return {
+            "run_id": r,
+            "component_id": c,
+            "state": "stopping",
+            "stop": "requested",
+            "stop_mode": "discard",
+            "stop_requested_at": "2026-12-27T11:00:00Z",
+        }
+
+    fake_generic_cfd.GenericCfdSetupSet = _FakeSetupSet
+    fake_generic_cfd.set_component_generic_cfd_setup = lambda *_a: None
+    fake_generic_cfd.start_component_generic_cfd_run = lambda _p, _v, comp_id: {
+        "run_id": "cfd-iter0-run",
+        "component_id": comp_id,
+        "mesh_run_id": "mesh-c4_prades_base",
+        "setup_digest": "sha256:setup-iter0",
+        "candidate_digest": "sha256:cand-iter0",
+        "mesh_setup_digest": "sha256:mesh-setup-iter0",
+        "state": "queued",
+        "started_at": "2026-12-27T10:59:55Z",
+    }
+    fake_generic_cfd.get_component_generic_cfd_run = fake_get_run
+    fake_generic_cfd.stop_component_generic_cfd_run = fake_stop_run
+
+    fake_case_runs = types.ModuleType("app.modules.bluecad.cfd_pipe.case_runs")
+    fake_case_runs._run_dir = lambda _ws, comp_id, run_id: tmp_path / comp_id / run_id
+
+    monkeypatch.setitem(sys.modules, "app.modules.workspaces.design_components", fake_design_comps)
+    monkeypatch.setitem(sys.modules, "app.modules.workspaces.design_generic_cfd", fake_generic_cfd)
+    monkeypatch.setitem(sys.modules, "app.modules.bluecad.cfd_pipe.case_runs", fake_case_runs)
+    monkeypatch.setattr(val, "open_data_ws", lambda _p, _v: _NullWsCtx("ws-1"))
+    monkeypatch.setattr(val.time, "sleep", lambda _s: None)
+
+    res = val._run_c4(
+        "proj",
+        "ver",
+        "ws",
+        _args(timeout_s=10.0, suite_budget_s=10.0),
+        include_other_flows=False,
+        checkpoint_path=ckpt,
+        budget=budget,
+    )
+    assert stopped_calls == [("proj", "ver", "comp-c4_prades_base", "cfd-iter0-run")]
+    assert res["partial"] is True
+    assert res["passed"] is False
+    assert res["stopped_reason"] == "suite_budget_exhausted"
+
+    disk = json.loads(ckpt.read_text(encoding="utf-8"))
+    assert disk["completed_trials"] == []
+    active = disk["active_trial"]
+    assert active["trial_id"] == "flow_40_base"
+    assert active["fit_iterations"] == []
+    assert active["identifiers"] == {
+        "run_id": "cfd-iter0-run",
+        "component_id": "comp-c4_prades_base",
+        "mesh_run_id": "mesh-c4_prades_base",
+        "setup_digest": "sha256:setup-iter0",
+        "candidate_digest": "sha256:cand-iter0",
+        "mesh_setup_digest": "sha256:mesh-setup-iter0",
+    }
+    assert active["settings"]["bubble_diameter_m"] == pytest.approx(0.002355)
+    assert active["settings"]["wall_seconds"] == 10
+    assert active["termination"]["state"] == post_stop_state
+    assert active["termination"]["stop_requested"] is True
+    assert active["termination"]["stop_status"] == "requested"
+    assert active["termination"]["stop_mode"] == "discard"
+    assert active["termination"]["limit"] == {"name": "suite_budget_s", "value": 10.0}
+    assert active["active_iteration"]["iter"] == 0
+    assert active["active_iteration"]["identifiers"] == active["identifiers"]
+    assert active["active_iteration"]["settings"]["bubble_diameter_m"] == pytest.approx(0.002355)
+    assert active["active_iteration"]["termination"]["state"] == post_stop_state
+    if post_stop_state == "stopping":
+        assert active["termination"]["active"] is True
+        assert any("remains active" in item for item in disk["limitations"])
+    else:
+        assert active["termination"]["active"] is False
+
+
+def _install_fake_mesh_modules(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    get_mesh_fn: Any,
+    stop_fn: Any | None = None,
+    saved_limits_out: list[dict[str, Any]] | None = None,
+    mesh_run_id: str = "mesh-run-1",
+) -> None:
+    val = _load_iate_val()
+    monkeypatch.setattr(val, "build_candidate", lambda *_a, **_kw: "cand-1")
+    monkeypatch.setattr(val.time, "sleep", lambda _s: None)
+
+    fake_design_comps = types.ModuleType("app.modules.workspaces.design_components")
+    fake_design_comps.ComponentCreate = lambda **kw: kw
+    fake_design_comps.GeometryAttachment = lambda **kw: kw
+    fake_design_comps.create_design_component = lambda _p, _v, _req: types.SimpleNamespace(
+        model_dump=lambda: {"id": "comp-mesh-1", "revision": 1}
+    )
+    fake_design_comps.attach_component_geometry = lambda _p, _v, comp_id, _req: types.SimpleNamespace(
+        model_dump=lambda: {"id": comp_id, "revision": 2}
+    )
+    fake_design_comps.list_design_components = lambda _p, _v: [
+        types.SimpleNamespace(id="comp-mesh-1", model_dump=lambda: {"id": "comp-mesh-1", "revision": 3})
+    ]
+    if stop_fn is not None:
+        fake_design_comps.stop_component_cfd_run = stop_fn
+
+    fake_design_mesh = types.ModuleType("app.modules.workspaces.design_mesh")
+
+    class _FakeMeshSetupSet:
+        @staticmethod
+        def model_validate(payload: dict[str, Any]) -> dict[str, Any]:
+            if saved_limits_out is not None:
+                saved_limits_out.append(dict(payload["limits"]["values"]))
+            return payload
+
+    fake_design_mesh.MeshSetupSet = _FakeMeshSetupSet
+    fake_design_mesh.component_mesh_faces = lambda *_a: {
+        "candidate_digest": "sha256:cand-mesh-1",
+        "solids": [
+            {
+                "part_id": "column",
+                "faces": [
+                    {"id": "col-bot", "center": [0.0, 0.0, 0.0]},
+                    {"id": "col-top", "center": [0.0, 0.0, 1.0]},
+                ],
+            },
+            {
+                "part_id": "sparger",
+                "faces": [
+                    {"id": "sp-bot", "center": [0.0, 0.0, 0.04]},
+                    {"id": "sp-top", "center": [0.0, 0.0, 0.06]},
+                ],
+            },
+        ],
+    }
+    fake_design_mesh.set_component_mesh_setup = lambda *_a: None
+    fake_design_mesh.start_component_mesh_run = lambda _p, _v, comp_id: {
+        "run_id": mesh_run_id,
+        "component_id": comp_id,
+        "state": "queued",
+        "setup_digest": "sha256:mesh-setup-1",
+        "candidate_digest": "sha256:cand-mesh-1",
+    }
+    fake_design_mesh.get_component_mesh_run = get_mesh_fn
+
+    monkeypatch.setitem(sys.modules, "app.modules.workspaces.design_components", fake_design_comps)
+    monkeypatch.setitem(sys.modules, "app.modules.workspaces.design_mesh", fake_design_mesh)
+
+
+def test_setup_and_mesh_poll_happy_path_and_timeout_supported_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    val = _load_iate_val()
+    now = [0.0]
+
+    # 1. Happy-path poll: queued -> running -> finished, with wall_seconds bound saved
+    happy_states = iter([
+        {"run_id": "mesh-ok", "state": "queued"},
+        {"run_id": "mesh-ok", "state": "running"},
+        {"run_id": "mesh-ok", "state": "finished", "mesh": {"status": "meshed"}},
+    ])
+    saved_limits: list[dict[str, Any]] = []
+    _install_fake_mesh_modules(
+        monkeypatch,
+        get_mesh_fn=lambda *_a: next(happy_states),
+        stop_fn=lambda *_a: {"state": "stopped"},
+        saved_limits_out=saved_limits,
+        mesh_run_id="mesh-ok",
+    )
+    happy_budget = val.SuiteBudget(overall_budget_s=100.0, per_call_ceiling_s=100.0, clock=lambda: now[0])
+    with val._budget_scope(happy_budget):
+        comp, mid = val._setup_and_mesh(
+            data_ws="ws-1",
+            project_id="p1",
+            version_id="v1",
+            geometry=val._prades_geometry(),
+            label="happy_mesh",
+            blocks=[10, 10, 10],
+        )
+    assert comp["id"] == "comp-mesh-1"
+    assert mid == "mesh-ok"
+    assert saved_limits[0]["wall_seconds"] == pytest.approx(100.0)
+
+    # 2. Timeout with supported cancellation transitioning to "stopped" (no overall budget exhausted)
+    now[0] = 0.0
+    stopped_calls: list[tuple[str, str, str, str]] = []
+    poll_idx = 0
+
+    def timeout_poll(*_a: Any) -> dict[str, Any]:
+        nonlocal poll_idx
+        poll_idx += 1
+        if poll_idx == 1:
+            now[0] += 1900.0  # exceeds 1800s mesh ceiling
+            return {"run_id": "mesh-to-stop", "state": "running"}
+        return {"run_id": "mesh-to-stop", "state": "stopped", "stop_mode": "discard"}
+
+    def ok_stop(p: str, v: str, c: str, r: str) -> dict[str, Any]:
+        stopped_calls.append((p, v, c, r))
+        return {"run_id": r, "state": "stopping", "stop": "requested", "stop_mode": "discard"}
+
+    _install_fake_mesh_modules(
+        monkeypatch,
+        get_mesh_fn=timeout_poll,
+        stop_fn=ok_stop,
+        mesh_run_id="mesh-to-stop",
+    )
+    per_call_budget = val.SuiteBudget(overall_budget_s=5000.0, per_call_ceiling_s=5000.0, clock=lambda: now[0])
+    with val._budget_scope(per_call_budget), pytest.raises(val.MeshRunTimeoutError) as exc_info:
+        val._setup_and_mesh(
+            data_ws="ws-1",
+            project_id="p1",
+            version_id="v1",
+            geometry=val._prades_geometry(),
+            label="timeout_mesh",
+            blocks=[10, 10, 10],
+        )
+    assert isinstance(exc_info.value, RuntimeError)
+    assert stopped_calls == [("p1", "v1", "comp-mesh-1", "mesh-to-stop")]
+    ctx = exc_info.value.active_context
+    assert ctx is not None
+    assert ctx["active"] is False
+    assert ctx["state"] == "stopped"
+    assert ctx["stop_requested"] is True
+    assert ctx["identifiers"]["mesh_run_id"] == "mesh-to-stop"
+    assert ctx["identifiers"]["component_id"] == "comp-mesh-1"
+
+
+def test_setup_and_mesh_timeout_active_mesh_and_unavailable_stop_reports_limitation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    val = _load_iate_val()
+
+    # 1. Mesh remains active ("stopping") after supported stop request -> reports limitation & active IDs
+    now = [0.0]
+    _install_fake_mesh_modules(
+        monkeypatch,
+        get_mesh_fn=lambda *_a: (now.__setitem__(0, now[0] + 2000.0), {"run_id": "mesh-stuck", "state": "running"})[1]
+        if now[0] == 0.0
+        else {"run_id": "mesh-stuck", "state": "stopping"},
+        stop_fn=lambda _p, _v, _c, r: {"run_id": r, "state": "stopping", "stop": "requested"},
+        mesh_run_id="mesh-stuck",
+    )
+    budget1 = val.SuiteBudget(overall_budget_s=5000.0, per_call_ceiling_s=5000.0, clock=lambda: now[0])
+    with val._budget_scope(budget1), pytest.raises(val.MeshRunTimeoutError) as exc1:
+        val._setup_and_mesh(
+            data_ws="ws-1",
+            project_id="p1",
+            version_id="v1",
+            geometry=val._prades_geometry(),
+            label="stuck_mesh",
+            blocks=[10, 10, 10],
+        )
+    ctx1 = exc1.value.active_context
+    assert ctx1 is not None
+    assert ctx1["active"] is True
+    assert ctx1["state"] == "stopping"
+    assert ctx1["stop_requested"] is True
+    assert ctx1["identifiers"]["mesh_run_id"] == "mesh-stuck"
+    assert ctx1["identifiers"]["component_id"] == "comp-mesh-1"
+    assert any("no OS process killed" in item for item in ctx1["limitations"])
+
+    # 2. Stop endpoint fails/unavailable AND remaining budget < 10s (wall_seconds minimum clamp)
+    now[0] = 0.0
+    saved_limits: list[dict[str, Any]] = []
+
+    def broken_stop(*_a: Any) -> dict[str, Any]:
+        raise RuntimeError("stop route unavailable")
+
+    def always_running(*_a: Any) -> dict[str, Any]:
+        now[0] += 5.0
+        return {"run_id": "mesh-unavail", "state": "running"}
+
+    _install_fake_mesh_modules(
+        monkeypatch,
+        get_mesh_fn=always_running,
+        stop_fn=broken_stop,
+        saved_limits_out=saved_limits,
+        mesh_run_id="mesh-unavail",
+    )
+    budget2 = val.SuiteBudget(overall_budget_s=4.0, per_call_ceiling_s=10.0, clock=lambda: now[0])
+    with val._budget_scope(budget2), pytest.raises(val.SuiteBudgetExhausted) as exc2:
+        val._setup_and_mesh(
+            data_ws="ws-1",
+            project_id="p1",
+            version_id="v1",
+            geometry=val._prades_geometry(),
+            label="unavail_mesh",
+            blocks=[10, 10, 10],
+        )
+    assert saved_limits[0]["wall_seconds"] == pytest.approx(10.0)
+    ctx2 = exc2.value.active_context
+    assert ctx2 is not None
+    assert ctx2["active"] is True
+    assert ctx2["state"] == "running"
+    assert ctx2["stop_requested"] is False
+    assert "stop route unavailable" in (ctx2["stop_error"] or "")
+    assert ctx2["identifiers"]["mesh_run_id"] == "mesh-unavail"
+    assert ctx2["identifiers"]["component_id"] == "comp-mesh-1"
+    assert any("wall_seconds minimum" in item for item in ctx2["limitations"])
+    assert any("cancellation unavailable or failed" in item for item in ctx2["limitations"])
+
+
+def test_c4_mesh_budget_expiry_preserves_active_mesh_and_ids_in_checkpoint(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    val = _load_iate_val()
+    now = [0.0]
+    ckpt = tmp_path / "c4_mesh_expiry_ckpt.json"
+
+    def poll_mesh(*_a: Any) -> dict[str, Any]:
+        if now[0] == 0.0:
+            now[0] += 15.0  # exceeds 12s budget during c4_prades_base mesh
+            return {"run_id": "mesh-c4-exp", "state": "running"}
+        return {"run_id": "mesh-c4-exp", "state": "stopping"}
+
+    _install_fake_mesh_modules(
+        monkeypatch,
+        get_mesh_fn=poll_mesh,
+        stop_fn=lambda _p, _v, _c, r: {"run_id": r, "state": "stopping", "stop": "requested"},
+        mesh_run_id="mesh-c4-exp",
+    )
+    budget = val.SuiteBudget(overall_budget_s=12.0, per_call_ceiling_s=12.0, clock=lambda: now[0])
+    res = val._run_c4(
+        "proj",
+        "ver",
+        "ws",
+        _args(timeout_s=12.0, suite_budget_s=12.0),
+        include_other_flows=False,
+        checkpoint_path=ckpt,
+        budget=budget,
+    )
+    assert res["partial"] is True
+    assert res["passed"] is False
+    assert res["stopped_reason"] == "suite_budget_exhausted"
+    assert res["active_mesh"]["active"] is True
+    assert res["active_mesh"]["state"] == "stopping"
+    assert res["active_mesh"]["identifiers"]["mesh_run_id"] == "mesh-c4-exp"
+    assert res["active_mesh"]["identifiers"]["component_id"] == "comp-mesh-1"
+    assert any("remains active" in item for item in res["limitations"])
+
+    disk = json.loads(ckpt.read_text(encoding="utf-8"))
+    assert disk["active_mesh"]["active"] is True
+    assert disk["active_mesh"]["identifiers"]["mesh_run_id"] == "mesh-c4-exp"
+    assert disk["active_mesh"]["termination"]["limit"] == {"name": "suite_budget_s", "value": 12.0}
+

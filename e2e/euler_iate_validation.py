@@ -256,6 +256,26 @@ def _extract_run_diagnostics(
 class SuiteBudgetExhausted(RuntimeError):
     """Raised when the optional overall suite wall-clock time budget is exhausted."""
 
+    def __init__(self, message: str, *, active_context: Mapping[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.active_context: dict[str, Any] | None = (
+            _sanitize_json_value(active_context, max_items=64)
+            if isinstance(active_context, Mapping)
+            else None
+        )
+
+
+class MeshRunTimeoutError(RuntimeError):
+    """Raised when a mesh run exceeds its timeout without exhausting the suite budget."""
+
+    def __init__(self, message: str, *, active_context: Mapping[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.active_context: dict[str, Any] | None = (
+            _sanitize_json_value(active_context, max_items=64)
+            if isinstance(active_context, Mapping)
+            else None
+        )
+
 
 class SuiteBudget:
     """Optional overall suite wall-clock time budget with per-call timeout ceiling."""
@@ -330,6 +350,9 @@ class SuiteBudget:
 _ACTIVE_BUDGET: contextvars.ContextVar[SuiteBudget | None] = contextvars.ContextVar(
     "euler_iate_active_budget", default=None
 )
+_ACTIVE_RUN_OBSERVER: contextvars.ContextVar[Callable[[dict[str, Any]], None] | None] = contextvars.ContextVar(
+    "euler_iate_active_run_observer", default=None
+)
 
 
 @contextlib.contextmanager
@@ -342,6 +365,24 @@ def _budget_scope(budget: SuiteBudget | None) -> Iterator[None]:
         yield
     finally:
         _ACTIVE_BUDGET.reset(token)
+
+
+@contextlib.contextmanager
+def _active_run_scope(observer: Callable[[dict[str, Any]], None] | None) -> Iterator[None]:
+    if observer is None:
+        yield
+        return
+    token = _ACTIVE_RUN_OBSERVER.set(observer)
+    try:
+        yield
+    finally:
+        _ACTIVE_RUN_OBSERVER.reset(token)
+
+
+def _notify_active_run(payload: Mapping[str, Any]) -> None:
+    observer = _ACTIVE_RUN_OBSERVER.get()
+    if observer is not None:
+        observer(_sanitize_json_value(payload, max_items=64))
 
 
 def _resolve_budget(args: argparse.Namespace, budget: SuiteBudget | None = None) -> SuiteBudget:
@@ -447,6 +488,7 @@ def _setup_and_mesh(
     blocks: list[int],
     mesh_overrides: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
+    from app.modules.bluecad.cfd_pipe.mesh_limits import LIMIT_FIELDS
     from app.modules.workspaces.design_components import (
         ComponentCreate,
         GeometryAttachment,
@@ -461,6 +503,10 @@ def _setup_and_mesh(
         set_component_mesh_setup,
         start_component_mesh_run,
     )
+
+    active_budget = _ACTIVE_BUDGET.get()
+    if active_budget is not None:
+        active_budget.check(f"mesh setup {label}")
 
     comp = create_design_component(
         project_id,
@@ -491,6 +537,20 @@ def _setup_and_mesh(
         "enclosure_wall": {"name": "walls", "faces": sorted(f["id"] for f in by_part["column"] if f is not column_top)},
         "solid_wall": {"name": "sparger_wall", "faces": sorted(f["id"] for f in by_part["sparger"] if f is not sparger_top)},
     }
+    mesh_timeout_s = (
+        active_budget.next_call_timeout_s(1800.0, context=f"mesh setup {label}")
+        if active_budget is not None
+        else 1800.0
+    )
+    wall_field = LIMIT_FIELDS["wall_seconds"]
+    wall_min = float(wall_field.minimum)
+    wall_max = float(wall_field.maximum) if wall_field.maximum is not None else float(mesh_timeout_s)
+    admitted_wall_s = min(max(float(mesh_timeout_s), wall_min), wall_max)
+    wall_bound_clamped = float(mesh_timeout_s) < wall_min
+    limits_values: dict[str, Any] = {
+        "memory_bytes": MEMORY_LIMIT_MB * MIB,
+        "wall_seconds": admitted_wall_s,
+    }
     mesh_values: dict[str, Any] = {"blocks": blocks, **(mesh_overrides or {})}
     set_component_mesh_setup(
         project_id,
@@ -499,19 +559,41 @@ def _setup_and_mesh(
         MeshSetupSet.model_validate({
             "mapping": mapping,
             "settings": {"values": mesh_values, "sources": {k: "user" for k in mesh_values}},
-            "limits": {"values": {"memory_bytes": MEMORY_LIMIT_MB * MIB}, "sources": {"memory_bytes": "user"}},
+            "limits": {"values": limits_values, "sources": {k: "user" for k in limits_values}},
             "expected_revision": comp["revision"],
             "expected_active_version_id": version_id,
         }),
     )
-    active_budget = _ACTIVE_BUDGET.get()
     if active_budget is not None:
         active_budget.check(f"mesh setup {label}")
     comp = next(item.model_dump() for item in list_design_components(project_id, version_id) if item.id == comp["id"])
     mesh_run = start_component_mesh_run(project_id, version_id, comp["id"])
     mesh_id = mesh_run["run_id"]
+    mesh_settings_snapshot = _sanitize_json_value(
+        {"label": label, "blocks": blocks, **(mesh_overrides or {}), "limits": limits_values},
+        max_items=64,
+    )
+    _notify_active_run({
+        "kind": "mesh",
+        "active": True,
+        "state": _sanitize_opt_str(mesh_run.get("state")) or "queued",
+        "identifiers": {
+            "run_id": _sanitize_opt_str(mesh_id),
+            "component_id": _sanitize_opt_str(comp.get("id")),
+            "mesh_run_id": _sanitize_opt_str(mesh_id),
+            "setup_digest": _sanitize_opt_str(mesh_run.get("setup_digest"), max_len=128),
+            "candidate_digest": _sanitize_opt_str(mesh_run.get("candidate_digest"), max_len=128),
+            "mesh_setup_digest": _sanitize_opt_str(mesh_run.get("setup_digest"), max_len=128),
+        },
+        "settings": mesh_settings_snapshot,
+        "termination": {
+            "state": _sanitize_opt_str(mesh_run.get("state")) or "queued",
+            "active": True,
+            "started_at": _sanitize_opt_str(mesh_run.get("started_at")),
+        },
+    })
     clock = active_budget.clock if active_budget is not None else time.monotonic
-    deadline = clock() + 1800.0
+    deadline = clock() + float(mesh_timeout_s)
     if active_budget is not None and active_budget.deadline_monotonic is not None:
         deadline = min(deadline, active_budget.deadline_monotonic)
     while True:
@@ -519,11 +601,107 @@ def _setup_and_mesh(
         if mesh["state"] not in ("queued", "running", "stopping"):
             break
         if clock() > deadline:
-            if active_budget is not None and active_budget.exhausted():
-                raise SuiteBudgetExhausted(
-                    f"suite time budget exhausted during mesh run (component_id={comp['id']} mesh_run_id={mesh_id})"
+            stop_requested = False
+            stop_response: dict[str, Any] | None = None
+            stop_error: str | None = None
+            try:
+                from app.modules.workspaces.design_components import (
+                    stop_component_cfd_run,
                 )
-            raise RuntimeError(f"mesh run timed out (component_id={comp['id']} mesh_run_id={mesh_id})")
+
+                raw_stop = stop_component_cfd_run(project_id, version_id, comp["id"], mesh_id)
+                stop_requested = True
+                if isinstance(raw_stop, Mapping):
+                    stop_response = dict(raw_stop)
+            except Exception as exc:  # noqa: BLE001 - report unavailable/failed stop without killing OS processes
+                stop_error = _sanitize_text(f"{type(exc).__name__}: {exc}")
+
+            merged_mesh = {**(mesh_run if isinstance(mesh_run, Mapping) else {}), **dict(mesh), **(stop_response or {})}
+            if stop_requested and merged_mesh.get("state") in ("queued", "running", "stopping"):
+                settle_end = time.monotonic() + 2.0
+                for _ in range(10):
+                    if merged_mesh.get("state") not in ("queued", "running", "stopping"):
+                        break
+                    if time.monotonic() >= settle_end:
+                        break
+                    time.sleep(0.2)
+                    try:
+                        latest = get_component_mesh_run(project_id, version_id, comp["id"], mesh_id)
+                        if isinstance(latest, Mapping):
+                            merged_mesh = {**merged_mesh, **dict(latest)}
+                    except Exception as exc:  # noqa: BLE001
+                        stop_error = stop_error or _sanitize_text(f"{type(exc).__name__}: {exc}")
+                        break
+
+            final_state = _sanitize_opt_str(merged_mesh.get("state"))
+            still_active = final_state in ("queued", "running", "stopping")
+            limitations: list[str] = []
+            if wall_bound_clamped:
+                limitations.append(
+                    f"mesh wall_seconds minimum is {wall_min:g}s; requested timeout {mesh_timeout_s:g}s enforced by poll and stop"
+                )
+            if stop_error is not None:
+                limitations.append(f"supported mesh cancellation unavailable or failed: {stop_error}")
+            elif not stop_requested:
+                limitations.append("supported mesh cancellation was not requested")
+            if stop_response and stop_response.get("stop") == "noop" and still_active:
+                limitations.append("stop_component_cfd_run returned noop while mesh remained active")
+            if still_active:
+                limitations.append(
+                    f"mesh run remains active (state={final_state}) after timeout; no OS process killed"
+                )
+
+            budget_exhausted = active_budget is not None and active_budget.exhausted()
+            mesh_diag = _extract_run_diagnostics(
+                {**merged_mesh, "mesh_run_id": merged_mesh.get("run_id") or mesh_id},
+                run_id=mesh_id,
+                component_id=comp.get("id"),
+                mesh_id=mesh_id,
+            )
+            timeout_reason = (
+                f"suite_budget_exhausted: {active_budget.overall_budget_s:g}s"
+                if budget_exhausted
+                else f"mesh_timeout_exceeded: {mesh_timeout_s:g}s"
+            )
+            active_mesh_ctx: dict[str, Any] = {
+                "kind": "mesh",
+                "active": still_active,
+                "state": final_state,
+                "status": _sanitize_opt_str(merged_mesh.get("status")),
+                "live": bool(merged_mesh.get("live")) if isinstance(merged_mesh.get("live"), bool) else still_active,
+                "stop_requested": stop_requested,
+                "stop_status": _sanitize_opt_str(stop_response.get("stop")) if stop_response else None,
+                "stop_error": stop_error,
+                "limitations": limitations,
+                "identifiers": mesh_diag["run_identifiers"],
+                "settings": mesh_settings_snapshot,
+                "failure_reasons": _sanitize_text_list([*mesh_diag["failure_reasons"], timeout_reason, *limitations]),
+                "observable_errors": mesh_diag["observable_errors"],
+                "termination": {
+                    **mesh_diag["termination"],
+                    "active": still_active,
+                    "stop_requested": stop_requested,
+                    "stop_status": _sanitize_opt_str(stop_response.get("stop")) if stop_response else None,
+                    "stop_requested_at": _sanitize_opt_str(merged_mesh.get("stop_requested_at")),
+                    "stop_mode": _sanitize_opt_str(merged_mesh.get("stop_mode")),
+                    "limit": mesh_diag["termination"].get("limit") or {
+                        "name": "suite_budget_s" if budget_exhausted else "mesh_timeout_s",
+                        "value": active_budget.overall_budget_s if budget_exhausted else float(mesh_timeout_s),
+                    },
+                },
+            }
+            _notify_active_run(active_mesh_ctx)
+            if budget_exhausted:
+                raise SuiteBudgetExhausted(
+                    f"suite time budget exhausted during mesh run "
+                    f"(component_id={comp['id']} mesh_run_id={mesh_id} state={final_state} active={still_active})",
+                    active_context=active_mesh_ctx,
+                )
+            raise MeshRunTimeoutError(
+                f"mesh run timed out (component_id={comp['id']} mesh_run_id={mesh_id} "
+                f"state={final_state} active={still_active})",
+                active_context=active_mesh_ctx,
+            )
         time.sleep(2)
     if mesh["state"] != "finished" or (mesh.get("mesh") or {}).get("status") != "meshed":
         msg = _sanitize_text(mesh.get("message") or "")
@@ -551,11 +729,37 @@ def _run_cfd(
     )
 
     active_budget = _ACTIVE_BUDGET.get()
-    effective_timeout = (
-        active_budget.next_call_timeout_s(timeout_s, context="cfd run")
-        if active_budget is not None
-        else float(timeout_s)
-    )
+    if active_budget is not None:
+        try:
+            effective_timeout = active_budget.next_call_timeout_s(timeout_s, context="cfd run")
+        except SuiteBudgetExhausted as exc:
+            pre_ctx = {
+                "kind": "generic_flow",
+                "active": False,
+                "state": "not_started",
+                "stop_requested": False,
+                "limitations": [],
+                "identifiers": {
+                    "run_id": None,
+                    "component_id": _sanitize_opt_str(component.get("id")),
+                    "mesh_run_id": _sanitize_opt_str(mesh_id),
+                    "setup_digest": None,
+                    "candidate_digest": None,
+                    "mesh_setup_digest": None,
+                },
+                "settings": _sanitize_json_value(values, max_items=64),
+                "failure_reasons": [_sanitize_text(str(exc))],
+                "observable_errors": [],
+                "termination": {
+                    "state": "not_started",
+                    "active": False,
+                    "message": _sanitize_opt_str(str(exc)),
+                    "limit": {"name": "suite_budget_s", "value": active_budget.overall_budget_s},
+                },
+            }
+            raise SuiteBudgetExhausted(str(exc), active_context=pre_ctx) from exc
+    else:
+        effective_timeout = float(timeout_s)
     run_values = dict(values)
     if "wall_seconds" in run_values:
         capped_wall = min(float(run_values["wall_seconds"]), float(effective_timeout))
@@ -574,6 +778,28 @@ def _run_cfd(
     )
     run = start_component_generic_cfd_run(project_id, version_id, component["id"])
     run_id = run["run_id"]
+    clean_settings = _sanitize_json_value(run_values, max_items=64)
+    _notify_active_run({
+        "kind": "generic_flow",
+        "active": True,
+        "state": _sanitize_opt_str(run.get("state")) or "queued",
+        "identifiers": {
+            "run_id": _sanitize_opt_str(run_id),
+            "component_id": _sanitize_opt_str(run.get("component_id") or component.get("id")),
+            "mesh_run_id": _sanitize_opt_str(run.get("mesh_run_id") or mesh_id),
+            "setup_digest": _sanitize_opt_str(run.get("setup_digest"), max_len=128),
+            "candidate_digest": _sanitize_opt_str(run.get("candidate_digest"), max_len=128),
+            "mesh_setup_digest": _sanitize_opt_str(run.get("mesh_setup_digest"), max_len=128),
+        },
+        "settings": clean_settings,
+        "failure_reasons": [],
+        "observable_errors": [],
+        "termination": {
+            "state": _sanitize_opt_str(run.get("state")) or "queued",
+            "active": True,
+            "started_at": _sanitize_opt_str(run.get("started_at")),
+        },
+    })
     clock = active_budget.clock if active_budget is not None else time.monotonic
     call_start = clock()
     if active_budget is not None and active_budget.deadline_monotonic is not None:
@@ -581,18 +807,26 @@ def _run_cfd(
     else:
         deadline = call_start + effective_timeout + 600.0
     timed_out = False
+    stop_requested = False
+    stop_response: dict[str, Any] | None = None
+    stop_error: str | None = None
     while True:
         detail = get_component_generic_cfd_run(project_id, version_id, component["id"], run_id)
         if detail["state"] not in ("queued", "running", "stopping"):
             break
         if clock() > deadline:
             timed_out = True
-            with contextlib.suppress(Exception):
+            try:
                 from app.modules.workspaces.design_generic_cfd import (
                     stop_component_generic_cfd_run,
                 )
 
-                stop_component_generic_cfd_run(project_id, version_id, component["id"], run_id)
+                raw_stop = stop_component_generic_cfd_run(project_id, version_id, component["id"], run_id)
+                stop_requested = True
+                if isinstance(raw_stop, Mapping):
+                    stop_response = dict(raw_stop)
+            except Exception as exc:  # noqa: BLE001
+                stop_error = _sanitize_text(f"{type(exc).__name__}: {exc}")
             break
         time.sleep(5)
     comp_after = next(
@@ -603,27 +837,103 @@ def _run_cfd(
     component.update(comp_after)
     with open_data_ws(project_id, version_id) as data_ws:
         case_dir = _run_dir(data_ws, component["id"], run_id) / "case"
+    merged_detail: dict[str, Any] = {
+        **(run if isinstance(run, Mapping) else {}),
+        **(detail if isinstance(detail, Mapping) else {}),
+        **(stop_response or {}),
+    }
+    merged_detail.setdefault("run_id", run_id)
+    merged_detail.setdefault("component_id", component.get("id"))
+    merged_detail.setdefault("mesh_run_id", mesh_id)
     if timed_out:
+        if stop_requested and isinstance(stop_response, Mapping) and merged_detail.get("state") in (
+            "queued",
+            "running",
+            "stopping",
+        ):
+            settle_end = time.monotonic() + 2.0
+            for _ in range(10):
+                if merged_detail.get("state") not in ("queued", "running", "stopping"):
+                    break
+                if time.monotonic() >= settle_end:
+                    break
+                time.sleep(0.2)
+                try:
+                    latest = get_component_generic_cfd_run(project_id, version_id, component["id"], run_id)
+                    if isinstance(latest, Mapping):
+                        merged_detail = {**merged_detail, **dict(latest)}
+                except Exception as exc:  # noqa: BLE001
+                    stop_error = stop_error or _sanitize_text(f"{type(exc).__name__}: {exc}")
+                    break
+
+        diag = _extract_run_diagnostics(
+            merged_detail,
+            run_id=run_id,
+            component_id=str(component.get("id") or "") or None,
+            mesh_id=mesh_id,
+        )
+        final_state = diag["termination"].get("state")
+        still_active = final_state in ("queued", "running", "stopping")
+        limitations: list[str] = []
+        if stop_error is not None:
+            limitations.append(f"supported CFD cancellation unavailable or failed: {stop_error}")
+        elif not stop_requested:
+            limitations.append("supported CFD cancellation was not requested")
+        if still_active:
+            limitations.append(
+                f"CFD run remains active (state={final_state}) after supported stop request; no OS process killed"
+            )
         if active_budget is not None and active_budget.exhausted():
+            budget_reason = f"suite_budget_exhausted: {active_budget.overall_budget_s:g}s"
+            active_cfd_ctx: dict[str, Any] = {
+                "kind": "generic_flow",
+                "active": still_active,
+                "state": final_state,
+                "status": diag["termination"].get("status"),
+                "live": bool(merged_detail.get("live")) if isinstance(merged_detail.get("live"), bool) else still_active,
+                "stop_requested": stop_requested,
+                "stop_status": _sanitize_opt_str(stop_response.get("stop")) if stop_response else None,
+                "stop_error": stop_error,
+                "limitations": limitations,
+                "identifiers": diag["run_identifiers"],
+                "settings": clean_settings,
+                "failure_reasons": _sanitize_text_list([*diag["failure_reasons"], budget_reason, *limitations]),
+                "observable_errors": diag["observable_errors"],
+                "termination": {
+                    **diag["termination"],
+                    "active": still_active,
+                    "stop_requested": stop_requested,
+                    "stop_status": _sanitize_opt_str(stop_response.get("stop")) if stop_response else None,
+                    "stop_requested_at": _sanitize_opt_str(merged_detail.get("stop_requested_at")),
+                    "stop_mode": _sanitize_opt_str(merged_detail.get("stop_mode")),
+                    "limit": diag["termination"].get("limit") or {
+                        "name": "suite_budget_s",
+                        "value": active_budget.overall_budget_s,
+                    },
+                },
+            }
+            _notify_active_run(active_cfd_ctx)
             raise SuiteBudgetExhausted(
-                f"suite time budget exhausted while waiting for run_id={run_id} component_id={component['id']}"
+                f"suite time budget exhausted while waiting for run_id={run_id} component_id={component['id']}",
+                active_context=active_cfd_ctx,
             )
         detail_out = {
-            **detail,
+            **merged_detail,
             "state": "failed",
             "status": "refused",
-            "reasons": [*_sanitize_text_list(detail.get("reasons")), f"per_call_ceiling_exceeded: {effective_timeout:g}s"],
+            "active": still_active,
+            "stop_requested": stop_requested,
+            "stop_status": _sanitize_opt_str(stop_response.get("stop")) if stop_response else None,
+            "stop_error": stop_error,
+            "limitations": limitations,
+            "reasons": [*_sanitize_text_list(merged_detail.get("reasons")), f"per_call_ceiling_exceeded: {effective_timeout:g}s"],
             "limit": {"name": "per_call_ceiling_s", "value": effective_timeout},
-            "run_id": detail.get("run_id") or run_id,
-            "component_id": detail.get("component_id") or component.get("id"),
-            "mesh_run_id": detail.get("mesh_run_id") or mesh_id,
+            "run_id": merged_detail.get("run_id") or run_id,
+            "component_id": merged_detail.get("component_id") or component.get("id"),
+            "mesh_run_id": merged_detail.get("mesh_run_id") or mesh_id,
         }
         return detail_out, case_dir
-    detail_out = dict(detail)
-    detail_out.setdefault("run_id", run_id)
-    detail_out.setdefault("component_id", component.get("id"))
-    detail_out.setdefault("mesh_run_id", mesh_id)
-    return detail_out, case_dir
+    return merged_detail, case_dir
 
 
 class open_data_ws:
@@ -1196,7 +1506,32 @@ def _run_preflight(
             )
             deen_eval = _check_euler_run(deen_detail, deen_case_dir, end_time_s=2.0)
         except SuiteBudgetExhausted as exc:
-            return {
+            ctx = exc.active_context if isinstance(exc.active_context, Mapping) else None
+            c2_ids = c2_eval.get("run_identifiers") or (
+                ctx.get("identifiers") if ctx and not c2_eval else None
+            )
+            c2_term = c2_eval.get("termination") or (
+                ctx.get("termination") if ctx and not c2_eval else None
+            )
+            c2_reasons = c2_eval.get("failure_reasons") or (
+                ctx.get("failure_reasons", []) if ctx and not c2_eval else []
+            )
+            c2_obs_errs = c2_eval.get("observable_errors") or (
+                ctx.get("observable_errors", []) if ctx and not c2_eval else []
+            )
+            deen_ids = deen_eval.get("run_identifiers") or (
+                ctx.get("identifiers") if ctx and c2_eval else None
+            )
+            deen_term = deen_eval.get("termination") or (
+                ctx.get("termination") if ctx and c2_eval else None
+            )
+            deen_reasons = deen_eval.get("failure_reasons") or (
+                ctx.get("failure_reasons", []) if ctx and c2_eval else []
+            )
+            deen_obs_errs = deen_eval.get("observable_errors") or (
+                ctx.get("observable_errors", []) if ctx and c2_eval else []
+            )
+            out: dict[str, Any] = {
                 "passed": False,
                 "partial": True,
                 "stopped_reason": "suite_budget_exhausted",
@@ -1204,12 +1539,12 @@ def _run_preflight(
                 "budget": active_budget.snapshot(),
                 "empty_sources_accepted": empty_sources_accepted,
                 "sources_encoding": _sanitize_opt_str(obs.get("iate_sources_encoding")),
-                "detail_state": c2_eval.get("state"),
-                "reasons": c2_eval.get("failure_reasons", []),
-                "run_identifiers": c2_eval.get("run_identifiers"),
-                "failure_reasons": c2_eval.get("failure_reasons", []),
-                "observable_errors": c2_eval.get("observable_errors", []),
-                "termination": c2_eval.get("termination"),
+                "detail_state": c2_eval.get("state") or (c2_term.get("state") if isinstance(c2_term, Mapping) else None),
+                "reasons": c2_reasons,
+                "run_identifiers": c2_ids,
+                "failure_reasons": c2_reasons,
+                "observable_errors": c2_obs_errs,
+                "termination": c2_term,
                 "cell_budget": cell_budget,
                 "c2_base_cells": base_cells,
                 "c2_fine_est_cells": fine_est_cells,
@@ -1226,12 +1561,18 @@ def _run_preflight(
                     "checks": deen_eval.get("checks", {}),
                     "alpha_min": deen_eval.get("alpha_min"),
                     "final_time_s": deen_eval.get("final_time_s"),
-                    "run_identifiers": deen_eval.get("run_identifiers"),
-                    "failure_reasons": deen_eval.get("failure_reasons", []),
-                    "observable_errors": deen_eval.get("observable_errors", []),
-                    "termination": deen_eval.get("termination"),
+                    "run_identifiers": deen_ids,
+                    "failure_reasons": deen_reasons,
+                    "observable_errors": deen_obs_errs,
+                    "termination": deen_term,
                 },
             }
+            if ctx is not None:
+                key = "active_mesh" if ctx.get("kind") == "mesh" else "active_run"
+                out[key] = _sanitize_json_value(ctx, max_items=64)
+                if ctx.get("limitations"):
+                    out["limitations"] = _sanitize_text_list(ctx["limitations"])
+            return out
 
         passed = empty_sources_accepted and cell_budget_ok and transit_ok and deen_eval["passed"]
         return {
@@ -1285,6 +1626,7 @@ def _run_c2(
     mesh_cells: dict[str, int] = {}
     partial = False
     stopped_reason: str | None = None
+    active_interrupted_ctx: dict[str, Any] | None = None
 
     with _budget_scope(active_budget):
         for label, blocks in (("base", [10, 10, 110]), ("fine", [15, 15, 110])):
@@ -1324,9 +1666,10 @@ def _run_c2(
                     project_id=project_id, version_id=version_id, component=comp, mesh_id=mesh_id,
                     values=vals, timeout_s=call_timeout,
                 )
-            except SuiteBudgetExhausted:
+            except SuiteBudgetExhausted as exc:
                 partial = True
                 stopped_reason = "suite_budget_exhausted"
+                active_interrupted_ctx = exc.active_context
                 break
 
             mesh_cells[label] = _mesh_cell_count(detail, blocks)
@@ -1414,6 +1757,11 @@ def _run_c2(
     if stopped_reason is not None:
         out["stopped_reason"] = stopped_reason
         out["budget"] = active_budget.snapshot()
+    if active_interrupted_ctx is not None:
+        key = "active_mesh" if active_interrupted_ctx.get("kind") == "mesh" else "active_run"
+        out[key] = _sanitize_json_value(active_interrupted_ctx, max_items=64)
+        if active_interrupted_ctx.get("limitations"):
+            out["limitations"] = _sanitize_text_list(active_interrupted_ctx["limitations"])
     return out
 
 
@@ -1474,7 +1822,8 @@ def _run_c3(
                 values=base_vals, timeout_s=call_timeout,
             )
         except SuiteBudgetExhausted as exc:
-            return {
+            ctx = exc.active_context if isinstance(exc.active_context, Mapping) else None
+            out: dict[str, Any] = {
                 "passed": False,
                 "partial": True,
                 "used_step": None,
@@ -1484,6 +1833,16 @@ def _run_c3(
                 "budget": active_budget.snapshot(),
                 "history": history,
             }
+            if ctx is not None:
+                key = "active_mesh" if ctx.get("kind") == "mesh" else "active_run"
+                out[key] = _sanitize_json_value(ctx, max_items=64)
+                out["run_identifiers"] = ctx.get("identifiers")
+                out["failure_reasons"] = ctx.get("failure_reasons", [])
+                out["observable_errors"] = ctx.get("observable_errors", [])
+                out["termination"] = ctx.get("termination")
+                if ctx.get("limitations"):
+                    out["limitations"] = _sanitize_text_list(ctx["limitations"])
+            return out
 
         eval_default = _check_euler_run(detail, case_dir, end_time_s=40.0, check_deen_bands=True)
         history.append({
@@ -1523,7 +1882,8 @@ def _run_c3(
                 values=sources_off_vals, timeout_s=fallback_timeout,
             )
         except SuiteBudgetExhausted as exc:
-            return {
+            ctx = exc.active_context if isinstance(exc.active_context, Mapping) else None
+            out = {
                 "passed": False,
                 "partial": True,
                 "used_step": None,
@@ -1538,6 +1898,12 @@ def _run_c3(
                 "budget": active_budget.snapshot(),
                 "history": history,
             }
+            if ctx is not None:
+                key = "active_mesh" if ctx.get("kind") == "mesh" else "active_run"
+                out[key] = _sanitize_json_value(ctx, max_items=64)
+                if ctx.get("limitations"):
+                    out["limitations"] = _sanitize_text_list(ctx["limitations"])
+            return out
 
         eval_off = _check_euler_run(detail_off, case_dir_off, end_time_s=40.0, check_deen_bands=True)
         history.append({
@@ -1619,6 +1985,7 @@ def _fit_inlet_diameter(
     timeout_s: float,
     max_iters: int = 6,
     on_iteration: Callable[[dict[str, Any]], None] | None = None,
+    on_active_iteration: Callable[[dict[str, Any]], None] | None = None,
     budget: SuiteBudget | None = None,
 ) -> dict[str, Any]:
     """Adjust ``bubble_diameter_m`` until 0.20 m central ``d32`` matches ``target_020`` within 1%."""
@@ -1634,31 +2001,77 @@ def _fit_inlet_diameter(
     case_dir = Path()
     p020: dict[str, Any] | None = None
     rel_err: float | None = None
+    executed_d = d_guess
     active_budget = budget or _ACTIVE_BUDGET.get()
+    comp_id = str(component.get("id") or "") or None
 
     for iteration in range(max_iters):
-        if active_budget is not None:
-            call_timeout = active_budget.next_call_timeout_s(
-                timeout_s, context=f"fit iteration {iteration}"
+        executed_d = d_guess
+        vals = {**base_settings, "bubble_diameter_m": executed_d}
+        clean_vals = _sanitize_json_value(vals, max_items=64)
+        base_ids = {
+            "run_id": None,
+            "component_id": _sanitize_opt_str(comp_id),
+            "mesh_run_id": _sanitize_opt_str(mesh_id),
+            "setup_digest": None,
+            "candidate_digest": None,
+            "mesh_setup_digest": None,
+        }
+        if on_active_iteration is not None:
+            on_active_iteration({
+                "iter": iteration,
+                "bubble_diameter_m": executed_d,
+                "settings": clean_vals,
+                "identifiers": base_ids,
+                "started_at": _utc_now(),
+            })
+        try:
+            if active_budget is not None:
+                call_timeout = active_budget.next_call_timeout_s(
+                    timeout_s, context=f"fit iteration {iteration}"
+                )
+            else:
+                call_timeout = float(timeout_s)
+            detail, case_dir = _run_cfd(
+                project_id=project_id, version_id=version_id, component=component, mesh_id=mesh_id,
+                values=vals, timeout_s=call_timeout,
             )
-        else:
-            call_timeout = float(timeout_s)
-        vals = {**base_settings, "bubble_diameter_m": d_guess}
-        detail, case_dir = _run_cfd(
-            project_id=project_id, version_id=version_id, component=component, mesh_id=mesh_id,
-            values=vals, timeout_s=call_timeout,
-        )
+        except SuiteBudgetExhausted as exc:
+            if exc.active_context is None:
+                fallback_ctx = {
+                    "kind": "generic_flow",
+                    "active": False,
+                    "state": "not_started",
+                    "stop_requested": False,
+                    "limitations": [],
+                    "identifiers": base_ids,
+                    "settings": clean_vals,
+                    "failure_reasons": [_sanitize_text(str(exc))],
+                    "observable_errors": [],
+                    "termination": {
+                        "state": "not_started",
+                        "active": False,
+                        "message": _sanitize_opt_str(str(exc)),
+                        "limit": (
+                            {"name": "suite_budget_s", "value": active_budget.overall_budget_s}
+                            if active_budget is not None
+                            else None
+                        ),
+                    },
+                }
+                raise SuiteBudgetExhausted(str(exc), active_context=fallback_ctx) from exc
+            raise
         diag = _extract_run_diagnostics(
             detail,
-            component_id=str(component.get("id") or "") or None,
+            component_id=comp_id,
             mesh_id=mesh_id,
         )
-        clean_settings = _sanitize_json_value(vals, max_items=64)
+        clean_settings = clean_vals
         clean_obs = _sanitize_json_value(detail.get("observables") or {})
         if detail.get("state") != "finished":
             iter_record = {
                 "iter": iteration,
-                "bubble_diameter_m": d_guess,
+                "bubble_diameter_m": executed_d,
                 "settings": clean_settings,
                 "identifiers": diag["run_identifiers"],
                 "state": diag["termination"]["state"],
@@ -1677,7 +2090,7 @@ def _fit_inlet_diameter(
                 on_iteration(iter_record)
             return {
                 "converged": False, "detail": detail, "case_dir": case_dir,
-                "bubble_diameter_m": d_guess, "plane_020": None, "rel_err_020": None,
+                "bubble_diameter_m": executed_d, "plane_020": None, "rel_err_020": None,
                 "history": history,
                 "run_identifiers": diag["run_identifiers"],
                 "failure_reasons": diag["failure_reasons"],
@@ -1692,7 +2105,7 @@ def _fit_inlet_diameter(
             iter_reasons = _sanitize_text_list([*iter_reasons, f"plane_020:{p020['slab_reason']}"])
         iter_record = {
             "iter": iteration,
-            "bubble_diameter_m": d_guess,
+            "bubble_diameter_m": executed_d,
             "settings": clean_settings,
             "identifiers": diag["run_identifiers"],
             "state": diag["termination"]["state"],
@@ -1712,7 +2125,7 @@ def _fit_inlet_diameter(
         if d_020 is None or rel_err is None:
             return {
                 "converged": False, "detail": detail, "case_dir": case_dir,
-                "bubble_diameter_m": d_guess, "plane_020": p020, "rel_err_020": None,
+                "bubble_diameter_m": executed_d, "plane_020": p020, "rel_err_020": None,
                 "history": history,
                 "run_identifiers": diag["run_identifiers"],
                 "failure_reasons": iter_reasons,
@@ -1722,27 +2135,27 @@ def _fit_inlet_diameter(
         if rel_err <= 0.01:
             return {
                 "converged": True, "detail": detail, "case_dir": case_dir,
-                "bubble_diameter_m": d_guess, "plane_020": p020, "rel_err_020": rel_err,
+                "bubble_diameter_m": executed_d, "plane_020": p020, "rel_err_020": rel_err,
                 "history": history,
                 "run_identifiers": diag["run_identifiers"],
                 "failure_reasons": iter_reasons,
                 "observable_errors": diag["observable_errors"],
                 "termination": diag["termination"],
             }
-        pairs.append((d_guess, d_020))
+        pairs.append((executed_d, d_020))
         next_guess = _next_diameter_guess(pairs, target_020, d_min=d_min, d_max=d_max)
-        if next_guess == d_guess:
+        if next_guess == executed_d:
             break
         d_guess = next_guess
 
     last_diag = _extract_run_diagnostics(
         detail,
-        component_id=str(component.get("id") or "") or None,
+        component_id=comp_id,
         mesh_id=mesh_id,
     )
     return {
         "converged": False, "detail": detail, "case_dir": case_dir,
-        "bubble_diameter_m": d_guess, "plane_020": p020, "rel_err_020": rel_err,
+        "bubble_diameter_m": executed_d, "plane_020": p020, "rel_err_020": rel_err,
         "history": history,
         "run_identifiers": last_diag["run_identifiers"],
         "failure_reasons": last_diag["failure_reasons"],
@@ -1914,6 +2327,76 @@ def _run_c4(
         if on_checkpoint is not None:
             on_checkpoint(_sanitize_json_value(checkpoint_state, max_items=256))
 
+    def _merge_active_trial_ctx(ctx: Mapping[str, Any]) -> None:
+        trial = checkpoint_state.get("active_trial")
+        if not isinstance(trial, dict):
+            return
+        if isinstance(ctx.get("identifiers"), Mapping):
+            trial["identifiers"] = {**dict(trial.get("identifiers") or {}), **dict(ctx["identifiers"])}
+        if isinstance(ctx.get("settings"), Mapping):
+            trial["settings"] = dict(ctx["settings"])
+        if ctx.get("failure_reasons") is not None:
+            trial["failure_reasons"] = _sanitize_text_list(ctx.get("failure_reasons"))
+        if ctx.get("observable_errors") is not None:
+            trial["observable_errors"] = _sanitize_text_list(ctx.get("observable_errors"))
+        if isinstance(ctx.get("termination"), Mapping):
+            trial["termination"] = dict(ctx["termination"])
+        if ctx.get("limitations"):
+            trial["limitations"] = _sanitize_text_list(ctx["limitations"])
+        active_iter = trial.get("active_iteration")
+        if not isinstance(active_iter, dict):
+            active_iter = {
+                "iter": len(trial.get("fit_iterations") or []),
+                "bubble_diameter_m": (trial.get("settings") or {}).get("bubble_diameter_m"),
+                "started_at": trial.get("started_at"),
+            }
+            trial["active_iteration"] = active_iter
+        active_iter["identifiers"] = dict(trial.get("identifiers") or {})
+        if isinstance(trial.get("settings"), Mapping):
+            active_iter["settings"] = dict(trial["settings"])
+            if trial["settings"].get("bubble_diameter_m") is not None:
+                active_iter["bubble_diameter_m"] = trial["settings"]["bubble_diameter_m"]
+        active_iter["failure_reasons"] = list(trial.get("failure_reasons") or [])
+        active_iter["observable_errors"] = list(trial.get("observable_errors") or [])
+        if isinstance(trial.get("termination"), Mapping):
+            active_iter["termination"] = dict(trial["termination"])
+        if ctx.get("limitations"):
+            active_iter["limitations"] = _sanitize_text_list(ctx["limitations"])
+
+    def on_active_run(payload: dict[str, Any]) -> None:
+        if payload.get("kind") == "mesh":
+            checkpoint_state["active_mesh"] = payload
+            if payload.get("limitations"):
+                checkpoint_state["limitations"] = _sanitize_text_list(payload["limitations"])
+            flush_checkpoint()
+            return
+        if checkpoint_state.get("active_trial") is not None:
+            _merge_active_trial_ctx(payload)
+            flush_checkpoint()
+
+    def _apply_interruption_context(exc: BaseException, *, stopped_reason: str) -> None:
+        ctx = getattr(exc, "active_context", None)
+        if isinstance(ctx, Mapping):
+            if ctx.get("kind") == "mesh":
+                checkpoint_state["active_mesh"] = _sanitize_json_value(ctx, max_items=64)
+            else:
+                checkpoint_state["active_run"] = _sanitize_json_value(ctx, max_items=64)
+                _merge_active_trial_ctx(ctx)
+            if ctx.get("limitations"):
+                checkpoint_state["limitations"] = _sanitize_text_list(ctx["limitations"])
+        trial = checkpoint_state.get("active_trial")
+        if isinstance(trial, dict) and trial.get("termination") is None:
+            term_state = "interrupted" if isinstance(exc, KeyboardInterrupt) else stopped_reason
+            term: dict[str, Any] = {
+                "state": term_state,
+                "message": _sanitize_opt_str(f"{type(exc).__name__}: {exc}") or stopped_reason,
+            }
+            if isinstance(exc, SuiteBudgetExhausted):
+                term["limit"] = {"name": "suite_budget_s", "value": active_budget.overall_budget_s}
+            trial["termination"] = term
+            if isinstance(trial.get("active_iteration"), dict) and trial["active_iteration"].get("termination") is None:
+                trial["active_iteration"]["termination"] = dict(term)
+
     def run_fitted_trial(
         *,
         trial_id: str,
@@ -1927,18 +2410,47 @@ def _run_c4(
         d_slice: float,
         d_base_070: float | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-        active_trial = {
+        active_trial: dict[str, Any] = {
             "trial_id": trial_id,
             "flow": flow,
             "role": role,
             "variant": variant,
+            "identifiers": {
+                "run_id": None,
+                "component_id": _sanitize_opt_str(component.get("id")),
+                "mesh_run_id": _sanitize_opt_str(mesh_id),
+                "setup_digest": None,
+                "candidate_digest": None,
+                "mesh_setup_digest": None,
+            },
+            "settings": _sanitize_json_value(settings, max_items=64),
+            "failure_reasons": [],
+            "observable_errors": [],
+            "termination": None,
             "started_at": _utc_now(),
+            "active_iteration": None,
             "fit_iterations": [],
         }
         checkpoint_state["active_trial"] = active_trial
 
+        def on_active_iter(active_iter: dict[str, Any]) -> None:
+            active_trial["active_iteration"] = active_iter
+            if isinstance(active_iter.get("settings"), Mapping):
+                active_trial["settings"] = dict(active_iter["settings"])
+            if isinstance(active_iter.get("identifiers"), Mapping):
+                active_trial["identifiers"] = {**active_trial["identifiers"], **dict(active_iter["identifiers"])}
+            active_trial["failure_reasons"] = []
+            active_trial["observable_errors"] = []
+            active_trial["termination"] = None
+
         def on_iter(iter_record: dict[str, Any]) -> None:
             active_trial["fit_iterations"].append(iter_record)
+            active_trial["active_iteration"] = None
+            active_trial["identifiers"] = dict(iter_record["identifiers"])
+            active_trial["settings"] = dict(iter_record["settings"])
+            active_trial["failure_reasons"] = list(iter_record["failure_reasons"])
+            active_trial["observable_errors"] = list(iter_record["observable_errors"])
+            active_trial["termination"] = dict(iter_record["termination"])
             flush_checkpoint()
 
         fit = _fit_inlet_diameter(
@@ -1951,6 +2463,7 @@ def _run_c4(
             d_slice=d_slice,
             timeout_s=args.timeout_s,
             on_iteration=on_iter,
+            on_active_iteration=on_active_iter,
             budget=active_budget,
         )
         detail = fit["detail"]
@@ -1989,10 +2502,12 @@ def _run_c4(
             trial_record["measured"]["rel_shift_from_base"] = rel_shift
         completed_trials.append(trial_record)
         checkpoint_state["active_trial"] = None
+        checkpoint_state.pop("active_mesh", None)
+        checkpoint_state.pop("active_run", None)
         flush_checkpoint()
         return fit, p070
 
-    with _budget_scope(active_budget):
+    with _budget_scope(active_budget), _active_run_scope(on_active_run):
         try:
             active_budget.check("c4 base mesh setup")
             base_comp, base_mesh = _setup_and_mesh(
@@ -2275,8 +2790,9 @@ def _run_c4(
             checkpoint_state["passed"] = False
             checkpoint_state["stopped_reason"] = "suite_budget_exhausted"
             checkpoint_state["error"] = _sanitize_text(str(exc))
+            _apply_interruption_context(exc, stopped_reason="suite_budget_exhausted")
             flush_checkpoint()
-            return {
+            out: dict[str, Any] = {
                 "flows": verdicts,
                 "other_flows": other_flows,
                 "completed_trials": completed_trials,
@@ -2287,12 +2803,21 @@ def _run_c4(
                 "error": checkpoint_state["error"],
                 "budget": checkpoint_state["budget"],
             }
+            if checkpoint_state.get("active_mesh") is not None:
+                out["active_mesh"] = checkpoint_state["active_mesh"]
+            if checkpoint_state.get("active_run") is not None:
+                out["active_run"] = checkpoint_state["active_run"]
+            if checkpoint_state.get("limitations"):
+                out["limitations"] = checkpoint_state["limitations"]
+            return out
         except BaseException as exc:
-            checkpoint_state["status"] = "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed"
+            status = "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed"
+            checkpoint_state["status"] = status
             checkpoint_state["partial"] = True
             checkpoint_state["passed"] = False
             checkpoint_state["stopped_reason"] = type(exc).__name__
             checkpoint_state["error"] = _sanitize_text(f"{type(exc).__name__}: {exc}")
+            _apply_interruption_context(exc, stopped_reason=status)
             flush_checkpoint()
             raise
 
@@ -2427,6 +2952,11 @@ def main() -> int:
         summary["passed"] = False
         summary["stopped_reason"] = "suite_budget_exhausted"
         summary["error"] = _sanitize_text(str(exc))
+        if isinstance(exc.active_context, Mapping):
+            key = "active_mesh" if exc.active_context.get("kind") == "mesh" else "active_run"
+            summary[key] = _sanitize_json_value(exc.active_context, max_items=64)
+            if exc.active_context.get("limitations"):
+                summary["limitations"] = _sanitize_text_list(exc.active_context["limitations"])
         return 1
     except KeyboardInterrupt:
         summary["partial"] = True
@@ -2439,6 +2969,12 @@ def main() -> int:
         summary["passed"] = False
         summary["stopped_reason"] = type(exc).__name__
         summary["error"] = _sanitize_text(f"{type(exc).__name__}: {exc}")
+        ctx = getattr(exc, "active_context", None)
+        if isinstance(ctx, Mapping):
+            key = "active_mesh" if ctx.get("kind") == "mesh" else "active_run"
+            summary[key] = _sanitize_json_value(ctx, max_items=64)
+            if ctx.get("limitations"):
+                summary["limitations"] = _sanitize_text_list(ctx["limitations"])
         return 1
     finally:
         persist_summary()
