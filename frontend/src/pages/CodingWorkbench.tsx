@@ -572,7 +572,7 @@ function RepositorySurface({ workspaceId }: Readonly<{ workspaceId: string | nul
 
   return <div className="final-fusion__workbench final-fusion__workbench--coding" data-testid="coding-repository-surface">
     <Panel title="Repository" status={busy || treeLoading ? "Loading" : repositoryReadError ? "Read error" : anyPartial ? "Partial" : truth ? "Exact READ" : "Unknown"}>
-      <div className="repository-browser-heading"><div><strong>{repository}</strong><span>Target branch · {ref}</span></div><button type="button" onClick={() => void refresh()} disabled={busy}>Refresh</button></div>
+      <div className="repository-browser-heading"><div><strong>{repository}</strong><span>Target branch · {ref}</span></div><div className="repository-browser-actions"><a className="repository-graph-link" href="http://127.0.0.1:9749" target="_blank" rel="noreferrer" title="Apri il grafo 3D del repository (porta 9749)">Grafo 3D ↗</a><button type="button" onClick={() => void refresh()} disabled={busy}>Refresh</button></div></div>
       {truth ? <details className="repository-truth"><summary>Repository truth · {resolvedSha?.slice(0, 12) ?? "Unknown commit"}</summary><p>Requested ref · {ref}</p><p>Resolved commit · {resolvedSha ?? "Unknown"}</p><RawJson value={truth} /></details> : null}
       {partialLabel(partial) ? <div className="final-fusion__source-empty" role="status"><strong>{partialLabel(partial)}</strong><span>Truncated evidence is not presented as complete.</span></div> : null}
       {repositoryReadError ? <div className="final-fusion__source-empty" role="status"><strong>Repository read refused / unavailable</strong><span>{readableReason(repositoryReadError)}</span></div> : null}

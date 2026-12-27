@@ -42,12 +42,14 @@ FLASH_MODEL = "gemini-3.8-flash-low"
 ARGON_MODEL = "gemini-4-argon-low"
 # Spec 255: effort follows the task tier, so every family has an alias per effort the router may pick. The two base
 # aliases keep their env overrides; the others are fixed ids. agy Sonnet and Opus run on the 3p buckets.
-FIXED_MODELS = {"hydrogen-low": "gemini-4-hydrogen-low", "hydrogen-medium": "gemini-4-hydrogen-medium",
+FIXED_MODELS = {"helium-low": "gemini-helium-low", "helium-medium": "gemini-helium-medium",
+                "helium-high": "gemini-helium-high",
+                "hydrogen-low": "gemini-4-hydrogen-low", "hydrogen-medium": "gemini-4-hydrogen-medium",
                 "hydrogen-high": "gemini-4-hydrogen-high",
                 "argon-medium": "gemini-4-argon-medium", "argon-high": "gemini-4-argon-high",
                 "agy-sonnet": "claude-sonnet-5-5-high", "agy-opus": "claude-opus-5-5-high"}
 GEMINI_BUCKETS = ("gemini-5h", "gemini-weekly")
-FAMILY_BUCKETS = {"flash": GEMINI_BUCKETS, "hydrogen": GEMINI_BUCKETS,
+FAMILY_BUCKETS = {"flash": GEMINI_BUCKETS, "helium": GEMINI_BUCKETS, "hydrogen": GEMINI_BUCKETS,
                   "argon": (*GEMINI_BUCKETS, "gemini-argon-wtu-weekly"),
                   "agy": ("3p-5h", "3p-weekly")}
 DEFAULT_TIMEOUT = 1800
