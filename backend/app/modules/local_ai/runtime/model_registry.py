@@ -824,7 +824,9 @@ def config_for_entry(entry: ModelEntry) -> LlamaCppRuntimeConfig:
     return replace(shared, **overrides)
 
 
-def start_configured_model() -> None:
+def start_configured_model(*, respect_pause: bool = False) -> None:
+    if respect_pause and bool(_read_pause_raw(local_workers_pause_path()).get("paused")):
+        return
     from app.modules.local_ai.runtime.host_start import get_spool_path, get_strata_controller
 
     owner = get_llama_cpp_runtime_owner()
