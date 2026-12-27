@@ -824,7 +824,9 @@ def config_for_entry(entry: ModelEntry) -> LlamaCppRuntimeConfig:
     return replace(shared, **overrides)
 
 
-def start_configured_model() -> None:
+def start_configured_model(*, respect_pause: bool = False) -> None:
+    if respect_pause and bool(_read_pause_raw(local_workers_pause_path()).get("paused")):
+        return
     from app.modules.local_ai.runtime.host_start import get_spool_path, get_strata_controller
 
     owner = get_llama_cpp_runtime_owner()
@@ -942,6 +944,88 @@ def unload_active_model() -> dict[str, Any]:
     return {"unloaded": True, "stopped_models": stopped_ids}
 
 
+DEFAULT_AUTO_RESUME_IDLE_SECONDS = 300
+GPU_IDLE_UTIL_MAX_PCT = 5
+GPU_IDLE_VRAM_MAX_MIB = 1024
+
+
+def auto_resume_idle_seconds() -> int:
+    raw = os.environ.get("JARVISOS_GPU_AUTO_RESUME_SECONDS", "").strip()
+    if not raw:
+        return DEFAULT_AUTO_RESUME_IDLE_SECONDS
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return DEFAULT_AUTO_RESUME_IDLE_SECONDS
+
+
+def probe_gpu_idle() -> dict[str, Any]:
+    """Read live GPU utilization, VRAM usage, and active compute processes via nvidia-smi.
+
+    Fails closed (`idle: False`) when nvidia-smi is unavailable so an unreadable GPU never
+    triggers an unexpected reload over an external process.
+    """
+    import subprocess
+
+    try:
+        gpu_proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if gpu_proc.returncode != 0 or not gpu_proc.stdout.strip():
+            return {"available": False, "idle": False, "reason": "nvidia_smi_unavailable"}
+        first_line = gpu_proc.stdout.strip().splitlines()[0]
+        parts = [part.strip() for part in first_line.split(",")]
+        if len(parts) < 2:
+            return {"available": False, "idle": False, "reason": "nvidia_smi_unparseable"}
+        gpu_util = int(float(parts[0]))
+        vram_mib = int(float(parts[1]))
+
+        apps_proc = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        compute_apps = 0
+        if apps_proc.returncode == 0:
+            compute_apps = sum(1 for ln in apps_proc.stdout.splitlines() if ln.strip())
+
+        is_idle = (
+            gpu_util <= GPU_IDLE_UTIL_MAX_PCT
+            and vram_mib < GPU_IDLE_VRAM_MAX_MIB
+            and compute_apps == 0
+        )
+        return {
+            "available": True,
+            "gpu_util_pct": gpu_util,
+            "vram_used_mib": vram_mib,
+            "compute_apps": compute_apps,
+            "idle": is_idle,
+        }
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {"available": False, "idle": False, "reason": "nvidia_smi_error"}
+
+
+def _parse_iso_utc(raw: Any) -> Any:
+    from datetime import UTC, datetime
+
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    try:
+        dt = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
 def _write_pause_file(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -949,22 +1033,96 @@ def _write_pause_file(path: Path, payload: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
-def get_local_worker_pause_status() -> dict[str, Any]:
+def _read_pause_raw(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def tick_local_worker_auto_resume(
+    *,
+    gpu_probe: Any = probe_gpu_idle,
+    now_fn: Any = None,
+    start_model_fn: Any = None,
+) -> dict[str, Any]:
+    """Auto-resume local workers & reload the configured model after continuous GPU idle.
+
+    Never kills or interrupts external GPU apps (e.g. Whisper transcription): it only counts
+    time while GPU utilization <= 5%, VRAM < 1024 MiB, and zero compute processes are present.
+    """
+    from datetime import UTC, datetime
+
+    now = now_fn() if now_fn is not None else datetime.now(UTC).replace(microsecond=0)
+    now_iso = now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    threshold_s = auto_resume_idle_seconds()
     path = local_workers_pause_path()
-    paused = False
-    requested_at: str | None = None
-    reason: str | None = None
-    auto_unload = False
-    if path.is_file():
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                paused = bool(raw.get("paused"))
-                requested_at = raw.get("requested_at") if isinstance(raw.get("requested_at"), str) else None
-                reason = raw.get("reason") if isinstance(raw.get("reason"), str) else None
-                auto_unload = bool(raw.get("auto_unload"))
-        except (OSError, ValueError):
-            pass
+    raw = _read_pause_raw(path)
+    if not bool(raw.get("paused")) or threshold_s <= 0:
+        return {"action": "noop", "reason": "not_paused"}
+    if _read_active_local_worker() is not None:
+        return {"action": "noop", "reason": "checkpointing"}
+    if bool(raw.get("auto_unload")):
+        unload_active_model()
+        raw["auto_unload"] = False
+        _write_pause_file(path, raw)
+
+    probe = gpu_probe()
+    if not probe.get("available") or not probe.get("idle"):
+        if raw.get("gpu_idle_since") is not None:
+            raw["gpu_idle_since"] = None
+            _write_pause_file(path, raw)
+        return {"action": "busy", "gpu": probe}
+
+    idle_since = _parse_iso_utc(raw.get("gpu_idle_since"))
+    if idle_since is None:
+        raw["gpu_idle_since"] = now_iso
+        _write_pause_file(path, raw)
+        return {"action": "waiting", "idle_seconds": 0, "remaining_s": threshold_s, "gpu": probe}
+
+    elapsed_s = max(0, int((now - idle_since).total_seconds()))
+    if elapsed_s < threshold_s:
+        return {
+            "action": "waiting",
+            "idle_seconds": elapsed_s,
+            "remaining_s": threshold_s - elapsed_s,
+            "gpu": probe,
+        }
+
+    _write_pause_file(
+        path,
+        {
+            "paused": False,
+            "requested_at": None,
+            "reason": "auto_resumed_gpu_idle",
+            "auto_unload": False,
+            "gpu_idle_since": None,
+            "auto_resumed_at": now_iso,
+        },
+    )
+    reload_fn = start_model_fn if start_model_fn is not None else start_configured_model
+    try:
+        reload_fn()
+    except Exception:  # noqa: BLE001 - worker resume must succeed even if model reload is deferred
+        pass
+    return {"action": "resumed", "resumed_at": now_iso, "idle_seconds": elapsed_s}
+
+
+def get_local_worker_pause_status() -> dict[str, Any]:
+    from datetime import UTC, datetime
+
+    path = local_workers_pause_path()
+    raw = _read_pause_raw(path)
+    paused = bool(raw.get("paused"))
+    requested_at = raw.get("requested_at") if isinstance(raw.get("requested_at"), str) else None
+    reason = raw.get("reason") if isinstance(raw.get("reason"), str) else None
+    auto_unload = bool(raw.get("auto_unload"))
+    gpu_idle_since = raw.get("gpu_idle_since") if isinstance(raw.get("gpu_idle_since"), str) else None
+    auto_resumed_at = raw.get("auto_resumed_at") if isinstance(raw.get("auto_resumed_at"), str) else None
+
     active = _read_active_local_worker()
     unloaded_now = False
     if paused and auto_unload and active is None:
@@ -978,6 +1136,7 @@ def get_local_worker_pause_status() -> dict[str, Any]:
                 "requested_at": requested_at,
                 "reason": reason,
                 "auto_unload": False,
+                "gpu_idle_since": gpu_idle_since,
             },
         )
     models_info = list_models()
@@ -986,6 +1145,13 @@ def get_local_worker_pause_status() -> dict[str, Any]:
         for m in models_info.get("models", [])
         if isinstance(m, dict) and m.get("state") in ("ready", "loading")
     ]
+    threshold_s = auto_resume_idle_seconds()
+    auto_resume_in_s: int | None = None
+    if paused and active is None and threshold_s > 0 and gpu_idle_since:
+        idle_dt = _parse_iso_utc(gpu_idle_since)
+        if idle_dt is not None:
+            elapsed = max(0, int((datetime.now(UTC) - idle_dt).total_seconds()))
+            auto_resume_in_s = max(0, threshold_s - elapsed)
     return {
         "paused": paused,
         "requested_at": requested_at,
@@ -996,6 +1162,10 @@ def get_local_worker_pause_status() -> dict[str, Any]:
         "model_loaded": bool(loaded_ids),
         "loaded_model_ids": loaded_ids,
         "unloaded": unloaded_now,
+        "auto_resume_after_s": threshold_s,
+        "gpu_idle_since": gpu_idle_since,
+        "auto_resume_in_s": auto_resume_in_s,
+        "auto_resumed_at": auto_resumed_at,
     }
 
 
@@ -1013,6 +1183,7 @@ def set_local_worker_pause(*, paused: bool, reason: str | None = None, unload_mo
             "requested_at": now_iso if paused else None,
             "reason": (reason or "operator_pause") if paused else None,
             "auto_unload": pending_auto_unload,
+            "gpu_idle_since": None,
         },
     )
 
