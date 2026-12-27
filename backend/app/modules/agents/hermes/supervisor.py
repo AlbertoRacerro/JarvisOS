@@ -25,6 +25,14 @@ from uuid import uuid4
 from app.core.database import open_sqlite_connection
 from app.core.paths import build_paths
 from app.modules.agents.hermes.broker_mcp import _TOOL_DISCOVER_TOOL
+from app.modules.agents.hermes.document_chat import (
+    document_request,
+    document_tool,
+    documents_only,
+    is_pc_access_enabled,
+    pc_repo_tool,
+)
+from app.modules.agents.hermes.document_counts import DocumentCounts, comparison_check
 from app.modules.agents.hermes.effort_choice import choose_effort
 from app.modules.agents.hermes.message_budget import (
     DEFAULT_STEP_OVERHEAD,
@@ -59,6 +67,7 @@ from app.modules.agents.hermes.ways import (
     ESTIMATE_RULE,
     WAYS_EVENT,
     criticism,
+    needs_number_check,
     previous_ways,
     recognise_ways,
     ways_guide,
@@ -165,6 +174,11 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_freecad_fem_act", "jarvis_freecad_fem_act",
                                   "mcp__jarvis__jarvis_records_read", "jarvis_records_read",
                                   "mcp__jarvis__jarvis_records_act", "jarvis_records_act",
+                                  "mcp__jarvis__jarvis_queue_read", "jarvis_queue_read",
+                                  "mcp__jarvis__jarvis_queue_act", "jarvis_queue_act",
+                                  "mcp__jarvis__jarvis_memory_read", "jarvis_memory_read",
+                                  "mcp__jarvis__jarvis_memory_act", "jarvis_memory_act",
+                                  "mcp__jarvis__jarvis_file_edit", "jarvis_file_edit",
                                   "mcp__jarvis__jarvis_blocker_coverage_act", "jarvis_blocker_coverage_act",
                                   "mcp__jarvis__jarvis_environment_fetch", "jarvis_environment_fetch",
                                   "mcp__jarvis__jarvis_bench_read", "mcp__jarvis__jarvis_bench_run",
@@ -295,6 +309,26 @@ _HERMES_RECORDS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.records_act", route_id="ai-threads", action_class="PROPOSE",
     label="Create roadmap items, dated reminders, and project decisions immediately with Undo",
 )
+_HERMES_QUEUE_READ_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.queue_read", route_id="ai-threads", action_class="READ",
+    label="Read live ordered supervisor queue and directive counts",
+)
+_HERMES_QUEUE_ACT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.queue_act", route_id="ai-threads", action_class="PROPOSE",
+    label="Reorder/pause supervisor queue immediately with Undo or propose adding/closing directives",
+)
+_HERMES_MEMORY_READ_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.memory_read", route_id="ai-threads", action_class="READ",
+    label="Read/search Git-versioned living memory files and search past local conversations",
+)
+_HERMES_MEMORY_ACT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.memory_act", route_id="ai-threads", action_class="PROPOSE",
+    label="Update Git-versioned living memory files with automatic commit and Undo",
+)
+_HERMES_FILE_EDIT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.file_edit", route_id="ai-threads", action_class="PROPOSE",
+    label="Propose or (with user session bypass) apply guarded local file edits with diff, backup, and Undo",
+)
 _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.blocker_coverage_act", route_id="ai-threads", action_class="PROPOSE",
     label="Create, update, link, or propose measurements on project blockers",
@@ -423,6 +457,16 @@ _TOOL_CAPABILITIES = {
     "mcp__jarvis__jarvis_records_read": "jarvis.records_read",
     "jarvis_records_act": "jarvis.records_act",
     "mcp__jarvis__jarvis_records_act": "jarvis.records_act",
+    "jarvis_queue_read": "jarvis.queue_read",
+    "mcp__jarvis__jarvis_queue_read": "jarvis.queue_read",
+    "jarvis_queue_act": "jarvis.queue_act",
+    "mcp__jarvis__jarvis_queue_act": "jarvis.queue_act",
+    "jarvis_memory_read": "jarvis.memory_read",
+    "mcp__jarvis__jarvis_memory_read": "jarvis.memory_read",
+    "jarvis_memory_act": "jarvis.memory_act",
+    "mcp__jarvis__jarvis_memory_act": "jarvis.memory_act",
+    "jarvis_file_edit": "jarvis.file_edit",
+    "mcp__jarvis__jarvis_file_edit": "jarvis.file_edit",
     "jarvis_blocker_coverage_act": "jarvis.blocker_coverage_act",
     "mcp__jarvis__jarvis_blocker_coverage_act": "jarvis.blocker_coverage_act",
     "jarvis_environment_fetch": "jarvis.environment_fetch",
@@ -444,7 +488,7 @@ for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABIL
                     _HERMES_DESIGN_DATASHEET_READ_CAPABILITY,
                     _HERMES_STRUCTURAL_SCREENING_READ_CAPABILITY,
                     _HERMES_FREECAD_FEM_READ_CAPABILITY, _HERMES_FREECAD_FEM_ACT_CAPABILITY,
-                    _HERMES_RECORDS_READ_CAPABILITY, _HERMES_RECORDS_ACT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
+                    _HERMES_RECORDS_READ_CAPABILITY, _HERMES_RECORDS_ACT_CAPABILITY, _HERMES_QUEUE_READ_CAPABILITY, _HERMES_QUEUE_ACT_CAPABILITY, _HERMES_MEMORY_READ_CAPABILITY, _HERMES_MEMORY_ACT_CAPABILITY, _HERMES_FILE_EDIT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
                     _HERMES_DEV_READ_CAPABILITY, _HERMES_REPO_READ_CAPABILITY,
                     _HERMES_KNOWLEDGE_READ_CAPABILITY,
                     _HERMES_PAPER_SEARCH_CAPABILITY,
@@ -984,6 +1028,26 @@ def _discover_tool_schema() -> dict[str, Any]:
     }
 
 
+_COMPRESSION_POINTER_RULE = (
+    "\n\nJarvis memory hygiene: keep the checkpoint compact and high-signal. "
+    "Preserve exact verified numbers, decisions, constraints, and open questions without turning hypotheses into facts. "
+    "Include a concise '## Consulted Sources & Paths (do not re-read unless needed)' section listing each consulted file "
+    "path or archived result id with a one-line description of what is inside, so later turns know what is already "
+    "covered and only re-open a path when a specific detail inside it is needed."
+)
+
+
+def _with_compression_pointer_rule(messages: Any) -> Any:
+    if not isinstance(messages, list) or not messages:
+        return messages
+    updated = list(messages)
+    first = updated[0]
+    if isinstance(first, dict) and first.get("role") == "system" and isinstance(first.get("content"), str):
+        if _COMPRESSION_POINTER_RULE not in first["content"]:
+            updated[0] = {**first, "content": first["content"] + _COMPRESSION_POINTER_RULE}
+    return updated
+
+
 def infer_envelope(frame: dict[str, Any], *, deadline_seconds: int = 120,
                    route_class: str | None = None,
                    tool_protocol_suffix: str = "") -> InferenceEnvelope:
@@ -1358,11 +1422,28 @@ def _tool_forms() -> dict[str, Any]:
     return {str(tool["name"]): tool.get("inputSchema") for tool in _TOOLS}
 
 
+_LOCAL_PRIVATE_CAPABILITIES = frozenset({
+    "jarvis.repo_read",
+    "jarvis.memory_read",
+    "jarvis.memory_act",
+    "jarvis.file_edit",
+    "jarvis.calc_run",
+    "jarvis.records_read",
+    "jarvis.records_act",
+    "jarvis.queue_read",
+    "jarvis.queue_act",
+})
+
+
 def own_grant_id(live_grants: dict[str, CapabilityGrantRef], capability_id: str, given: object, ref: AgentSessionRef,
                  *, now: datetime) -> str:
     """The permission this conversation already has for this tool, when the model miscopied its id. It never grants one:
     a tool without a live permission stays refused."""
     stated = str(given or "none")
+    if documents_only(live_grants) and not is_pc_access_enabled():
+        return stated
+    if documents_only(live_grants) and capability_id not in _LOCAL_PRIVATE_CAPABILITIES:
+        return stated
     held = live_grants.get(stated)
     if held is not None and held.capability_id == capability_id:
         return stated
@@ -1381,6 +1462,7 @@ def dispatch_tool(
     patent_read_opener: Any = None,
     browser_page_runner: Any = None,
     active_plan: dict[str, Any] | None = None,
+    document_counts: DocumentCounts | None = None,
     turn_tool_outputs: list[dict[str, Any]] | None = None,
     turn_files: tuple[str, ...] = (),
     trigger_codes: list[str] | None = None,
@@ -1388,6 +1470,12 @@ def dispatch_tool(
     ways: tuple[str, ...] = (),
 ) -> StructuredToolResult:
     now = datetime.now(UTC)
+    # Some tools (including external advice) normally operate without a grant.
+    if documents_only(live_grants):
+        allowed_private = _LOCAL_PRIVATE_CAPABILITIES if is_pc_access_enabled() else frozenset({"jarvis.repo_read"})
+        if call.capability_id not in allowed_private:
+            return StructuredToolResult(call_id=call.call_id, capability_id=call.capability_id,
+                                        status="refused", error_code="capability_denied", completed_at=now)
     grant = live_grants.get(call.grant_id)
     error = "capability_denied"
     process_tools = {"jarvis.process_read", "jarvis.process_act"}
@@ -1635,6 +1723,47 @@ def dispatch_tool(
                         interaction_id=interaction_id,
                         ai_job_id=ai_job_id,
                     )
+                elif call.capability_id == "jarvis.queue_read":
+                    from app.modules.agents.hermes.queue_tool import dispatch_queue_read_tool
+
+                    result, error = dispatch_queue_read_tool(call, scope.workspace_id, error, grant=grant)
+                elif call.capability_id == "jarvis.queue_act":
+                    from app.modules.agents.hermes.queue_tool import dispatch_queue_act_tool
+
+                    result, error = dispatch_queue_act_tool(
+                        call,
+                        scope.workspace_id,
+                        error,
+                        grant=grant,
+                        interaction_id=interaction_id,
+                        ai_job_id=ai_job_id,
+                    )
+                elif call.capability_id == "jarvis.memory_read":
+                    from app.modules.agents.hermes.memory_tool import dispatch_memory_read_tool
+
+                    result, error = dispatch_memory_read_tool(call, scope.workspace_id, error, grant=grant)
+                elif call.capability_id == "jarvis.memory_act":
+                    from app.modules.agents.hermes.memory_tool import dispatch_memory_act_tool
+
+                    result, error = dispatch_memory_act_tool(
+                        call,
+                        scope.workspace_id,
+                        error,
+                        grant=grant,
+                        interaction_id=interaction_id,
+                        ai_job_id=ai_job_id,
+                    )
+                elif call.capability_id == "jarvis.file_edit":
+                    from app.modules.agents.hermes.file_edit_tool import dispatch_file_edit_tool
+
+                    result, error = dispatch_file_edit_tool(
+                        call,
+                        scope.workspace_id,
+                        error,
+                        grant=grant,
+                        interaction_id=interaction_id,
+                        ai_job_id=ai_job_id,
+                    )
                 elif call.capability_id == "jarvis.blocker_coverage_act":
                     from app.modules.agents.hermes.blocker_coverage_tool import (
                         dispatch_blocker_coverage_act_tool,
@@ -1660,7 +1789,8 @@ def dispatch_tool(
                 elif call.capability_id == "jarvis.repo_read":
                     from app.modules.agents.hermes.repo_read_tool import dispatch_repo_read_tool
 
-                    result, error = dispatch_repo_read_tool(call, scope.workspace_id, error, grant=grant)
+                    result, error = dispatch_repo_read_tool(
+                        call, scope.workspace_id, error, grant=grant, document_counts=document_counts)
                 elif call.capability_id == "jarvis.knowledge_read":
                     from app.modules.agents.hermes.knowledge_read_tool import dispatch_knowledge_read_tool
 
@@ -2156,6 +2286,7 @@ class HermesSupervisor:
         self.turn_research_count: int = 0
         self.research_budget: int | None = DEFAULT_RESEARCH_BUDGET
         self.turn_continuations: int = 0
+        self.document_counts = DocumentCounts()
         self.turn_tool_outputs: list[dict[str, Any]] = []
         self.active_turn_plan: dict[str, Any] = {"steps": [], "findings": []}
         self.active_turn_prompt: str = ""
@@ -2266,6 +2397,18 @@ class HermesSupervisor:
                             self.response_ready.notify_all()
             except json.JSONDecodeError:
                 self.last_error = "invalid_worker_frame"
+
+    def isolate_documents(self) -> None:
+        """Keep Hermes session_search in ordinary chats away from document conversations."""
+        if self.home.name == "hermes-documents":
+            return
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
+            self.process.wait(timeout=5)
+        self.session = None
+        self.home = self.home.with_name("hermes-documents")
+        if self.wsl_home:
+            self.wsl_home = str(Path(self.wsl_home).with_name("hermes-documents"))
 
     def start(self) -> None:
         if self._alive():
@@ -2399,7 +2542,8 @@ class HermesSupervisor:
                     if "no such table: events" not in str(exc) and "foreign key constraint failed" not in str(exc).lower():
                         raise
 
-            if not self.turn_light and selected_route.startswith("local:") and answering:
+            private = documents_only(self.live_grants)
+            if not private and not self.turn_light and selected_route.startswith("local:") and answering:
                 from app.modules.consult.config import load_consult_config
                 from app.modules.consult.sage import is_sage_available
                 from app.modules.consult.triggers import evaluate_consult_triggers
@@ -2448,7 +2592,32 @@ class HermesSupervisor:
                 _surface_from_allowed_tools(frame.get("allowed_tools")), self.active_turn_prompt
             )
             tools = _admitted_tools(frame)
-            mode = disclosure_mode()
+            if private:
+                if is_pc_access_enabled():
+                    local_private_tools = {
+                        "mcp__jarvis__jarvis_repo_read",
+                        "mcp__jarvis__jarvis_memory_read",
+                        "mcp__jarvis__jarvis_memory_act",
+                        "mcp__jarvis__jarvis_file_edit",
+                        "mcp__jarvis__jarvis_python",
+                        "mcp__jarvis__jarvis_records_read",
+                        "mcp__jarvis__jarvis_records_act",
+                        "mcp__jarvis__jarvis_queue_read",
+                        "mcp__jarvis__jarvis_queue_act",
+                    }
+                    tools = [
+                        document_tool(t) if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read" else t
+                        for t in tools
+                        if t["function"]["name"] in local_private_tools
+                    ]
+                else:
+                    tools = [document_tool(t) for t in tools if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read"]
+            elif is_pc_access_enabled() and selected_route.startswith("local:"):
+                tools = [
+                    pc_repo_tool(t) if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read" else t
+                    for t in tools
+                ]
+            mode = "off" if private else disclosure_mode()
             tool_protocol_suffix = ""
             if tools and mode != "off":
                 self.turn_all_admitted_tools = list(tools)
@@ -2501,6 +2670,8 @@ class HermesSupervisor:
                 if capacity is not None and step_size is not None:
                     # Half of what is free, so there is room to go on thinking.
                     room_tokens = max(0, capacity - step_size["estimated_tokens"] - self.step_overhead) // 2
+            if frame.get("task_kind") == "compression":
+                frame["messages"] = _with_compression_pointer_rule(frame.get("messages"))
             envelope = infer_envelope(frame, deadline_seconds=self.step_deadline_seconds,
                                       route_class=selected_route,
                                       tool_protocol_suffix=tool_protocol_suffix)
@@ -2539,6 +2710,14 @@ class HermesSupervisor:
                     record_event("hermes.turn_guard", payload)
 
                 def pre_answer_check(answer_text: str) -> str | None:
+                    if private:
+                        if self.turn_number_repair_used:
+                            return None
+                        message = comparison_check(
+                            answer_text, self.turn_tool_outputs, question=self.active_turn_prompt
+                        )
+                        self.turn_number_repair_used = bool(message)
+                        return message
                     if self.turn_number_repair_used or self.turn_estimates:
                         return None  # estimates are checked after the answer, without keeping the user waiting
                     try:
@@ -2605,6 +2784,7 @@ class HermesSupervisor:
                 if session and aside:  # read as it is written, so it has no length limit and Stop reaches it
                     session = side_session(session)
                     begin_turn(session, uuid4().hex)
+                is_compression = envelope.task_kind == "compression"
                 result = run_governed_inference(
                     envelope, runner=self._listening(runner) if envelope.task_kind == "general" else runner,
                     structured_output_schema=tool_response_schema(tools) if tools else None,
@@ -2612,8 +2792,8 @@ class HermesSupervisor:
                     on_outcome=record_flow,
                     reasoning_phase=reasoning_phase,
                     on_guard=record_guard,
-                    max_continuations=max(0, MAX_CONTINUATIONS - self.turn_continuations),
-                    reasoning_effort="low" if self.turn_light else self.active_turn_effort,
+                    max_continuations=0 if is_compression else max(0, MAX_CONTINUATIONS - self.turn_continuations),
+                    reasoning_effort="none" if is_compression else ("low" if self.turn_light else self.active_turn_effort),
                     allow_tool_call_finalization=not self.turn_tool_call_finalization_used,
                     pre_answer_check=pre_answer_check if not self.turn_light and tools else None,
                     session=session,
@@ -2759,6 +2939,7 @@ class HermesSupervisor:
                                        patent_read_opener=self.patent_read_opener,
                                        browser_page_runner=self.browser_page_runner,
                                        active_plan=self.active_turn_plan,
+                                       document_counts=self.document_counts,
                                        turn_tool_outputs=self.turn_tool_outputs,
                                        turn_files=tuple(item.text for item in self.active_turn_files),
                                        trigger_codes=self.turn_fired_triggers,
@@ -2872,7 +3053,8 @@ class HermesSupervisor:
                                    "correlation_id": self.active_interaction_id or call_id,
                                    "generation": ref.generation if ref is not None else None,
                                    "tool_name": str(tool_name)[:80],
-                                   "arguments": ({"kind": arguments.get("kind"),
+                                   "arguments": ({} if documents_only(self.live_grants) else
+                                                 {"kind": arguments.get("kind"),
                                                   "request_digest": (result.result or {}).get("request_digest")}
                                                  if result.capability_id == "jarvis.decide" and result.result
                                                  else {} if result.capability_id == "jarvis.decide"
@@ -3043,6 +3225,9 @@ class HermesSupervisor:
 
     def add_note(self, text: str) -> bool:
         """The user corrects or completes the running question; the model hears it at once."""
+        # Returning False queues this as its own turn, where the normal document boundary applies.
+        if document_request(text) and not documents_only(self.live_grants):
+            return False
         turn = self.active_interaction_id
         if turn is None or self.session is None or turn in self.stopped_turns:
             return False
@@ -3195,6 +3380,7 @@ class HermesSupervisor:
         self.active_interaction_id = interaction_id
         self.turn_research_count = 0
         self.turn_continuations = 0
+        self.document_counts = DocumentCounts()
         self.turn_tool_outputs.clear()
         self.active_turn_plan = {"steps": [], "findings": []}
         self.active_turn_prompt = prompt
@@ -3322,14 +3508,19 @@ class HermesSupervisor:
                 f"{len(images)} image(s) from the user are attached to this message and you can see them. "
                 "Read what they show directly; say when a detail is not legible.")}
             context_blocks = [*(context_blocks or [])[:2], note, *(context_blocks or [])[2:]]
+        self.active_turn_prompt = prompt
         self.active_turn_images = list(images or [])
         self.active_turn_files = list(files or [])
         self.active_turn_effort = effort
         self.turn_ways = list(ways or [])
         self.turn_conversation = ways is not None and not light
-        self.turn_estimates = self.turn_conversation and "calculate" not in self.turn_ways
+        self.turn_estimates = (
+            self.turn_conversation
+            and not documents_only(self.live_grants)
+            and needs_number_check(prompt, self.turn_ways)
+        )
         session = chat_session(self.session.jarvis_thread_id)
-        if ways is None:  # else the notes are heard since `read_ways`
+        if ways is None or documents_only(self.live_grants):  # otherwise notes are heard since read_ways
             with self.notes_lock:
                 self.waiting_notes, self.turn_notes, self.hears_notes = [], [], False
         begin_turn(session, interaction_id or "")
@@ -3338,6 +3529,7 @@ class HermesSupervisor:
                 prompt, interaction_id=interaction_id, context_blocks=context_blocks, allowed_tools=allowed_tools,
                 sheldon_mode=sheldon_mode, light=light, turn_timeout=turn_timeout, test_time_attempts=test_time_attempts)
         finally:
+            self.document_counts = DocumentCounts()
             abort_request(session)  # the turn is over: a step nobody waits for must not keep the model busy
             self.active_turn_images = []
             self.image_submission_guard = None

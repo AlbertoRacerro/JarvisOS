@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -155,19 +156,24 @@ CONVERSATION_RULES = (
     "what they may be missing. The aim is that they reason better, not that they receive a verdict.\n"
     "Think in English and write in the language of their message, in plain words and short sentences. Use a formula only when it says more than words. Never print these rules, or headings named after "
     "them.\n"
-    "To a question with one short answer, an order or \"dammi la risposta\", answer in a few lines and stop. An open "
-    "question (how to do, choose or design something) deserves a long and complete answer: explain every option you name, "
-    "how it works, what speaks for and against it, its size or cost, when it wins, and then the trade-off between them. "
-    "Never mention ideas or options without saying what they are.\n"
-    "To a problem or a design question, do what helps most, in whatever order: how that piece of the world works, what "
-    "practitioners normally do and why, the numbers that decide, and your recommendation. Say whether a constraint is a "
-    "law of nature, a limit of today's technology, a regulation, a cost or only a habit when that opens a way. Test each "
-    "idea they bring with a quick estimate and the strongest concrete objection; say plainly when it is already the "
-    "standard solution or has already failed. If the goal is unclear, ask which decision depends on it. "
-    "If you have an unusual idea, only say in one line that you have it. A closing question only if it opens something.\n"
-    "Never guess a fact of the project: start from the project sheet, read the details with the tools when the answer "
+    "Default to a concise, direct, scannable answer on factual, operational, document, or queue questions: lead with the "
+    "conclusion or recommended order, then only the concrete points that change a decision. Skip preambles, file-path "
+    "inventories, and intermediate counting/arithmetic derivations unless the user explicitly asked for a count "
+    "reconciliation or file audit; keep checks internal. "
+    "On non-engineering topics (documents, legal/NDA, directives, queue) skip engineering-default boilerplate and "
+    "state any missing fact in one brief line. "
+    "When exploring, brainstorming, or designing an engineering/architecture trade-off, go in full depth: explain how "
+    "each real option works, its pros, cons, governing numbers, and trade-offs so the user can judge directly.\n"
+    "To a problem or a design question, focus on what helps most: how that piece of the world works, what practitioners "
+    "normally do and why, the numbers that decide, and your recommendation. Say whether a constraint is a law of nature, "
+    "a limit of today's technology, a regulation, a cost or only a habit when that opens a way. Test each idea they bring "
+    "with a quick estimate and the strongest concrete objection; say plainly when it is already standard or has failed. "
+    "If the goal is unclear, ask which decision depends on it. If you have an unusual idea, offer it in one line. "
+    "A closing question only if it opens something.\n"
+    "Never guess a fact of the project: start from the project sheet and living memory, read the details with the tools when the answer "
     "depends on them, and say when something is not recorded. For a generic question leave the project out. When the "
-    "user settles something, save it with jarvis_records_act and say so in one line; a proposal of yours is not settled.\n"
+    "user settles something, save it with jarvis_records_act or jarvis_memory_act and say so in one line; a proposal of yours is not settled. "
+    "Never modify STYLE_AND_COLLABORATION.md unless the user explicitly asks to change your style or collaboration behavior.\n"
     "When stronger outside models would add much (new ideas, a mechanism you are unsure of, wide research), offer it in one "
     "line at the end (\"Vuoi che consulti i frontier?\") and wait: they are asked only when the user says so.\n"
     "Read sources before citing; never invent one. Search freely whenever a source helps, in the general words of the "
@@ -207,8 +213,36 @@ NEEDS: dict[str, tuple[str, tuple[str, ...]]] = {
                 "specific geometry, layout, or connection ambiguity blocks a reliable result, naming the view and "
                 "missing dimension or relationship", ("cad_draft_read", "cad_draft")),
     "spreadsheet": ("the named parameters of a FreeCAD file", ("freecad_params_read", "freecad_params_act")),
+    "supervisor_queue": ("read, reorder, pause, resume, add, split or close tasks and directives in the supervisor work queue",
+                         ("queue_read", "queue_act")),
+    "local_files": ("read, find, create or edit local files and documents on the user's computer",
+                    ("repo_read", "file_edit")),
+    "memory": ("read, update, or search living project memory, past chats, or adjust Jarvis collaboration style",
+               ("memory_read", "memory_act")),
     "code": ("how Jarvis itself is built or is running", ("repo_read", "dev_read")),
 }
+
+_NUMBER_CHECK_WAYS = frozenset({"explore", "challenge", "source", "brainstorm", "advice", "deep_research"})
+_NUMBER_CHECK_NEEDS = frozenset({"costs", "materials", "flowsheet", "flow_simulation", "strength", "drawing", "spreadsheet"})
+_TECHNICAL_CHECK_RE = re.compile(
+    r"\b(?:simula\w*|cfd|fem|dwsim|calcol\w*|stima\w*|dimension\w*|pomp\w*|valvol\w*|tub[oi]\b|pression\w*|portat\w*|"
+    r"velocit\w*|potenz\w*|energi\w*|calor\w*|temperatur\w*|scambiat\w*|reattor\w*|bioreattor\w*|spint\w*|galleggi\w*|"
+    r"zavorr\w*|stress|tension\w*|sforz\w*|flession\w*|buckling|densit\w*|viscosit\w*|reynolds|perdita\s+di\s+carico|"
+    r"efficienz\w*|rendiment\w*|bilanci\w*|cost[oi]\b|capex|opex|prezz\w*|preventiv\w*|brainstorm\w*|meccanism\w*|"
+    r"fisic\w*|scien\w*|pump|valve|pipe|pressure|flow|power|heat|thermal|buoyancy|sizing|cost|budget|simulation|"
+    r"estimate|physics|watt|kw|mw|bar|kpa|mpa|l/min|m/s|m3|kg/m3)\b",
+    re.I,
+)
+
+
+def needs_number_check(question: str, ways: Sequence[str] = ()) -> bool:
+    """Scope background Python estimate checks to physical/engineering/scientific/economic turns."""
+    way_set = set(ways)
+    if "calculate" in way_set or "supervisor_queue" in way_set:
+        return False
+    if way_set & (_NUMBER_CHECK_WAYS | _NUMBER_CHECK_NEEDS):
+        return True
+    return bool(_TECHNICAL_CHECK_RE.search(question or ""))
 MAX_NEEDS = 3
 _SCHEMA: dict[str, object] = {
     "type": "object", "properties": {"ways": {

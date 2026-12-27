@@ -44,6 +44,15 @@ import {
   type ConsultBlock
 } from "../../api/threads";
 import { answerNow, sendNote, stopThread, type ActiveModel, type Effort, type Thinking } from "../../api/chatTools";
+import {
+  activateLocalModel,
+  readLocalModels,
+  readLocalWorkerPause,
+  setLocalWorkerPause,
+  unloadLocalModel,
+  type LocalModels,
+  type LocalWorkerPauseStatus,
+} from "../../api/llamaRuntime";
 import { useDictation } from "../bubu/useDictation";
 import AnswerText from "./AnswerText";
 import { AttachmentChips, useChatAttachments, type ChatAttachment } from "./chatAttachments";
@@ -134,6 +143,7 @@ type PendingSubmit = Readonly<{
   extras?: BubuExtras;
   roleId?: string | null;
   sheldonMode?: boolean;
+  bypassFileConfirm?: boolean;
   effort: Effort | null;
   files: { name: string; text: string }[];
   kept: string[];
@@ -149,6 +159,7 @@ type InFlight = Readonly<{
   startedAt: number;
   roleId?: string | null;
   sheldonMode?: boolean;
+  bypassFileConfirm?: boolean;
 }>;
 
 function selectionIdentity(selection: StageSelection | null): string {
@@ -338,6 +349,7 @@ export function useJarvisSidecar(
   const [hermesRoles, setHermesRoles] = useState<HermesRoleOption[]>(DEFAULT_ROLES);
   const [selectedRoleId, setSelectedRoleId] = useState<string>("isaac");
   const [sheldonMode, setSheldonMode] = useState<boolean>(false);
+  const [bypassFileConfirm, setBypassFileConfirm] = useState<boolean>(false);
   const [processSurface, setProcessSurface] = useState<ProcessSurface>(() => currentProcessSurface());
   const [surfaceBrief, setSurfaceBrief] = useState<Awaited<ReturnType<typeof getSurfaceBrief>> | null>(null);
   const guidedTourActive = useGuidedTourActive();
@@ -346,6 +358,11 @@ export function useJarvisSidecar(
   const [routeClass, setRouteClass] = useState("");
   const [optionsError, setOptionsError] = useState(false);
   const [activeModel, setActiveModel] = useState<ActiveModel | null>(null);
+  const [localModels, setLocalModels] = useState<LocalModels | null>(null);
+  const [switchingModelId, setSwitchingModelId] = useState<string | null>(null);
+  const [unloadingModel, setUnloadingModel] = useState<boolean>(false);
+  const [workerPause, setWorkerPause] = useState<LocalWorkerPauseStatus | null>(null);
+  const [togglingWorkerPause, setTogglingWorkerPause] = useState<boolean>(false);
   const [effort, setEffort] = useState<Effort | null>(storedEffort);
   const [wide, setWide] = useState(() => { try { return window.localStorage.getItem(WIDE_STORAGE_KEY) === "1"; } catch { return false; } });
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
@@ -371,24 +388,97 @@ export function useJarvisSidecar(
     ? (currentRoleOption.unavailable_reason ?? `The configured model for ${currentRoleOption.display_name} is unavailable.`)
     : null;
 
-  useEffect(() => {
-    let alive = true;
-    const refresh = () => void getConversationOptions().then(result => {
-      if (!alive) return;
-      setRoutes(result.routes);
-      setActiveModel(result.active_model ?? null);
-      const incomingRoles = result.roles ?? result.routes.find(r => r.execution_class === "agent")?.roles;
-      if (incomingRoles && incomingRoles.length > 0) {
-        setHermesRoles(incomingRoles);
-      }
-      setRoutesLoaded(true);
-      setOptionsError(false);
-      setRouteClass(current => preferredRoute(result.routes, current));
-    }).catch(() => { if (alive) setOptionsError(true); });
-    refresh();
-    const timer = window.setInterval(refresh, 5000);
-    return () => { alive = false; window.clearInterval(timer); };
+  const refreshOptionsAndModels = useCallback(() => {
+    return Promise.all([
+      getConversationOptions().then(result => {
+        setRoutes(result.routes);
+        setActiveModel(result.active_model ?? null);
+        const incomingRoles = result.roles ?? result.routes.find(r => r.execution_class === "agent")?.roles;
+        if (incomingRoles && incomingRoles.length > 0) {
+          setHermesRoles(incomingRoles);
+        }
+        setRoutesLoaded(true);
+        setOptionsError(false);
+        setRouteClass(current => preferredRoute(result.routes, current));
+      }).catch(() => { setOptionsError(true); }),
+      readLocalModels().then(result => {
+        setLocalModels(result);
+        setSwitchingModelId(current => {
+          if (!current) return null;
+          const target = result.models.find(item => item.id === current);
+          if (!target) return null;
+          if (target.state === "ready" || target.state === "failed" || target.state === "requires host start") {
+            return null;
+          }
+          return current;
+        });
+      }).catch(() => {}),
+      readLocalWorkerPause().then(result => {
+        setWorkerPause(result);
+      }).catch(() => {}),
+    ]);
   }, []);
+
+  const anyLocalModelLoading = Boolean(
+    switchingModelId
+    || workerPause?.checkpointing
+    || localModels?.models.some(item => item.id === localModels.active_id && item.state === "loading")
+  );
+
+  useEffect(() => {
+    void refreshOptionsAndModels();
+    const timer = window.setInterval(() => { void refreshOptionsAndModels(); }, anyLocalModelLoading ? 2000 : 5000);
+    return () => { window.clearInterval(timer); };
+  }, [refreshOptionsAndModels, anyLocalModelLoading]);
+
+  const switchLocalModel = useCallback(async (modelId: string) => {
+    if (switchingModelId) return;
+    setSwitchingModelId(modelId);
+    setError(null);
+    try {
+      const nextStatus = await activateLocalModel(modelId);
+      await refreshOptionsAndModels();
+      if (nextStatus.reason_code && !["LLAMACPP_LOADING", "LLAMACPP_RECOVERING"].includes(nextStatus.reason_code)) {
+        setError(nextStatus.message || `Cambio modello non riuscito (${nextStatus.reason_code}).`);
+        setSwitchingModelId(null);
+      } else if (nextStatus.model_loaded && nextStatus.runtime_reachable) {
+        setSwitchingModelId(null);
+      }
+    } catch (caught) {
+      setSwitchingModelId(null);
+      setError(caught instanceof Error ? caught.message : "Impossibile cambiare il modello locale.");
+      void refreshOptionsAndModels();
+    }
+  }, [switchingModelId, refreshOptionsAndModels]);
+
+  const toggleWorkerPause = useCallback(async (paused: boolean, unload = false) => {
+    if (togglingWorkerPause) return;
+    setTogglingWorkerPause(true);
+    setError(null);
+    try {
+      const next = await setLocalWorkerPause(paused, unload);
+      setWorkerPause(next);
+      void refreshOptionsAndModels();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Impossibile aggiornare la pausa dei worker locali.");
+    } finally {
+      setTogglingWorkerPause(false);
+    }
+  }, [togglingWorkerPause, refreshOptionsAndModels]);
+
+  const unloadCurrentModel = useCallback(async () => {
+    if (unloadingModel) return;
+    setUnloadingModel(true);
+    setError(null);
+    try {
+      await unloadLocalModel();
+      await refreshOptionsAndModels();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Impossibile scaricare il modello dalla GPU.");
+    } finally {
+      setUnloadingModel(false);
+    }
+  }, [unloadingModel, refreshOptionsAndModels]);
 
   // Relay availability and the allowed agent list are host configuration, not
   // per-workspace state; fetch once and let the agent select pick up a default.
@@ -932,6 +1022,7 @@ export function useJarvisSidecar(
       && pending.routeClass === routeClass
       && pending.roleId === (isAgent ? selectedRoleId : undefined)
       && pending.sheldonMode === (isAgent && selectedRoleId === "isaac" ? sheldonMode : false)
+      && Boolean(pending.bypassFileConfirm) === bypassFileConfirm
       && pending.attachmentKey === attachmentKey
       && JSON.stringify(pending.surfaceContext) === JSON.stringify(sharedPage)
       && pending.knowledgeContext?.context_digest === activeKnowledge?.context_digest;
@@ -965,7 +1056,8 @@ export function useJarvisSidecar(
           kept: sentKept,
           attachmentKey,
           roleId: isAgent ? selectedRoleId : undefined,
-          sheldonMode: isAgent && selectedRoleId === "isaac" ? sheldonMode : false
+          sheldonMode: isAgent && selectedRoleId === "isaac" ? sheldonMode : false,
+          bypassFileConfirm
         };
     setPending(captured);
     setInFlight({ workspaceId, threadId, requestId: captured.requestId, prompt: text, routeClass, startedAt: Date.now(), roleId: captured.roleId, sheldonMode: captured.sheldonMode });
@@ -989,7 +1081,8 @@ export function useJarvisSidecar(
           ui_context: captured.extras?.ui_context, images: captured.extras?.images,
           files: captured.files, effort: captured.effort, kept: captured.kept,
           roleId: captured.roleId ?? undefined,
-          sheldonMode: captured.sheldonMode ?? false
+          sheldonMode: captured.sheldonMode ?? false,
+          bypassFileConfirm: captured.bypassFileConfirm ?? false
         }
       );
       if (workspaceOwner.current !== workspaceToken) return true;
@@ -1121,6 +1214,7 @@ export function useJarvisSidecar(
       && pending.routeClass === routeClass
       && pending.roleId === (isAgent ? selectedRoleId : undefined)
       && pending.sheldonMode === (isAgent && selectedRoleId === "isaac" ? sheldonMode : false)
+      && Boolean(pending.bypassFileConfirm) === bypassFileConfirm
       && JSON.stringify(pending.surfaceContext) === (pageShared ? surfaceContextKey : "null")
       && pending.knowledgeContext?.context_digest === activeKnowledge?.context_digest
       && (!contextEnabled || pending.expectedDigest)
@@ -1507,8 +1601,26 @@ export function useJarvisSidecar(
           {running ? null : interaction.number_check ? <NumberCheckNote check={interaction.number_check} /> : renderNumberProvenance(interaction.number_provenance)}
           {notice ? <p className="jarvis-bubble__notice" role="status">{notice}</p> : null}
           {interaction.assistant_text_truncated ? <p className="jarvis-bubble__notice">Questa risposta salvata è stata accorciata.</p> : null}
-          {(interaction.verification_summary?.warning_count ?? 0) > 0 ? <span className="jarvis-verification-warning" role="status" title="Controlla unità, ordini di grandezza e limiti fisici">⚠ {interaction.verification_summary?.warning_count} {interaction.verification_summary?.warning_count === 1 ? "cosa" : "cose"} da controllare</span> : null}
-          {interaction.verification_summary?.status === "not_verified" ? <span className="jarvis-verification-warning" role="status" title="Il controllo automatico di unità, ordini di grandezza e limiti fisici non è partito">Risposta non controllata</span> : null}
+          {(interaction.verification_summary?.warning_count ?? 0) > 0 ? (
+            <details className="jarvis-check jarvis-check--warning jarvis-verification-warning" data-testid="jarvis-verification-warning">
+              <summary title="Controlla unità, ordini di grandezza e limiti fisici">
+                ⚠ {interaction.verification_summary?.warning_count} {interaction.verification_summary?.warning_count === 1 ? "controllo" : "controlli"} da rivedere
+              </summary>
+              {(interaction.verification_summary?.checks?.length ?? 0) > 0 ? (
+                <ul>
+                  {interaction.verification_summary!.checks.map((chk, idx) => (
+                    <li key={`${chk.kind}-${idx}`}>{chk.summary}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </details>
+          ) : null}
+          {interaction.verification_summary?.status === "not_verified" ? (
+            <details className="jarvis-check jarvis-verification-warning" data-testid="jarvis-verification-unverified">
+              <summary title="Il controllo automatico di unità, ordini di grandezza e limiti fisici non è partito">Risposta non controllata</summary>
+              <p>Il controllo automatico di unità, ordini di grandezza e limiti fisici non è partito per questa risposta.</p>
+            </details>
+          ) : null}
           {interaction.proposal_count ? <p className="jarvis-bubble__proposals">{interaction.proposal_count}{interaction.proposals_truncated ? "+" : ""} {interaction.proposal_count === 1 ? "proposta" : "proposte"} da rivedere: non è stato applicato nulla.</p> : null}
         </div>
         {!running ? <div className="jarvis-bubble__actions">
@@ -1672,7 +1784,17 @@ export function useJarvisSidecar(
           />
           Sheldon mode (devil&apos;s advocate / rigor review)
         </label> : null}
+        <label className="jarvis-sidecar__toggle jarvis-bypass-toggle" title="Se attivo, Jarvis applica subito le modifiche ai file locali (mantiene sempre backup + Undo e blocca credenziali/segreti).">
+          <input
+            type="checkbox"
+            checked={bypassFileConfirm}
+            onChange={e => setBypassFileConfirm(e.target.checked)}
+            disabled={submitting}
+          />
+          Bypass conferma file (applica subito con Undo)
+        </label>
           </div></details> : null}
+          {composerTarget === "jarvis" && isAgent && bypassFileConfirm ? <span className="jarvis-bypass-badge" title="Modifiche file locali applicate subito con backup e Undo">Bypass file ON</span> : null}
           {composerTarget === "jarvis" && isAgent && activeModel?.default_effort ? <EffortControl value={effort} onChange={(next) => { setEffort(next); storeEffort(next); }} /> : null}
           {dictation.interim || dictation.error ? <span className={`jarvis-sidecar__dictation${dictation.error ? " is-error" : ""}`} role={dictation.listening ? undefined : "status"}>{dictation.interim || dictation.error}</span> : null}
           <span className="jarvis-sidecar__tools-gap" />
@@ -1683,7 +1805,20 @@ export function useJarvisSidecar(
       </div>
       <div className="jarvis-sidecar__composer-bar">
         <ResponderMenu items={optionItems} disabled={submitting || relayWorking}>{activeResponderName} ▾</ResponderMenu>
-        <ChatHud model={isAgent || activeRoute?.execution_class === "local_compute" ? activeModel : null} live={live} last={lastUsage} />
+        <ChatHud
+          model={isAgent || activeRoute?.execution_class === "local_compute" ? activeModel : null}
+          live={live}
+          last={lastUsage}
+          localModels={localModels}
+          switchingModelId={switchingModelId}
+          unloadingModel={unloadingModel}
+          workerPause={workerPause}
+          togglingWorkerPause={togglingWorkerPause}
+          disabled={turnRunning || submitting || relayWorking}
+          onSelectModel={(id) => { void switchLocalModel(id); }}
+          onUnloadModel={() => { void unloadCurrentModel(); }}
+          onToggleWorkerPause={(paused, unload) => { void toggleWorkerPause(paused, unload); }}
+        />
         {sendDisabledReason && !effectiveRouteAvailable && composerTarget === "jarvis" ? <small className="jarvis-sidecar__hint">{roleUnavailableReason ?? sendDisabledReason}</small> : null}
       </div>
     </form>

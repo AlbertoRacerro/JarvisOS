@@ -96,6 +96,8 @@ class AIThreadSubmit(BaseModel):
     files: list[ThreadAttachment] = Field(default_factory=list, max_length=MAX_FILES)
     # Answers kept from earlier conversations that go with this message.
     kept: list[str] = Field(default_factory=list, max_length=MAX_KEPT_PER_TURN)
+    # Opt-in per-session bypass for local file edits (always off by default; still keeps backup + Undo + secret blocks).
+    bypass_file_confirm: bool = False
 
     @field_validator("role_id")
     @classmethod

@@ -146,9 +146,19 @@ MODELS: tuple[Model, ...] = (
 
 def family(model: Model) -> str:
     """The model family an independent review should differ from (agy Sonnet/Opus are Claude models)."""
-    name = model.model
-    return ("claude" if name.startswith("claude") else "gemini" if name.startswith("gemini")
-            else "codex" if name.startswith("gpt") else model.pool)
+    name = model.model.lower()
+    key = model.key.lower()
+    if name.startswith("claude"):
+        return "claude"
+    if name.startswith("gemini"):
+        return "gemini"
+    if name.startswith("gpt"):
+        return "codex"
+    if "qwen" in name or "qwen" in key:
+        return "qwen"
+    if "mistral" in name or "nemochonk" in name or "nano" in key:
+        return "mistral"
+    return model.pool
 
 
 @dataclass(frozen=True)
@@ -347,8 +357,95 @@ def temp_models(outcomes: list[dict[str, Any]] | None = None) -> tuple[Model, ..
                        temp_capability(entry, records)) for entry in load_temp_pools())
 
 
+_local_worker_lock = threading.Lock()
+
+
+def _local_worker_module() -> Any:
+    cached = sys.modules.get("routing_local_worker")
+    if cached is not None and hasattr(cached, "probe_endpoint"):
+        return cached
+    with _local_worker_lock:
+        cached = sys.modules.get("routing_local_worker")
+        if cached is not None and hasattr(cached, "probe_endpoint"):
+            return cached
+        spec = importlib.util.spec_from_file_location(
+            "routing_local_worker", Path(__file__).resolve().with_name("local_worker.py")
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.modules["routing_local_worker"] = mod
+        return mod
+
+
+def local_workers_file(control_dir: Path | None = None) -> Path | None:
+    override = os.environ.get("JARVISOS_LOCAL_WORKERS_FILE")
+    if override:
+        return Path(override).expanduser()
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    base = control_dir if control_dir is not None else default_control_dir()
+    return base.parent / "local-workers.json"
+
+
+def load_local_workers(path: Path | None = None) -> list[dict[str, Any]]:
+    target = path if path is not None else local_workers_file()
+    if target is None or not target.is_file():
+        return []
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    rows = raw.get("workers") if isinstance(raw, dict) else None
+    if not isinstance(rows, list):
+        return []
+    valid: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        key = str(row.get("key") or "").strip()
+        model = str(row.get("model") or "").strip()
+        host = str(row.get("host") or "127.0.0.1").strip()
+        port = row.get("port")
+        cap = row.get("capability", 1)
+        if (
+            not key or key in seen or not model
+            or host not in {"127.0.0.1", "localhost", "::1"}
+            or not isinstance(port, int) or isinstance(port, bool) or not (1 <= port <= 65535)
+            or not isinstance(cap, int) or isinstance(cap, bool) or not (1 <= cap <= 2)
+        ):
+            continue
+        seen.add(key)
+        valid.append({
+            "key": key,
+            "pool": str(row.get("pool") or key),
+            "model": model,
+            "family": str(row.get("family") or "local"),
+            "capability": cap,
+            "host": host,
+            "port": port,
+        })
+    return valid
+
+
+def local_models() -> tuple[Model, ...]:
+    return tuple(
+        Model(entry["key"], "local", entry["model"], entry["pool"], entry["capability"])
+        for entry in load_local_workers()
+    )
+
+
+def local_pool_read(entry: dict[str, Any], *, timeout: float = 1.5) -> Pool:
+    lw = _local_worker_module()
+    status = lw.probe_endpoint(entry, timeout=timeout)
+    if status.get("ready"):
+        return Pool(entry["pool"], {"local": 1.0}, 1.0, source="live")
+    return unreadable(entry["pool"], str(status.get("reason") or "model_not_loaded"))
+
+
 def all_models(outcomes: list[dict[str, Any]] | None = None) -> tuple[Model, ...]:
-    return MODELS + temp_models(outcomes)
+    return MODELS + local_models() + temp_models(outcomes)
 
 
 def _read_key(entry: dict[str, Any]) -> str | None:
@@ -1908,6 +2005,9 @@ def read_pools(readers: dict[str, Callable[[], Pool]] | None = None, timeout: fl
     """Every pool that MODELS uses, read in parallel within one bounded wait. A reader that raises or is still
     running at the deadline leaves its pool unreadable; nothing here ever hangs or raises."""
     chosen = dict(READERS if readers is None else readers)
+    for entry in load_local_workers():
+        if entry["pool"] not in chosen:
+            chosen[entry["pool"]] = lambda entry=entry: local_pool_read(entry)
     temp_entries = {f"temp-{entry['name']}": entry for entry in load_temp_pools()}
     for name, entry in temp_entries.items():
         chosen[name] = lambda entry=entry: temp_pool_read(entry)
@@ -2199,16 +2299,17 @@ def rank(required: int, pools: dict[str, Pool], models: tuple[Model, ...] | None
         else:
             same = int(review_of is not None and family(model) == review_of)
             entry["same"] = same
+            local_first = 0 if model.kind == "local" else 1
             first = 0 if model.pool in FIRST_POOLS else 1
             paced = 0 if behind_pace(pool, now) else 1
-            eligible.append(((int(pool.source != "live"), same, eff_cap - required, paced, first,
+            eligible.append(((int(pool.source != "live"), same, eff_cap - required, local_first, paced, first,
                               -expiry_score(pool, now), -pool.free,
                               index), entry))
 
     ordered = sorted(eligible, key=lambda item: item[0])
     today_sorted = [entry for _, entry in ordered]
     if ordered:
-        unpaced = min(eligible, key=lambda item: item[0][:3] + item[0][4:])[1]
+        unpaced = min(eligible, key=lambda item: item[0][:4] + item[0][5:])[1]
         if unpaced is not ordered[0][1]:
             ordered[0][1]["pacing"] = "behind_pace"
     result_list = list(today_sorted)
@@ -2270,6 +2371,9 @@ def bare_command(model: Model, exact: str | None = None, resume: str | None = No
         pool_name = model.pool[len("temp-"):] if model.pool.startswith("temp-") else model.pool
         return (f'python3 scripts/opencode_worker.py run --pool {pool_name} '
                 f'--task-file "$TASK_FILE" --worktree "$WORKTREE"')
+    if model.kind == "local":
+        return (f'python3 scripts/local_worker.py run --task-file "$TASK_FILE" '
+                f'--worktree "$WORKTREE" --model {shlex.quote(model.key)}')
     command = f'python3 scripts/agy_worker.py run --task-file "$TASK_FILE" --worktree "$WORKTREE" --model {model.key}'
     return command + (f' --resolved-model {shlex.quote(exact)}' if exact else '')
 
@@ -2316,6 +2420,9 @@ def admitted_worker_command(worker: str, resolved_model: str | None, argv: list[
         return False
     if type(active_in_pool) is not int or active_in_pool < 0:
         return False
+    if model.kind == "local":
+        # Single GPU on the workstation: admit at most one live local worker at a time.
+        return active_in_pool == 0 and pool.free >= 1.0
     budget = RESERVES.get(model.pool, RESERVE)
     now = datetime.now(UTC)
     return all((remaining := free - (active_in_pool + 1) * budget) > budget

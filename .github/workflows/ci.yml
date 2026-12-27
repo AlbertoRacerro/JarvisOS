@@ -343,12 +343,41 @@ jobs:
               for path in Path("tests").rglob("test_*.py")
               if path.is_file() and not path.is_relative_to(bluecad_root)
           )
-          assigned = [files[index::len(groups)] for index in range(len(groups))]
+          # Weight-balanced LPT bin-packing keeps the 6 required shard names stable while
+          # preventing single multi-minute modules (e.g. test_culture_loop_184_acceptance.py)
+          # from dragging one shard to 12+ minutes while other shards finish in 3-4 minutes.
+          heavy_weights = {
+              "tests/test_culture_loop_184_acceptance.py": 360.0,
+              "tests/test_design_project_versions_214.py": 35.0,
+              "tests/test_workspace_actions_executor.py": 30.0,
+              "tests/test_studio_unit_190_process.py": 28.0,
+              "tests/test_process_dynamic_engine.py": 25.0,
+              "tests/test_bluecad_freecad_reference_327.py": 22.0,
+              "tests/test_relay_continuity.py": 20.0,
+              "tests/test_culture_campaigns_185.py": 18.0,
+              "tests/test_234_geometry_feature_history.py": 15.0,
+              "tests/test_studio_procedure_191.py": 14.0,
+              "tests/test_literature_structured_pdf.py": 12.0,
+              "tests/test_supervisor_autonomy.py": 12.0,
+              "tests/test_host_ops.py": 10.0,
+          }
+          ranked = sorted(
+              files,
+              key=lambda p: (-heavy_weights.get(p.as_posix(), 3.0), p.as_posix()),
+          )
+          assigned: list[list[Path]] = [[] for _ in groups]
+          loads = [0.0 for _ in groups]
+          for path in ranked:
+              target = min(range(len(groups)), key=lambda idx: (loads[idx], len(assigned[idx]), idx))
+              assigned[target].append(path)
+              loads[target] += heavy_weights.get(path.as_posix(), 3.0)
+          for bucket in assigned:
+              bucket.sort()
           flattened = [path for group in assigned for path in group]
           assert all(assigned), "each core shard must have tests"
           assert sorted(flattened) == files
           assert len(flattened) == len(set(flattened)), "a test module belongs to exactly one shard"
-          print(f"{groups[shard]}: {len(assigned[shard])}/{len(files)} core modules", file=sys.stderr)
+          print(f"{groups[shard]}: {len(assigned[shard])}/{len(files)} core modules (est. weight {loads[shard]:.0f}s)", file=sys.stderr)
           for path in assigned[shard]:
               print(path)
           PY
