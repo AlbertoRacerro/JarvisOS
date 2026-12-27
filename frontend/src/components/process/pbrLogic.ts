@@ -156,13 +156,22 @@ export type Pin = { card_id: string; card_revision: string; card_digest: string 
 export const PBR_SET_SYMBOLS = ["k_X", "a", "b", "c", "d", "w_ash"] as const;
 
 const asList = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : value ? [String(value)] : []);
+const SUPPORTED_LIGHT_FORMS = new Set([
+  "light.monod",
+  "light.hill",
+  "light.haldane",
+  "light.steele",
+  "light.eilers_peeters_steady",
+]);
 
 /** Why the PBR cannot use this card, or null when its factor forms are supported. */
 export function pbrCardRefusal(card: CardLike, formLabel: (id: string) => string = (id) => id): string | null {
   const light = asList(card.factors.light);
-  if (light.length !== 1 || light[0] !== "light.monod") return light.length
-    ? `Uses ${formLabel(light.find((id) => id !== "light.monod") ?? light[0])}; the photobioreactor supports only Monod light response`
-    : "Has no light response factor; the photobioreactor needs Monod light response";
+  if (light.length === 0) return "Has no light response factor; the photobioreactor needs one supported light response";
+  if (light.length !== 1) return `Has multiple light response factors (${light.map(formLabel).join(", ")}); the photobioreactor supports only one`;
+  if (!SUPPORTED_LIGHT_FORMS.has(light[0])) {
+    return `Uses ${formLabel(light[0])}; the photobioreactor supports Monod, Hill, Haldane, Steele, or Eilers–Peeters steady-state light response`;
+  }
   const temperature = asList(card.factors.temperature);
   if (temperature.length !== 1 || !["temperature.isothermal", "temperature.ctmi", "temperature.arrhenius_ref"].includes(temperature[0]))
     return "Has an unsupported temperature factor";

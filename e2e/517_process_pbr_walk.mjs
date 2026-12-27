@@ -212,12 +212,7 @@ try {
   await inspector.getByRole("tab", { name: "Biologia" }).click();
   const pinCard = inspector.getByRole("button", { name: "Usa scheda modello Growth model" });
   await pinCard.waitFor();
-  if (await pinCard.isDisabled()) {
-    const refusal = await inspector.locator(".pbr-card.is-refused .pbr-note--danger").innerText();
-    await shot("product-gap-steele-card-refused");
-    summary.product_gap = refusal;
-    throw new Error(`Process PBR cannot reach spec 517 results through visible controls: ${refusal}`);
-  }
+  assert(await pinCard.isEnabled(), "Growth model card button is unexpectedly disabled for light.steele");
   await patched(() => pinCard.click());
   await inspector.getByRole("button", { name: "Fissata Growth model" }).waitFor();
   record("configure_and_pin_inhibitory_self_shading_card");

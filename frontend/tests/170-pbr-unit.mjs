@@ -155,7 +155,11 @@ const card = (over = {}) => ({ id: "c1", name: "Card", revision: "r-aaaaaaaaaaaa
   factors: { light: "light.monod", optics: "optics.slab_response_average", temperature: "temperature.ctmi", nutrients: ["nutrient.monod"], combination: "combine.liebig", loss: "loss.first_order", stoichiometry: "stoich.photoautotrophic" }, ...over });
 const set = (over = {}) => ({ id: "s1", name: "Set one", revision: "r-1111111111111111", digest: "sd1", history: [{ revision: "r-1111111111111111", created_at: "2026-10-02T08:00:00Z" }], values: {}, ...over });
 assert.equal(pbrCardRefusal(card()), null);
-assert.match(pbrCardRefusal(card({ factors: { ...card().factors, light: "light.haldane" } }), (id) => id), /only Monod light response/);
+for (const lightForm of ["light.monod", "light.hill", "light.haldane", "light.steele", "light.eilers_peeters_steady"]) {
+  assert.equal(pbrCardRefusal(card({ factors: { ...card().factors, light: lightForm } })), null, `${lightForm} should be accepted`);
+}
+assert.match(pbrCardRefusal(card({ factors: { ...card().factors, light: "light.unknown" } }), (id) => id), /light\.unknown/);
+assert.match(pbrCardRefusal(card({ factors: { ...card().factors, light: ["light.monod", "light.steele"] } }), (id) => id), /multiple light response/);
 assert.match(pbrCardRefusal(card({ factors: { ...card().factors, nutrients: ["nutrient.monod", "nutrient.droop"] } })), /Droop/);
 assert.match(pbrCardRefusal(card({ factors: { ...card().factors, nutrients: ["nutrient.monod", "nutrient.monod"] } })), /exactly one Monod/);
 assert.match(pbrCardRefusal(card({ factors: { ...card().factors, light: undefined } })), /no light response factor/);

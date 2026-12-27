@@ -454,18 +454,40 @@ def _seeded_orbit(growth: Growth, x0: float, rhs: Callable[[float, tuple[float, 
     return oxygen_star, _integrate(rhs, [x0, n0, oxygen_star, 0.0, 0.0, 0.0, 0.0, 0.0], grids, clock)
 
 
+def _map_grids(growth: Growth) -> list[list[float]]:
+    """Minimal segment-endpoint grids for the 24-hour map (no interior output interpolation)."""
+    points = growth.breakpoints()
+    return [[start, stop] for start, stop in zip(points, points[1:], strict=False) if stop - start > 1e-12]
+
+
+def _map_rhs(growth: Growth) -> Callable[[float, tuple[float, ...]], list[float]]:
+    """Two-state (X, N) RHS for the periodic map; O₂ is affine and decoupled from (X, N)."""
+    q = growth.nitrogen_quota
+    x_in, n_in, _ = growth.inlet
+    dilution = growth.dilution_h
+
+    def rhs(hour: float, state: tuple[float, ...]) -> list[float]:
+        biomass, nitrogen = state[0], state[1]
+        growth_rate, loss = growth.rates(hour, biomass, nitrogen)
+        r_x = (growth_rate - loss) * biomass
+        return [r_x + dilution * (x_in - biomass), -q * r_x + dilution * (n_in - nitrogen)]
+
+    return rhs
+
+
 class _Map:
     """F(X₀) = Φ₂₄,X(X₀) − X₀ with N slaved; records every evaluation for the sign-change check."""
 
     def __init__(self, growth: Growth, clock: _Clock) -> None:
         self.growth, self.clock = growth, clock
-        self.rhs = _full_rhs(growth)
-        self.grids = _schedule(growth)
+        self.rhs = _map_rhs(growth)
+        self.grids = _map_grids(growth)
         self.points: list[tuple[float, float]] = []
 
     def __call__(self, x0: float) -> float:
         self.clock.check()
-        final = _seeded_orbit(self.growth, x0, self.rhs, self.grids, self.clock)[1][-1][0]
+        n0 = self.growth.z_in - self.growth.nitrogen_quota * x0
+        final = _integrate(self.rhs, [x0, n0], self.grids, self.clock)[-1][0]
         value = final - x0
         self.points.append((x0, value))
         return value
