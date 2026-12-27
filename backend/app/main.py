@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
@@ -128,11 +129,23 @@ def _warm_pbr_imports() -> None:
         logging.getLogger(__name__).warning("Photobioreactor import warm-up failed", exc_info=True)
 
 
+async def _gpu_auto_resume_loop() -> None:
+    from app.modules.local_ai.runtime.model_registry import tick_local_worker_auto_resume
+
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await asyncio.to_thread(tick_local_worker_auto_resume)
+        except Exception:  # noqa: BLE001 - background watcher must never crash server
+            logging.getLogger(__name__).debug("GPU auto-resume tick failed", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     lifecycle = create_local_ai_runtime_lifecycle_from_env()
     app.state.local_ai_runtime_lifecycle = lifecycle
     recovery_task: asyncio.Task[None] | None = None
+    auto_resume_task: asyncio.Task[None] | None = None
     try:
         try:
             app.state.runtime_startup_snapshot = await asyncio.to_thread(
@@ -160,6 +173,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from app.modules.local_ai.runtime.model_registry import start_configured_model
 
         await asyncio.to_thread(start_configured_model)
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            auto_resume_task = asyncio.create_task(_gpu_auto_resume_loop())
         live_working_dirs = live_stranded_runner_working_dirs()
         reconcile_stranded_runner_jobs()
         if live_working_dirs:
@@ -168,6 +183,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
         yield
     finally:
+        if auto_resume_task is not None:
+            auto_resume_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await auto_resume_task
         if recovery_task is not None:
             recovery_task.cancel()
             with suppress(asyncio.CancelledError):

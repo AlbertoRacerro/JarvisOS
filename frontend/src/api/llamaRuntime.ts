@@ -69,6 +69,10 @@ export type LocalWorkerPauseStatus = {
   model_loaded: boolean;
   loaded_model_ids: string[];
   unloaded?: boolean;
+  auto_resume_after_s?: number;
+  gpu_idle_since?: string | null;
+  auto_resume_in_s?: number | null;
+  auto_resumed_at?: string | null;
 };
 async function modelRequest(path: string, method?: "POST"): Promise<LocalModels | LlamaStatus> {
   const response = await fetch(`${API_BASE_URL}/local-ai/models${path}`, method ? { method } : undefined);
