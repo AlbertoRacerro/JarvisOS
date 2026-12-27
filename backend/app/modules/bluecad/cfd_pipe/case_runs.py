@@ -716,7 +716,8 @@ def _read_generic_flow_run_fields_3d(
             **provenance,
             "status": "unavailable",
             "source_files": [],
-            "reason": "3D surface re-sampling did not complete; the export provenance is unavailable",
+            "reason": _plain(str(record.get("postprocess_export_error") or
+                                 "3D surface re-sampling did not complete; the export provenance is unavailable")),
         }
     if postprocess_values.get("surfaces_enabled") is False:
         return {
@@ -837,6 +838,7 @@ def repostprocess_generic_flow_run(
                 "postprocess_settings": _finite(res["postprocess_settings"]),
                 "postprocess_setup_digest": res["postprocess_setup_digest"],
                 "postprocess_export_valid": True,
+                "postprocess_export_error": None,
                 "tool_versions": merged_versions,
                 "tool_runs": merged_tool_runs,
             }

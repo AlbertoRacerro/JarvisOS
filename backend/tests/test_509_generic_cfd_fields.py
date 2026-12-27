@@ -1171,6 +1171,82 @@ def test_repostprocess_preserves_each_log(tmp_path, monkeypatch):
         assert hashlib.sha256(data).hexdigest() == record["log_sha256"]
 
 
+@pytest.mark.parametrize("failure", ["exit", "limit", "survivors"])
+def test_parallel_export_failure_keeps_solved_run_and_blocks_partial_fields(tmp_path, monkeypatch, failure):
+    from tests.test_491_generic_flow_execution import (
+        CUSTOM_PATCHES,
+        _mesh_fixture,
+        _solver_log,
+        _write_fake_postprocessing,
+    )
+
+    mesh_record, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    admission = admit_generic_flow_settings(
+        {"solver_mode": "simpleFoam", "processors": 2, "endTime": 10, "writeInterval": 10},
+        {"solver_mode": "user", "processors": "user", "endTime": "user", "writeInterval": "user"},
+        host_readings=HOST,
+    )
+    prefix = tmp_path / "ompi"
+    (prefix / "lib" / "mpich-3.3").mkdir(parents=True)
+    (prefix / "bin").mkdir()
+    (prefix / "lib" / "mpich-3.3" / "libPstream.so").write_bytes(b"so")
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda *_: {
+        "version_pin": "v2412", "entrypoint": str(prefix / "bin" / "simpleFoam"),
+    })
+    log = _solver_log(10, thermal=False, turb=("k", "omega"), residual=1e-6)
+    calls = []
+
+    def _run(tool_id, _args, cwd, _timeout, _registry, *, cancel, on_stdout, limits):
+        calls.append(tool_id)
+        if tool_id == "openfoam_mpiexec":
+            if on_stdout is not None:
+                on_stdout(log)
+            _write_fake_postprocessing(Path(cwd), final_time="10")
+            return ToolRunResult(0, log, "")
+        if tool_id == "openfoam_postprocess":
+            _write_generic_vtk_export(Path(cwd), time_name="10", patches=CUSTOM_PATCHES)
+            if failure == "exit":
+                return ToolRunResult(1, "partial export", "")
+            if failure == "limit":
+                return ToolRunResult(0, "partial export", "", limit={"name": "disk_bytes"})
+            return ToolRunResult(0, "partial export", "", survivors=(123,))
+        return ToolRunResult(0, "ok", "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", _run)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    result = generic_flow_execution.execute_generic_flow(
+        admission, mesh_run_id=mesh_record["run_id"], mesh_run_record=mesh_record,
+        mesh_setup=mesh_setup, mesh_case_dir=mesh_dir, case_dir=run_dir / "case",
+        current_candidate_digest=mesh_record["candidate_digest"],
+        current_mesh_setup_digest=mesh_record["setup_digest"],
+    )
+    assert calls == ["openfoam_decomposepar", "openfoam_mpiexec", "openfoam_reconstructpar", "openfoam_postprocess"]
+    assert result.status == "finished"
+    assert result.final_time == "10"
+    assert result.observables["pressure_drop_pa"] is not None
+    assert result.postprocess_export_valid is False
+    assert "openfoam_postprocess" in result.postprocess_export_error
+    assert result.tool_runs[-1]["tool"] == "openfoam_postprocess"
+    case_runs._write(run_dir / "run.json", {"kind": "generic_flow", "state": "finished", **result.model_dump(mode="json")})
+    monkeypatch.setattr(case_runs, "_run_dir", lambda *_: run_dir)
+    fields = case_runs.read_generic_flow_run_fields_3d("w", "c", "r")
+    assert fields["status"] == "unavailable"
+    assert fields["source_files"] == []
+    assert "openfoam_postprocess" in fields["reason"]
+
+    post = admit_generic_flow_postprocess_settings(None, None)
+    monkeypatch.setattr(case_runs, "repostprocess_generic_flow", lambda *_args, **_kwargs: {
+        "status": "finished", "postprocess_settings": {"values": post.values, "sources": post.sources},
+        "postprocess_setup_digest": post.postprocess_setup_digest, "tool_runs": [], "tool_versions": {},
+    })
+    recovered = case_runs.repostprocess_generic_flow_run("w", "c", "r", post)
+    assert recovered["state"] == "finished"
+    assert recovered["postprocess_export_valid"] is True
+    assert recovered["postprocess_export_error"] is None
+    assert case_runs.read_generic_flow_run_fields_3d("w", "c", "r")["status"] == "available"
+
+
 @pytest.mark.parametrize("include_geometry", [False, True])
 def test_fields_staleness_uses_locked_export_snapshot(monkeypatch, include_geometry):
     current = {"candidate_digest": "geometry", "geometry_error": None, "mesh_setup_digest": "mesh",
@@ -1188,6 +1264,38 @@ def test_fields_staleness_uses_locked_export_snapshot(monkeypatch, include_geome
     assert result["postprocess_setup_digest"] == "new"
     assert result["stale_reasons"] == []
     assert result["stale"] is False
+
+
+@pytest.mark.parametrize("include_geometry", [False, True])
+def test_fields_refresh_current_state_after_waiting_for_export(monkeypatch, include_geometry):
+    current = {"candidate_digest": "geometry", "geometry_error": None, "mesh_setup_digest": "mesh",
+               "setup_digest": "setup", "mesh_run_id": "mesh-run", "postprocess_setup_digest": "post"}
+    changed = threading.Event()
+    release = threading.Event()
+    monkeypatch.setattr(design_generic_cfd, "_generic_run_context", lambda *_: ("workspace", dict(current)))
+
+    def _read_fields(*_args, **_kwargs):
+        changed.set()
+        assert release.wait(5)
+        return {**current, "candidate_digest": "geometry", "mesh_setup_digest": "mesh",
+                "setup_digest": "setup", "postprocess_setup_digest": "post", "status": "available"}
+
+    monkeypatch.setattr(case_runs, "read_generic_flow_run_fields_3d", _read_fields)
+    result: list[dict] = []
+    reader = threading.Thread(target=lambda: result.append(design_generic_cfd._generic_cfd_run_fields_3d_payload(
+        "project", "version", "component", "run", include_geometry=include_geometry,
+    )))
+    reader.start()
+    try:
+        assert changed.wait(5)
+        current.update(candidate_digest="new-geometry", mesh_setup_digest="new-mesh",
+                       setup_digest="new-setup", postprocess_setup_digest="new-post")
+    finally:
+        release.set()
+        reader.join(5)
+    assert not reader.is_alive()
+    assert result[0]["stale_reasons"] == ["geometry_changed", "mesh_setup_changed", "setup_changed",
+                                          "postprocess_setup_changed"]
 
 
 @pytest.mark.parametrize("include_geometry", [False, True])

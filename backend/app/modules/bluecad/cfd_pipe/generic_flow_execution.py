@@ -111,6 +111,8 @@ class GenericFlowExecution(BaseModel):
     setup_digest: str
     postprocess_settings: dict[str, Any] = {}
     postprocess_setup_digest: str | None = None
+    postprocess_export_valid: bool | None = None
+    postprocess_export_error: str | None = None
     mesh_run_id: str
     candidate_digest: str
     mesh_setup_digest: str
@@ -1849,6 +1851,8 @@ def execute_generic_flow(
             tool_runs=tuple(tool_runs), files=files, iterations=rows, coverage=coverage,
         )
 
+    postprocess_export_valid: bool | None = None
+    postprocess_export_error: str | None = None
     if processors > 1:
         res_rec, _, err_rec, _ = run_step(
             "openfoam_reconstructpar", ["-latestTime", "-case", str(case_dir)],
@@ -1901,18 +1905,15 @@ def execute_generic_flow(
                 "postProcess3d.log", parse_residuals=False,
             )
             if err_post is not None:
-                return refused(err_post, patches=patches, tool_versions=tool_versions,
-                               tool_runs=tuple(tool_runs), files=files, iterations=rows, coverage=coverage)
-            if res_post.limit is not None or res_post.code is not None or res_post.returncode != 0 or res_post.survivors:
+                postprocess_export_error = f"openfoam_postprocess: {err_post}"
+            elif res_post.limit is not None or res_post.code is not None or res_post.returncode != 0 or res_post.survivors:
                 post_error = (
                     f"processes {', '.join(map(str, res_post.survivors))} were left in its session"
-                    if res_post.survivors else res_post.code or f"exit_{res_post.returncode}"
+                    if res_post.survivors else res_post.code
+                    or (str(res_post.limit.get("name", "limit")) if res_post.limit else f"exit_{res_post.returncode}")
                 )
-                return refused(
-                    f"openfoam_postprocess: {post_error}",
-                    patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
-                    files=files, iterations=rows, limit=res_post.limit, coverage=coverage,
-                )
+                postprocess_export_error = f"openfoam_postprocess: {post_error}"
+            postprocess_export_valid = postprocess_export_error is None
 
     kept_stop = solver_user_stopped_kept and max(row.iteration for row in rows) < int(v["endTime"])
     passed = False if kept_stop else converged(rows, req_fields, residual_target)
@@ -1937,6 +1938,8 @@ def execute_generic_flow(
         setup_digest=admission.setup_digest,
         postprocess_settings=postprocess_payload,
         postprocess_setup_digest=resolved_postprocess.postprocess_setup_digest,
+        postprocess_export_valid=postprocess_export_valid,
+        postprocess_export_error=postprocess_export_error,
         mesh_run_id=mesh_run_id,
         candidate_digest=current_candidate_digest,
         mesh_setup_digest=current_mesh_setup_digest,

@@ -1205,7 +1205,7 @@ def _generic_cfd_run_fields_3d_payload(
     *,
     include_geometry: bool,
 ) -> dict[str, Any]:
-    workspace_id, current = _generic_run_context(project_id, version_id, component_id)
+    workspace_id, _ = _generic_run_context(project_id, version_id, component_id)
     try:
         payload = case_runs.read_generic_flow_run_fields_3d(
             workspace_id, component_id, run_id, include_geometry=include_geometry
@@ -1213,6 +1213,7 @@ def _generic_cfd_run_fields_3d_payload(
     except case_runs.CaseRunError as error:
         raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
 
+    _, current = _generic_run_context(project_id, version_id, component_id)
     stale_reasons = _run_stale_reasons(payload, current)
     current_pp = current.get("postprocess_setup_digest")
     if current_pp is not None and current_pp != payload.get("postprocess_setup_digest"):
