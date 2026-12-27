@@ -7,6 +7,7 @@ and the deterministic denylist + symlink containment check.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -59,6 +60,53 @@ def _to_windows_path(target: Path) -> str | None:
     return value if proc.returncode == 0 and value else None
 
 
+_WSL_INTEROP_RE = re.compile(r"^(\d+)_interop$")
+
+
+def _is_live_wsl_interop_socket(sock_path: str) -> bool:
+    if not sock_path:
+        return False
+    p = Path(sock_path)
+    if not p.exists():
+        return False
+    match = _WSL_INTEROP_RE.match(p.name)
+    if not match:
+        return True
+    pid = match.group(1)
+    # In WSL2, /run/WSL/<pid>_interop stays valid while its owning /proc/<pid> process is alive.
+    return Path(f"/proc/{pid}").is_dir()
+
+
+def _live_wsl_interop_env() -> dict[str, str]:
+    """Ensure WSL_INTEROP points to a live /run/WSL/*_interop socket even for detached servers."""
+    env = os.environ.copy()
+    current = env.get("WSL_INTEROP", "")
+    if current and _is_live_wsl_interop_socket(current):
+        return env
+    wsl_dir = Path("/run/WSL")
+    if not wsl_dir.is_dir():
+        return env
+    candidates = sorted(
+        (p for p in wsl_dir.glob("*_interop") if p.exists()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for candidate in candidates:
+        cand_str = str(candidate)
+        if _is_live_wsl_interop_socket(cand_str):
+            env["WSL_INTEROP"] = cand_str
+            return env
+    return env
+
+
+def _find_windows_binary(name: str, fallback: str) -> str | None:
+    found = shutil.which(name)
+    if found:
+        return found
+    candidate = Path(fallback)
+    return str(candidate) if candidate.is_file() else None
+
+
 def _launch_local_file(target: Path, *, reveal: bool) -> None:
     if sys.platform == "win32":
         if reveal:
@@ -66,13 +114,20 @@ def _launch_local_file(target: Path, *, reveal: bool) -> None:
         else:
             os.startfile(str(target))  # type: ignore[attr-defined]
         return
-    explorer = shutil.which("explorer.exe")
-    if explorer:
+    explorer = _find_windows_binary("explorer.exe", "/mnt/c/Windows/explorer.exe")
+    cmd_exe = _find_windows_binary("cmd.exe", "/mnt/c/Windows/System32/cmd.exe")
+    if explorer or cmd_exe:
         win_path = _to_windows_path(target)
         if not win_path:
             raise HTTPException(status_code=500, detail="Could not translate path for Windows Explorer.")
-        args = [explorer, f"/select,{win_path}"] if reveal else [explorer, win_path]
-        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)  # noqa: S603
+        env = _live_wsl_interop_env()
+        if reveal and explorer:
+            args = [explorer, f"/select,{win_path}"]
+        elif not reveal and cmd_exe:
+            args = [cmd_exe, "/c", "start", "", win_path]
+        else:
+            args = [explorer or cmd_exe or "explorer.exe", win_path]
+        subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)  # noqa: S603
         return
     opener = shutil.which("xdg-open")
     if opener:
