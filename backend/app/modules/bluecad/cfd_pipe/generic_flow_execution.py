@@ -19,6 +19,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import tempfile
 import time
 from collections import deque
@@ -1514,6 +1515,28 @@ def _ask_safe_stop(
         return False
 
 
+def _clean_generic_3d_surface_outputs(case_dir: Path) -> None:
+    """Remove only the two managed exports, refusing links and failed cleanup."""
+    post_root = case_dir / "postProcessing"
+    if post_root.is_symlink():
+        raise OSError("postProcessing is a symlink")
+    try:
+        post_fd = os.open(post_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
+    try:
+        for func_name in (GENERIC_FIELDS_3D_FLOW_FUNCTION, GENERIC_FIELDS_3D_WALL_FUNCTION):
+            try:
+                mode = os.stat(func_name, dir_fd=post_fd, follow_symlinks=False).st_mode
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISDIR(mode):
+                raise OSError(f"postProcessing/{func_name} is not a real directory")
+            shutil.rmtree(func_name, dir_fd=post_fd)
+    finally:
+        os.close(post_fd)
+
+
 def execute_generic_flow(
     admission: GenericFlowSettingsAdmission,
     *,
@@ -1891,33 +1914,35 @@ def execute_generic_flow(
                 render("dictionary", "system", "postProcess3dDict", {"functions": functions}),
                 encoding="utf-8",
             )
-            post_root = case_dir / "postProcessing"
-            for func_name in (GENERIC_FIELDS_3D_FLOW_FUNCTION, GENERIC_FIELDS_3D_WALL_FUNCTION):
-                shutil.rmtree(post_root / func_name, ignore_errors=True)
-            res_post, _, err_post, _ = run_step(
-                "openfoam_postprocess",
-                [
-                    "-case", str(case_dir),
-                    "-dict", "system/postProcess3dDict",
-                    "-latestTime",
-                    "-fields", f"({' '.join(post_fields)})",
-                ],
-                "postProcess3d.log", parse_residuals=False,
-            )
-            if res_post is not None and res_post.survivors:
-                return refused(
-                    f"openfoam_postprocess: processes {', '.join(map(str, res_post.survivors))} were left in its session",
-                    patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
-                    files=files, iterations=rows, limit=res_post.limit, coverage=coverage,
+            try:
+                _clean_generic_3d_surface_outputs(case_dir)
+            except OSError:
+                postprocess_export_error = "openfoam_postprocess: unsafe output path or cleanup failed"
+            if postprocess_export_error is None:
+                res_post, _, err_post, _ = run_step(
+                    "openfoam_postprocess",
+                    [
+                        "-case", str(case_dir),
+                        "-dict", "system/postProcess3dDict",
+                        "-latestTime",
+                        "-fields", f"({' '.join(post_fields)})",
+                    ],
+                    "postProcess3d.log", parse_residuals=False,
                 )
-            if err_post is not None:
-                postprocess_export_error = f"openfoam_postprocess: {err_post}"
-            elif res_post.limit is not None or res_post.code is not None or res_post.returncode != 0:
-                post_error = (
-                    res_post.code
-                    or (str(res_post.limit.get("name", "limit")) if res_post.limit else f"exit_{res_post.returncode}")
-                )
-                postprocess_export_error = f"openfoam_postprocess: {post_error}"
+                if res_post is not None and res_post.survivors:
+                    return refused(
+                        f"openfoam_postprocess: processes {', '.join(map(str, res_post.survivors))} were left in its session",
+                        patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
+                        files=files, iterations=rows, limit=res_post.limit, coverage=coverage,
+                    )
+                if err_post is not None:
+                    postprocess_export_error = f"openfoam_postprocess: {err_post}"
+                elif res_post.limit is not None or res_post.code is not None or res_post.returncode != 0:
+                    post_error = (
+                        res_post.code
+                        or (str(res_post.limit.get("name", "limit")) if res_post.limit else f"exit_{res_post.returncode}")
+                    )
+                    postprocess_export_error = f"openfoam_postprocess: {post_error}"
             postprocess_export_valid = postprocess_export_error is None
 
     kept_stop = solver_user_stopped_kept and max(row.iteration for row in rows) < int(v["endTime"])
@@ -2023,9 +2048,10 @@ def repostprocess_generic_flow(
         dict_path.parent.mkdir(parents=True, exist_ok=True)
         dict_path.write_text(postprocess_dict_text, encoding="utf-8")
 
-    post_root = case_dir / "postProcessing"
-    for func_name in (GENERIC_FIELDS_3D_FLOW_FUNCTION, GENERIC_FIELDS_3D_WALL_FUNCTION):
-        shutil.rmtree(post_root / func_name, ignore_errors=True)
+    try:
+        _clean_generic_3d_surface_outputs(case_dir)
+    except OSError:
+        return {"status": "refused", "reason": "openfoam_postprocess: unsafe output path or cleanup failed"}
 
     tool_runs: list[dict[str, Any]] = []
     if resolved_post.values["surfaces_enabled"]:

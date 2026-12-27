@@ -444,6 +444,73 @@ def test_repostprocess_cleans_stale_vtk_files(tmp_path: Path, monkeypatch: pytes
     assert (case_dir / "postProcessing" / "generic_fields_3d_flow" / "100" / "plane_new_plane.vtk").is_file()
 
 
+@pytest.mark.parametrize("unsafe_path", ["parent_link", "output_link", "cleanup_error"])
+def test_repostprocess_refuses_unsafe_or_unclean_outputs_before_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unsafe_path: str,
+) -> None:
+    case_dir = tmp_path / "case"
+    (case_dir / "constant" / "polyMesh").mkdir(parents=True)
+    (case_dir / "100").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    marker = outside / "keep.vtk"
+    marker.write_text("old", encoding="utf-8")
+    post_root = case_dir / "postProcessing"
+    if unsafe_path == "parent_link":
+        post_root.symlink_to(outside, target_is_directory=True)
+    elif unsafe_path == "output_link":
+        post_root.mkdir()
+        (post_root / "generic_fields_3d_flow").symlink_to(outside, target_is_directory=True)
+    else:
+        stale = post_root / "generic_fields_3d_flow" / "100" / "plane_same.vtk"
+        stale.parent.mkdir(parents=True)
+        stale.write_text("old", encoding="utf-8")
+
+        def _failed_cleanup(_path: str, *, dir_fd: int) -> None:
+            raise PermissionError(13, "denied", str(outside))
+
+        monkeypatch.setattr(generic_flow_execution.shutil, "rmtree", _failed_cleanup)
+
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda *_: {"version_pin": "v2412"})
+
+    def _no_tool(*_args, **_kwargs):
+        pytest.fail("post-process tool ran before safe cleanup")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", _no_tool)
+    admission = admit_generic_flow_settings({"solver_mode": "simpleFoam"}, {"solver_mode": "user"})
+    postprocess = admit_generic_flow_postprocess_settings(None, None)
+    result = repostprocess_generic_flow(
+        admission, postprocess, patches=PATCHES_SINGLE_BODY, case_dir=case_dir, final_time="100",
+    )
+    assert result["status"] == "refused"
+    assert "cleanup failed" in result["reason"]
+    assert str(outside) not in result["reason"]
+    assert marker.read_text(encoding="utf-8") == "old"
+    if unsafe_path == "cleanup_error":
+        assert stale.read_text(encoding="utf-8") == "old"
+
+
+def test_repostprocess_accepts_missing_output_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    case_dir = tmp_path / "case"
+    (case_dir / "constant" / "polyMesh").mkdir(parents=True)
+    (case_dir / "100").mkdir()
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda *_: {"version_pin": "v2412"})
+    calls = []
+
+    def _run(*_args, **_kwargs):
+        calls.append("postprocess")
+        return ToolRunResult(0, "ok", "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", _run)
+    result = repostprocess_generic_flow(
+        admit_generic_flow_settings({"solver_mode": "simpleFoam"}, {"solver_mode": "user"}),
+        admit_generic_flow_postprocess_settings(None, None),
+        patches=PATCHES_SINGLE_BODY, case_dir=case_dir, final_time="100",
+    )
+    assert result["status"] == "finished"
+    assert calls == ["postprocess"]
+
+
 def _wait(client: TestClient, url: str, states: set[str]) -> dict:
     deadline = time.time() + 10
     record: dict = {}
@@ -1250,6 +1317,73 @@ def test_parallel_export_failure_keeps_solved_run_and_blocks_partial_fields(tmp_
     assert recovered["postprocess_export_valid"] is True
     assert recovered["postprocess_export_error"] is None
     assert case_runs.read_generic_flow_run_fields_3d("w", "c", "r")["status"] == "available"
+
+
+@pytest.mark.parametrize("unsafe_path", ["cleanup_error", "parent_link"])
+def test_parallel_export_cleanup_failure_keeps_solver_and_invalidates_fields(tmp_path, monkeypatch, unsafe_path):
+    from tests.test_491_generic_flow_execution import _mesh_fixture, _solver_log, _write_fake_postprocessing
+
+    mesh_record, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    admission = admit_generic_flow_settings(
+        {"solver_mode": "simpleFoam", "processors": 2, "endTime": 10, "writeInterval": 10},
+        {"solver_mode": "user", "processors": "user", "endTime": "user", "writeInterval": "user"},
+        host_readings=HOST,
+    )
+    prefix = tmp_path / "ompi"
+    (prefix / "lib" / "mpich-3.3").mkdir(parents=True)
+    (prefix / "bin").mkdir()
+    (prefix / "lib" / "mpich-3.3" / "libPstream.so").write_bytes(b"so")
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda *_: {
+        "version_pin": "v2412", "entrypoint": str(prefix / "bin" / "simpleFoam"),
+    })
+    log = _solver_log(10, thermal=False, turb=("k", "omega"), residual=1e-6)
+    calls = []
+    stale_file = tmp_path / "case" / "postProcessing" / "generic_fields_3d_flow" / "10" / "plane_same.vtk"
+
+    def _run(tool_id, _args, cwd, _timeout, _registry, *, cancel, on_stdout, limits):
+        calls.append(tool_id)
+        if tool_id == "openfoam_mpiexec":
+            if on_stdout is not None:
+                on_stdout(log)
+            _write_fake_postprocessing(Path(cwd), final_time="10")
+            stale_file.parent.mkdir(parents=True)
+            stale_file.write_text("old", encoding="utf-8")
+            if unsafe_path == "parent_link":
+                post_root = Path(cwd) / "postProcessing"
+                outside = tmp_path / "outside"
+                post_root.rename(outside)
+                post_root.symlink_to(outside, target_is_directory=True)
+            return ToolRunResult(0, log, "")
+        if tool_id == "openfoam_postprocess":
+            pytest.fail("post-process tool ran after failed cleanup")
+        return ToolRunResult(0, "ok", "")
+
+    def _failed_cleanup(_path: str, *, dir_fd: int) -> None:
+        raise PermissionError(13, "denied", str(tmp_path / "private"))
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", _run)
+    if unsafe_path == "cleanup_error":
+        monkeypatch.setattr(generic_flow_execution.shutil, "rmtree", _failed_cleanup)
+    result = generic_flow_execution.execute_generic_flow(
+        admission, mesh_run_id=mesh_record["run_id"], mesh_run_record=mesh_record,
+        mesh_setup=mesh_setup, mesh_case_dir=mesh_dir, case_dir=tmp_path / "case",
+        current_candidate_digest=mesh_record["candidate_digest"],
+        current_mesh_setup_digest=mesh_record["setup_digest"],
+    )
+    assert calls == ["openfoam_decomposepar", "openfoam_mpiexec", "openfoam_reconstructpar"]
+    assert result.status == "finished"
+    assert result.final_time == "10"
+    assert result.observables["pressure_drop_pa"] is not None
+    assert result.postprocess_export_valid is False
+    assert "cleanup failed" in result.postprocess_export_error
+    assert str(tmp_path) not in result.postprocess_export_error
+    assert stale_file.read_text(encoding="utf-8") == "old"
+    assert all(run["tool"] != "openfoam_postprocess" for run in result.tool_runs)
+    case_runs._write(tmp_path / "run.json", {"kind": "generic_flow", "state": "finished", **result.model_dump(mode="json")})
+    monkeypatch.setattr(case_runs, "_run_dir", lambda *_: tmp_path)
+    fields = case_runs.read_generic_flow_run_fields_3d("w", "c", "r")
+    assert fields["status"] == "unavailable"
+    assert fields["source_files"] == []
 
 
 @pytest.mark.parametrize("include_geometry", [False, True])
