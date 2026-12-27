@@ -138,7 +138,7 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
       const cardReason = (action.state === "refused" || action.state === "stale") && action.reason
         ? action.reason
         : cardErrors[action.action_id] ?? null;
-      const assistantWritten = (action.surface === "development" || action.surface === "decisions")
+      const assistantWritten = (action.surface === "development" || action.surface === "decisions" || action.surface === "queue")
         && action.tier === "immediate"
         && action.state !== "refused"
         && action.state !== "stale";

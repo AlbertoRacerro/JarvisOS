@@ -18,6 +18,18 @@ _ENGINEERING = re.compile(
     r"^(?:kg|mg|g|m|cm|mm|km|L|mL|Pa|kPa|MPa|mPa|bar|K|kelvin|°C|W|kW|MW|GW|J|kJ|MJ|s|h|mol|N|kN|MN|Hz|ppm|psi|[A-Za-z]+/(?:m|s|L))",
     re.I,
 )
+_UNAMBIGUOUS_SI_PREFIX = re.compile(r"^(?:kg|mg|cm|mm|km|kpa|mpa|kw|mw|gw|kj|mj|kn|mn|hz|psi)", re.I)
+
+
+def _is_prose_word_not_unit(token: str) -> bool:
+    """Ignore ordinary lowercase words (e.g. Italian '12 mesi', '3 giorni', '5 linee') that share a 1-2 letter prefix with a unit."""
+    return (
+        len(token) >= 2
+        and token.isalpha()
+        and token.islower()
+        and any(ch in "aeiouàèéìòù" for ch in token)
+        and not _UNAMBIGUOUS_SI_PREFIX.match(token)
+    )
 _NONNEGATIVE = re.compile(r"\b(?:density|volume)\s*(?:is|of|=|:)?\s*(-\d+(?:\.\d+)?)\b", re.I)
 _ABSOLUTE_PRESSURE = re.compile(r"\b(?:absolute\s+pressure|pressure\s*\(absolute\))\s*(?:is|of|=|:)?\s*(-\d+(?:\.\d+)?)\b", re.I)
 _TOTAL = re.compile(r"\b(?:total|sum|combined|components?)\s*(?:is|of|=|:)?\s*(\d+(?:\.\d+)?)\s*%", re.I)
@@ -348,7 +360,8 @@ def verify_answer(final_response: str, turn_tool_outputs: list[dict[str, Any]] |
             try:
                 parse_unit_token(_normalize_unit_text(unit))
             except Exception:
-                warn("unit", "An engineering unit in the answer is unrecognised or malformed.")
+                if not _is_prose_word_not_unit(unit):
+                    warn("unit", "An engineering unit in the answer is unrecognised or malformed.")
                 continue
             quantities.append((value, unit, match.start(), match.end()))
             if value < 0 and unit.lower() in {"k", "kelvin"}:

@@ -23,7 +23,7 @@ export function NumberCheckNote({ check }: Readonly<{ check: NumberCheck | null 
   const wrong = check.findings.length;
   const title = !wrong && check.conclusion_holds !== false ? "Numeri controllati" : check.conclusion_holds === false ? "La conclusione non regge" : `${wrong} numer${wrong === 1 ? "o" : "i"} da correggere`;
   const tone = !wrong && check.conclusion_holds !== false ? "ok" : "warning";
-  return <details className={`jarvis-check jarvis-check--${tone}`} open={tone === "warning"} data-testid="jarvis-number-check">
+  return <details className={`jarvis-check jarvis-check--${tone}`} open={check.conclusion_holds === false} data-testid="jarvis-number-check">
     <summary>{title}</summary>
     {check.summary ? <p>{check.summary}</p> : null}
     {wrong ? <ul>{check.findings.map((item) => <li key={`${item.said}-${item.found}`}><s>{item.said}</s> <strong>{item.found}</strong><br />{item.why}</li>)}</ul> : null}

@@ -66,6 +66,7 @@ from app.modules.workspace_actions.models import (
     InsertUnitAfter,
     ProcessAction,
     Quantity,
+    QueueAction,
     SetCfdStudyTemplate,
     SetKpiPreferences,
     StudioDraftAction,
@@ -1542,6 +1543,11 @@ def _safe_refusal_request(request: ActionRequest) -> ActionRequest:
 
         if records_has_secret(request):
             return redact_records_request(request)
+    if request.surface == "queue":
+        from app.modules.workspace_actions.queue_actions import queue_has_secret, redact_queue_request
+
+        if queue_has_secret(request):
+            return redact_queue_request(request)
     return request
 
 
@@ -1717,6 +1723,10 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
         from app.modules.workspace_actions.records_actions import submit_decisions
 
         return submit_decisions(workspace_id, request, origin)
+    if request.surface == "queue":
+        from app.modules.workspace_actions.queue_actions import submit_queue
+
+        return submit_queue(workspace_id, request, origin)
     if request.surface == "studio":
         action = request.actions[0]
         if _secret_like(_canonical(action.model_dump(mode="json")), request.rationale):
@@ -2223,6 +2233,7 @@ def _unique_actions(
     | FetchEnvironmentProfile
     | DevelopmentRecordAction
     | DecisionRecordAction
+    | QueueAction
 ]:
     """Drop repeated idempotent assignments, preserving repeated additive actions."""
     actions: list[
@@ -2233,6 +2244,7 @@ def _unique_actions(
         | FetchEnvironmentProfile
         | DevelopmentRecordAction
         | DecisionRecordAction
+        | QueueAction
     ] = []
     seen: set[str] = set()
     for action in request.actions:
@@ -2845,6 +2857,10 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
     origin = ActionOrigin.model_validate_json(row["origin_json"])
     if outcome.surface == "studio":
         return _apply_studio(workspace_id, outcome, request, origin)
+    if outcome.surface == "queue":
+        from app.modules.workspace_actions.queue_actions import apply_queue
+
+        return apply_queue(workspace_id, outcome, request)
     if outcome.surface == "process" and request.actions[0].op == "set_cfd_study_template":
         return _apply_study_template(workspace_id, outcome, request, origin)
     # Claim the proposal before any owner mutation. The outcome JSON remains proposed
@@ -3206,6 +3222,10 @@ def undo(workspace_id: str, action_id: str) -> ActionOutcome:
         from app.modules.workspace_actions.records_actions import undo_decisions
 
         return undo_decisions(workspace_id, outcome, row)
+    if outcome.surface == "queue":
+        from app.modules.workspace_actions.queue_actions import undo_queue
+
+        return undo_queue(workspace_id, outcome, row)
     request = ActionRequest.model_validate_json(row["request_json"])
     if outcome.surface == "process" and request.actions[0].op == "set_cfd_study_template":
         return _undo_study_template(workspace_id, outcome, row)

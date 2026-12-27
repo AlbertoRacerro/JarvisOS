@@ -26,7 +26,7 @@ from app.modules.process_stack.quantity_limits import QuantityLimitInput
 
 _STRICT = ConfigDict(extra="forbid", allow_inf_nan=False)
 Tag = Annotated[str, Field(min_length=1, max_length=64)]
-Surface = Literal["process", "bluecad", "studio", "versions", "environment", "development", "decisions"]
+Surface = Literal["process", "bluecad", "studio", "versions", "environment", "development", "decisions", "queue"]
 
 
 # ---------------------------------------------------------------- surface context
@@ -524,6 +524,55 @@ DecisionRecordAction = Annotated[
 ]
 
 
+class QueueMoveAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["queue_move"]
+    req_id: str = Field(min_length=1, max_length=64)
+    lane: str = Field(min_length=1, max_length=32)
+    first: bool = False
+    after: str | None = Field(default=None, max_length=64)
+    reason: str = Field(min_length=1, max_length=180)
+
+
+class QueueSetStateAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["queue_set_state"]
+    req_id: str = Field(min_length=1, max_length=64)
+    queue_state: Literal["active", "paused"]
+    reason: str = Field(default="", max_length=240)
+
+
+class QueueAddAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["queue_add"]
+    kind: Literal["task", "rule"] = "task"
+    text: str = Field(min_length=1, max_length=400)
+    lane: str = Field(default="S", min_length=1, max_length=32)
+    first: bool = False
+    after: str | None = Field(default=None, max_length=64)
+    done_criterion: str = Field(default="", max_length=300)
+    specs: list[str] = Field(default_factory=list, max_length=8)
+
+
+class QueueCloseAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["queue_close"]
+    req_id: str = Field(min_length=1, max_length=64)
+    mode: Literal["done", "partial_done", "supersede"]
+    reason: str = Field(min_length=1, max_length=300)
+    completed_text: str | None = Field(default=None, max_length=400)
+    remaining_text: str | None = Field(default=None, max_length=400)
+    pr: int | None = None
+    test_ref: str | None = Field(default=None, max_length=200)
+    guard: str | None = Field(default=None, max_length=200)
+
+
+QueueAction = Annotated[
+    QueueMoveAction | QueueSetStateAction | QueueAddAction | QueueCloseAction,
+    Field(discriminator="op"),
+]
+
+
 # ---------------------------------------------------------------- requests and outcomes
 class ActionRequest(BaseModel):
     """One atomic request: all actions apply together at ``base_revision`` or none do."""
@@ -540,6 +589,7 @@ class ActionRequest(BaseModel):
         | FetchEnvironmentProfile
         | DevelopmentRecordAction
         | DecisionRecordAction
+        | QueueAction
     ] = Field(min_length=1, max_length=40)
     rationale: str | None = Field(default=None, max_length=600)
 
@@ -558,6 +608,7 @@ class ActionRequest(BaseModel):
         new_base_ops = {"render_sketch", "create_draft"}
         development_ops = {"add_roadmap_item", "add_reminder"}
         decisions_ops = {"record_decision", "set_decision_state", "record_value", "open_question", "close_question"}
+        queue_ops = {"queue_move", "queue_set_state", "queue_add", "queue_close"}
         if self.surface == "studio":
             if len(self.actions) != 1 or not isinstance(self.actions[0], StudioDraftAction):
                 raise ValueError("A Studio proposal contains exactly one studio_draft action.")
@@ -583,13 +634,17 @@ class ActionRequest(BaseModel):
             if any(action.op not in decisions_ops for action in self.actions):
                 raise ValueError("All actions must match the decisions surface.")
             return self
+        if self.surface == "queue":
+            if any(action.op not in queue_ops for action in self.actions):
+                raise ValueError("All actions must match the queue surface.")
+            return self
         if any(action.op == "set_cfd_study_template" for action in self.actions) and (
                 self.surface != "process" or len(self.actions) != 1):
             raise ValueError("set_cfd_study_template must be the only action in a Process request.")
         expected_bluecad = self.surface == "bluecad"
         if any(
             (action.op in bluecad_ops) != expected_bluecad
-            or action.op in ({"studio_draft", "set_kpi_preferences", "environment.fetch_profile"} | development_ops | decisions_ops)
+            or action.op in ({"studio_draft", "set_kpi_preferences", "environment.fetch_profile"} | development_ops | decisions_ops | queue_ops)
             for action in self.actions
         ):
             raise ValueError(f"All actions must match the {self.surface} surface.")
