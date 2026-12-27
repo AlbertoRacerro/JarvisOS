@@ -25,7 +25,12 @@ from uuid import uuid4
 from app.core.database import open_sqlite_connection
 from app.core.paths import build_paths
 from app.modules.agents.hermes.broker_mcp import _TOOL_DISCOVER_TOOL
-from app.modules.agents.hermes.document_chat import document_request, document_tool, documents_only
+from app.modules.agents.hermes.document_chat import (
+    document_request,
+    document_tool,
+    documents_only,
+    is_pc_access_enabled,
+)
 from app.modules.agents.hermes.document_counts import DocumentCounts, comparison_check
 from app.modules.agents.hermes.effort_choice import choose_effort
 from app.modules.agents.hermes.message_budget import (
@@ -170,6 +175,9 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_records_act", "jarvis_records_act",
                                   "mcp__jarvis__jarvis_queue_read", "jarvis_queue_read",
                                   "mcp__jarvis__jarvis_queue_act", "jarvis_queue_act",
+                                  "mcp__jarvis__jarvis_memory_read", "jarvis_memory_read",
+                                  "mcp__jarvis__jarvis_memory_act", "jarvis_memory_act",
+                                  "mcp__jarvis__jarvis_file_edit", "jarvis_file_edit",
                                   "mcp__jarvis__jarvis_blocker_coverage_act", "jarvis_blocker_coverage_act",
                                   "mcp__jarvis__jarvis_environment_fetch", "jarvis_environment_fetch",
                                   "mcp__jarvis__jarvis_bench_read", "mcp__jarvis__jarvis_bench_run",
@@ -308,6 +316,18 @@ _HERMES_QUEUE_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.queue_act", route_id="ai-threads", action_class="PROPOSE",
     label="Reorder/pause supervisor queue immediately with Undo or propose adding/closing directives",
 )
+_HERMES_MEMORY_READ_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.memory_read", route_id="ai-threads", action_class="READ",
+    label="Read/search Git-versioned living memory files and search past local conversations",
+)
+_HERMES_MEMORY_ACT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.memory_act", route_id="ai-threads", action_class="PROPOSE",
+    label="Update Git-versioned living memory files with automatic commit and Undo",
+)
+_HERMES_FILE_EDIT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.file_edit", route_id="ai-threads", action_class="PROPOSE",
+    label="Propose or (with user session bypass) apply guarded local file edits with diff, backup, and Undo",
+)
 _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.blocker_coverage_act", route_id="ai-threads", action_class="PROPOSE",
     label="Create, update, link, or propose measurements on project blockers",
@@ -440,6 +460,12 @@ _TOOL_CAPABILITIES = {
     "mcp__jarvis__jarvis_queue_read": "jarvis.queue_read",
     "jarvis_queue_act": "jarvis.queue_act",
     "mcp__jarvis__jarvis_queue_act": "jarvis.queue_act",
+    "jarvis_memory_read": "jarvis.memory_read",
+    "mcp__jarvis__jarvis_memory_read": "jarvis.memory_read",
+    "jarvis_memory_act": "jarvis.memory_act",
+    "mcp__jarvis__jarvis_memory_act": "jarvis.memory_act",
+    "jarvis_file_edit": "jarvis.file_edit",
+    "mcp__jarvis__jarvis_file_edit": "jarvis.file_edit",
     "jarvis_blocker_coverage_act": "jarvis.blocker_coverage_act",
     "mcp__jarvis__jarvis_blocker_coverage_act": "jarvis.blocker_coverage_act",
     "jarvis_environment_fetch": "jarvis.environment_fetch",
@@ -461,7 +487,7 @@ for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABIL
                     _HERMES_DESIGN_DATASHEET_READ_CAPABILITY,
                     _HERMES_STRUCTURAL_SCREENING_READ_CAPABILITY,
                     _HERMES_FREECAD_FEM_READ_CAPABILITY, _HERMES_FREECAD_FEM_ACT_CAPABILITY,
-                    _HERMES_RECORDS_READ_CAPABILITY, _HERMES_RECORDS_ACT_CAPABILITY, _HERMES_QUEUE_READ_CAPABILITY, _HERMES_QUEUE_ACT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
+                    _HERMES_RECORDS_READ_CAPABILITY, _HERMES_RECORDS_ACT_CAPABILITY, _HERMES_QUEUE_READ_CAPABILITY, _HERMES_QUEUE_ACT_CAPABILITY, _HERMES_MEMORY_READ_CAPABILITY, _HERMES_MEMORY_ACT_CAPABILITY, _HERMES_FILE_EDIT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
                     _HERMES_DEV_READ_CAPABILITY, _HERMES_REPO_READ_CAPABILITY,
                     _HERMES_KNOWLEDGE_READ_CAPABILITY,
                     _HERMES_PAPER_SEARCH_CAPABILITY,
@@ -1694,6 +1720,32 @@ def dispatch_tool(
                         interaction_id=interaction_id,
                         ai_job_id=ai_job_id,
                     )
+                elif call.capability_id == "jarvis.memory_read":
+                    from app.modules.agents.hermes.memory_tool import dispatch_memory_read_tool
+
+                    result, error = dispatch_memory_read_tool(call, scope.workspace_id, error, grant=grant)
+                elif call.capability_id == "jarvis.memory_act":
+                    from app.modules.agents.hermes.memory_tool import dispatch_memory_act_tool
+
+                    result, error = dispatch_memory_act_tool(
+                        call,
+                        scope.workspace_id,
+                        error,
+                        grant=grant,
+                        interaction_id=interaction_id,
+                        ai_job_id=ai_job_id,
+                    )
+                elif call.capability_id == "jarvis.file_edit":
+                    from app.modules.agents.hermes.file_edit_tool import dispatch_file_edit_tool
+
+                    result, error = dispatch_file_edit_tool(
+                        call,
+                        scope.workspace_id,
+                        error,
+                        grant=grant,
+                        interaction_id=interaction_id,
+                        ai_job_id=ai_job_id,
+                    )
                 elif call.capability_id == "jarvis.blocker_coverage_act":
                     from app.modules.agents.hermes.blocker_coverage_tool import (
                         dispatch_blocker_coverage_act_tool,
@@ -2496,7 +2548,25 @@ class HermesSupervisor:
             )
             tools = _admitted_tools(frame)
             if private:
-                tools = [document_tool(t) for t in tools if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read"]
+                if is_pc_access_enabled():
+                    local_private_tools = {
+                        "mcp__jarvis__jarvis_repo_read",
+                        "mcp__jarvis__jarvis_memory_read",
+                        "mcp__jarvis__jarvis_memory_act",
+                        "mcp__jarvis__jarvis_file_edit",
+                        "mcp__jarvis__jarvis_python",
+                        "mcp__jarvis__jarvis_records_read",
+                        "mcp__jarvis__jarvis_records_act",
+                        "mcp__jarvis__jarvis_queue_read",
+                        "mcp__jarvis__jarvis_queue_act",
+                    }
+                    tools = [
+                        document_tool(t) if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read" else t
+                        for t in tools
+                        if t["function"]["name"] in local_private_tools
+                    ]
+                else:
+                    tools = [document_tool(t) for t in tools if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read"]
             mode = "off" if private else disclosure_mode()
             tool_protocol_suffix = ""
             if tools and mode != "off":

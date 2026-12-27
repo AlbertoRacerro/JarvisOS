@@ -26,7 +26,18 @@ from app.modules.process_stack.quantity_limits import QuantityLimitInput
 
 _STRICT = ConfigDict(extra="forbid", allow_inf_nan=False)
 Tag = Annotated[str, Field(min_length=1, max_length=64)]
-Surface = Literal["process", "bluecad", "studio", "versions", "environment", "development", "decisions", "queue"]
+Surface = Literal[
+    "process",
+    "bluecad",
+    "studio",
+    "versions",
+    "environment",
+    "development",
+    "decisions",
+    "queue",
+    "memory",
+    "local_files",
+]
 
 
 # ---------------------------------------------------------------- surface context
@@ -573,6 +584,45 @@ QueueAction = Annotated[
 ]
 
 
+class MemoryUpdateAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["memory_update"]
+    file: str = Field(min_length=1, max_length=80)
+    mode: Literal["append_bullet", "replace", "overwrite_section", "set_content"] = "append_bullet"
+    content: str = Field(default="", max_length=20000)
+    old_text: str | None = Field(default=None, max_length=4000)
+    section: str | None = Field(default=None, max_length=120)
+    reason: str = Field(default="", max_length=240)
+    user_requested_style_change: bool = False
+
+
+MemoryAction = Annotated[MemoryUpdateAction, Field(discriminator="op")]
+
+
+class FilePatchAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["file_patch"]
+    path: str = Field(min_length=1, max_length=1024)
+    old_text: str | None = Field(default=None, max_length=20000)
+    new_text: str = Field(default="", max_length=40000)
+    append: bool = False
+    reason: str = Field(default="", max_length=240)
+    bypass_confirm: bool = False
+
+
+class FileCreateAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["file_create"]
+    path: str = Field(min_length=1, max_length=1024)
+    content: str = Field(default="", max_length=80000)
+    overwrite: bool = False
+    reason: str = Field(default="", max_length=240)
+    bypass_confirm: bool = False
+
+
+LocalFileAction = Annotated[FilePatchAction | FileCreateAction, Field(discriminator="op")]
+
+
 # ---------------------------------------------------------------- requests and outcomes
 class ActionRequest(BaseModel):
     """One atomic request: all actions apply together at ``base_revision`` or none do."""
@@ -590,6 +640,8 @@ class ActionRequest(BaseModel):
         | DevelopmentRecordAction
         | DecisionRecordAction
         | QueueAction
+        | MemoryAction
+        | LocalFileAction
     ] = Field(min_length=1, max_length=40)
     rationale: str | None = Field(default=None, max_length=600)
 
@@ -609,6 +661,8 @@ class ActionRequest(BaseModel):
         development_ops = {"add_roadmap_item", "add_reminder"}
         decisions_ops = {"record_decision", "set_decision_state", "record_value", "open_question", "close_question"}
         queue_ops = {"queue_move", "queue_set_state", "queue_add", "queue_close"}
+        memory_ops = {"memory_update"}
+        local_file_ops = {"file_patch", "file_create"}
         if self.surface == "studio":
             if len(self.actions) != 1 or not isinstance(self.actions[0], StudioDraftAction):
                 raise ValueError("A Studio proposal contains exactly one studio_draft action.")
@@ -638,13 +692,28 @@ class ActionRequest(BaseModel):
             if any(action.op not in queue_ops for action in self.actions):
                 raise ValueError("All actions must match the queue surface.")
             return self
+        if self.surface == "memory":
+            if any(action.op not in memory_ops for action in self.actions):
+                raise ValueError("All actions must match the memory surface.")
+            return self
+        if self.surface == "local_files":
+            if any(action.op not in local_file_ops for action in self.actions):
+                raise ValueError("All actions must match the local_files surface.")
+            return self
         if any(action.op == "set_cfd_study_template" for action in self.actions) and (
                 self.surface != "process" or len(self.actions) != 1):
             raise ValueError("set_cfd_study_template must be the only action in a Process request.")
         expected_bluecad = self.surface == "bluecad"
         if any(
             (action.op in bluecad_ops) != expected_bluecad
-            or action.op in ({"studio_draft", "set_kpi_preferences", "environment.fetch_profile"} | development_ops | decisions_ops | queue_ops)
+            or action.op in (
+                {"studio_draft", "set_kpi_preferences", "environment.fetch_profile"}
+                | development_ops
+                | decisions_ops
+                | queue_ops
+                | memory_ops
+                | local_file_ops
+            )
             for action in self.actions
         ):
             raise ValueError(f"All actions must match the {self.surface} surface.")

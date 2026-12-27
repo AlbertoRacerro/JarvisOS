@@ -78,8 +78,8 @@ _REPO_READ_TOOL = {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
-            "op": {"type": "string", "enum": ["list", "search", "read", "provenance"]},
-            "scope": {"type": "string", "enum": ["public", "pack"]},
+            "op": {"type": "string", "enum": ["list", "search", "read", "find", "provenance"]},
+            "scope": {"type": "string", "enum": ["public", "pack", "local"]},
             "pack_id": {"type": "string", "maxLength": 64},
             "path": {"type": "string", "maxLength": 1024},
             "query": {"type": "string", "minLength": 1, "maxLength": 200},
@@ -1456,6 +1456,110 @@ _QUEUE_ACT_TOOL = {
         "additionalProperties": False,
     },
 }
+_MEMORY_READ_TOOL = {
+    "name": "jarvis_memory_read",
+    "description": "Read or search Git-versioned living memory files, or search past local conversations (op=search_chats).",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {"type": "string", "enum": ["list", "read", "search", "search_chats"]},
+            "file": {"type": "string", "maxLength": 80},
+            "query": {"type": "string", "minLength": 1, "maxLength": 200},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 40},
+            "all_workspaces": {"type": "boolean"},
+        },
+        "required": ["grant_id", "op"],
+        "additionalProperties": False,
+    },
+}
+_MEMORY_ACT_TOOL = {
+    "name": "jarvis_memory_act",
+    "description": (
+        "Update living Git-versioned memory Markdown files immediately with Git commit + Undo. "
+        "Update factual files autonomously on new durable facts or superseded items; edit STYLE_AND_COLLABORATION.md "
+        "ONLY when user_requested_style_change=true after an explicit user request."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "actions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 6,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "op": {"const": "memory_update"},
+                        "file": {"type": "string", "minLength": 1, "maxLength": 80},
+                        "mode": {"type": "string", "enum": ["append_bullet", "replace", "overwrite_section", "set_content"]},
+                        "content": {"type": "string", "maxLength": 20000},
+                        "old_text": {"type": "string", "maxLength": 4000},
+                        "section": {"type": "string", "maxLength": 120},
+                        "reason": {"type": "string", "maxLength": 240},
+                        "user_requested_style_change": {"type": "boolean"},
+                    },
+                    "required": ["op", "file", "mode"],
+                    "additionalProperties": False,
+                },
+            },
+            "rationale": {"type": "string", "maxLength": 600},
+        },
+        "required": ["grant_id", "actions"],
+        "additionalProperties": False,
+    },
+}
+_FILE_EDIT_TOOL = {
+    "name": "jarvis_file_edit",
+    "description": (
+        "Propose (or apply immediately when session bypass is enabled) guarded text/Markdown/code edits or new files "
+        "in allowed local PC roots, with unified diff, automatic backup, and Undo."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "actions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 5,
+                "items": {
+                    "oneOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "file_patch"},
+                                "path": {"type": "string", "minLength": 1, "maxLength": 1024},
+                                "old_text": {"type": "string", "maxLength": 20000},
+                                "new_text": {"type": "string", "maxLength": 40000},
+                                "append": {"type": "boolean"},
+                                "reason": {"type": "string", "maxLength": 240},
+                            },
+                            "required": ["op", "path", "new_text"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "file_create"},
+                                "path": {"type": "string", "minLength": 1, "maxLength": 1024},
+                                "content": {"type": "string", "maxLength": 80000},
+                                "overwrite": {"type": "boolean"},
+                                "reason": {"type": "string", "maxLength": 240},
+                            },
+                            "required": ["op", "path", "content"],
+                            "additionalProperties": False,
+                        },
+                    ]
+                },
+            },
+            "rationale": {"type": "string", "maxLength": 600},
+        },
+        "required": ["grant_id", "actions"],
+        "additionalProperties": False,
+    },
+}
 _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOOL, _KNOWLEDGE_READ_TOOL,
           _PROCESS_READ_TOOL, _PROCESS_ACT_TOOL,
           _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _FREECAD_PARAMS_READ_TOOL, _FREECAD_PARAMS_ACT_TOOL,
@@ -1466,6 +1570,7 @@ _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOO
           _STRUCTURAL_SCREENING_READ_TOOL,
           _FREECAD_FEM_READ_TOOL, _FREECAD_FEM_ACT_TOOL,
           _RECORDS_READ_TOOL, _RECORDS_ACT_TOOL, _QUEUE_READ_TOOL, _QUEUE_ACT_TOOL,
+          _MEMORY_READ_TOOL, _MEMORY_ACT_TOOL, _FILE_EDIT_TOOL,
           _BLOCKER_COVERAGE_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_WEB_SEARCH_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,

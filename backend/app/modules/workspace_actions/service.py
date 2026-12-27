@@ -64,6 +64,8 @@ from app.modules.workspace_actions.models import (
     DevelopmentRecordAction,
     FetchEnvironmentProfile,
     InsertUnitAfter,
+    LocalFileAction,
+    MemoryAction,
     ProcessAction,
     Quantity,
     QueueAction,
@@ -1548,6 +1550,19 @@ def _safe_refusal_request(request: ActionRequest) -> ActionRequest:
 
         if queue_has_secret(request):
             return redact_queue_request(request)
+    if request.surface == "memory":
+        from app.modules.workspace_actions.memory_actions import memory_has_secret, redact_memory_request
+
+        if memory_has_secret(request):
+            return redact_memory_request(request)
+    if request.surface == "local_files":
+        from app.modules.workspace_actions.local_file_actions import (
+            local_files_has_secret,
+            redact_local_files_request,
+        )
+
+        if local_files_has_secret(request):
+            return redact_local_files_request(request)
     return request
 
 
@@ -1727,6 +1742,14 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
         from app.modules.workspace_actions.queue_actions import submit_queue
 
         return submit_queue(workspace_id, request, origin)
+    if request.surface == "memory":
+        from app.modules.workspace_actions.memory_actions import submit_memory
+
+        return submit_memory(workspace_id, request, origin)
+    if request.surface == "local_files":
+        from app.modules.workspace_actions.local_file_actions import submit_local_files
+
+        return submit_local_files(workspace_id, request, origin)
     if request.surface == "studio":
         action = request.actions[0]
         if _secret_like(_canonical(action.model_dump(mode="json")), request.rationale):
@@ -2234,6 +2257,8 @@ def _unique_actions(
     | DevelopmentRecordAction
     | DecisionRecordAction
     | QueueAction
+    | MemoryAction
+    | LocalFileAction
 ]:
     """Drop repeated idempotent assignments, preserving repeated additive actions."""
     actions: list[
@@ -2245,6 +2270,8 @@ def _unique_actions(
         | DevelopmentRecordAction
         | DecisionRecordAction
         | QueueAction
+        | MemoryAction
+        | LocalFileAction
     ] = []
     seen: set[str] = set()
     for action in request.actions:
@@ -2861,6 +2888,10 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
         from app.modules.workspace_actions.queue_actions import apply_queue
 
         return apply_queue(workspace_id, outcome, request)
+    if outcome.surface == "local_files":
+        from app.modules.workspace_actions.local_file_actions import apply_local_files
+
+        return apply_local_files(workspace_id, outcome, request)
     if outcome.surface == "process" and request.actions[0].op == "set_cfd_study_template":
         return _apply_study_template(workspace_id, outcome, request, origin)
     # Claim the proposal before any owner mutation. The outcome JSON remains proposed
@@ -3226,6 +3257,14 @@ def undo(workspace_id: str, action_id: str) -> ActionOutcome:
         from app.modules.workspace_actions.queue_actions import undo_queue
 
         return undo_queue(workspace_id, outcome, row)
+    if outcome.surface == "memory":
+        from app.modules.workspace_actions.memory_actions import undo_memory
+
+        return undo_memory(workspace_id, outcome, row)
+    if outcome.surface == "local_files":
+        from app.modules.workspace_actions.local_file_actions import undo_local_files
+
+        return undo_local_files(workspace_id, outcome, row)
     request = ActionRequest.model_validate_json(row["request_json"])
     if outcome.surface == "process" and request.actions[0].op == "set_cfd_study_template":
         return _undo_study_template(workspace_id, outcome, row)

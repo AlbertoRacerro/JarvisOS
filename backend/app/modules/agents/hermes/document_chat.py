@@ -10,6 +10,11 @@ from typing import Any
 from app.modules.ai.agent_contracts import CapabilityGrantRef
 
 
+def is_pc_access_enabled() -> bool:
+    """True when the operator explicitly enabled broad local PC access & unlocked local coworking."""
+    return os.getenv("JARVISOS_PC_ACCESS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def document_roots() -> dict[str, Path]:
     """The launcher supplies a private JSON object mapping short names to absolute directories."""
     try:
@@ -28,6 +33,54 @@ def document_roots() -> dict[str, Path]:
                 or path == Path.home() or (path.parts[1] == "mnt" and len(path.parts) < 4)):
             return {}
         roots[alias] = path
+    return roots
+
+
+def pc_document_roots() -> dict[str, Path]:
+    """Configured document roots plus broad user-profile roots when ``JARVISOS_PC_ACCESS_ENABLED=1``."""
+    roots = document_roots()
+    if not is_pc_access_enabled():
+        return roots
+    extra_raw = os.getenv("JARVISOS_PC_EXTRA_ROOTS", "").strip()
+    if extra_raw:
+        try:
+            parsed = json.loads(extra_raw)
+        except ValueError:
+            parsed = {}
+        if isinstance(parsed, dict):
+            for alias, value in parsed.items():
+                if not re.fullmatch(r"[\w-][\w .-]{0,62}", str(alias)) or not isinstance(value, str) or "\0" in value:
+                    continue
+                path = Path(value).expanduser()
+                if (path.is_absolute() and len(path.parts) >= 3 and ".." not in path.parts
+                        and path.parts[1] not in {"dev", "proc", "sys", "run", "etc", "root", "boot"}
+                        and path.is_dir() and not path.is_symlink() and str(alias) not in roots):
+                    roots[str(alias)] = path
+    else:
+        win_override = os.getenv("JARVISOS_WIN_USER_ROOT", "").strip()
+        win_candidates = [Path(win_override)] if win_override else []
+        if not win_candidates:
+            users_dir = Path("/mnt/c/Users")
+            if users_dir.is_dir():
+                for candidate_name in (os.getenv("USER", ""), Path.home().name):
+                    if candidate_name:
+                        cand = users_dir / candidate_name
+                        if cand.is_dir() and not cand.is_symlink():
+                            win_candidates.append(cand)
+                            break
+        for win_root in win_candidates:
+            if (win_root.is_absolute() and len(win_root.parts) >= 4 and win_root.is_dir()
+                    and not win_root.is_symlink() and "WinUser" not in roots):
+                roots["WinUser"] = win_root
+        home_root = Path.home()
+        if (home_root.is_absolute() and len(home_root.parts) >= 3 and home_root.is_dir()
+                and not home_root.is_symlink() and "LinuxHome" not in roots):
+            roots["LinuxHome"] = home_root
+    from app.modules.memory.living_memory import memory_dir
+
+    mem = memory_dir()
+    if mem.is_dir() and not mem.is_symlink() and "JarvisMemory" not in roots:
+        roots["JarvisMemory"] = mem
     return roots
 
 
@@ -92,11 +145,11 @@ def document_tool(tool: dict[str, Any]) -> dict[str, Any]:
 
     result = deepcopy(tool)
     function = result["function"]
-    function["description"] = "Read local documents by folder alias, list names or search content."
+    function["description"] = "Read, search, list, or find local files by folder alias or PC file index."
     props = function["parameters"]["properties"]
     props.pop("scope", None)
     props.pop("pack_id", None)
-    props["op"]["enum"] = ["list", "read", "search"]
+    props["op"]["enum"] = ["list", "read", "search", "find"] if is_pc_access_enabled() else ["list", "read", "search"]
     return result
 
 

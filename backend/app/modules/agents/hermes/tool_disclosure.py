@@ -73,10 +73,12 @@ TOOL_AREAS: dict[str, dict[str, Any]] = {
         "tools": ("jarvis_paper_search", "jarvis_paper_pdf_read", "jarvis_patent_read", "jarvis_browser_page_read"),
     },
     "project_memory": {
-        "description": "Context preview, turn plans, roadmap/reminders/decisions, blocker coverage, and expert consults.",
+        "description": "Context preview, turn plans, living Git memory, past-chat search, roadmap/reminders/decisions, blocker coverage, and expert consults.",
         "tools": (
             "jarvis_context_preview",
             "jarvis_turn_plan",
+            "jarvis_memory_read",
+            "jarvis_memory_act",
             "jarvis_records_read",
             "jarvis_records_act",
             "jarvis_blocker_coverage_act",
@@ -87,8 +89,8 @@ TOOL_AREAS: dict[str, dict[str, Any]] = {
         ),
     },
     "code_dev": {
-        "description": "Repository file reading, JarvisOS runtime/dev inspection, and editable supervisor queue.",
-        "tools": ("jarvis_dev_read", "jarvis_repo_read", "jarvis_queue_read", "jarvis_queue_act"),
+        "description": "Repository & local PC file reading/editing, JarvisOS runtime/dev inspection, and editable supervisor queue.",
+        "tools": ("jarvis_dev_read", "jarvis_repo_read", "jarvis_file_edit", "jarvis_queue_read", "jarvis_queue_act"),
     },
 }
 
