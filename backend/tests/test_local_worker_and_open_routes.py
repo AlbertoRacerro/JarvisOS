@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from app.modules.ai import local_file_open_routes
+
+
+def _load_script(name: str) -> Any:
+    path = Path(__file__).resolve().parents[2] / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"{name}_under_test", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[f"{name}_under_test"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_local_file_open_uses_cmd_start_and_refreshes_stale_wsl_interop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "note with spaces.md"
+    target.write_text("hello", encoding="utf-8")
+    launched: list[tuple[list[str], dict[str, str]]] = []
+
+    monkeypatch.setattr(local_file_open_routes.sys, "platform", "linux")
+    monkeypatch.setattr(
+        local_file_open_routes,
+        "_find_windows_binary",
+        lambda name, _fb: f"/mnt/c/Windows/{name}",
+    )
+    monkeypatch.setattr(local_file_open_routes, "_to_windows_path", lambda _p: r"C:\Users\demo\note with spaces.md")
+    monkeypatch.setattr(
+        local_file_open_routes,
+        "_live_wsl_interop_env",
+        lambda: {"WSL_INTEROP": "/run/WSL/live_interop"},
+    )
+    monkeypatch.setattr(
+        local_file_open_routes.subprocess,
+        "Popen",
+        lambda args, **kw: launched.append((list(args), dict(kw.get("env") or {}))),
+    )
+
+    local_file_open_routes._launch_local_file(target, reveal=False)
+    local_file_open_routes._launch_local_file(target, reveal=True)
+
+    assert launched[0][0] == ["/mnt/c/Windows/cmd.exe", "/c", "start", "", r"C:\Users\demo\note with spaces.md"]
+    assert launched[0][1]["WSL_INTEROP"] == "/run/WSL/live_interop"
+    assert launched[1][0] == ["/mnt/c/Windows/explorer.exe", r"/select,C:\Users\demo\note with spaces.md"]
+    assert launched[1][1]["WSL_INTEROP"] == "/run/WSL/live_interop"
+
+
+def test_local_worker_probe_and_chat_busy_yield() -> None:
+    lw = _load_script("local_worker")
+    cfg = lw.DEFAULT_WORKERS["local-nano"]
+
+    def fake_idle(url: str, **_kw: Any) -> Any:
+        if url.endswith("/v1/models"):
+            return {"data": [{"id": cfg["model"], "status": {"value": "loaded"}}]}
+        return [{"is_processing": False}]
+
+    assert lw.probe_endpoint(cfg, http_fn=fake_idle)["ready"] is True
+
+    def fake_busy(url: str, **_kw: Any) -> Any:
+        if url.endswith("/v1/models"):
+            return {"data": [{"id": cfg["model"], "status": {"value": "loaded"}}]}
+        return [{"is_processing": True}]
+
+    busy = lw.probe_endpoint(cfg, http_fn=fake_busy)
+    assert busy["ready"] is False and busy["reason"] == "chat_busy" and busy["chat_busy"] is True
+
+
+def test_local_worker_tools_jail_and_protect_conformance_tests(tmp_path: Path) -> None:
+    lw = _load_script("local_worker")
+    sample = tmp_path / "hello.py"
+    sample.write_text("x = 1\n", encoding="utf-8")
+
+    assert "1: x = 1" in lw.dispatch_tool(tmp_path, "read_file", {"path": "hello.py"})
+    assert lw.dispatch_tool(tmp_path, "edit_file", {"path": "hello.py", "old_text": "x = 1", "new_text": "x = 2"}).startswith("ok:")
+    assert sample.read_text(encoding="utf-8") == "x = 2\n"
+
+    # Blocks escape, .git, frozen conformance tests, and git commit
+    assert "error:" in lw.dispatch_tool(tmp_path, "read_file", {"path": "../outside.txt"})
+    assert "error:" in lw.dispatch_tool(tmp_path, "write_file", {"path": ".git/config", "content": "bad"})
+    assert "error:" in lw.dispatch_tool(tmp_path, "write_file", {"path": "backend/tests/test_foo_conformance.py", "content": "bad"})
+    assert "error:" in lw.dispatch_tool(tmp_path, "run_check", {"command": "git commit -m nope"})
+    assert "error:" in lw.dispatch_tool(tmp_path, "run_check", {"command": "pytest && rm -rf /"})
+
+
+def test_local_worker_end_to_end_run_with_mock_openai(tmp_path: Path) -> None:
+    lw = _load_script("local_worker")
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / "notes.txt").write_text("alpha\n", encoding="utf-8")
+    task = tmp_path / "task.md"
+    task.write_text("Change alpha to beta in notes.txt.", encoding="utf-8")
+    ev = tmp_path / "ev"
+
+    turn = {"n": 0}
+
+    def fake_http(url: str, *, payload: Any = None, **_kw: Any) -> Any:
+        if url.endswith("/v1/models"):
+            return {"data": [{"id": lw.DEFAULT_WORKERS["local-qwen4"]["model"]}]}
+        if url.endswith("/slots"):
+            return [{"is_processing": False}]
+        turn["n"] += 1
+        if turn["n"] == 1:
+            return {
+                "usage": {"prompt_tokens": 120, "completion_tokens": 40},
+                "choices": [{
+                    "message": {
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "tc1",
+                            "type": "function",
+                            "function": {
+                                "name": "edit_file",
+                                "arguments": json.dumps({"path": "notes.txt", "old_text": "alpha", "new_text": "beta"}),
+                            },
+                        }],
+                    }
+                }],
+            }
+        return {
+            "usage": {"prompt_tokens": 180, "completion_tokens": 25},
+            "choices": [{"message": {"content": "Updated notes.txt from alpha to beta."}}],
+        }
+
+    res = lw.run_worker(task_file=task, worktree=wt, model_key="local-qwen4", evidence_dir=ev, http_fn=fake_http)
+    assert res["status"] == "completed"
+    assert res["steps"] == 2
+    assert (wt / "notes.txt").read_text(encoding="utf-8") == "beta\n"
+    assert (ev / "result.json").is_file()
+    assert (ev / "transcript.jsonl").is_file()
+
+
+def test_worker_routing_picks_live_local_worker_first_on_tier1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wr = _load_script("worker_routing")
+    cfg = tmp_path / "local-workers.json"
+    cfg.write_text(
+        json.dumps({
+            "schema": "local-workers.v1",
+            "workers": [
+                {"key": "local-nano", "pool": "local-nano", "model": "nemochonk-nano-95b-a7b-siphon-5090", "family": "mistral", "capability": 1, "host": "127.0.0.1", "port": 18085},
+                {"key": "local-qwen4", "pool": "local-qwen4", "model": "Qwen4-35B-A3B-STQ-2.750bpw-12GB", "family": "qwen", "capability": 1, "host": "127.0.0.1", "port": 18084},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("JARVISOS_LOCAL_WORKERS_FILE", str(cfg))
+
+    pools = {
+        "local-nano": wr.Pool("local-nano", {"local": 1.0}, 1.0, source="live"),
+        "local-qwen4": wr.unreadable("local-qwen4", "model_not_loaded"),
+        "gemini": wr.Pool("gemini", {"5h": 0.99, "weekly": 0.99}, 0.99, source="live"),
+        "codex": wr.Pool("codex", {"5h": 0.95, "weekly": 0.95}, 0.95, source="live"),
+        "claude": wr.Pool("claude", {"5h": 0.60, "weekly": 0.60}, 0.60, source="live"),
+    }
+    decision = wr.decide("low", "low", pools)
+    assert decision["worker"] == "local-nano"
+    assert "scripts/local_worker.py" in decision["command"]
+
+    # Tier 2 tasks never route to capability-1 local workers
+    med = wr.decide("medium", "low", pools)
+    assert med["worker"] == "hydrogen-medium"
+
+    # Admission allows 1 live local worker, refuses a 2nd concurrent local worker on the single GPU
+    model = next(m for m in wr.all_models() if m.key == "local-nano")
+    argv = ["bash", "-c", wr.bare_command(model)]
+    assert wr.admitted_worker_command("local-nano", None, argv, pools, active_in_pool=0) is True
+    assert wr.admitted_worker_command("local-nano", None, argv, pools, active_in_pool=1) is False
