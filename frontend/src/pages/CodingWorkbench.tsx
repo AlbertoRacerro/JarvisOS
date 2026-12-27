@@ -719,6 +719,7 @@ function RuntimeSurface({ view, navigate }: Readonly<{ view: RuntimeView; naviga
   const [prInput, setPrInput] = useState("");
   const [specId, setSpecId] = useState("");
   const [pipeline, setPipeline] = useState<Record<string, unknown> | null>(null);
+  const [showPipeline, setShowPipeline] = useState(false);
   const [loading, setLoading] = useState(true);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [pipelineError, setPipelineError] = useState<string | null>(null);
@@ -765,7 +766,7 @@ function RuntimeSurface({ view, navigate }: Readonly<{ view: RuntimeView; naviga
   const recent = room?.recent_work;
   const short = (sha: string) => sha === "Unknown" ? "unknown" : sha.slice(0, 12);
 
-  return <div className={`final-fusion__workbench final-fusion__workbench--coding runtime-page runtime-page--${view}`} data-testid="coding-runtime-surface">
+  return <div className={`final-fusion__workbench final-fusion__workbench--coding runtime-page runtime-page--${view}${showPipeline && view === "sviluppo" ? " runtime-page--with-pipeline" : ""}`} data-testid="coding-runtime-surface">
     <Panel title="Runtime" status={view !== "sviluppo" ? undefined : loading ? "Leggo…" : runtimeError ? "Lettura non riuscita" : runtime?.observer_status ?? "empty"}>
       <nav className="runtime-page__views" aria-label="Viste di Runtime">{RUNTIME_VIEWS.map(([id, label]) =>
         <AppLink key={id} href={`/coding/runtime?view=${id}`} navigate={navigate} aria-current={id === view ? "page" : undefined}>{label}</AppLink>)}</nav>
@@ -776,7 +777,7 @@ function RuntimeSurface({ view, navigate }: Readonly<{ view: RuntimeView; naviga
       {view === "modello" ? <LocalModelPanel /> : null}
       {view === "sviluppo" ? <>
       <section className="coding-control-runtime" aria-label="Runtime truth">
-        <div className="coding-control-runtime__head"><div className="final-fusion__delta coding-alignment" data-alignment={semanticDelta.relation}><span>{semanticDelta.relationship}</span></div><span className="coding-control-meta">{CODING_REPOSITORY} · target {CODING_TARGET_REF}</span><button type="button" onClick={() => void refresh()} disabled={loading}>Refresh</button></div>
+        <div className="coding-control-runtime__head"><div className="final-fusion__delta coding-alignment" data-alignment={semanticDelta.relation}><span>{semanticDelta.relationship}</span></div><span className="coding-control-meta">{CODING_REPOSITORY} · target {CODING_TARGET_REF}</span><div className="coding-control-runtime__actions"><button type="button" onClick={() => setShowPipeline((open) => !open)} aria-pressed={showPipeline}>{showPipeline ? "Nascondi pipeline" : "Development pipeline"}</button><button type="button" onClick={() => void refresh()} disabled={loading}>Refresh</button></div></div>
         <div className="coding-control-cards">
           <div className="coding-control-card"><small>Running here</small><strong>{typeof live.branch === "string" ? live.branch : humanize(live.head_state, "Local runtime")} · <code>{short(localSha)}</code></strong><span>Working tree {humanize(live.dirty_state).toLowerCase()} · started at <code>{short(startupSha)}</code>{typeof startup.observed_at === "string" ? ` · ${shortDate(startup.observed_at)}` : ""}</span>{runtime?.worktree_changed_since_start ? <span className="coding-runtime-warning">Changed since startup. The current files do not prove what the running process loaded.</span> : runtime ? <span>Unchanged since startup</span> : null}</div>
           <div className="coding-control-card is-remote"><small>Remote target</small><strong>{String(remote.requested_ref ?? CODING_TARGET_REF)} · <code>{short(remoteSha)}</code></strong><span>{remoteSha !== "Unknown" ? `Resolved from GitHub${runtime?.remote_status && runtime.remote_status !== "ok" ? ` · comparison unavailable (${humanize(runtime.remote_status).toLowerCase()})` : ""}` : humanize(runtime?.remote_status, "Remote status unknown")}</span></div>
@@ -806,7 +807,7 @@ function RuntimeSurface({ view, navigate }: Readonly<{ view: RuntimeView; naviga
       </> : null}
       </div>
     </Panel>
-    {view === "sviluppo" ? <Panel title="Development pipeline" status={pipelineError ? "Projection error" : pipeline ? "Reported evidence" : "Unselected"}>
+    {view === "sviluppo" && showPipeline ? <Panel title="Development pipeline" status={pipelineError ? "Projection error" : pipeline ? "Reported evidence" : "Unselected"}>
       <details className="coding-proposal-tools"><summary>Inspect development pipeline</summary>
       <div className="final-fusion__toolbar-line"><input aria-label="Pipeline PR number" inputMode="numeric" value={prInput} onChange={(event) => { setPrInput(event.target.value); invalidatePipelineSelection(); }} placeholder="PR number"/><input aria-label="Pipeline spec id" value={specId} onChange={(event) => { setSpecId(event.target.value); invalidatePipelineSelection(); }} placeholder="Spec id"/><button type="button" onClick={() => void loadPipeline()} disabled={!prInput || !specId}>Load pipeline state</button></div>
       {pipelineError ? <div className="final-fusion__source-empty" role="status"><strong>Pipeline projection refused / unavailable</strong><span>{readableReason(pipelineError)}</span></div> : null}

@@ -121,7 +121,9 @@
 .coding-control-room { display: flex; flex-direction: column; gap: 14px; padding: 12px 14px 18px; }
 .coding-control-runtime { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--fusion-line); border-radius: 5px; background: var(--fusion-panel); }
 .coding-control-runtime__head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.coding-control-runtime__head > button { margin-left: auto; }
+.coding-control-runtime__head > button,
+.coding-control-runtime__actions { margin-left: auto; }
+.coding-control-runtime__actions { display: flex; align-items: center; gap: 8px; }
 .coding-control-runtime__badge { display: inline-block; padding: 2px 7px; border: 1px solid var(--fusion-line); border-radius: 999px; font-size: 0.8em; }
 .final-fusion__workbench[data-testid="coding-runtime-surface"] .coding-alignment { flex-direction: row; color: inherit; }
 .final-fusion__workbench[data-testid="coding-runtime-surface"] .coding-alignment span { margin: 0; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--fusion-line); background: var(--color-bg-subtle); color: var(--color-text-secondary); font-weight: 500; font-size: 13px; }
@@ -286,8 +288,8 @@
 .coding-relay-questions { display: block; }
 .coding-relay-questions > div { margin-block: 0.75rem; }
 
-/* Runtime: five views, one at a time, across the whole page. */
-.application-shell .runtime-page:not(.runtime-page--sviluppo) { grid-template-columns: minmax(0, 1fr); }
+/* Runtime: five views, one at a time, across the whole page (pipeline side panel is opt-in). */
+.application-shell .runtime-page:not(.runtime-page--with-pipeline) { grid-template-columns: minmax(0, 1fr); }
 .runtime-page__views { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px 0; }
 .application-shell .runtime-page .runtime-page__views a:not(.shell-nav-link) { padding: 6px 14px; border-radius: 7px; color: var(--color-text-secondary); font-size: 14px; text-decoration: none; }
 .application-shell .runtime-page .runtime-page__views a[aria-current]:not(.shell-nav-link) { background: var(--color-bg-subtle); color: var(--color-text-primary); font-weight: 600; }
