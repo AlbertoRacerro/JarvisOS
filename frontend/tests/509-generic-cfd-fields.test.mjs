@@ -35,6 +35,7 @@ const {
   genericAvailableFields,
   genericFieldRange,
   genericSurfaceMeshes,
+  genericProbeValue,
   buildGenericColorArray,
   genericFieldBoundsGltf,
 } = space3dLogic;
@@ -191,6 +192,22 @@ assert.ok(Math.abs(wssMeshes[0].positions[6] - 0.2) < 1e-6);
 assert.ok(Math.abs(wssMeshes[0].positions[7] - 0.3) < 1e-6);
 assert.ok(Math.abs(wssMeshes[0].positions[8] - -0.1) < 1e-6);
 
+// Probe the interpolated vector, including when a separate magnitude field is present.
+const opposing = structuredClone(genericPayload);
+opposing.surfaces[0].fields.U.values = [[1, 0, 0], [-1, 0, 0], [0, 2, 0]];
+opposing.surfaces[0].fields.wallShearStress.values = [[1, 0, 0], [-1, 0, 0], [0, 2, 0]];
+const weights = [0.5, 0.5, 0];
+const indices = [0, 1, 2];
+for (const name of ["U", "wallShearStress"]) {
+  const patch = genericSurfaceMeshes(opposing, name, 998)[0];
+  assert.equal(genericProbeValue(patch, indices, weights, name, 998), 0);
+  const factor = name === "U" ? 1 : 998;
+  assert.equal(genericProbeValue(patch, indices, [0.25, 0.25, 0.5], name, 998), factor);
+  assert.equal(genericProbeValue(patch, indices, [1, 0, 0], name, 998), factor);
+}
+const scalarPatch = genericSurfaceMeshes(opposing, "p_rgh", 998)[0];
+assert.equal(genericProbeValue(scalarPatch, indices, weights, "p_rgh", 998), 1.5 * 998);
+
 const colors = buildGenericColorArray(wssMeshes[0].values, 0.01 * 998, 0.03 * 998);
 assert.ok(colors instanceof Float32Array);
 assert.equal(colors.length, 9);
@@ -261,6 +278,7 @@ for (const sym of [
 
 const canvas = fs.readFileSync(new URL("../src/components/space3d/SpaceCanvas.tsx", import.meta.url), "utf8");
 assert.match(canvas, /genericSurfaceMeshes/);
+assert.match(canvas, /genericProbeValue\(patch, \[hit\.face\.a, hit\.face\.b, hit\.face\.c\]/);
 assert.match(canvas, /buildGenericColorArray/);
 assert.match(canvas, /gltfToCad/);
 assert.match(canvas, /!genericPainted && part && field \? placeField/);

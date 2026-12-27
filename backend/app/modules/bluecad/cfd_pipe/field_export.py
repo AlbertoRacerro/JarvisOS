@@ -237,11 +237,9 @@ def read_field_slice(case: Path) -> dict[str, Any]:
         if not files:
             return _unavailable("the latest field export directory has no VTK file")
         merged: dict[str, Any] | None = None
-        total_bytes = 0
         for file in files:
             file_bytes = file.stat().st_size
-            total_bytes += file_bytes
-            if file_bytes > MAX_FILE_BYTES or total_bytes > MAX_FILE_BYTES:
+            if file_bytes > MAX_FILE_BYTES:
                 return {"status": "too_large", "reason": f"{file.name} exceeds {MAX_FILE_BYTES} bytes", "time": time}
             part = parse_legacy_vtk(file.read_text(encoding="utf-8"), strict_arrays=False, allow_cell_data=True)
             if merged is None:
@@ -306,14 +304,12 @@ def read_field_surfaces_3d(case: Path) -> dict[str, Any]:
         if not files:
             return _unavailable("the latest 3D field export has no legacy VTK files")
         grouped: dict[str, list[Path]] = {name: [] for name in _SURFACE_KINDS}
-        total_bytes = 0
         for file in files:
             name = _surface_name(file.stem)
             if name is None:
                 raise FieldExportError(f"unexpected 3D surface file {file.name}")
             file_bytes = file.stat().st_size
-            total_bytes += file_bytes
-            if file_bytes > MAX_FILE_BYTES or total_bytes > MAX_FILE_BYTES:
+            if file_bytes > MAX_FILE_BYTES:
                 return {"status": "too_large", "time": time,
                         "reason": f"{file.name} exceeds {MAX_FILE_BYTES} bytes"}
             grouped[name].append(file)
@@ -563,8 +559,6 @@ def read_generic_field_surfaces_3d(
                     "bytes": total_bytes,
                     "reason": f"combined 3D VTK files including {name} exceed {MAX_FILE_BYTES} bytes ({total_bytes} bytes); it is not truncated",
                 }
-            if not include_geometry:
-                continue
             flow_merged = _merge_generic_surface_files(name, flow_grouped[name])
             points, polygons = flow_merged["points"], flow_merged["polygons"]
             p_count, c_count = len(points), len(polygons)
@@ -598,6 +592,8 @@ def read_generic_field_surfaces_3d(
                 fields_out.update(_build_generic_field_payload(name, wall_merged["point"], wall_fields))
                 source_files.extend(p.name for p in wall_grouped[name])
 
+            if not include_geometry:
+                continue
             surfaces.append({
                 "name": name,
                 "kind": surface_kinds[name],

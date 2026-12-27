@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -438,7 +439,7 @@ def test_repostprocess_cleans_stale_vtk_files(tmp_path: Path, monkeypatch: pytes
     assert res["postprocess_setup_digest"] == pp_new.postprocess_setup_digest
     assert control_path.read_text(encoding="utf-8") == original_control
     assert observable_file.read_text(encoding="utf-8") == "# observable\n"
-    assert (case_dir / "postProcess3d.log").is_file()
+    assert (case_dir / res["tool_runs"][0]["log"]).is_file()
     assert not stale_vtk.exists()
     assert (case_dir / "postProcessing" / "generic_fields_3d_flow" / "100" / "plane_new_plane.vtk").is_file()
 
@@ -1053,7 +1054,7 @@ def test_509_p2_fixes_paths_collision_newline_parallel_and_get_run_lightweight(
     )["status"] == "unavailable"
 
 
-def test_509_hermes_get_run_avoids_full_vtk_geometry_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_509_hermes_get_run_validates_vtk_without_returning_geometry(monkeypatch: pytest.MonkeyPatch) -> None:
     initialize_database()
     with TestClient(app) as client:
         project_id, base, component_id = _project(client, "gcfd-509-getrun")
@@ -1117,10 +1118,6 @@ def test_509_hermes_get_run_avoids_full_vtk_geometry_parse(monkeypatch: pytest.M
         run_id = client.post(f"{base}/{component_id}/generic-cfd-runs").json()["run_id"]
         assert _wait(client, f"{base}/{component_id}/generic-cfd-runs/{run_id}", {"finished"})["state"] == "finished"
 
-        def _forbid_vtk_parse(*_a, **_kw):
-            raise AssertionError("get_run must not parse VTK geometry")
-
-        monkeypatch.setattr(field_export, "parse_legacy_vtk", _forbid_vtk_parse)
         now = datetime.now(UTC)
         tc = StructuredToolCall(
             call_id="c-getrun",
@@ -1134,4 +1131,41 @@ def test_509_hermes_get_run_avoids_full_vtk_geometry_parse(monkeypatch: pytest.M
         res, err = dispatch_generic_cfd_read_tool(tc, project_id, "")
         assert err == "" and res is not None
         assert res["fields_3d_availability"]["status"] == "available"
+        assert "surfaces" not in res["fields_3d_availability"]
         assert set(res["fields_3d_availability"]["exported_fields"]) == {"p", "U", "wallShearStress", "yPlus"}
+
+
+@pytest.mark.parametrize("problem", ["binary", "missing_u", "points", "cells"])
+def test_availability_validates_same_content_as_fields(tmp_path, monkeypatch, problem):
+    _write_generic_vtk_export(tmp_path, patches=PATCHES_SINGLE_BODY)
+    file = tmp_path / "postProcessing/generic_fields_3d_flow/100/inlet.vtk"
+    if problem == "binary":
+        file.write_text(file.read_text().replace("ASCII", "BINARY"))
+    elif problem == "missing_u":
+        file.write_text(_vtk_polydata(scalars={"p": [1, 2, 3]}))
+    elif problem == "points":
+        monkeypatch.setattr(field_export, "MAX_POINTS", 2)
+    else:
+        monkeypatch.setattr(field_export, "MAX_CELLS", 0)
+    kwargs = dict(solver_mode="simpleFoam", simulation_type="RAS", patches=PATCHES_SINGLE_BODY)
+    full = field_export.read_generic_field_surfaces_3d(tmp_path, **kwargs)
+    availability = field_export.read_generic_field_surfaces_3d(tmp_path, include_geometry=False, **kwargs)
+    assert full["status"] == availability["status"] == ("too_large" if problem in {"points", "cells"} else "unavailable")
+
+
+def test_repostprocess_preserves_each_log(tmp_path, monkeypatch):
+    (tmp_path / "constant/polyMesh").mkdir(parents=True)
+    (tmp_path / "100").mkdir()
+    admission = admit_generic_flow_settings({"solver_mode": "simpleFoam"}, {"solver_mode": "user"}, internal_body=False)
+    post = admit_generic_flow_postprocess_settings(None, None)
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda *_: {"version_pin": "test"})
+    outputs = iter(["first output", "second output"])
+    monkeypatch.setattr(generic_flow_execution, "run_tool", lambda *_a, **_kw: ToolRunResult(
+        returncode=0, stdout=next(outputs), stderr="", code=None, limit=None, usage={}, survivors=()))
+    records = [repostprocess_generic_flow(admission, post, patches=PATCHES_SINGLE_BODY,
+                                         case_dir=tmp_path, final_time="100")["tool_runs"][0] for _ in range(2)]
+    assert records[0]["log"] != records[1]["log"]
+    for record, expected in zip(records, ("first output", "second output"), strict=True):
+        data = (tmp_path / record["log"]).read_bytes()
+        assert data == expected.encode()
+        assert hashlib.sha256(data).hexdigest() == record["log_sha256"]

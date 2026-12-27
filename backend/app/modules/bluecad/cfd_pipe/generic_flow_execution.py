@@ -2040,9 +2040,13 @@ def repostprocess_generic_flow(
             registry_path,
             limits=generic_flow_run_limits(admission, case_dir, wall_seconds),
         )
-        log_name = "postProcess3d.log"
         output = result.stdout + result.stderr
-        (case_dir / log_name).write_text(output, encoding="utf-8")
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", prefix="postProcess3d-", suffix=".log",
+            dir=case_dir, delete=False,
+        ) as log_file:
+            log_file.write(output)
+            log_name = Path(log_file.name).name
         tool_runs.append({
             "tool": "openfoam_postprocess",
             "log": log_name,

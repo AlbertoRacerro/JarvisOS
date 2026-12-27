@@ -266,7 +266,19 @@ export type GenericSurfacePatch = Readonly<{
   kind: "wall" | "boundary" | "section";
   positions: Float32Array;
   values: Float32Array;
+  vectors: Float32Array | null;
 }>;
+
+export function genericProbeValue(patch: GenericSurfacePatch, indices: readonly number[], weights: readonly number[], fieldName: string, rhoRefKgM3: number | null | undefined): number {
+  if (patch.vectors) {
+    const components = [0, 0, 0];
+    indices.forEach((index, i) => {
+      for (let c = 0; c < 3; c++) components[c]! += patch.vectors![index * 3 + c]! * weights[i]!;
+    });
+    return convertGenericFieldValue(fieldName, Math.hypot(...components), rhoRefKgM3).value;
+  }
+  return indices.reduce((sum, index, i) => sum + patch.values[index]! * weights[i]!, 0);
+}
 
 export function genericSurfaceMeshes(
   field: AvailableGenericField,
@@ -285,6 +297,7 @@ export function genericSurfaceMeshes(
     if (triCount <= 0) continue;
     const positions = new Float32Array(triCount * 9);
     const values = new Float32Array(triCount * 3);
+    const vectors = fieldName === "U" || fieldName === "wallShearStress" ? new Float32Array(triCount * 9) : null;
     let pOff = 0;
     let vOff = 0;
     for (const polygon of surface.polygons) {
@@ -296,10 +309,14 @@ export function genericSurfaceMeshes(
           positions[pOff++] = gltfPt[2];
           const raw = genericRawScalarAt(surface, fieldName, index) ?? NaN;
           values[vOff++] = convertGenericFieldValue(fieldName, raw, rhoRefKgM3).value;
+          if (vectors) {
+            const vector = (surface.fields as Record<string, { values: unknown[] }>)[fieldName]?.values[index];
+            for (let c = 0; c < 3; c++) vectors[(vOff - 1) * 3 + c] = Array.isArray(vector) ? Number(vector[c]) : NaN;
+          }
         }
       }
     }
-    out.push({ name: surface.name, kind: surface.kind, positions, values });
+    out.push({ name: surface.name, kind: surface.kind, positions, values, vectors });
   }
   return out;
 }

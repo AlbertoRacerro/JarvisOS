@@ -17,6 +17,7 @@ import {
   genericFieldRange,
   genericFieldRhoAttribution,
   genericFieldUnit,
+  genericProbeValue,
   genericSurfaceMeshes,
   number,
   openedTube,
@@ -287,10 +288,7 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, g
             new THREE.Vector3(patch.positions[i * 3]!, patch.positions[i * 3 + 1]!, patch.positions[i * 3 + 2]!);
           const weights = THREE.Triangle.getBarycoord(local, at(hit.face.a), at(hit.face.b), at(hit.face.c), new THREE.Vector3());
           if (!weights) return null;
-          const value =
-            patch.values[hit.face.a]! * weights.x +
-            patch.values[hit.face.b]! * weights.y +
-            patch.values[hit.face.c]! * weights.z;
+          const value = genericProbeValue(patch, [hit.face.a, hit.face.b, hit.face.c], [weights.x, weights.y, weights.z], activeGenericField, genericRhoRef);
           const [cadX, cadY, cadZ] = gltfToCad([local.x, local.y, local.z]);
           return {
             value: `${number(value)} ${unit}${rhoNote ? ` (${rhoNote})` : ""}`,
