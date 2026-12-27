@@ -850,3 +850,177 @@ def restore_default() -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Local model registry is not configured.")
     default = next(entry for entry in entries if entry.qualification == "default")
     return activate_model(default.id)
+
+
+def _local_workers_control_dir() -> Path:
+    override = os.environ.get("JARVIS_CONTROL_DIR")
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / "jarvis-control" / "work"
+
+
+def local_workers_pause_path() -> Path:
+    override = os.environ.get("JARVISOS_LOCAL_WORKERS_PAUSE_FILE")
+    if override:
+        return Path(override).expanduser()
+    return _local_workers_control_dir() / "local-workers-pause.json"
+
+
+def local_worker_active_path() -> Path:
+    override = os.environ.get("JARVISOS_LOCAL_WORKER_ACTIVE_FILE")
+    if override:
+        return Path(override).expanduser()
+    return _local_workers_control_dir() / "local-worker-active.json"
+
+
+def _pid_is_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _read_active_local_worker() -> dict[str, Any] | None:
+    path = local_worker_active_path()
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    pid = raw.get("pid")
+    if pid is not None and not _pid_is_alive(pid):
+        # Ignore stale heartbeat from a dead process so the operator is never stuck waiting.
+        return None
+    return {
+        "worker": str(raw.get("worker") or ""),
+        "model": str(raw.get("model") or ""),
+        "step": int(raw.get("step") or 0),
+        "max_steps": int(raw.get("max_steps") or 0),
+        "state": str(raw.get("state") or "running"),
+        "started_at": raw.get("started_at"),
+        "updated_at": raw.get("updated_at"),
+    }
+
+
+def unload_active_model() -> dict[str, Any]:
+    """Stop any loaded local model (llama.cpp or Strata) so VRAM is freed for external GPU apps."""
+    from contextlib import nullcontext
+
+    from app.modules.local_ai.runtime.host_start import get_spool_path, get_strata_controller
+
+    owner = get_llama_cpp_runtime_owner()
+    lock = getattr(owner, "_lock", None) or nullcontext()
+    stopped_ids: list[str] = []
+    with lock:
+        owner.stop()
+        entries, present = read_registry()
+        if present and get_spool_path() is not None:
+            strata_ctrl = get_strata_controller()
+            for entry in entries:
+                if entry.runtime != "strata" or not _host_startable(entry):
+                    continue
+                st = strata_ctrl.get_state(entry.id, entry.host, entry.port or 8080, entry.served_model or "")
+                if st.state in ("ready", "loading"):
+                    strata_ctrl.stop(
+                        entry.id,
+                        entry.unit or "",
+                        entry.host,
+                        entry.port or 8080,
+                        entry.served_model or "",
+                    )
+                    stopped_ids.append(entry.id)
+    return {"unloaded": True, "stopped_models": stopped_ids}
+
+
+def _write_pause_file(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def get_local_worker_pause_status() -> dict[str, Any]:
+    path = local_workers_pause_path()
+    paused = False
+    requested_at: str | None = None
+    reason: str | None = None
+    auto_unload = False
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                paused = bool(raw.get("paused"))
+                requested_at = raw.get("requested_at") if isinstance(raw.get("requested_at"), str) else None
+                reason = raw.get("reason") if isinstance(raw.get("reason"), str) else None
+                auto_unload = bool(raw.get("auto_unload"))
+        except (OSError, ValueError):
+            pass
+    active = _read_active_local_worker()
+    unloaded_now = False
+    if paused and auto_unload and active is None:
+        unload_active_model()
+        unloaded_now = True
+        auto_unload = False
+        _write_pause_file(
+            path,
+            {
+                "paused": True,
+                "requested_at": requested_at,
+                "reason": reason,
+                "auto_unload": False,
+            },
+        )
+    models_info = list_models()
+    loaded_ids = [
+        m["id"]
+        for m in models_info.get("models", [])
+        if isinstance(m, dict) and m.get("state") in ("ready", "loading")
+    ]
+    return {
+        "paused": paused,
+        "requested_at": requested_at,
+        "reason": reason,
+        "active_worker": active,
+        "checkpointing": paused and active is not None,
+        "safe_to_use_gpu": paused and active is None,
+        "model_loaded": bool(loaded_ids),
+        "loaded_model_ids": loaded_ids,
+        "unloaded": unloaded_now,
+    }
+
+
+def set_local_worker_pause(*, paused: bool, reason: str | None = None, unload_model: bool = False) -> dict[str, Any]:
+    from datetime import UTC, datetime
+
+    path = local_workers_pause_path()
+    now_iso = datetime.now(UTC).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+    active_now = _read_active_local_worker()
+    pending_auto_unload = bool(paused and unload_model and active_now is not None)
+    _write_pause_file(
+        path,
+        {
+            "paused": bool(paused),
+            "requested_at": now_iso if paused else None,
+            "reason": (reason or "operator_pause") if paused else None,
+            "auto_unload": pending_auto_unload,
+        },
+    )
+
+    unloaded = False
+    if paused and unload_model and active_now is None:
+        unload_active_model()
+        unloaded = True
+
+    status = get_local_worker_pause_status()
+    status["unloaded"] = bool(status.get("unloaded") or unloaded)
+    return status

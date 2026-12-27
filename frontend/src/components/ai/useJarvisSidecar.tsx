@@ -44,7 +44,15 @@ import {
   type ConsultBlock
 } from "../../api/threads";
 import { answerNow, sendNote, stopThread, type ActiveModel, type Effort, type Thinking } from "../../api/chatTools";
-import { activateLocalModel, readLocalModels, type LocalModels } from "../../api/llamaRuntime";
+import {
+  activateLocalModel,
+  readLocalModels,
+  readLocalWorkerPause,
+  setLocalWorkerPause,
+  unloadLocalModel,
+  type LocalModels,
+  type LocalWorkerPauseStatus,
+} from "../../api/llamaRuntime";
 import { useDictation } from "../bubu/useDictation";
 import AnswerText from "./AnswerText";
 import { AttachmentChips, useChatAttachments, type ChatAttachment } from "./chatAttachments";
@@ -352,6 +360,9 @@ export function useJarvisSidecar(
   const [activeModel, setActiveModel] = useState<ActiveModel | null>(null);
   const [localModels, setLocalModels] = useState<LocalModels | null>(null);
   const [switchingModelId, setSwitchingModelId] = useState<string | null>(null);
+  const [unloadingModel, setUnloadingModel] = useState<boolean>(false);
+  const [workerPause, setWorkerPause] = useState<LocalWorkerPauseStatus | null>(null);
+  const [togglingWorkerPause, setTogglingWorkerPause] = useState<boolean>(false);
   const [effort, setEffort] = useState<Effort | null>(storedEffort);
   const [wide, setWide] = useState(() => { try { return window.localStorage.getItem(WIDE_STORAGE_KEY) === "1"; } catch { return false; } });
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
@@ -402,11 +413,16 @@ export function useJarvisSidecar(
           return current;
         });
       }).catch(() => {}),
+      readLocalWorkerPause().then(result => {
+        setWorkerPause(result);
+      }).catch(() => {}),
     ]);
   }, []);
 
   const anyLocalModelLoading = Boolean(
-    switchingModelId || localModels?.models.some(item => item.id === localModels.active_id && item.state === "loading")
+    switchingModelId
+    || workerPause?.checkpointing
+    || localModels?.models.some(item => item.id === localModels.active_id && item.state === "loading")
   );
 
   useEffect(() => {
@@ -434,6 +450,35 @@ export function useJarvisSidecar(
       void refreshOptionsAndModels();
     }
   }, [switchingModelId, refreshOptionsAndModels]);
+
+  const toggleWorkerPause = useCallback(async (paused: boolean, unload = false) => {
+    if (togglingWorkerPause) return;
+    setTogglingWorkerPause(true);
+    setError(null);
+    try {
+      const next = await setLocalWorkerPause(paused, unload);
+      setWorkerPause(next);
+      void refreshOptionsAndModels();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Impossibile aggiornare la pausa dei worker locali.");
+    } finally {
+      setTogglingWorkerPause(false);
+    }
+  }, [togglingWorkerPause, refreshOptionsAndModels]);
+
+  const unloadCurrentModel = useCallback(async () => {
+    if (unloadingModel) return;
+    setUnloadingModel(true);
+    setError(null);
+    try {
+      await unloadLocalModel();
+      await refreshOptionsAndModels();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Impossibile scaricare il modello dalla GPU.");
+    } finally {
+      setUnloadingModel(false);
+    }
+  }, [unloadingModel, refreshOptionsAndModels]);
 
   // Relay availability and the allowed agent list are host configuration, not
   // per-workspace state; fetch once and let the agent select pick up a default.
@@ -1765,8 +1810,13 @@ export function useJarvisSidecar(
           last={lastUsage}
           localModels={localModels}
           switchingModelId={switchingModelId}
+          unloadingModel={unloadingModel}
+          workerPause={workerPause}
+          togglingWorkerPause={togglingWorkerPause}
           disabled={turnRunning || submitting || relayWorking}
           onSelectModel={(id) => { void switchLocalModel(id); }}
+          onUnloadModel={() => { void unloadCurrentModel(); }}
+          onToggleWorkerPause={(paused, unload) => { void toggleWorkerPause(paused, unload); }}
         />
         {sendDisabledReason && !effectiveRouteAvailable && composerTarget === "jarvis" ? <small className="jarvis-sidecar__hint">{roleUnavailableReason ?? sendDisabledReason}</small> : null}
       </div>

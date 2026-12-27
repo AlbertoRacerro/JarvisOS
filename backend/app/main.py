@@ -40,6 +40,7 @@ from app.modules.local_ai.runtime.lifecycle import create_local_ai_runtime_lifec
 from app.modules.local_ai.runtime.llama_cpp import get_llama_cpp_runtime_owner
 from app.modules.local_ai.runtime.routes import models_router as local_ai_models_router
 from app.modules.local_ai.runtime.routes import router as local_ai_runtime_router
+from app.modules.local_ai.runtime.routes import workers_router as local_ai_workers_router
 from app.modules.materials.routes import router as materials_router
 from app.modules.memory.literature_routes import router as literature_router
 from app.modules.memory.research_routes import router as research_jobs_router
@@ -250,6 +251,7 @@ def create_app() -> FastAPI:
     app.include_router(coding_runtime_router)
     app.include_router(local_ai_runtime_router)
     app.include_router(local_ai_models_router)
+    app.include_router(local_ai_workers_router)
     app.include_router(development_router)
     app.include_router(relay_gateway_router)
     app.include_router(voice_router)
