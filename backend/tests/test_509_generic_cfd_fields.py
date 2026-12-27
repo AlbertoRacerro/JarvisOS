@@ -466,7 +466,11 @@ def test_repostprocess_refuses_unsafe_or_unclean_outputs_before_tool(
         stale.parent.mkdir(parents=True)
         stale.write_text("old", encoding="utf-8")
 
-        def _failed_cleanup(_path: str, *, dir_fd: int) -> None:
+        real_rmtree = generic_flow_execution.shutil.rmtree
+
+        def _failed_cleanup(*args, **kwargs) -> None:
+            if kwargs.get("dir_fd") is None:
+                return real_rmtree(*args, **kwargs)
             raise PermissionError(13, "denied", str(outside))
 
         monkeypatch.setattr(generic_flow_execution.shutil, "rmtree", _failed_cleanup)
@@ -1358,7 +1362,11 @@ def test_parallel_export_cleanup_failure_keeps_solver_and_invalidates_fields(tmp
             pytest.fail("post-process tool ran after failed cleanup")
         return ToolRunResult(0, "ok", "")
 
-    def _failed_cleanup(_path: str, *, dir_fd: int) -> None:
+    real_rmtree = generic_flow_execution.shutil.rmtree
+
+    def _failed_cleanup(*args, **kwargs) -> None:
+        if kwargs.get("dir_fd") is None:
+            return real_rmtree(*args, **kwargs)
         raise PermissionError(13, "denied", str(tmp_path / "private"))
 
     monkeypatch.setattr(generic_flow_execution, "run_tool", _run)
