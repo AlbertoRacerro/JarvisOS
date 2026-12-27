@@ -48,7 +48,7 @@ export type CadSketchOutcome = {
 export type ActionOutcome = {
   action_id: string;
   workspace_id: string;
-  surface: "process" | "bluecad" | "studio" | "versions" | "environment" | "development" | "decisions" | "queue";
+  surface: "process" | "bluecad" | "studio" | "versions" | "environment" | "development" | "decisions" | "queue" | "memory" | "local_files";
   state: "applied" | "proposed" | "refused" | "stale" | "dismissed" | "undone";
   tier: "immediate" | "confirm" | "none";
   summary: string;

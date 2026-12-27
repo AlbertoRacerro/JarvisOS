@@ -1061,3 +1061,15 @@ button.jarvis-way:hover { color: var(--color-text-primary); border-color: curren
 .jarvis-sidecar__tools button { white-space: nowrap; flex-shrink: 0; }
 /* Stop, send and "after this answer" together need a second row: none of them may be cut off. */
 .jarvis-sidecar__input .jarvis-sidecar__tools:has(.jarvis-send + .jarvis-send) { flex-wrap: wrap; justify-content: flex-end; }
+
+/* Clickable local file chips, unified file diffs, and opt-in session bypass badge */
+.jarvis-file-chip { display: inline-flex; align-items: center; gap: 4px; vertical-align: baseline; max-width: 100%; }
+.jarvis-file-chip__open { border: 1px solid var(--color-border-default); background: var(--color-surface-subtle, rgba(128, 128, 128, 0.08)); border-radius: 5px; padding: 1px 6px; font: inherit; color: var(--color-accent-primary, inherit); cursor: pointer; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.jarvis-file-chip__open:hover { text-decoration: underline; }
+.jarvis-file-chip__open code { background: transparent; padding: 0; font-size: 0.92em; }
+.jarvis-file-chip__reveal { border: 0; background: transparent; color: var(--color-text-muted); font-size: 11px; padding: 1px 4px; cursor: pointer; border-radius: 4px; }
+.jarvis-file-chip__reveal:hover { color: var(--color-text-primary); background: var(--color-surface-subtle, rgba(128, 128, 128, 0.12)); }
+.jarvis-file-diff { margin: 6px 0; border: 1px solid var(--color-border-default); border-radius: 6px; padding: 4px 8px; }
+.jarvis-file-diff summary { cursor: pointer; font-size: 12px; color: var(--color-text-secondary); }
+.jarvis-file-diff pre { margin: 6px 0 2px; max-height: 220px; overflow: auto; font-size: 11px; line-height: 1.4; white-space: pre-wrap; }
+.jarvis-bypass-badge { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--color-status-warning-text, #9a6700); background: var(--color-status-warning-bg, rgba(212, 167, 44, 0.16)); border: 1px solid var(--color-status-warning-border, rgba(212, 167, 44, 0.4)); }

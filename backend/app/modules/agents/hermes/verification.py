@@ -22,14 +22,13 @@ _UNAMBIGUOUS_SI_PREFIX = re.compile(r"^(?:kg|mg|cm|mm|km|kpa|mpa|kw|mw|gw|kj|mj|
 
 
 def _is_prose_word_not_unit(token: str) -> bool:
-    """Ignore ordinary lowercase words (e.g. Italian '12 mesi', '3 giorni', '5 linee') that share a 1-2 letter prefix with a unit."""
-    return (
-        len(token) >= 2
-        and token.isalpha()
-        and token.islower()
-        and any(ch in "aeiouàèéìòù" for ch in token)
-        and not _UNAMBIGUOUS_SI_PREFIX.match(token)
-    )
+    """Ignore ordinary lowercase words (e.g. '12 mesi', '142 spin-off') that share a 1-2 letter prefix with a unit."""
+    if len(token) < 2 or _UNAMBIGUOUS_SI_PREFIX.match(token):
+        return False
+    segments = token.split("-")
+    if not all(seg and seg.isalpha() and seg.islower() for seg in segments):
+        return False
+    return any(ch in "aeiouàèéìòù" for seg in segments for ch in seg)
 _NONNEGATIVE = re.compile(r"\b(?:density|volume)\s*(?:is|of|=|:)?\s*(-\d+(?:\.\d+)?)\b", re.I)
 _ABSOLUTE_PRESSURE = re.compile(r"\b(?:absolute\s+pressure|pressure\s*\(absolute\))\s*(?:is|of|=|:)?\s*(-\d+(?:\.\d+)?)\b", re.I)
 _TOTAL = re.compile(r"\b(?:total|sum|combined|components?)\s*(?:is|of|=|:)?\s*(\d+(?:\.\d+)?)\s*%", re.I)

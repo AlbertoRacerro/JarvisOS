@@ -359,14 +359,17 @@ def dispatch_repo_read_tool(
     raw_args.pop("tool_name", None)
     raw_args.pop("grant_id", None)
 
-    if grant is not None and grant.constraints.get("local_documents") is True:
-        from app.modules.agents.hermes.document_chat import document_roots, relative_document_path
+    if grant is not None and (
+        grant.constraints.get("local_documents") is True
+        or (raw_args.get("scope") == "local" and grant.constraints.get("pc_access") is True)
+    ):
+        from app.modules.agents.hermes.document_chat import pc_document_roots, relative_document_path
         from app.modules.agents.hermes.local_documents import read_documents
 
         if (grant.issuer != "jarvis_policy" or not grant.scope.jarvis_thread_id
                 or not _is_local_route(None, grant) or grant.constraints.get("route_class") == "fake"):
             return None, "capability_denied"
-        roots = document_roots()
+        roots = pc_document_roots()
         if not roots:
             return None, "capability_denied"
         if isinstance(document_path := raw_args.get("path"), str):

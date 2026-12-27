@@ -26,10 +26,12 @@ _SUFFIXES = _OFFICE | set("""
 _EXCLUDED = {
     "node_modules", "venv", "__pycache__", "appdata", "windows", "programdata", "program files",
     "program files (x86)", "system volume information", "system32", "private", "cookies", "keychains",
+    "login data", "web data", "ntuser.dat", "usrclass.dat", "credentials", "secrets", "ssh", "gnupg",
+    "aws", "kube", "browser_sandbox",
 }
 _SENSITIVE_NAME = re.compile(
     r"password|passwd|secret|credential|credenzial|token|api[-_ ]?key|private[-_ ]?key|id_rsa|id_ed25519|"
-    r"keyring|keystore|keepass|(?:^|\.)env(?:\.|$)|~\d", re.I,
+    r"keyring|keystore|keepass|ntuser\.dat|usrclass\.dat|login\s+data|cookies\.sqlite|(?:^|\.)env(?:\.|$)|~\d", re.I,
 )
 _LABEL = r"(?:password|passwd|secret|token|api[-_ ]?key|access[-_ ]?key|private[-_ ]?key|authorization|cookie)"
 _STRUCTURED_LABEL = re.compile(
@@ -237,6 +239,14 @@ def read_documents(roots: dict[str, Path], args: dict[str, Any], *,
         extra = set(args) - {"op", "scope", "path"}
         if op == "read" and extra <= {"start_line", "max_lines", "offset"}:
             result = _read(roots[alias], parts, args, path, counts)
+        elif op == "find" and extra <= {"query", "limit"}:
+            query = args.get("query", "")
+            if not isinstance(query, str) or not query.strip() or len(query) > 200:
+                raise ValueError
+            limit = _number(args, "limit", 30, 100)
+            from app.modules.agents.hermes.pc_index import find_files
+
+            result = find_files(roots, query, path_prefix=path, limit=limit)
         elif op in ("list", "search") and extra <= {"query", "limit"}:
             query = args.get("query", "")
             if not isinstance(query, str) or len(query) > 200 or (op == "search" and not query.strip()):
@@ -251,6 +261,52 @@ def read_documents(roots: dict[str, Path], args: dict[str, Any], *,
         return dict(result, path=path, op=op, scope="local", confidentiality="local_only"), "ok"
     except (OSError, KeyError, ValueError):
         return None, "invalid_arguments"
+
+
+def resolve_safe_local_path(
+    raw_path: str,
+    roots: dict[str, Path],
+    *,
+    allow_missing_leaf: bool = False,
+) -> tuple[str, Path] | None:
+    """Resolve an alias or OS path strictly inside ``roots`` with denylist & symlink protection."""
+    from app.modules.agents.hermes.document_chat import relative_document_path
+
+    if not roots or not isinstance(raw_path, str):
+        return None
+    cleaned = raw_path.strip().strip("`\"'<>")
+    if not cleaned or "\0" in cleaned or len(cleaned) > 1024:
+        return None
+    rel = relative_document_path(cleaned, roots).removesuffix("/")
+    if not rel or rel.startswith("/") or "\\" in rel:
+        return None
+    alias, *parts = rel.split("/")
+    root = roots.get(alias)
+    if root is None or not root.is_absolute() or root.is_symlink():
+        return None
+    if len(root.parts) < 3 or root.parts[1] in {"dev", "proc", "sys", "run", "etc", "boot"}:
+        return None
+    if any(not _allowed(part) for part in (*root.parts[1:], *parts)):
+        return None
+    current = root
+    for index, part in enumerate(parts):
+        current = current / part
+        is_leaf = index == len(parts) - 1
+        if current.is_symlink():
+            return None
+        if not current.exists():
+            if allow_missing_leaf and is_leaf:
+                break
+            return None
+        if not is_leaf and not current.is_dir():
+            return None
+    try:
+        resolved_root = root.resolve(strict=True)
+        resolved_target = (current.parent.resolve(strict=True) / current.name) if allow_missing_leaf and not current.exists() else current.resolve(strict=True)
+        resolved_target.relative_to(resolved_root)
+    except (OSError, ValueError):
+        return None
+    return rel, resolved_target
 
 
 def project_tree(roots: dict[str, Path], branches: list[str]) -> dict[str, Any]:
