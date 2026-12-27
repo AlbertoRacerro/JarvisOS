@@ -1817,8 +1817,8 @@ def projection(workspace_id: str, draft_id: str, *, read_only: bool = False,
         solved_seq = int(solved["draft_revision"].split(":", 1)[0])
         edits_since = 0
         for seq in range(solved_seq + 1, head["seq"] + 1):
-            revision = _read_json(directory / "revisions" / f"{seq}.json", "revision_not_found", "Draft revision was not found")
-            edits_since += sum(1 for op in revision.get("ops", []) if op.get("op") not in LAYOUT_OPS)
+            rev_record = _read_json(directory / "revisions" / f"{seq}.json", "revision_not_found", "Draft revision was not found")
+            edits_since += sum(1 for op in rev_record.get("ops", []) if op.get("op") not in LAYOUT_OPS)
     feed_basis = pbr_validation.pbr_feed_basis(document)
     scripts = kinetics_scripts(document)
     results = results_state(head, runs, document, edits_since, None if read_only else workspace_id)
