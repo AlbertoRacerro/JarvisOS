@@ -942,11 +942,19 @@ def unload_active_model() -> dict[str, Any]:
     return {"unloaded": True, "stopped_models": stopped_ids}
 
 
+def _write_pause_file(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
 def get_local_worker_pause_status() -> dict[str, Any]:
     path = local_workers_pause_path()
     paused = False
     requested_at: str | None = None
     reason: str | None = None
+    auto_unload = False
     if path.is_file():
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
@@ -954,9 +962,24 @@ def get_local_worker_pause_status() -> dict[str, Any]:
                 paused = bool(raw.get("paused"))
                 requested_at = raw.get("requested_at") if isinstance(raw.get("requested_at"), str) else None
                 reason = raw.get("reason") if isinstance(raw.get("reason"), str) else None
+                auto_unload = bool(raw.get("auto_unload"))
         except (OSError, ValueError):
             pass
     active = _read_active_local_worker()
+    unloaded_now = False
+    if paused and auto_unload and active is None:
+        unload_active_model()
+        unloaded_now = True
+        auto_unload = False
+        _write_pause_file(
+            path,
+            {
+                "paused": True,
+                "requested_at": requested_at,
+                "reason": reason,
+                "auto_unload": False,
+            },
+        )
     models_info = list_models()
     loaded_ids = [
         m["id"]
@@ -972,6 +995,7 @@ def get_local_worker_pause_status() -> dict[str, Any]:
         "safe_to_use_gpu": paused and active is None,
         "model_loaded": bool(loaded_ids),
         "loaded_model_ids": loaded_ids,
+        "unloaded": unloaded_now,
     }
 
 
@@ -979,22 +1003,24 @@ def set_local_worker_pause(*, paused: bool, reason: str | None = None, unload_mo
     from datetime import UTC, datetime
 
     path = local_workers_pause_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     now_iso = datetime.now(UTC).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
-    payload = {
-        "paused": bool(paused),
-        "requested_at": now_iso if paused else None,
-        "reason": (reason or "operator_pause") if paused else None,
-    }
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    active_now = _read_active_local_worker()
+    pending_auto_unload = bool(paused and unload_model and active_now is not None)
+    _write_pause_file(
+        path,
+        {
+            "paused": bool(paused),
+            "requested_at": now_iso if paused else None,
+            "reason": (reason or "operator_pause") if paused else None,
+            "auto_unload": pending_auto_unload,
+        },
+    )
 
     unloaded = False
-    if paused and unload_model and _read_active_local_worker() is None:
+    if paused and unload_model and active_now is None:
         unload_active_model()
         unloaded = True
 
     status = get_local_worker_pause_status()
-    status["unloaded"] = unloaded
+    status["unloaded"] = bool(status.get("unloaded") or unloaded)
     return status

@@ -401,20 +401,22 @@ export function ChatHud({
           disabled={Boolean(togglingWorkerPause)}
           title={
             workerPause?.checkpointing
-              ? `Il worker locale (${workerPause.active_worker?.worker ?? "locale"}) sta finendo il passo corrente per fare checkpoint sicuro.`
+              ? `Il worker locale (${workerPause.active_worker?.worker ?? "locale"}) sta finendo il passo corrente per fare checkpoint sicuro; appena finisce scarica automaticamente la VRAM.`
               : workerPause?.paused
-                ? "Worker locali del supervisor in pausa: GPU pronta per app esterne (es. trascrizione). Clicca per riattivarli."
-                : "Metti in pausa i worker locali del supervisor al primo checkpoint sicuro (per usare trascrizione o altre app GPU)."
+                ? (workerPause.model_loaded
+                  ? "Worker locali del supervisor in pausa. Clicca per riattivarli (oppure premi Libera VRAM)."
+                  : "Worker locali in pausa e VRAM liberata: GPU pronta per trascrizione o altre app. Clicca per riattivare i worker.")
+                : "1-click: mette in pausa i worker locali del supervisor al primo checkpoint sicuro e libera automaticamente la VRAM (per usare l'app di trascrizione)."
           }
-          onClick={() => onToggleWorkerPause(!workerPause?.paused, false)}
+          onClick={() => onToggleWorkerPause(!workerPause?.paused, !workerPause?.paused)}
         >
           {workerPause?.paused ? <Play size={11} weight="fill" aria-hidden="true" /> : <Pause size={11} weight="fill" aria-hidden="true" />}
           <span>
             {workerPause?.checkpointing
               ? `Checkpoint… (${workerPause.active_worker?.step ?? 0}/${workerPause.active_worker?.max_steps ?? "?"})`
               : workerPause?.safe_to_use_gpu
-                ? "Worker in pausa · GPU pronta"
-                : "Pausa worker"}
+                ? (workerPause.model_loaded ? "Worker in pausa" : "GPU libera · pronto")
+                : "Libera GPU"}
           </span>
         </button>
         {workerPause?.safe_to_use_gpu && workerPause.model_loaded && onUnloadModel ? (

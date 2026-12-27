@@ -271,6 +271,24 @@ def test_local_worker_pause_api_status_and_stale_pid(tmp_path: Path, monkeypatch
     assert st2["checkpointing"] is False
     assert st2["safe_to_use_gpu"] is True
 
+    # 1-click pause+unload while active defers VRAM unload until checkpoint finishes, then auto-unloads once.
+    unloads = {"count": 0}
+    monkeypatch.setattr(model_registry, "unload_active_model", lambda: (unloads.__setitem__("count", unloads["count"] + 1) or {"unloaded": True, "stopped_models": []}))
+    active_path.write_text(json.dumps({"worker": "local-qwen4", "model": "qwen4", "pid": os.getpid(), "step": 3, "max_steps": 18, "state": "running"}), encoding="utf-8")
+    st_wait = model_registry.set_local_worker_pause(paused=True, unload_model=True)
+    assert st_wait["checkpointing"] is True
+    assert unloads["count"] == 0
+
+    active_path.unlink()
+    st_ready = model_registry.get_local_worker_pause_status()
+    assert st_ready["safe_to_use_gpu"] is True
+    assert st_ready["unloaded"] is True
+    assert unloads["count"] == 1
+    # Second poll does not repeat unload
+    st_ready2 = model_registry.get_local_worker_pause_status()
+    assert st_ready2["unloaded"] is False
+    assert unloads["count"] == 1
+
     # Resume clears pause flag
     st3 = model_registry.set_local_worker_pause(paused=False)
     assert st3["paused"] is False
