@@ -1404,7 +1404,12 @@ def load_revision(directory: Path, revision: str) -> dict[str, Any]:
 
 
 def create_draft(workspace_id: str, name: str) -> dict[str, Any]:
-    draft_id = str(uuid4())
+    with _lock(drafts_root(workspace_id)):
+        return _create_draft_locked(workspace_id, name, str(uuid4()))
+
+
+def _create_draft_locked(workspace_id: str, name: str, draft_id: str) -> dict[str, Any]:
+    """Create while holding the workspace draft lock (also used by first-sheet handoff)."""
     directory = drafts_root(workspace_id) / draft_id
     with _lock(directory):
         _write_revision(directory, empty_document(name), parent=None, actor="operator", ops=[])

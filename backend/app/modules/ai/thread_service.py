@@ -392,6 +392,10 @@ def submit_interaction(
         workspace_id=workspace_id, interaction_id=interaction_id, payload=payload,
         route_accepts_images=image_snapshot is not None,
     )
+    if payload.images and not model_images:
+        context_blocks.append({"source": "jarvis:image-unavailable", "content":
+                               "The attached image was retained locally but was not shown to this model. "
+                               "Ask the user for a text description or a local vision-capable model; do not claim to see it."})
     planned = TurnInputsRead(
         page=None if surface_brief.surface == "none" else surface_brief.summary,
         files=[item.name for item in payload.files], kept=[item.title for item in kept],
@@ -434,10 +438,6 @@ def submit_interaction(
     # Old requests keep an identical call: no images keyword unless screenshots reach this route.
     image_kwargs: dict[str, Any] = ({"images": model_images, "expected_image_dispatch": image_snapshot}
                                     if model_images else {})
-    if payload.images and not model_images:
-        context_blocks.append({"source": "jarvis:image-unavailable", "content":
-                               "The attached image was retained locally but was not shown to this model. "
-                               "Ask the user for a text description or a local vision-capable model; do not claim to see it."})
     _record_sent(workspace_id, interaction_id, planned, record_sources, context_blocks)
     outcome = run_ai_task(
         user_prompt=prompt,
@@ -640,7 +640,7 @@ def _submit_hermes_interaction(
                 elif (not images and not payload.files and turn_weight(prompt, has_ui_context=payload.ui_context is not None) == "light"
                         and _is_local_turn(worker)):
                     # Spec 375: one tool-less low-effort step with the page description; no grants are installed.
-                    page_blocks = [b for b in blocks if b.get("source") == VISIBLE_PAGE_SOURCE]
+                    page_blocks = [b for b in blocks if b.get("source") in {VISIBLE_PAGE_SOURCE, "jarvis:image-unavailable"}]
                     if record_sent is not None:
                         record_sent(page_blocks, prompt)
                     result = worker.turn(

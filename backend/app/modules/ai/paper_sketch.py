@@ -549,6 +549,8 @@ def compile_process(payload: PaperSketchInput) -> list[dict]:
     from app.modules.process_stack import draft
     from app.modules.workspace_actions.service import _port_index
 
+    if any("process" in dimension.required_for for dimension in payload.dimensions):
+        raise PaperSketchError("Process dimensions are unsupported by the topology-only handoff")
     if not payload.units:
         raise PaperSketchError("Process topology needs explicitly typed units")
     units = {u.tag: u for u in payload.units}
@@ -652,12 +654,6 @@ def handoff(workspace_id: str, thread_id: str, request: SketchHandoff, *, sketch
                 _clear_confirmation(conn, workspace_id, thread_id, request.revision)
                 conn.commit()
                 raise PaperSketchError("Process base revision differs from confirmation")
-            try:
-                _validate_process_base(workspace_id, request.base_revision, request.draft_id)
-            except PaperSketchError:
-                _clear_confirmation(conn, workspace_id, thread_id, request.revision)
-                conn.commit()
-                raise
             actions = compile_process(payload)
             if request.actions is not None and request.actions != actions:
                 raise PaperSketchError("Process actions differ from the confirmed topology")
@@ -707,20 +703,17 @@ def handoff(workspace_id: str, thread_id: str, request: SketchHandoff, *, sketch
             origin = ActionOrigin(kind="local", thread_id=thread_id,
                                   interaction_id=revision_row["source_interaction_id"],
                                   model="paper-sketch-confirmed")
+            try:
+                with _confirmed_handoff_context():
+                    outcome = service.submit_confirmed_process(workspace_id, action_request, origin)
+            except service.ConfirmedProcessPrewriteError as exc:
+                raise PaperSketchError(str(exc)) from exc
+            except service.ConfirmedProcessMutationError as exc:
+                mutated = True
+                raise PaperSketchError(str(exc)) from exc
             mutated = True
-            with _confirmed_handoff_context():
-                outcome = service.submit(workspace_id, action_request, origin)
-            if outcome.state == "proposed":
-                outcome = service.apply(workspace_id, outcome.action_id)
-            if outcome.state in {"stale", "refused"} and outcome.result_revision is None and not (
-                request.base_revision == "new" and outcome.draft_id is not None
-            ):
-                mutated = False
-                raise PaperSketchError(outcome.reason or "Process draft handoff was refused")
-            if outcome.state != "applied":
-                raise PaperSketchError(outcome.reason or "Process draft handoff was refused")
-            output = {"destination": "process", "draft_id": outcome.draft_id,
-                      "result_revision": outcome.result_revision}
+            output = {"destination": "process", "draft_id": outcome["draft_id"],
+                      "result_revision": outcome["revision"]}
         with open_sqlite_connection() as conn:
             conn.execute(
                 "UPDATE paper_sketch_threads SET handoff_state='done',handoff_result=? "

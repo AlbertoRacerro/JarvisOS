@@ -124,6 +124,87 @@ def _open_first_flowsheet(workspace_id: str, request: ActionRequest) -> ActionRe
     return request.model_copy(update={"base_revision": str(created["revision"]), "draft_id": str(created["draft_id"])})
 
 
+class ConfirmedProcessPrewriteError(ValueError):
+    """The confirmed topology did not change a Process draft."""
+
+
+class ConfirmedProcessMutationError(RuntimeError):
+    """The Process head may have changed; require inspection before retry."""
+
+
+def submit_confirmed_process(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> dict[str, str]:
+    """Apply a confirmed topology under the Process owner's workspace lock.
+
+    The lock spans the first-flowsheet check, operation compilation, creation and
+    patch. A competing conversation therefore sees the new head before writing.
+    """
+    from app.modules.ai.paper_sketch import is_confirmed_handoff_context
+
+    if (request.surface != "process" or origin.model != "paper-sketch-confirmed"
+            or not is_confirmed_handoff_context()):
+        raise ConfirmedProcessPrewriteError("A confirmed Process topology is required")
+    from app.modules.process_stack.editor import _lock
+
+    with _lock(draft.drafts_root(workspace_id)):
+        first = request.base_revision == NEW_FLOWSHEET
+        found = _first_flowsheet(workspace_id) if first else _find_draft(
+            workspace_id, revision=request.base_revision, draft_id=request.draft_id)
+        if found is None:
+            raise ConfirmedProcessPrewriteError("Process base revision changed; refresh the Process brief")
+        draft_id, record = found
+        try:
+            ops, changes = _process_ops(record["document"], request, workspace_id, draft_id)
+            draft.apply_ops(record["document"], ops)
+        except Exception as exc:
+            raise ConfirmedProcessPrewriteError(str(exc)) from exc
+        created_id: str | None = None
+        if first:
+            created_id = str(uuid4())
+            draft_id = created_id
+            try:
+                created = draft._create_draft_locked(workspace_id, "Process draft", created_id)
+            except Exception as exc:
+                directory = draft.drafts_root(workspace_id) / created_id
+                if not (directory / "head.json").exists() and not any(
+                    (directory / "revisions").glob("*.json")
+                ):
+                    raise ConfirmedProcessPrewriteError(str(exc)) from exc
+                # The initial revision may be durable even when its projection fails.
+                raise ConfirmedProcessMutationError(str(exc)) from exc
+            base_revision = str(created["revision"])
+        else:
+            base_revision = str(request.base_revision)
+        try:
+            updated = draft.patch(
+                workspace_id, draft_id, base_revision, ops, actor=_actor(origin),
+                provenance={"action_request_digest": _digest(request.model_dump(mode="json"))},
+            )
+        except Exception as exc:
+            if created_id is not None:
+                # A published draft may already contain another edit. Never remove it.
+                raise ConfirmedProcessMutationError(str(exc)) from exc
+            try:
+                changed = any(item["draft_id"] == draft_id and item["revision"] != base_revision
+                              for item in draft.list_drafts(workspace_id))
+            except Exception as inspection_error:
+                raise ConfirmedProcessMutationError(str(exc)) from inspection_error
+            if changed:
+                raise ConfirmedProcessMutationError(str(exc)) from exc
+            raise ConfirmedProcessPrewriteError(str(exc)) from exc
+        try:
+            result = _outcome(
+                workspace_id, request, origin, "applied", "immediate",
+                _action_summary(request, changes), changes=changes, draft_id=draft_id,
+            )
+            result.result_revision = str(updated["revision"])
+            result.base_revision = base_revision
+            result.undo_available = True
+            _store(result, request, origin)
+        except Exception as exc:
+            raise ConfirmedProcessMutationError(str(exc)) from exc
+        return {"draft_id": draft_id, "revision": str(updated["revision"])}
+
+
 def flowsheet_catalogue() -> str:
     """What can be drawn and with which words: the names a request must use."""
     units = []
