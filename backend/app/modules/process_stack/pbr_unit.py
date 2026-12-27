@@ -663,17 +663,25 @@ def _solve_inhibitory(growth: Growth, clock: _Clock, lambda_h: float) -> _Soluti
     x_low = 0.0 if x_in > 0.0 else X_RESOLUTION
     if q > 0.0:
         x_nitrogen = growth.z_in / q
-        if x_in == 0.0 and x_nitrogen <= X_RESOLUTION:
-            raise _inhibitory_unresolved(
-                growth, lambda_h, x_low, x_nitrogen, 0,
-                "nitrogen-limited upper bound at or below resolution",
-                {"upper_bound_kg_m3": x_nitrogen},
-            )
         x_domain_max = min(x_nitrogen, cap)
         domain_limit = "optical_cap" if cap < x_nitrogen else "nitrogen_cap"
     else:
+        x_nitrogen = None
         x_domain_max = cap
         domain_limit = "optical_cap"
+    lambda_upper = peak_growth_rate(growth)
+    if x_in == 0.0 and lambda_upper < dilution * (1.0 - TIE_REL):
+        return _Solution(
+            "washout", lambda_h, 0.0, (0.0, 0.0), 0, 0.0,
+            inhibitory_self_shading=True, domain_limit=domain_limit,
+            domain_cap_kg_m3=x_domain_max, lambda_upper_h=lambda_upper,
+        )
+    if x_in == 0.0 and x_nitrogen is not None and x_nitrogen <= X_RESOLUTION:
+        raise _inhibitory_unresolved(
+            growth, lambda_h, x_low, x_nitrogen, 0,
+            "nitrogen-limited upper bound at or below resolution",
+            {"upper_bound_kg_m3": x_nitrogen},
+        )
     if x_low > x_domain_max:
         if x_low > cap:
             raise _optics_failure(growth, x_low)
@@ -681,13 +689,6 @@ def _solve_inhibitory(growth: Growth, clock: _Clock, lambda_h: float) -> _Soluti
             growth, lambda_h, x_low, x_domain_max, 0,
             "lower bound exceeds feasible domain",
             {"upper_bound_kg_m3": x_domain_max},
-        )
-    lambda_upper = peak_growth_rate(growth)
-    if x_in == 0.0 and lambda_upper < dilution * (1.0 - TIE_REL):
-        return _Solution(
-            "washout", lambda_h, 0.0, (0.0, 0.0), 0, 0.0,
-            inhibitory_self_shading=True, domain_limit=domain_limit,
-            domain_cap_kg_m3=x_domain_max, lambda_upper_h=lambda_upper,
         )
 
     grid = _inhibitory_scan_grid(x_in, x_low, x_domain_max)
@@ -724,19 +725,13 @@ def _solve_inhibitory(growth: Growth, clock: _Clock, lambda_h: float) -> _Soluti
             x_b, f_b = seg[idx + 1]
             tol_a, tol_b = _residual_tolerance(x_a), _residual_tolerance(x_b)
             if abs(f_a) <= tol_a and x_a > 0.0 and (x_in > 0.0 or x_a > X_RESOLUTION * (1.0 + 1e-9)):
-                prev_f = seg[idx - 1][1] if idx > 0 else None
-                if (prev_f is not None and prev_f > _residual_tolerance(seg[idx - 1][0])) or f_b < -tol_b:
+                prev_positive = idx > 0 and seg[idx - 1][1] > _residual_tolerance(seg[idx - 1][0])
+                if not prev_positive and f_b < -tol_b:
                     stable_brackets.append((x_a, f_a, x_a, f_a))
             if f_a > tol_a and f_b <= tol_b:
                 stable_brackets.append((x_a, f_a, x_b, f_b))
             elif f_a < -tol_a and f_b > tol_b:
                 unstable_brackets.append((x_a, x_b))
-        if seg:
-            x_last, f_last = seg[-1]
-            if (abs(f_last) <= _residual_tolerance(x_last) and x_last > 0.0
-                    and (x_in > 0.0 or x_last > X_RESOLUTION * (1.0 + 1e-9))
-                    and len(seg) >= 2 and seg[-2][1] > _residual_tolerance(seg[-2][0])):
-                stable_brackets.append((x_last, f_last, x_last, f_last))
 
     # Refine from highest to lowest stable positive bracket.
     for idx in range(len(stable_brackets) - 1, -1, -1):

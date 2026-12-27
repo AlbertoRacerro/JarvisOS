@@ -398,3 +398,50 @@ def test_evaluate_pbr_adapter_and_brief_reporting() -> None:
     assert "PBR_BRANCH_UNRESOLVED" in failed_brief
     assert "Scan [" in failed_brief
     assert "uncertain" in failed_brief
+
+
+def test_zero_feed_nitrogen_provable_washout_runs_exclusion_before_resolution_guard() -> None:
+    """Zero/tiny feed nitrogen with peak growth < D must certify washout instead of failing."""
+    g = _growth(
+        light_form="light.steele",
+        light_parameters=(120.0,),
+        extinction=50.0,
+        nitrogen_quota=0.05,
+        dilution_h=0.015,
+        inlet=(0.0, 0.0, 0.008),
+    )
+    sol = pbr_unit.solve_periodic(g, _Clock(time.monotonic() + 30.0))
+    assert sol.branch == "washout"
+    assert sol.x_star == 0.0
+    assert sol.lambda_upper_h is not None and sol.lambda_upper_h < g.dilution_h
+
+
+def test_grid_point_on_root_does_not_report_duplicate_alternative_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When a scan grid point lands directly on a single root, no fake lower alternative is reported."""
+    g = _growth(
+        light_form="light.steele",
+        light_parameters=(120.0,),
+        extinction=50.0,
+        nitrogen_quota=0.05,
+        dilution_h=0.005,
+        inlet=(0.0, 0.2, 0.008),
+    )
+    baseline = pbr_unit.solve_periodic(g, _Clock(time.monotonic() + 30.0))
+    assert baseline.branch == "productive"
+    x_star = baseline.x_star
+
+    orig_grid = pbr_unit._inhibitory_scan_grid
+
+    def grid_hitting_root(x_in: float, x_low: float, x_domain_max: float) -> list[float]:
+        pts = orig_grid(x_in, x_low, x_domain_max)
+        pts.append(x_star)
+        pts.sort()
+        return pts
+
+    monkeypatch.setattr(pbr_unit, "_inhibitory_scan_grid", grid_hitting_root)
+    sol = pbr_unit.solve_periodic(g, _Clock(time.monotonic() + 30.0))
+    assert sol.branch == "productive"
+    assert abs(sol.x_star - x_star) <= 1e-5
+    assert sol.alternative_branches == ()
