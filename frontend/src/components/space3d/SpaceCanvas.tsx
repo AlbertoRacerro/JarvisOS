@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { designTarget } from "../../app/designTargets";
-import { gltfToCad, type GenericFieldKey } from "../../pages/cfdField3d";
+import { type GenericFieldKey } from "../../pages/cfdField3d";
 import {
   buildGenericColorArray,
   fieldBounds,
@@ -18,6 +18,7 @@ import {
   genericFieldRhoAttribution,
   genericFieldUnit,
   genericProbeValue,
+  genericProbeCoordinates,
   genericSurfaceMeshes,
   number,
   openedTube,
@@ -288,12 +289,14 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, g
             new THREE.Vector3(patch.positions[i * 3]!, patch.positions[i * 3 + 1]!, patch.positions[i * 3 + 2]!);
           const weights = THREE.Triangle.getBarycoord(local, at(hit.face.a), at(hit.face.b), at(hit.face.c), new THREE.Vector3());
           if (!weights) return null;
-          const value = genericProbeValue(patch, [hit.face.a, hit.face.b, hit.face.c], [weights.x, weights.y, weights.z], activeGenericField, genericRhoRef);
-          const [cadX, cadY, cadZ] = gltfToCad([local.x, local.y, local.z]);
+          const indices = [hit.face.a, hit.face.b, hit.face.c];
+          const barycentric = [weights.x, weights.y, weights.z];
+          const value = genericProbeValue(patch, indices, barycentric);
+          const [cadX, cadY, cadZ] = genericProbeCoordinates(patch, indices, barycentric);
           return {
-            value: `${number(value)} ${unit}${rhoNote ? ` (${rhoNote})` : ""}`,
+            value: `${value} ${unit}${rhoNote ? ` (${rhoNote})` : ""}`,
             x: cadX,
-            where: `${patch.name} · (${number(cadX)}, ${number(cadY)}, ${number(cadZ)}) m`,
+            where: `${patch.name} · (${cadX}, ${cadY}, ${cadZ}) m`,
           };
         },
       };
@@ -404,6 +407,7 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, g
         <span>{number(genericRange.min)}</span><i style={{ background: flowGradient }} /><span>{number(genericRange.max)} <small>{genericFieldUnit(activeGenericField, genericRhoRef)}</small></span>
         {genericFieldRhoAttribution(activeGenericField, genericRhoRef) ? <small className="space3d__rho-note">{genericFieldRhoAttribution(activeGenericField, genericRhoRef)}</small> : null}
       </div> : <span className="space3d__scale">Nessuna superficie visibile per questo campo</span>}
+      {activeGenericField === "U" || activeGenericField === "wallShearStress" ? <small>Modulo interpolato dai valori ai vertici</small> : null}
       <div role="group" aria-label="Superfici e piani di taglio" className="space3d__surfaces">
         {genericPainted.surfaces.map((surf) => <button key={surf.name} type="button" aria-pressed={visibleGenericSurfaces.has(surf.name)}
           onClick={() => toggleSurface(surf.name)}>{surf.kind === "section" ? surf.name.replace(/^plane_/, "piano ") : surf.name}</button>)}

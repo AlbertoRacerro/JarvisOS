@@ -266,19 +266,18 @@ export type GenericSurfacePatch = Readonly<{
   name: string;
   kind: "wall" | "boundary" | "section";
   positions: Float32Array;
-  values: Float32Array;
-  vectors: Float32Array | null;
+  values: Float64Array;
+  cadPositions: Float64Array;
 }>;
 
-export function genericProbeValue(patch: GenericSurfacePatch, indices: readonly number[], weights: readonly number[], fieldName: string, rhoRefKgM3: number | null | undefined): number {
-  if (patch.vectors) {
-    const components = [0, 0, 0];
-    indices.forEach((index, i) => {
-      for (let c = 0; c < 3; c++) components[c]! += patch.vectors![index * 3 + c]! * weights[i]!;
-    });
-    return convertGenericFieldValue(fieldName, Math.hypot(...components), rhoRefKgM3).value;
-  }
+export function genericProbeValue(patch: GenericSurfacePatch, indices: readonly number[], weights: readonly number[]): number {
   return indices.reduce((sum, index, i) => sum + patch.values[index]! * weights[i]!, 0);
+}
+
+export function genericProbeCoordinates(patch: GenericSurfacePatch, indices: readonly number[], weights: readonly number[]): [number, number, number] {
+  return [0, 1, 2].map((axis) => indices.reduce(
+    (sum, index, i) => sum + patch.cadPositions[index * 3 + axis]! * weights[i]!, 0,
+  )) as [number, number, number];
 }
 
 // Project onto the plane with the largest normal component before triangulating.
@@ -312,23 +311,21 @@ export function genericSurfaceMeshes(
     if (!indices.length) continue;
     const triCount = indices.length / 3;
     const positions = new Float32Array(triCount * 9);
-    const values = new Float32Array(triCount * 3);
-    const vectors = fieldName === "U" || fieldName === "wallShearStress" ? new Float32Array(triCount * 9) : null;
+    const values = new Float64Array(triCount * 3);
+    const cadPositions = new Float64Array(triCount * 9);
     let pOff = 0;
     let vOff = 0;
     for (const index of indices) {
-      const gltfPt = cadToGltf(surface.points[index]!);
+      const cadPt = surface.points[index]!;
+      cadPositions.set(cadPt, pOff);
+      const gltfPt = cadToGltf(cadPt);
       positions[pOff++] = gltfPt[0];
       positions[pOff++] = gltfPt[1];
       positions[pOff++] = gltfPt[2];
       const raw = genericRawScalarAt(surface, fieldName, index) ?? NaN;
       values[vOff++] = convertGenericFieldValue(fieldName, raw, rhoRefKgM3).value;
-      if (vectors) {
-        const vector = (surface.fields as Record<string, { values: unknown[] }>)[fieldName]?.values[index];
-        for (let c = 0; c < 3; c++) vectors[(vOff - 1) * 3 + c] = Array.isArray(vector) ? Number(vector[c]) : NaN;
-      }
     }
-    out.push({ name: surface.name, kind: surface.kind, positions, values, vectors });
+    out.push({ name: surface.name, kind: surface.kind, positions, values, cadPositions });
   }
   return out;
 }

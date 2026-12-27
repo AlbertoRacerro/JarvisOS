@@ -36,6 +36,7 @@ const {
   genericFieldRange,
   genericSurfaceMeshes,
   genericProbeValue,
+  genericProbeCoordinates,
   buildGenericColorArray,
   genericFieldBoundsGltf,
 } = space3dLogic;
@@ -185,28 +186,38 @@ const wssMeshes = genericSurfaceMeshes(genericPayload, "wallShearStress", 998);
 assert.equal(wssMeshes.length, 1);
 assert.equal(wssMeshes[0].name, "enclosure_wall");
 assert.ok(wssMeshes[0].positions instanceof Float32Array);
-assert.ok(wssMeshes[0].values instanceof Float32Array);
+assert.ok(wssMeshes[0].values instanceof Float64Array);
 assert.equal(wssMeshes[0].positions.length, 9);
 // Point [0.2, 0.1, 0.3] in CAD Z-up -> [0.2, 0.3, -0.1] in glTF Y-up
 assert.ok(Math.abs(wssMeshes[0].positions[6] - 0.2) < 1e-6);
 assert.ok(Math.abs(wssMeshes[0].positions[7] - 0.3) < 1e-6);
 assert.ok(Math.abs(wssMeshes[0].positions[8] - -0.1) < 1e-6);
 
-// Probe the interpolated vector, including when a separate magnitude field is present.
+// Opposing vectors retain their vertex magnitudes in both the colour input and probe.
 const opposing = structuredClone(genericPayload);
 opposing.surfaces[0].fields.U.values = [[1, 0, 0], [-1, 0, 0], [0, 2, 0]];
 opposing.surfaces[0].fields.wallShearStress.values = [[1, 0, 0], [-1, 0, 0], [0, 2, 0]];
+opposing.surfaces[0].fields["|U|"].values = [1, 1, 2];
 const weights = [0.5, 0.5, 0];
 const indices = [0, 1, 2];
 for (const name of ["U", "wallShearStress"]) {
   const patch = genericSurfaceMeshes(opposing, name, 998)[0];
-  assert.equal(genericProbeValue(patch, indices, weights, name, 998), 0);
   const factor = name === "U" ? 1 : 998;
-  assert.equal(genericProbeValue(patch, indices, [0.25, 0.25, 0.5], name, 998), factor);
-  assert.equal(genericProbeValue(patch, indices, [1, 0, 0], name, 998), factor);
+  assert.equal(genericProbeValue(patch, indices, weights), factor);
+  assert.equal(genericProbeValue(patch, indices, [0.25, 0.25, 0.5]), 1.5 * factor);
+  assert.deepEqual(Array.from(patch.values), [factor, factor, 2 * factor]);
 }
 const scalarPatch = genericSurfaceMeshes(opposing, "p_rgh", 998)[0];
-assert.equal(genericProbeValue(scalarPatch, indices, weights, "p_rgh", 998), 1.5 * 998);
+assert.equal(genericProbeValue(scalarPatch, indices, weights), 1.5 * 998);
+
+
+// Probe values and CAD coordinates retain the input precision beyond three digits.
+const precise = structuredClone(genericPayload);
+precise.surfaces[0].points[0] = [0.123456789123, -0.234567891234, 0.345678912345];
+precise.surfaces[0].fields.p_rgh.values[0] = 1.234567891234;
+const precisePatch = genericSurfaceMeshes(precise, "p_rgh", 1)[0];
+assert.equal(genericProbeValue(precisePatch, indices, [1, 0, 0]), 1.234567891234);
+assert.deepEqual(genericProbeCoordinates(precisePatch, indices, [1, 0, 0]), precise.surfaces[0].points[0]);
 
 // Concave L-shaped polygon: its notch must remain unpainted in both orientations.
 for (const tilt of [false, true]) for (const reverse of [false, true]) {
@@ -230,10 +241,9 @@ for (const tilt of [false, true]) for (const reverse of [false, true]) {
     assert.ok(cx <= 1 || cy <= 1, "triangle must not cover the notch");
     for (let j = 0; j < 3; j++) {
       const [x, y] = vertices[j];
-      assert.deepEqual(Array.from(patch.vectors.slice((i + j) * 3, (i + j + 1) * 3)), [x, y, x - y]);
       assert.ok(Math.abs(patch.values[i + j] - Math.hypot(x, y, x - y)) < 1e-6);
     }
-    assert.ok(Math.abs(genericProbeValue(patch, [i, i + 1, i + 2], [1/3, 1/3, 1/3], "U", null) - Math.hypot(cx, cy, cx - cy)) < 1e-6);
+    assert.ok(Math.abs(genericProbeValue(patch, [i, i + 1, i + 2], [1/3, 1/3, 1/3]) - (patch.values[i] + patch.values[i + 1] + patch.values[i + 2]) / 3) < 1e-6);
   }
   assert.equal(area, 5);
 }
@@ -308,9 +318,11 @@ for (const sym of [
 
 const canvas = fs.readFileSync(new URL("../src/components/space3d/SpaceCanvas.tsx", import.meta.url), "utf8");
 assert.match(canvas, /genericSurfaceMeshes/);
-assert.match(canvas, /genericProbeValue\(patch, \[hit\.face\.a, hit\.face\.b, hit\.face\.c\]/);
+assert.match(canvas, /genericProbeValue\(patch, indices, barycentric\)/);
+assert.match(canvas, /Modulo interpolato dai valori ai vertici/);
+assert.match(canvas, /\$\{cadX\}, \$\{cadY\}, \$\{cadZ\}/);
 assert.match(canvas, /buildGenericColorArray/);
-assert.match(canvas, /gltfToCad/);
+assert.match(canvas, /genericProbeCoordinates\(patch, indices, barycentric\)/);
 assert.match(canvas, /!genericPainted && part && field \? placeField/);
 assert.match(canvas, /genericPainted \? 1 : bounds \? sectionScale\(bounds\) : 1/);
 assert.match(canvas, /Superfici e piani di taglio/);
