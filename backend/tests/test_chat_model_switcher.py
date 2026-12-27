@@ -91,7 +91,7 @@ def test_list_models_exposes_safe_engine_and_spec_metadata_without_paths(
 
     assert by_id["muse-glimmer-1.5-30b"]["engine"] == "llama.cpp b13580"
     assert by_id["muse-glimmer-1.5-30b"]["model_file"] == "model-a.gguf"
-    assert by_id["muse-glimmer-1.5-30b"]["pinned_build_id"] == "b13580"
+    assert "pinned_build_id" not in by_id["muse-glimmer-1.5-30b"]
     assert by_id["muse-glimmer-1.5-30b"]["ctx_size"] == 65536
 
 

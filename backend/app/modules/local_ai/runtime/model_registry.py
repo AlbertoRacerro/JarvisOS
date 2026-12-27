@@ -60,7 +60,7 @@ class ModelEntry:
 
 
 def engine_label_for_entry(entry: ModelEntry) -> str:
-    """Human-readable engine/version name for UI info disclosure (never a host path)."""
+    """Human-readable engine/version name for UI info disclosure (never a host path or pinned build id)."""
     if entry.engine:
         return entry.engine
     match = re.search(r"\(([^()]+)\)", entry.label)
@@ -69,7 +69,7 @@ def engine_label_for_entry(entry: ModelEntry) -> str:
         if candidate:
             return candidate
     if entry.runtime == "llama_cpp":
-        return f"llama.cpp {entry.pinned_build_id}" if entry.pinned_build_id else "llama.cpp"
+        return "llama.cpp"
     return "Strata"
 
 
@@ -679,7 +679,6 @@ def list_models() -> dict[str, Any]:
                 "vision": entry.vision if entry.vision is not None else getattr(shared_cfg, "vision", None),
                 "thinking": entry.thinking or getattr(shared_cfg, "thinking", None),
                 "native_tools": entry.native_tools,
-                "pinned_build_id": entry.pinned_build_id or getattr(shared_cfg, "pinned_build_id", None) or None,
                 "port": getattr(shared_cfg, "port", None),
                 "installed": installed,
                 "digest_state": digest_state,

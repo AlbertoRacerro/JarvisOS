@@ -34,7 +34,6 @@ export type LocalModelEntry = {
   vision?: boolean | null;
   thinking?: string | null;
   native_tools?: boolean | null;
-  pinned_build_id?: string | null;
   port?: number | null;
   unit?: string | null;
   installed: boolean;

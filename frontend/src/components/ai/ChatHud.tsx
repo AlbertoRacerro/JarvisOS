@@ -80,10 +80,7 @@ function isSuperseded(entry: LocalModelEntry): boolean {
 
 function engineDisplay(entry: LocalModelEntry): string {
   if (entry.engine) return entry.engine;
-  if (entry.runtime === "llama_cpp") {
-    return entry.pinned_build_id ? `llama.cpp ${entry.pinned_build_id}` : "llama.cpp";
-  }
-  return "Strata";
+  return entry.runtime === "llama_cpp" ? "llama.cpp" : "Strata";
 }
 
 function ModelDetailsList({ entry, fallback }: Readonly<{ entry: LocalModelEntry | null; fallback: ActiveModel }>) {
@@ -105,7 +102,7 @@ function ModelDetailsList({ entry, fallback }: Readonly<{ entry: LocalModelEntry
 
   return <dl className="jarvis-model-details">
     <div><dt>Modello</dt><dd><code>{modelExact}</code></dd></div>
-    <div><dt>Engine</dt><dd>{engine}{entry?.pinned_build_id && !engine.includes(entry.pinned_build_id) ? ` (${entry.pinned_build_id})` : ""}</dd></div>
+    <div><dt>Engine</dt><dd>{engine}</dd></div>
     {ctx ? <div><dt>Contesto</dt><dd>{compactTokens(ctx)} token ({ctx.toLocaleString("it-IT")})</dd></div> : null}
     <div><dt>Capacità</dt><dd>{capabilities}</dd></div>
     {stateLabel || entry?.port ? (
