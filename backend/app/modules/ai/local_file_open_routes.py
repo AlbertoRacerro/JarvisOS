@@ -7,8 +7,8 @@ and the deterministic denylist + symlink containment check.
 from __future__ import annotations
 
 import os
+import re
 import shutil
-import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -60,25 +60,28 @@ def _to_windows_path(target: Path) -> str | None:
     return value if proc.returncode == 0 and value else None
 
 
-def _is_live_unix_socket(sock_path: str) -> bool:
+_WSL_INTEROP_RE = re.compile(r"^(\d+)_interop$")
+
+
+def _is_live_wsl_interop_socket(sock_path: str) -> bool:
     if not sock_path:
         return False
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.settimeout(0.3)
-    try:
-        sock.connect(sock_path)
-        return True
-    except OSError:
+    p = Path(sock_path)
+    if not p.exists():
         return False
-    finally:
-        sock.close()
+    match = _WSL_INTEROP_RE.match(p.name)
+    if not match:
+        return True
+    pid = match.group(1)
+    # In WSL2, /run/WSL/<pid>_interop stays valid while its owning /proc/<pid> process is alive.
+    return Path(f"/proc/{pid}").is_dir()
 
 
 def _live_wsl_interop_env() -> dict[str, str]:
     """Ensure WSL_INTEROP points to a live /run/WSL/*_interop socket even for detached servers."""
     env = os.environ.copy()
     current = env.get("WSL_INTEROP", "")
-    if current and _is_live_unix_socket(current):
+    if current and _is_live_wsl_interop_socket(current):
         return env
     wsl_dir = Path("/run/WSL")
     if not wsl_dir.is_dir():
@@ -90,7 +93,7 @@ def _live_wsl_interop_env() -> dict[str, str]:
     )
     for candidate in candidates:
         cand_str = str(candidate)
-        if _is_live_unix_socket(cand_str):
+        if _is_live_wsl_interop_socket(cand_str):
             env["WSL_INTEROP"] = cand_str
             return env
     return env
