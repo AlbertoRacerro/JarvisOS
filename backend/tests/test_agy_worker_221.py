@@ -322,6 +322,9 @@ def test_argon_is_a_normal_worker(env: Env) -> None:
 
 
 @pytest.mark.parametrize(("alias", "model_id", "pool"), [
+    ("helium-low", "gemini-helium-low", {"gemini-5h", "gemini-weekly"}),
+    ("helium-medium", "gemini-helium-medium", {"gemini-5h", "gemini-weekly"}),
+    ("helium-high", "gemini-helium-high", {"gemini-5h", "gemini-weekly"}),
     ("hydrogen-medium", "gemini-4-hydrogen-medium", {"gemini-5h", "gemini-weekly"}),
     ("hydrogen-high", "gemini-4-hydrogen-high", {"gemini-5h", "gemini-weekly"}),
     ("argon-high", "gemini-4-argon-high", {"gemini-5h", "gemini-weekly", "gemini-argon-wtu-weekly"}),

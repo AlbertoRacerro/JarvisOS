@@ -127,7 +127,7 @@ def test_criterion_2_pick_skips_recent_model_unavailable(tmp_path: Path) -> None
     wr.record(
         task="t-unavail",
         kind="feature",
-        worker="hydrogen-high",
+        worker="helium-high",
         failure="model_unavailable",
         record_file=rf,
         now=now - timedelta(hours=2),
@@ -137,14 +137,14 @@ def test_criterion_2_pick_skips_recent_model_unavailable(tmp_path: Path) -> None
     decision = wr.decide("medium", "high", _all_pools(), outcomes=outcomes, now=now)
     assert decision["status"] == "ok"
     assert decision["worker"] == "argon-high"
-    skipped = next(s for s in decision["skipped"] if s["worker"] == "hydrogen-high")
+    skipped = next(s for s in decision["skipped"] if s["worker"] == "helium-high")
     assert skipped["skipped"] == "model_unavailable"
 
-    # After 24 h (2 h + 23 h = 25 h > 24 h), hydrogen-high is eligible again.
+    # After 24 h (2 h + 23 h = 25 h > 24 h), helium-high is eligible again.
     expired_decision = wr.decide("medium", "high", _all_pools(), outcomes=outcomes, now=now + timedelta(hours=23))
     assert expired_decision["status"] == "ok"
-    assert expired_decision["worker"] == "hydrogen-high"
-    assert not any(s["worker"] == "hydrogen-high" for s in expired_decision["skipped"])
+    assert expired_decision["worker"] == "helium-high"
+    assert not any(s["worker"] == "helium-high" for s in expired_decision["skipped"])
 
 
 def test_criterion_2_pick_cli_with_fake_record_file(
@@ -154,7 +154,7 @@ def test_criterion_2_pick_cli_with_fake_record_file(
     wr.record(
         task="t-unavail-cli",
         kind="feature",
-        worker="hydrogen-high",
+        worker="helium-high",
         failure="model_unavailable",
         record_file=rf,
     )
@@ -163,7 +163,7 @@ def test_criterion_2_pick_cli_with_fake_record_file(
     assert exit_code == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["worker"] == "argon-high"
-    assert any(s["worker"] == "hydrogen-high" and s["skipped"] == "model_unavailable" for s in payload["skipped"])
+    assert any(s["worker"] == "helium-high" and s["skipped"] == "model_unavailable" for s in payload["skipped"])
 
 
 # ---------------------------------------------------------------------------
