@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from uuid import uuid4
@@ -373,20 +374,392 @@ def test_handoff_failure_after_mutation_marks_failed_and_blocks_blind_retry(monk
         handoff(ws1, thread1, SketchHandoff(revision=rev1["revision"], destination="cad"))
     assert len(cad_calls) == 1
 
-    # 3. Process failure after submit/proposed -> apply fails marks failed and prevents duplicate submit
+    # 3. Process failure after submit/proposed -> apply crashes mid-write marks failed and prevents duplicate submit
     ws2, thread2, interaction2 = _session()
     shown2 = create_from_image(ws2, thread2, interaction2, _process_input())
     confirm(ws2, thread2, SketchConfirmation(revision=shown2["revision"], destination="process", base_revision="new"))
     submit_calls = []
     monkeypatch.setattr(service, "submit", lambda *_args: (submit_calls.append(1), SimpleNamespace(
         state="proposed", action_id="act-1", reason=None))[1])
-    monkeypatch.setattr(service, "apply", lambda *_args: SimpleNamespace(
-        state="refused", reason="apply failed after submit", draft_id=None, result_revision=None))
-    with pytest.raises(PaperSketchError, match="apply failed after submit"):
+    monkeypatch.setattr(service, "apply", lambda *_args: (_ for _ in ()).throw(RuntimeError("apply crashed after submit")))
+    with pytest.raises(PaperSketchError, match="apply crashed after submit"):
         handoff(ws2, thread2, SketchHandoff(revision=shown2["revision"], destination="process", base_revision="new"))
     after2 = paper_sketch.current(ws2, thread2)
     assert after2["handoff_state"] == "failed"
-    assert "apply failed after submit" in (after2["handoff_error"] or "")
+    assert "apply crashed after submit" in (after2["handoff_error"] or "")
     with pytest.raises(PaperSketchError, match="Previous handoff failed"):
         handoff(ws2, thread2, SketchHandoff(revision=shown2["revision"], destination="process", base_revision="new"))
     assert len(submit_calls) == 1
+
+
+def test_qualified_and_strata_vision_models_preserve_fail_closed_on_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from app.modules.ai.contracts import AIRequest, AITaskType
+    from app.modules.ai.providers import local_llamacpp_adapter
+    from app.modules.local_ai.runtime import llama_cpp, model_registry
+    from app.modules.local_ai.runtime.llama_cpp import LlamaCppRuntimeConfig
+    from app.modules.local_ai.runtime.model_registry import ModelEntry
+
+    cfg = LlamaCppRuntimeConfig(model_id="default-text", vision=False)
+    monkeypatch.setattr(llama_cpp, "llama_cpp_runtime_config", lambda: cfg)
+    monkeypatch.setattr(local_llamacpp_adapter, "llama_cpp_runtime_config", lambda: cfg)
+    monkeypatch.setattr(local_llamacpp_adapter, "get_llama_cpp_runtime_owner",
+                        lambda: SimpleNamespace(auth_headers=lambda: {}))
+    monkeypatch.setattr("app.modules.local_ai.runtime.host_start.get_strata_controller",
+                        lambda: SimpleNamespace(get_state=lambda *_a: SimpleNamespace(state="ready")))
+    binding = SimpleNamespace(provider_id="local_llamacpp", requires_network=False,
+                              execution_class="local_compute", model_id="default-text")
+    monkeypatch.setattr(image_dispatch, "resolve_binding",
+                        lambda route: (binding, SimpleNamespace(blocked=False)))
+
+    strata_entry = ModelEntry(
+        id="strata-vl", label="Strata VL", runtime="strata", qualification="default",
+        unit="strata.service", port=8080, served_model="strata-vl-served", vision=True,
+    )
+    qualified_entry = ModelEntry(
+        id="qwen-vl", label="Qwen VL", runtime="llama_cpp", qualification="qualified",
+        model_path="/tmp/qwen-vl.gguf", model_sha256="a" * 64, vision=True,
+    )
+    other_entry = ModelEntry(
+        id="other-vl", label="Other VL", runtime="strata", qualification="qualified",
+        unit="other.service", port=8081, served_model="other-vl-served", vision=True,
+    )
+    under_qual = ModelEntry(
+        id="uq", label="UQ", runtime="llama_cpp", qualification="under_qualification",
+        model_path="/tmp/uq.gguf", model_sha256="b" * 64, vision=True,
+    )
+
+    state = {"entry": strata_entry}
+    monkeypatch.setattr(model_registry, "get_active_model_entry", lambda: state["entry"])
+
+    for active in (strata_entry, qualified_entry):
+        state["entry"] = active
+        snapshot = image_dispatch.image_dispatch_snapshot("local:llamacpp")
+        expected_identity = active.served_model or active.id
+        assert snapshot == ("local:llamacpp", "default-text", expected_identity)
+
+        sent_models: list[str] = []
+
+        def handler(request: httpx.Request, bucket: list[str] = sent_models) -> httpx.Response:
+            bucket.append(json.loads(request.content)["model"])
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+
+        adapter = local_llamacpp_adapter.LocalLlamaCppAdapter(
+            client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler))
+        )
+        res = adapter.complete(AIRequest(
+            task_type=AITaskType.synthesis, prompt="read sketch", model_preference="default-text",
+            images=["data:image/png;base64,AAAA"],
+            metadata={"selected_route_class": "local:llamacpp", "image_dispatch_expected": snapshot},
+        ))
+        assert res.text == "ok"
+        assert len(sent_models) == 1
+        if active.runtime == "strata":
+            assert sent_models[0] == "strata-vl-served"
+
+        # Switching active model after snapshot must fail closed without opening HTTP client
+        state["entry"] = other_entry
+        assert not image_dispatch.image_dispatch_allowed("local:llamacpp", snapshot)
+        fail_adapter = local_llamacpp_adapter.LocalLlamaCppAdapter(
+            client_factory=lambda: pytest.fail("HTTP client must not open after model switch")
+        )
+        with pytest.raises(ValueError, match="withheld"):
+            fail_adapter.complete(AIRequest(
+                task_type=AITaskType.synthesis, prompt="read sketch", model_preference="default-text",
+                images=["data:image/png;base64,AAAA"],
+                metadata={"selected_route_class": "local:llamacpp", "image_dispatch_expected": snapshot},
+            ))
+
+    # under_qualification never gets an image snapshot
+    state["entry"] = under_qual
+    assert image_dispatch.image_dispatch_snapshot("local:llamacpp") is None
+
+    # Invalid tuple/non-str guard in adapter fails closed
+    state["entry"] = strata_entry
+    for bad_meta in (
+        {"selected_route_class": "local:llamacpp", "image_dispatch_expected": ("local:llamacpp", "a")},
+        {"selected_route_class": "local:llamacpp", "image_dispatch_expected": ("local:llamacpp", 123, "strata-vl-served")},
+        {"selected_route_class": None, "image_dispatch_expected": ("local:llamacpp", "default-text", "strata-vl-served")},
+    ):
+        with pytest.raises(ValueError, match="withheld"):
+            local_llamacpp_adapter.LocalLlamaCppAdapter(
+                client_factory=lambda: pytest.fail("HTTP client must not open on invalid guard")
+            ).complete(AIRequest(task_type=AITaskType.synthesis, prompt="x",
+                                 images=["data:image/png;base64,AAAA"], metadata=bad_meta))
+
+
+def test_pooled_hermes_guard_resets_in_finally_on_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    import contextlib
+
+    from app.modules.ai import thread_service
+    from app.modules.ai.thread_models import AIThreadSubmit
+
+    ws, thread, _ = _session()
+    worker = SimpleNamespace(
+        session=None, stop_requested=False, turn_estimates=False,
+        turn_tool_outputs=[], turn_notes=[], image_submission_guard=None,
+    )
+    pool = SimpleNamespace(
+        for_thread=lambda _tid: worker,
+        lock_for=lambda _tid: contextlib.nullcontext(),
+        schedule_idle_stop=lambda _tid: None,
+    )
+    monkeypatch.setattr(thread_service, "_ensure_hermes_thread_session", lambda *_a, **_kw: None)
+    monkeypatch.setattr(thread_service, "_image_snapshot",
+                        lambda _p: ("local:llamacpp", "m", "m"))
+    monkeypatch.setattr(thread_service, "_run_work_turn",
+                        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("worker crashed")))
+    payload = AIThreadSubmit.model_validate({
+        "request_id": str(uuid4()), "prompt": "Read sketch", "route_class": "hermes:agent",
+        "images": ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg=="],
+    })
+    out = thread_service.submit_interaction(
+        workspace_id=ws, thread_id=thread, payload=payload,
+        app_state=SimpleNamespace(hermes_supervisor=pool),
+        route_availability=[{
+            "route_class": "hermes:agent",
+            "availability": {"runtime_reachable": True},
+            "roles": [{"role_id": "isaac", "available": True}],
+        }],
+    )
+    assert out.interaction.persistence_state == "capture_failed"
+    assert worker.image_submission_guard is None
+
+
+def test_stale_and_refused_prewrite_process_handoff_returns_to_idle_not_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.process_stack import draft
+    from app.modules.workspace_actions import service
+
+    # 1. Real stale Process base revision conflict (concurrent edit between confirm and handoff)
+    ws, thread, interaction = _session()
+    created = draft.create_draft(ws, "Initial flowsheet")
+    shown = create_from_image(ws, thread, interaction, _process_input())
+    confirm(ws, thread, SketchConfirmation(
+        revision=shown["revision"], destination="process",
+        base_revision=created["revision"], draft_id=created["draft_id"],
+    ))
+    # Advance the Process draft independently to make the confirmed base_revision stale
+    from app.modules.process_stack.draft_models import AddUnit
+    updated = draft.patch(
+        ws, created["draft_id"], created["revision"],
+        [AddUnit(op="add_unit", id="u_extra", tag="U_EXTRA", type="Pump", x=0, y=0)],
+        actor="user",
+    )
+    with pytest.raises(PaperSketchError, match="Process base revision"):
+        handoff(ws, thread, SketchHandoff(
+            revision=shown["revision"], destination="process",
+            base_revision=created["revision"], draft_id=created["draft_id"],
+        ))
+    current_view = paper_sketch.current(ws, thread)
+    assert current_view["handoff_state"] == "idle"
+    assert current_view["confirmed_destination"] is None
+
+    # Refresh Process base and confirm again -> succeeds cleanly
+    confirm(ws, thread, SketchConfirmation(
+        revision=shown["revision"], destination="process",
+        base_revision=updated["revision"], draft_id=created["draft_id"],
+    ))
+    done = handoff(ws, thread, SketchHandoff(
+        revision=shown["revision"], destination="process",
+        base_revision=updated["revision"], draft_id=created["draft_id"],
+    ))
+    assert done["destination"] == "process" and done["draft_id"] == created["draft_id"]
+
+    # 2. Pre-write stale/refused return from service.submit leaves handoff_state='idle', never 'failed'
+    ws2, thread2, interaction2 = _session()
+    shown2 = create_from_image(ws2, thread2, interaction2, _process_input())
+    confirm(ws2, thread2, SketchConfirmation(revision=shown2["revision"], destination="process", base_revision="new"))
+    monkeypatch.setattr(service, "submit", lambda *_a, **_kw: SimpleNamespace(
+        state="stale", action_id="a1", reason="Process draft moved", draft_id=None, result_revision=None))
+    with pytest.raises(PaperSketchError, match="Process draft moved"):
+        handoff(ws2, thread2, SketchHandoff(revision=shown2["revision"], destination="process", base_revision="new"))
+    after_stale = paper_sketch.current(ws2, thread2)
+    assert after_stale["handoff_state"] == "idle"
+    assert after_stale["confirmed_destination"] is None
+
+
+def test_crashed_reserved_handoff_recovers_without_double_creation_or_permanent_block() -> None:
+    from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
+    from app.modules.workspace_actions.service import submit
+
+    ws, thread, interaction = _session()
+    shown = create_from_image(ws, thread, interaction, _process_input())
+    confirm(ws, thread, SketchConfirmation(revision=shown["revision"], destination="process", base_revision="new"))
+
+    # Simulate a process crash right after reserving in SQLite (foreign boot_id, no in-memory active reservation)
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            "UPDATE paper_sketch_threads SET handoff_state='reserved', handoff_result=? "
+            "WHERE workspace_id=? AND thread_id=?",
+            ('{"boot_id":"dead-process","reserve_token":"lost"}', ws, thread),
+        )
+        conn.commit()
+
+    # Must not permanently block the conversation
+    assert not has_active(ws, thread)
+    next_inter = _add_interaction(ws, thread, 1)
+    assert not blocks_direct_action(ws, thread, next_inter)
+
+    # Must NOT allow double creation via retry handoff
+    with pytest.raises(PaperSketchError, match="Previous handoff failed"):
+        handoff(ws, thread, SketchHandoff(revision=shown["revision"], destination="process", base_revision="new"))
+
+    # Conversation remains usable: dismiss or ordinary CAD action works
+    dismissed = dismiss(ws, thread, SketchDismiss(revision=shown["revision"]))
+    assert dismissed["handoff_state"] == "dismissed"
+    ordinary = ActionRequest.model_validate({"surface": "bluecad", "base_revision": "new", "actions": [{
+        "op": "render_sketch", "name": "Ok", "draft_note": "After crash recovery", "mode": "2d", "view": "front",
+        "parts": [{"part_id": "p", "kind": "draft_body", "label": "Recovered sphere",
+                   "params": {"shape": "sphere", "diameter": 10}, "source": {"assumed": "ok"}}]}]})
+    assert submit(ws, ordinary, ActionOrigin(kind="local", thread_id=thread, interaction_id=next_inter)).state == "applied"
+
+
+def test_ambiguous_mutations_are_rejected() -> None:
+    from app.modules.process_stack import draft
+    from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
+    from app.modules.workspace_actions.service import ActionError, submit
+
+    ws, thread, interaction = _session()
+    shown_proc = create_from_image(ws, thread, interaction, _process_input())
+    existing = draft.create_draft(ws, "D1")
+    with pytest.raises(PaperSketchError, match="draft_id"):
+        confirm(ws, thread, SketchConfirmation(
+            revision=shown_proc["revision"], destination="process",
+            base_revision="new", draft_id=existing["draft_id"],
+        ))
+
+    # CAD confirmation rejects Process metadata
+    ws_cad, thread_cad, inter_cad = _session()
+    shown_cad = create_from_image(ws_cad, thread_cad, inter_cad, _cad_input())
+    rev_cad = correct(ws_cad, thread_cad, SketchCorrection(revision=shown_cad["revision"], key="diameter", value=30, unit="mm"))
+    with pytest.raises(PaperSketchError, match="CAD confirmation"):
+        confirm(ws_cad, thread_cad, SketchConfirmation(
+            revision=rev_cad["revision"], destination="cad", base_revision="new",
+        ))
+
+    # Spoofed origin.model='paper-sketch-confirmed' outside handoff() cannot bypass blocks_direct_action
+    spoof = ActionRequest.model_validate({"surface": "bluecad", "base_revision": "new", "actions": [{
+        "op": "create_draft", "name": "spoof", "draft_note": "spoof", "parts": [{
+            "part_id": "p", "kind": "draft_body", "params": {"shape": "sphere", "diameter": 10},
+            "source": {"assumed": "spoof"}}]}]})
+    with pytest.raises(ActionError, match="confirmed"):
+        submit(ws_cad, spoof, ActionOrigin(
+            kind="local", thread_id=thread_cad, interaction_id=inter_cad, model="paper-sketch-confirmed",
+        ))
+
+
+def test_invalid_cad_dimensions_and_process_ports_return_typed_errors_and_incremental_correction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    monkeypatch.setattr("app.modules.ai.thread_routes.require_runner_origin", lambda: None)
+    client = TestClient(create_app())
+
+    # 1. Invalid CAD wall thickness (wall_t=10 >= outer_d/2=7.5) must not 500 and allows incremental fix
+    ws, thread, interaction = _session()
+    bad_cad = PaperSketchInput.model_validate({
+        "name": "Bad pipe", "draft_note": "Thick wall test", "view": "front",
+        "dimensions": [
+            {"key": "length", "label": "Length", "value": 100, "unit": "mm",
+             "provenance": "read_from_sketch", "required_for": ["cad"]},
+            {"key": "diameter", "label": "Outer diameter", "value": 15, "unit": "mm",
+             "provenance": "read_from_sketch", "required_for": ["cad"]},
+            {"key": "wall", "label": "Wall thickness", "value": 10, "unit": "mm",
+             "provenance": "read_from_sketch", "required_for": ["cad"]},
+        ],
+        "parts": [{"part_id": "pipe", "kind": "tube_run", "dimensions": {
+            "length": "length", "outer_d": "diameter", "wall_t": "wall"}}],
+    })
+    created = create_from_image(ws, thread, interaction, bad_cad)
+    assert created["missing_cad"] == []
+    # Confirming while CAD geometry is invalid returns 409 typed error (not 500)
+    bad_confirm = client.post(
+        f"/ai/threads/{thread}/paper-sketch/confirm?workspace_id={ws}",
+        json={"revision": created["revision"], "destination": "cad"},
+    )
+    assert bad_confirm.status_code == 409
+
+    # Incremental correction: shrink diameter first (still invalid with wall=10), then fix wall=2
+    step1 = client.post(
+        f"/ai/threads/{thread}/paper-sketch/correct?workspace_id={ws}",
+        json={"revision": created["revision"], "key": "diameter", "value": 20, "unit": "mm"},
+    )
+    assert step1.status_code == 200
+    step2 = client.post(
+        f"/ai/threads/{thread}/paper-sketch/correct?workspace_id={ws}",
+        json={"revision": step1.json()["revision"], "key": "wall", "value": 2, "unit": "mm"},
+    )
+    assert step2.status_code == 200
+    ok_confirm = client.post(
+        f"/ai/threads/{thread}/paper-sketch/confirm?workspace_id={ws}",
+        json={"revision": step2.json()["revision"], "destination": "cad"},
+    )
+    assert ok_confirm.status_code == 200
+
+    # 2. Invalid Process port returns 409 typed error (not 500)
+    ws_p, thread_p, inter_p = _session()
+    bad_port = PaperSketchInput.model_validate({
+        "name": "Bad port", "draft_note": "Bad port test", "view": "top", "dimensions": [],
+        "units": [{"type": "Pump", "tag": "P1"}, {"type": "Pump", "tag": "P2"}],
+        "connections": [{"source": "P1", "source_port": "nonexistent", "target": "P2", "target_port": "inlet"}],
+    })
+    created_p = create_from_image(ws_p, thread_p, inter_p, bad_port)
+    resp_port = client.post(
+        f"/ai/threads/{thread_p}/paper-sketch/confirm?workspace_id={ws_p}",
+        json={"revision": created_p["revision"], "destination": "process", "base_revision": "new"},
+    )
+    assert resp_port.status_code == 409 and "port" in resp_port.json()["detail"].lower()
+
+
+def test_correct_clears_stale_draft_metadata_and_pruning_protects_active_sketches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    from app.modules.bluecad import sketch_render
+
+    ws, thread, interaction = _session()
+    shown = create_from_image(ws, thread, interaction, _process_input())
+    confirm(ws, thread, SketchConfirmation(revision=shown["revision"], destination="process", base_revision="new"))
+
+    # Add a dummy dimension so we can correct and verify base_revision & draft_id are cleared
+    ws2, thread2, inter2 = _session()
+    proc_with_dim = _process_input().model_copy(update={"dimensions": [
+        paper_sketch.SketchDimension(key="flow", label="Flow", value=5, unit="kg/s",
+                                     provenance="read_from_sketch", required_for=["process"])
+    ]})
+    shown2 = create_from_image(ws2, thread2, inter2, proc_with_dim)
+    confirm(ws2, thread2, SketchConfirmation(revision=shown2["revision"], destination="process", base_revision="new"))
+    correct(ws2, thread2, SketchCorrection(revision=shown2["revision"], key="flow", value=6, unit="kg/s"))
+    with open_sqlite_connection() as conn:
+        row = conn.execute(
+            "SELECT confirmed_revision, destination, base_revision, draft_id "
+            "FROM paper_sketch_threads WHERE workspace_id=? AND thread_id=?",
+            (ws2, thread2),
+        ).fetchone()
+    assert dict(row) == {"confirmed_revision": None, "destination": None, "base_revision": None, "draft_id": None}
+
+    # Stale correction must NOT prune sketches and active sketch directory survives >100 newer sketches
+    active_dir = sketch_render.resolve_sketch_dir(ws, shown["sketch_id"])
+    assert active_dir.is_dir()
+    sketches_root = active_dir.parent
+    # Create 105 newer ordinary sketch dirs
+    for i in range(105):
+        d = sketches_root / f"{i:032x}"
+        d.mkdir(exist_ok=True)
+        (d / "preview.svg").write_text("<svg/>", encoding="utf-8")
+    # Make active_dir the oldest mtime so naive pruning would delete it
+    os.utime(active_dir, (1_000_000, 1_000_000))
+    sketch_render._prune_old_sketches(sketches_root, keep=100, workspace_id=ws)
+    assert active_dir.is_dir(), "active paper sketch directory must never be pruned"
+
+    # Stale correction fails before committing and leaves no orphan dir
+    before_dirs = {p.name for p in sketches_root.iterdir() if p.is_dir()}
+    with pytest.raises(PaperSketchError, match="changed"):
+        correct(ws2, thread2, SketchCorrection(revision=shown2["revision"], key="flow", value=7, unit="kg/s"))
+    after_dirs = {p.name for p in sketches_root.iterdir() if p.is_dir()}
+    assert after_dirs == before_dirs

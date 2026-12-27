@@ -20,6 +20,13 @@ assert.match(cards, /dismissPaperSketch\(shown\)/, "operator can dismiss an acti
 assert.match(cards, /Base Process:/, "process target base is shown before confirmation");
 assert.match(cards, /processBase\.draftId/, "existing process draft id is displayed");
 assert.match(cards, /processBase\.revision/, "process base revision is displayed");
+assert.match(cards, /refreshProcessBase\(\)/, "process base is refreshed on conflict");
+assert.match(cards, /processRevision/, "process base tracks surface revision changes");
+assert.match(
+  cards,
+  /aria-label="Destinazione schizzo"[\s\S]*disabled=\{busy \|\| Boolean\(shown\.confirmed_destination\) \|\| shown\.handoff_state !== "idle"\}/,
+  "destination selection is locked once confirmed or while busy"
+);
 assert.match(api, /dismissPaperSketch/, "dismiss endpoint has a typed client");
 assert.match(api, /revision: sketch\.revision/g);
 assert.match(sidecar, /paperSketch=\{interaction\.paper_sketch\}/, "chat displays the interpretation in its turn");

@@ -482,6 +482,9 @@ def paper_cad_spec(payload: object) -> dict:
     dimensions = {item.key: item for item in payload.dimensions}
     parts = []
     for part in payload.parts:
+        overlap = set(part.fixed) & set(part.dimensions)
+        if overlap:
+            raise ValueError(f"CAD part {part.part_id} defines duplicate parameter(s): {', '.join(sorted(overlap))}")
         params: dict[str, object] = dict(part.fixed)
         for param, key in part.dimensions.items():
             dim = dimensions.get(key)

@@ -2160,6 +2160,7 @@ class HermesSupervisor:
         self.active_turn_plan: dict[str, Any] = {"steps": [], "findings": []}
         self.active_turn_prompt: str = ""
         self.active_turn_images: list[str] = []
+        self.image_submission_guard: tuple[str, str, str] | None = None
         self.active_turn_files: list[ThreadAttachment] = []
         self.active_turn_effort: str | None = None
         self.answer_now_turn: str | None = None  # the turn the user asked to conclude
@@ -3339,6 +3340,7 @@ class HermesSupervisor:
         finally:
             abort_request(session)  # the turn is over: a step nobody waits for must not keep the model busy
             self.active_turn_images = []
+            self.image_submission_guard = None
             self.active_turn_files = []
             self.active_turn_effort = None
 

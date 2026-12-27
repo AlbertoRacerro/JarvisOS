@@ -102,23 +102,28 @@ class LocalLlamaCppAdapter:
         )]
 
     def complete(self, request: AIRequest) -> AIResponse:
-        from app.modules.local_ai.runtime.model_registry import get_active_model_entry
+        from app.modules.local_ai.runtime import model_registry
 
         if request.images:
-            from app.modules.ai.image_dispatch import image_dispatch_allowed
+            from app.modules.ai.image_dispatch import active_vision_identity, image_dispatch_allowed
 
             expected = request.metadata.get("image_dispatch_expected") if request.metadata else None
             route = request.metadata.get("selected_route_class") if request.metadata else None
             if (not isinstance(expected, (list, tuple)) or len(expected) != 3
-                    or not image_dispatch_allowed(route, tuple(expected))):
+                    or not all(isinstance(part, str) for part in expected)
+                    or not isinstance(route, str)):
                 raise ValueError("Attached image was withheld: the local vision binding or model changed")
-            active = get_active_model_entry()
-            served = (llama_cpp_runtime_config().model_id if active and active.qualification == "default"
-                      else active.served_model or active.id if active else llama_cpp_runtime_config().model_id)
-            if request.model_preference != served:
+            guard: tuple[str, str, str] = (expected[0], expected[1], expected[2])
+            if not image_dispatch_allowed(route, guard):
+                raise ValueError("Attached image was withheld: the local vision binding or model changed")
+            active = model_registry.get_active_model_entry()
+            served = active_vision_identity(active)
+            if served is None or (
+                request.model_preference is not None and request.model_preference not in {guard[1], served}
+            ):
                 raise ValueError("Attached image was withheld: the bound model differs from the active vision model")
 
-        active_entry = get_active_model_entry()
+        active_entry = model_registry.get_active_model_entry()
 
         if active_entry and active_entry.qualification == "under_qualification":
             model_id = active_entry.served_model or active_entry.id

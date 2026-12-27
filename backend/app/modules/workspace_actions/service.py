@@ -1665,10 +1665,10 @@ def _submit_environment(
 
 
 def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
-    if origin.model != "paper-sketch-confirmed" and request.surface in {"bluecad", "process"}:
-        from app.modules.ai.paper_sketch import blocks_direct_action
+    if request.surface in {"bluecad", "process"}:
+        from app.modules.ai.paper_sketch import blocks_direct_action, is_confirmed_handoff_context
 
-        if blocks_direct_action(
+        if not is_confirmed_handoff_context() and blocks_direct_action(
             workspace_id,
             origin.thread_id,
             origin.interaction_id if origin.kind == "local" else None,

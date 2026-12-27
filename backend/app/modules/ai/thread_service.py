@@ -612,23 +612,25 @@ def _submit_hermes_interaction(
             image_kwargs: dict[str, Any] = {"images": images} if images else {}
             if images:
                 worker.image_submission_guard = image_snapshot
-            result: dict[str, Any] = {}
-            if (not images and not payload.files and turn_weight(prompt, has_ui_context=payload.ui_context is not None) == "light"
-                    and _is_local_turn(worker)):
-                # Spec 375: one tool-less low-effort step with the page description; no grants are installed.
-                page_blocks = [b for b in blocks if b.get("source") == VISIBLE_PAGE_SOURCE]
-                if record_sent is not None:
-                    record_sent(page_blocks, prompt)
-                result = worker.turn(
-                    prompt, interaction_id=interaction_id, sheldon_mode=payload.sheldon_mode, light=True,
-                    context_blocks=page_blocks,
-                    allowed_tools=[])
-            if not _has_final_answer(result):
-                result = _run_work_turn(
-                    worker, prompt=prompt, payload=payload, interaction_id=interaction_id, blocks=blocks,
-                    workspace_id=workspace_id, thread_id=thread_id, app_state=app_state,
-                    route_availability=route_availability, surface_brief=surface_brief, record_sent=record_sent, **image_kwargs)
-            worker.image_submission_guard = None
+            try:
+                result: dict[str, Any] = {}
+                if (not images and not payload.files and turn_weight(prompt, has_ui_context=payload.ui_context is not None) == "light"
+                        and _is_local_turn(worker)):
+                    # Spec 375: one tool-less low-effort step with the page description; no grants are installed.
+                    page_blocks = [b for b in blocks if b.get("source") == VISIBLE_PAGE_SOURCE]
+                    if record_sent is not None:
+                        record_sent(page_blocks, prompt)
+                    result = worker.turn(
+                        prompt, interaction_id=interaction_id, sheldon_mode=payload.sheldon_mode, light=True,
+                        context_blocks=page_blocks,
+                        allowed_tools=[])
+                if not _has_final_answer(result):
+                    result = _run_work_turn(
+                        worker, prompt=prompt, payload=payload, interaction_id=interaction_id, blocks=blocks,
+                        workspace_id=workspace_id, thread_id=thread_id, app_state=app_state,
+                        route_availability=route_availability, surface_brief=surface_brief, record_sent=record_sent, **image_kwargs)
+            finally:
+                worker.image_submission_guard = None
             estimates = getattr(worker, "turn_estimates", False) is True
             check_route = worker.selected_turn_route() if estimates else None
             check_question = "\n\n".join([prompt, *(text for _, text in worker.turn_notes)]) if estimates else prompt

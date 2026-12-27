@@ -84,6 +84,7 @@ def render_sketch(
     sources: dict[str, dict[str, Any]] | None = None,
     draft_note: str | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_SECONDS,
+    prune: bool = True,
 ) -> RenderedSketch:
     """Render a GeometrySpec to preview.svg (and model.stl when mode='3d') in a spawned subprocess."""
     if mode not in ("2d", "3d"):
@@ -130,7 +131,8 @@ def render_sketch(
             "created_at": datetime.now(UTC).isoformat(),
         }
         meta_path.write_text(json.dumps(metadata, indent=2, sort_keys=True), encoding="utf-8")
-        _prune_old_sketches(sketches_root, keep=MAX_SKETCHES_PER_WORKSPACE)
+        if prune:
+            _prune_old_sketches(sketches_root, keep=MAX_SKETCHES_PER_WORKSPACE, workspace_id=workspace_id)
     except Exception:
         shutil.rmtree(sketch_dir, ignore_errors=True)
         raise
@@ -148,7 +150,7 @@ def render_sketch(
 
 
 def render_paper_diagram(workspace_id: str, interpretation: dict[str, Any],
-                         revision: str, thread_id: str) -> RenderedSketch:
+                         revision: str, thread_id: str, *, prune: bool = True) -> RenderedSketch:
     """Labeled nonmetric overlay; no fabricated measurements reach the CAD kernel."""
     sketch_id = uuid.uuid4().hex
     root = build_paths().workspace_bluecad_sketches_dir(workspace_id)
@@ -197,18 +199,41 @@ def render_paper_diagram(workspace_id: str, interpretation: dict[str, Any],
         "mode": "2d", "view": interpretation.get("view"), "spec": None,
         "created_at": datetime.now(UTC).isoformat(),
     }, sort_keys=True), encoding="utf-8")
-    _prune_old_sketches(root, keep=MAX_SKETCHES_PER_WORKSPACE)
+    if prune:
+        _prune_old_sketches(root, keep=MAX_SKETCHES_PER_WORKSPACE, workspace_id=workspace_id)
     return RenderedSketch(sketch_id, "2d", interpretation.get("view"), directory,
                           svg_path, None, meta_path, {})
 
 
-def _prune_old_sketches(sketches_root: Path, *, keep: int = MAX_SKETCHES_PER_WORKSPACE) -> None:
+def _protected_paper_sketch_ids(workspace_id: str) -> set[str]:
+    import sqlite3
+
+    from app.core.database import open_sqlite_connection
+
+    try:
+        with open_sqlite_connection() as conn:
+            rows = conn.execute(
+                "SELECT r.sketch_id FROM paper_sketch_threads t "
+                "JOIN paper_sketch_revisions r ON r.revision = t.current_revision "
+                "WHERE t.workspace_id = ? AND t.handoff_state IN ('idle', 'reserved') "
+                "AND r.sketch_id IS NOT NULL",
+                (workspace_id,),
+            ).fetchall()
+            return {str(row["sketch_id"]) for row in rows if row["sketch_id"]}
+    except sqlite3.OperationalError:
+        return set()
+
+
+def _prune_old_sketches(
+    sketches_root: Path, *, keep: int = MAX_SKETCHES_PER_WORKSPACE, workspace_id: str | None = None
+) -> None:
     if not sketches_root.is_dir():
         return
+    protected = _protected_paper_sketch_ids(workspace_id) if workspace_id else set()
     dirs = [
         entry
         for entry in sketches_root.iterdir()
-        if entry.is_dir() and _SKETCH_ID_RE.fullmatch(entry.name)
+        if entry.is_dir() and _SKETCH_ID_RE.fullmatch(entry.name) and entry.name not in protected
     ]
     if len(dirs) <= keep:
         return

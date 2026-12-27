@@ -493,9 +493,12 @@ _PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU
 @pytest.mark.parametrize(("route", "seen"), [("local:llamacpp", True), ("external:cheap", False)])
 def test_images_reach_the_agent_only_when_its_own_model_is_local_and_reads_them(monkeypatch, route, seen) -> None:
     from app.modules.ai import settings
-    from app.modules.local_ai.runtime import model_registry
+    from app.modules.local_ai.runtime import llama_cpp, model_registry
 
-    monkeypatch.setattr(model_registry, "active_model_reads_images", lambda: True)
+    real = llama_cpp.llama_cpp_runtime_config()
+    monkeypatch.setattr(llama_cpp, "llama_cpp_runtime_config",
+                        lambda: SimpleNamespace(**{**real.__dict__, "vision": True}))
+    monkeypatch.setattr(model_registry, "get_active_model_entry", lambda: None)
     monkeypatch.setattr(settings, "resolve_role_route", lambda _role: route)
     workspace_id = _workspace(f"workspace-images-{seen}")
     worker = _Worker([{"status": "failed"}])

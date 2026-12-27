@@ -6,29 +6,64 @@ import type { ActionOutcome, PaperSketch, SurfaceRef } from "../../api/workspace
 import { actionOriginLabel, actionStatePresentation, actionSummaryText } from "./workspaceActionPresentation";
 import { studioProposalView } from "./studioProposalPresentation";
 
-type Props = { actions: ActionOutcome[]; onApply(actionId: string): Promise<void>; onDismiss(actionId: string): Promise<void>; onUndo(actionId: string): Promise<void>; paperSketch?: PaperSketch | null; processSurface?: SurfaceRef | null; onPaperChanged?: () => void; technicalDetails?: string | null; technicalInfo?: unknown };
+type Props = { actions: ActionOutcome[]; onApply(actionId: string): Promise<void>; onDismiss(actionId: string): Promise<void>; onUndo(actionId: string): Promise<void>; paperSketch?: PaperSketch | null; processSurface?: SurfaceRef | null; processRevision?: string | null; onPaperChanged?: () => void; technicalDetails?: string | null; technicalInfo?: unknown };
 
 const provenanceLabel: Record<PaperSketch["dimensions"][number]["provenance"], string> = {
   read_from_sketch: "Letta dallo schizzo", assumed: "Ipotizzata", unreadable: "Illeggibile", user_corrected: "Corretta da te"
 };
 
-function PaperSketchCard({ initial, processSurface, onChanged }: { initial: PaperSketch; processSurface?: SurfaceRef | null; onChanged?: () => void }) {
+function PaperSketchCard({ initial, processSurface, processRevision, onChanged }: { initial: PaperSketch; processSurface?: SurfaceRef | null; processRevision?: string | null; onChanged?: () => void }) {
   const [shown, setShown] = useState(initial);
-  const [destination, setDestination] = useState<"cad" | "process">("cad");
+  const [destination, setDestination] = useState<"cad" | "process">(initial.confirmed_destination ?? "cad");
   const [edits, setEdits] = useState<Record<string, { value: string; unit: string }>>({});
   const [processBase, setProcessBase] = useState<{ revision: string; draftId: string | null; summary: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<string | null>(null);
-  useEffect(() => { setShown(initial); }, [initial.revision, initial.confirmed_destination, initial.handoff_state, initial.handoff_error]);
+  const refreshProcessBase = () => {
+    const surfaceRef: SurfaceRef = processSurface?.route_id === "design-process" ? processSurface : { route_id: "design-process" };
+    return getSurfaceBrief(shown.workspace_id, surfaceRef)
+      .then(brief => {
+        if (brief.base_revision) {
+          setProcessBase({ revision: brief.base_revision, draftId: brief.draft_id, summary: brief.summary });
+        } else {
+          setProcessBase(null);
+        }
+      })
+      .catch(caught => {
+        setProcessBase(null);
+        setError(caught instanceof Error ? caught.message : "Schema Process non disponibile");
+      });
+  };
   useEffect(() => {
-    if (destination !== "process") return;
+    setShown(initial);
+    if (initial.confirmed_destination) {
+      setDestination(initial.confirmed_destination);
+    }
+  }, [initial.revision, initial.confirmed_destination, initial.handoff_state, initial.handoff_error]);
+  useEffect(() => {
+    if (destination !== "process") {
+      setProcessBase(null);
+      return;
+    }
     let active = true;
-    void getSurfaceBrief(shown.workspace_id, processSurface?.route_id === "design-process" ? processSurface : { route_id: "design-process" })
-      .then(brief => { if (active && brief.base_revision) setProcessBase({ revision: brief.base_revision, draftId: brief.draft_id, summary: brief.summary }); })
-      .catch(caught => { if (active) setError(caught instanceof Error ? caught.message : "Schema Process non disponibile"); });
+    const surfaceRef: SurfaceRef = processSurface?.route_id === "design-process" ? processSurface : { route_id: "design-process" };
+    void getSurfaceBrief(shown.workspace_id, surfaceRef)
+      .then(brief => {
+        if (!active) return;
+        if (brief.base_revision) {
+          setProcessBase({ revision: brief.base_revision, draftId: brief.draft_id, summary: brief.summary });
+        } else {
+          setProcessBase(null);
+        }
+      })
+      .catch(caught => {
+        if (!active) return;
+        setProcessBase(null);
+        setError(caught instanceof Error ? caught.message : "Schema Process non disponibile");
+      });
     return () => { active = false; };
-  }, [destination, shown.workspace_id, processSurface?.route_id, processSurface?.draft_id]);
+  }, [destination, shown.workspace_id, shown.revision, processSurface?.route_id, processSurface?.draft_id, processRevision]);
   const missing = destination === "cad" ? shown.missing_cad : shown.missing_process;
   const baseRevision = destination === "process" ? processBase?.revision : null;
   const draftId = destination === "process" ? processBase?.draftId : null;
@@ -36,11 +71,25 @@ function PaperSketchCard({ initial, processSurface, onChanged }: { initial: Pape
     setBusy(true); setError(null);
     try {
       const next = await operation();
-      if ("revision" in next) { setShown(next); setResult(null); onChanged?.(); }
-      else { setResult(next.destination === "cad" ? `Bozza CAD ${next.candidate_id ?? "creata"}` : `Bozza Process ${next.draft_id ?? "creata"}`); onChanged?.(); }
+      if ("revision" in next) {
+        setShown(next);
+        if (next.confirmed_destination) setDestination(next.confirmed_destination);
+        setResult(null);
+        onChanged?.();
+      } else {
+        setResult(next.destination === "cad" ? `Bozza CAD ${next.candidate_id ?? "creata"}` : `Bozza Process ${next.draft_id ?? "creata"}`);
+        onChanged?.();
+      }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Operazione non riuscita");
-      void getPaperSketch(shown.workspace_id, shown.thread_id).then(latest => { setShown(latest); onChanged?.(); }).catch(() => undefined);
+      if (destination === "process") {
+        void refreshProcessBase();
+      }
+      void getPaperSketch(shown.workspace_id, shown.thread_id).then(latest => {
+        setShown(latest);
+        if (latest.confirmed_destination) setDestination(latest.confirmed_destination);
+        onChanged?.();
+      }).catch(() => undefined);
     }
     finally { setBusy(false); }
   };
@@ -60,7 +109,15 @@ function PaperSketchCard({ initial, processSurface, onChanged }: { initial: Pape
         <button type="button" disabled={busy || !Number.isFinite(Number(edits[dim.key]?.value)) || !edits[dim.key]?.value || !edits[dim.key]?.unit}
           onClick={() => void act(() => correctPaperSketch(shown, dim.key, Number(edits[dim.key].value), edits[dim.key].unit))}>Correggi</button></div>
     </li>)}</ul>
-    <label>Destinazione <select aria-label="Destinazione schizzo" value={destination} onChange={event => { setDestination(event.target.value as "cad" | "process"); setError(null); }}>
+    <label>Destinazione <select aria-label="Destinazione schizzo" value={destination}
+      disabled={busy || Boolean(shown.confirmed_destination) || shown.handoff_state !== "idle"}
+      onChange={event => {
+        const nextDest = event.target.value as "cad" | "process";
+        setDestination(nextDest);
+        if (nextDest !== "process") setProcessBase(null);
+        setError(null);
+        setResult(null);
+      }}>
       <option value="cad">CAD</option><option value="process">Process</option>
     </select></label>
     {destination === "process" ? (
@@ -189,7 +246,7 @@ function CadSketchCard({
   );
 }
 
-export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUndo, paperSketch, processSurface, onPaperChanged, technicalDetails, technicalInfo }: Props) {
+export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUndo, paperSketch, processSurface, processRevision, onPaperChanged, technicalDetails, technicalInfo }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
   const run = async (id: string, fn: (actionId: string) => Promise<void>) => {
@@ -214,7 +271,7 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
     technicalInfo ? JSON.stringify(technicalInfo, null, 2) : null
   ].filter(Boolean).join("\n\n");
   return <div className="jarvis-action-list">
-    {paperSketch ? <PaperSketchCard initial={paperSketch} processSurface={processSurface} onChanged={onPaperChanged} /> : null}
+    {paperSketch ? <PaperSketchCard initial={paperSketch} processSurface={processSurface} processRevision={processRevision} onChanged={onPaperChanged} /> : null}
     {actions.map((action) => {
       const presentation = actionStatePresentation(action.state);
       const cardReason = (action.state === "refused" || action.state === "stale") && action.reason
