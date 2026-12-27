@@ -741,9 +741,9 @@ def _submit_hermes_interaction(
             schedule_number_check(interaction_id=interaction_id, workspace_id=workspace_id, route_class=check_route,
                                   question=check_question, answer=bounded, data=check_data, runner=worker.runner)
         if local_turn_active and bounded:
-            from app.modules.memory.living_memory import schedule_memory_update
+            from app.modules.memory.background_capture import schedule_background_capture
 
-            schedule_memory_update(
+            schedule_background_capture(
                 interaction_id=interaction_id,
                 workspace_id=workspace_id,
                 thread_id=thread_id,
@@ -751,6 +751,7 @@ def _submit_hermes_interaction(
                 user_text=prompt,
                 assistant_text=bounded,
                 runner=getattr(worker, "runner", None),
+                allow_external_research=True,
             )
     pool.schedule_idle_stop(thread_id)
     return AIThreadSubmitRead(interaction=_read_interaction(

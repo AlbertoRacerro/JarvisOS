@@ -22,9 +22,19 @@ _UNAMBIGUOUS_SI_PREFIX = re.compile(r"^(?:kg|mg|cm|mm|km|kpa|mpa|kw|mw|gw|kj|mj|
 
 
 def _is_prose_word_not_unit(token: str) -> bool:
-    """Ignore ordinary lowercase words (e.g. '12 mesi', '142 spin-off') that share a 1-2 letter prefix with a unit."""
+    """Ignore ordinary prose words (e.g. '12 mesi', '142 spin-off') and proper nouns (e.g. '2Elena') that share a unit prefix."""
     if len(token) < 2 or _UNAMBIGUOUS_SI_PREFIX.match(token):
         return False
+    # Ignore TitleCase proper nouns (length >= 5, e.g. 'Marco', 'Elena') glued after a digit.
+    if (
+        len(token) >= 5
+        and token.isalpha()
+        and token[0].isupper()
+        and token[1:].islower()
+        and not token.startswith("Pa")
+        and any(ch in "aeiouàèéìòù" for ch in token[1:])
+    ):
+        return True
     segments = token.split("-")
     if not all(seg and seg.isalpha() and seg.islower() for seg in segments):
         return False

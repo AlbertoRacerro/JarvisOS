@@ -12,14 +12,12 @@ and undoable via ``workspace_actions`` (``surface="memory"``).
 from __future__ import annotations
 
 import difflib
-import json
 import logging
 import os
 import re
 import subprocess
 import threading
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -93,46 +91,6 @@ _MEMORY_LOCK = threading.Lock()
 _MAX_FILE_CHARS = 40_000
 _MAX_ACTIVE_FOCUS_CHARS = 12_000
 _MAX_BRIEF_CHARS = 3_600
-
-_EXTRACT_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "updates": {
-            "type": "array",
-            "maxItems": 2,
-            "items": {
-                "type": "object",
-                "properties": {
-                    "file": {
-                        "type": "string",
-                        "enum": [name for name in CANONICAL_FILES if name != STYLE_FILE],
-                    },
-                    "mode": {"type": "string", "enum": ["append_bullet", "replace"]},
-                    "section": {"type": "string", "maxLength": 100},
-                    "old_text": {"type": "string", "maxLength": 400},
-                    "content": {"type": "string", "maxLength": 500},
-                    "reason": {"type": "string", "maxLength": 140},
-                },
-                "required": ["file", "mode", "content", "reason"],
-                "additionalProperties": False,
-            },
-        }
-    },
-    "required": ["updates"],
-    "additionalProperties": False,
-}
-
-_EXTRACT_PROMPT = (
-    "You maintain a concise, factual engineering memory across 6 Markdown files. "
-    "Given the user message and assistant reply from one turn, decide whether the USER revealed a NEW durable fact, "
-    "settled decision, simulation result, idea/trade-off, stakeholder/milestone update, or superseded an old fact. "
-    "Rules:\n"
-    "- Return {\"updates\": []} for ordinary Q&A, greetings, clarifications, or facts already present in the snapshot.\n"
-    "- NEVER store secrets, passwords, API keys, or temporary chat chatter.\n"
-    "- NEVER edit STYLE_AND_COLLABORATION.md.\n"
-    "- Keep each entry to 1 crisp factual sentence with date/path if stated by the user.\n"
-    "- Use mode='replace' with exact old_text only when superseding an outdated bullet shown in the snapshot.\n"
-)
 
 
 def memory_dir() -> Path:
@@ -511,90 +469,15 @@ def schedule_memory_update(
     assistant_text: str,
     runner: Callable[..., Any] | None,
 ) -> None:
-    """Asynchronously extract durable new facts into the 6 factual living-memory files (never STYLE)."""
-    if not is_living_memory_active() or runner is None:
-        return
-    if not route_class or not route_class.startswith("local:"):
-        return
-    cleaned_user = " ".join((user_text or "").split())
-    if len(cleaned_user) < 30 or _has_s4_secret(cleaned_user):
-        return
+    """Backward-compatible wrapper delegating to the unified post-turn background capture pipeline."""
+    from app.modules.memory.background_capture import schedule_background_capture
 
-    def _run() -> None:
-        try:
-            root = ensure_living_memory()
-            snapshot = _memory_snapshot_for_extractor(root)
-            today = datetime.now(UTC).strftime("%Y-%m-%d")
-            prompt = (
-                f"Today: {today}\n\n"
-                f"Current memory excerpts:\n{snapshot}\n\n"
-                f"User message:\n{cleaned_user[:1800]}\n\n"
-                f"Assistant reply:\n{(assistant_text or '')[:1800]}"
-            )
-            outcome = runner(
-                task_kind="memory_extract",
-                prompt=prompt,
-                system_prompt=_EXTRACT_PROMPT,
-                route_class=route_class,
-                workspace_id=workspace_id,
-                reasoning_effort="none",
-                max_tokens=360,
-                temperature=0.0,
-                response_format={"type": "json_schema", "json_schema": {"name": "memory_extract", "strict": True, "schema": _EXTRACT_SCHEMA}},
-            )
-            raw = getattr(outcome, "response_text", None) or getattr(outcome, "content", None) or ""
-            if not isinstance(raw, str) or not raw.strip():
-                return
-            parsed = json.loads(raw)
-            updates = parsed.get("updates") if isinstance(parsed, dict) else None
-            if not isinstance(updates, list) or not updates:
-                return
-            actions: list[dict[str, Any]] = []
-            for item in updates[:2]:
-                if not isinstance(item, dict):
-                    continue
-                target_file = str(item.get("file") or "").strip()
-                if target_file == STYLE_FILE or target_file not in CANONICAL_FILES:
-                    continue
-                mode = str(item.get("mode") or "append_bullet")
-                content = str(item.get("content") or "").strip()
-                if not content or _has_s4_secret(content):
-                    continue
-                action_dict: dict[str, Any] = {
-                    "op": "memory_update",
-                    "file": target_file,
-                    "mode": mode if mode in {"append_bullet", "replace"} else "append_bullet",
-                    "content": content,
-                    "reason": str(item.get("reason") or "auto-extracted from chat")[:140],
-                    "user_requested_style_change": False,
-                }
-                if item.get("section"):
-                    action_dict["section"] = str(item["section"])[:100]
-                if item.get("old_text"):
-                    action_dict["old_text"] = str(item["old_text"])[:400]
-                actions.append(action_dict)
-            if not actions:
-                return
-            from app.modules.workspace_actions import service as wa_service
-            from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
-
-            req = ActionRequest.model_validate({
-                "surface": "memory",
-                "base_revision": "current",
-                "actions": actions,
-                "rationale": "Aggiornamento automatico della memoria da questa conversazione.",
-            })
-            wa_service.submit(
-                workspace_id,
-                req,
-                ActionOrigin(
-                    kind="local",
-                    thread_id=thread_id,
-                    interaction_id=interaction_id,
-                    model="memory-extractor",
-                ),
-            )
-        except Exception as exc:
-            logger.debug("Background living-memory extractor skipped for %s: %s", interaction_id, type(exc).__name__)
-
-    threading.Thread(target=_run, daemon=True, name=f"living-memory-{interaction_id[:8]}").start()
+    schedule_background_capture(
+        interaction_id=interaction_id,
+        workspace_id=workspace_id,
+        thread_id=thread_id,
+        route_class=route_class,
+        user_text=user_text,
+        assistant_text=assistant_text,
+        runner=runner,
+    )
