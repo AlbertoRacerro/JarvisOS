@@ -1611,7 +1611,7 @@ def execute_generic_flow(
     )
 
     solver_tool_id = _solver_tool_id(solver_mode)
-    needed_tools = (solver_tool_id,)
+    needed_tools: tuple[str, ...] = (solver_tool_id,)
     if processors > 1:
         needed_tools += PARALLEL_TOOLS
         if resolved_postprocess.values["surfaces_enabled"]:

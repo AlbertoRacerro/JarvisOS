@@ -469,7 +469,7 @@ def dispatch_generic_cfd_read_tool(
                     "cell_count": surf.get("cell_count"),
                     "field_ranges": field_ranges,
                 })
-            compact = {
+            compact: dict[str, Any] = {
                 key: payload[key]
                 for key in (
                     "status", "reason", "run_id", "solver_mode", "time", "final_time",
@@ -643,7 +643,7 @@ def dispatch_generic_cfd_act_tool(
             for key, val in raw_settings.items():
                 values[key] = val
                 sources[key] = "chat"
-            payload = GenericCfdPostprocessSetupSet(
+            pp_payload = GenericCfdPostprocessSetupSet(
                 settings=SourcedValues(values=values, sources=sources),
                 expected_revision=component_revision,
                 expected_active_version_id=version_id,
@@ -653,7 +653,7 @@ def dispatch_generic_cfd_act_tool(
                 project_id,
                 version_id,
                 component_id,
-                payload,
+                pp_payload,
                 actor=actor,
                 create_undo=True,
             )
