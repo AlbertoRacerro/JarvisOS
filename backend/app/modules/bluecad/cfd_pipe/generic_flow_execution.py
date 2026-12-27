@@ -1874,8 +1874,13 @@ def execute_generic_flow(
             )
 
         if resolved_postprocess.values["surfaces_enabled"] and _latest_time_dir(case_dir, allow_zero=False) is not None:
+            sim_type_str = str(v.get("simulationType", "RAS"))
             functions = _generic_3d_surface_functions(
-                solver_mode, str(v.get("simulationType", "RAS")), patches, resolved_postprocess,
+                solver_mode, sim_type_str, patches, resolved_postprocess,
+            )
+            post_fields = (
+                *functions[GENERIC_FIELDS_3D_FLOW_FUNCTION]["fields"],
+                *functions[GENERIC_FIELDS_3D_WALL_FUNCTION]["fields"],
             )
             dict_path = case_dir / "system" / "postProcess3dDict"
             dict_path.write_text(
@@ -1887,7 +1892,12 @@ def execute_generic_flow(
                 shutil.rmtree(post_root / func_name, ignore_errors=True)
             res_post, _, err_post, _ = run_step(
                 "openfoam_postprocess",
-                ["-case", str(case_dir), "-dict", "system/postProcess3dDict", "-latestTime"],
+                [
+                    "-case", str(case_dir),
+                    "-dict", "system/postProcess3dDict",
+                    "-latestTime",
+                    "-fields", f"({' '.join(post_fields)})",
+                ],
                 "postProcess3d.log", parse_residuals=False,
             )
             if err_post is not None:
@@ -2012,7 +2022,16 @@ def repostprocess_generic_flow(
     tool_runs: list[dict[str, Any]] = []
     if resolved_post.values["surfaces_enabled"]:
         wall_seconds = float(admission.values["wall_seconds"])
-        args = ["-case", str(case_dir), "-dict", "system/postProcess3dDict", "-time", str(final_time)]
+        post_fields = (
+            *surface_functions[GENERIC_FIELDS_3D_FLOW_FUNCTION]["fields"],
+            *surface_functions[GENERIC_FIELDS_3D_WALL_FUNCTION]["fields"],
+        )
+        args = [
+            "-case", str(case_dir),
+            "-dict", "system/postProcess3dDict",
+            "-time", str(final_time),
+            "-fields", f"({' '.join(post_fields)})",
+        ]
         result = run_tool(
             "openfoam_postprocess",
             args,

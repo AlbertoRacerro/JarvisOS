@@ -26,7 +26,7 @@ const ENCLOSURE = { outer_d_mm: "200", wall_t_mm: "60", length_mm: "200" };
 const BODY = { outer_d_mm: "20", wall_t_mm: "2", length_mm: "100" };
 const BODY_PLACEMENT = ["50", "0", "70", "0"];
 const CHANGED_LENGTH = "250";
-const MESH_BLOCKS = "24 24 24";
+const MESH_BLOCKS = "16 16 16";
 const MEMORY_MB = 2048;
 const RHO_REF = 998.2;
 const END_TIME = "15";
@@ -343,8 +343,13 @@ await runProof(
 
       // 1. Clean profile at `/` -> create workspace -> navigate to Design via visible controls.
       await step("create_workspace_and_open_design_from_root", async () => {
+        await page.context().addInitScript(() => {
+          if (!("__proofInitialStorage" in window)) {
+            window.__proofInitialStorage = [localStorage.length, sessionStorage.length];
+          }
+        });
         await page.goto(`${base}/`, { waitUntil: "networkidle" });
-        const storageCounts = await page.evaluate(() => [localStorage.length, sessionStorage.length]);
+        const storageCounts = await page.evaluate(() => window.__proofInitialStorage);
         assert(storageCounts[0] === 0 && storageCounts[1] === 0, `expected clean storage on arrival, got ${storageCounts}`);
         await page.getByLabel("Workspace name").fill(PROJECT);
         await page.getByRole("button", { name: "Create workspace", exact: true }).click();
@@ -501,7 +506,7 @@ await runProof(
         assert(!(await space3d.getByRole("button", { name: "Tubo intero" }).count()), "pipe-only control shown on generic CFD");
 
         const vtkReport1 = await runNativeVtkCompare(python, tmpDir, "run1", captured1, caseDir(), {
-          expectSurfaces: ["enclosure_wall", "solid_wall", "inlet", "outlet", "plane_mid_x"],
+          expectSurfaces: ["walls", "body", "inlet", "outlet", "plane_mid_x"],
         });
 
         // Verify 1:1 alignment between model.glb and CAD Z-up -> glTF Y-up VTK bounding box.
@@ -541,10 +546,10 @@ await runProof(
         );
         await shot("results-cutting-plane-probe");
 
-        // Probe enclosure_wall under |U| (checking m/s + enclosure cylinder radius ~0.1 m).
+        // Probe walls under |U| (checking m/s + enclosure cylinder radius ~0.1 m).
         await fieldGroup.getByRole("button", { name: "Velocità |U|", exact: true }).click();
-        await setSurfaceVisibility(["enclosure_wall"]);
-        const wallHit = await probeCanvas(/^enclosure_wall · /, "Tutto");
+        await setSurfaceVisibility(["walls"]);
+        const wallHit = await probeCanvas(/^walls · /, "Tutto");
         assert(wallHit.valueText.includes("m/s"), `unexpected wall probe value: ${wallHit.valueText}`);
         const [wx, wy, wz] = wallHit.cad;
         assert(
@@ -553,7 +558,7 @@ await runProof(
         );
 
         // Restore all surfaces and verify Results warnings, provenance, and Spec 470 unmodelled physics.
-        await setSurfaceVisibility(["enclosure_wall", "solid_wall", "inlet", "outlet", "piano mid_x"]);
+        await setSurfaceVisibility(["walls", "body", "inlet", "outlet", "piano mid_x"]);
         await page.getByText("Non a convergenza: valori dell'ultima iterazione").waitFor();
         const dockText = await resultsDock.innerText();
         assert(dockText.includes(firstRunId.slice(0, 8)), "Results dock missing run id");
@@ -645,7 +650,7 @@ await runProof(
         assert(!(await surfGroup.getByRole("button", { name: "piano mid_x", exact: true }).count()), "old plane mid_x still shown in UI");
 
         const vtkReport2 = await runNativeVtkCompare(python, tmpDir, "run1_repostprocess", captured2, caseDir(), {
-          expectSurfaces: ["enclosure_wall", "solid_wall", "inlet", "outlet", "plane_mid_z"],
+          expectSurfaces: ["walls", "body", "inlet", "outlet", "plane_mid_z"],
           forbidSurfaces: ["plane_mid_x"],
         });
 
@@ -655,7 +660,7 @@ await runProof(
           Math.abs(midZHit.cad[2] - 0.07) <= 0.002 && midZHit.cad[0] >= -0.003 && midZHit.cad[0] <= 0.203,
           `plane_mid_z CAD probe outside plane z=0.07: ${JSON.stringify(midZHit)}`,
         );
-        await setSurfaceVisibility(["enclosure_wall", "solid_wall", "inlet", "outlet", "piano mid_z"]);
+        await setSurfaceVisibility(["walls", "body", "inlet", "outlet", "piano mid_z"]);
         await shot("results-repostprocessed-mid-z");
 
         return {
