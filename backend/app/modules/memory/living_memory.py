@@ -379,6 +379,8 @@ def apply_memory_update(
         elif mode == "replace":
             if not old_text or not old_text.strip():
                 raise ValueError("old_text is required for replace")
+            if not content.strip():
+                raise ValueError("content must be non-empty for replace")
             count = before.count(old_text)
             if count == 0:
                 raise ValueError("old_text was not found in the target memory file")

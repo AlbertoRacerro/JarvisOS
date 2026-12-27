@@ -785,12 +785,22 @@ def _run_document_turn(
     if pc_unlocked:
         local_route_constraints: dict[str, str | int | float | bool] = {"route_class": route, "is_local": True}
         extra_specs = [
+            ("jarvis.dev_read", "mcp__jarvis__jarvis_dev_read", local_route_constraints),
             ("jarvis.memory_read", "mcp__jarvis__jarvis_memory_read", local_route_constraints),
             ("jarvis.memory_act", "mcp__jarvis__jarvis_memory_act", local_route_constraints),
             (
                 "jarvis.file_edit",
                 "mcp__jarvis__jarvis_file_edit",
                 {**local_route_constraints, "bypass_file_confirm": bool(payload.bypass_file_confirm)},
+            ),
+            (
+                "jarvis.shell_exec",
+                "mcp__jarvis__jarvis_shell",
+                {
+                    **local_route_constraints,
+                    "bypass_file_confirm": bool(payload.bypass_file_confirm),
+                    "isolate_network": True,
+                },
             ),
             ("jarvis.calc_run", "mcp__jarvis__jarvis_python", local_route_constraints),
             ("jarvis.records_read", "mcp__jarvis__jarvis_records_read", local_route_constraints),
@@ -810,14 +820,19 @@ def _run_document_turn(
             allowed_tools.append(tool_name)
             grant_parts.append(f"{tool_name} grant_id={gid}")
         bypass_note = (
-            "Session bypass is ON: jarvis_file_edit applies immediately with backup + Undo."
+            "Session bypass is ON: jarvis_file_edit and mutating jarvis_shell commands apply immediately."
             if payload.bypass_file_confirm
-            else "jarvis_file_edit proposes a unified diff for 1-click Apply + Undo."
+            else "jarvis_file_edit and mutating jarvis_shell commands propose a 1-click Apply card; read-only jarvis_shell commands (systemctl --user status, journalctl --user, git log/status, pytest, nvidia-smi, scripts/commitments.py) run immediately."
         )
+        from zoneinfo import ZoneInfo
+
+        local_now_str = now.astimezone(ZoneInfo("Europe/Rome")).strftime("%Y-%m-%d %H:%M %Z")
         extra_grants_line = (
-            " Local coworking tools are unlocked in this private local thread (web/cloud egress stays blocked): "
+            f" Local time (Italy): {local_now_str} (always report times to the user in Italian local time, converting any UTC timestamps). "
+            "Local coworking tools are unlocked in this private local thread (web/cloud egress stays blocked): "
             + "; ".join(grant_parts)
             + ". Use op=find in jarvis_repo_read for fast cross-PC filename search. "
+            + "For supervisor status/activity, use jarvis_dev_read(op='supervisor') (includes live workers and readable turn log) or jarvis_shell on journalctl/logs, and explain in plain Italian what it is actually doing rather than listing opaque job/directive IDs unless asked. "
             + bypass_note
             + " For web searches only, the user can open a non-private chat."
         )
@@ -1532,6 +1547,19 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
             issued_at=now, expires_at=now + lifetime,
         )
         calc_line = f"{calc_line} mcp__jarvis__jarvis_file_edit grant_id={file_edit_grant_id}."
+    if is_pc_access_enabled() and _turn_route(worker).get("is_local") is True:
+        shell_grant_id = str(uuid4())
+        worker.live_grants[shell_grant_id] = CapabilityGrantRef(
+            grant_id=shell_grant_id, capability_id="jarvis.shell_exec", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+            constraints={
+                **_turn_route(worker),
+                "bypass_file_confirm": bool(bypass_file_confirm),
+                "isolate_network": False,
+            },
+            issued_at=now, expires_at=now + lifetime,
+        )
+        calc_line = f"{calc_line} mcp__jarvis__jarvis_shell grant_id={shell_grant_id}."
     include_datasheet = (
         _has_datasheet_keywords(question)
         or getattr(brief, "surface", None) == "versions"
@@ -1836,14 +1864,14 @@ def _turn_tools(surface: str, question: str = "", ways: Sequence[str] = ()) -> l
         specialized.append("structural_screening_read")
     if words & {"patent", "patents", "prior", "claims", "invention"}:
         specialized.append("patent_read")
-    if words & {"code", "repo", "repository", "source", "file", "files", "python", "bug"}:
-        specialized.extend(["repo_read", "dev_read"])
+    if words & {"code", "repo", "repository", "source", "file", "files", "python", "bug", "git", "test", "pytest", "log", "logs", "terminale", "shell", "comando", "comandi", "servizio", "servizi", "gpu", "vram"}:
+        specialized.extend(["repo_read", "dev_read", "shell"])
     if words & {"coda", "queue", "direttiva", "direttive", "impegni", "supervisor", "supervisore", "priorità", "priorita", "pausa", "lane"}:
-        specialized.extend(["queue_read", "queue_act"])
+        specialized.extend(["queue_read", "queue_act", "dev_read", "shell"])
     if words & {"memoria", "ricorda", "ricordi", "stile", "chat", "conversazione", "conversazioni", "precedenti"}:
         specialized.extend(["memory_read", "memory_act"])
     if is_pc_access_enabled() and (words & {"file", "files", "documento", "documenti", "cartella", "pc", "stl", "freecad", "aggiorna", "modifica", "scrivi", "salva", "trova", "apri"}):
-        specialized.extend(["repo_read", "file_edit", "memory_read", "memory_act"])
+        specialized.extend(["repo_read", "file_edit", "shell", "memory_read", "memory_act"])
     if words & {"research", "paper", "papers", "literature", "study", "studies", "citation", "web"}:
         specialized.extend(["paper_search", "paper_pdf_read"])
     if words & {"blocker", "blockers", "blocco", "blocchi", "coverage", "copertura", "measurement", "measurements", "misura", "misure"}:
@@ -2443,6 +2471,7 @@ _TOOL_ACTIVITY = {
     "jarvis_memory_read": "Consulto la memoria…",
     "jarvis_memory_act": "Aggiorno la memoria…",
     "jarvis_file_edit": "Preparo la modifica al file…",
+    "jarvis_shell": "Eseguo il comando locale…",
     "jarvis_knowledge_read": "Leggo i dati del progetto…",
 }
 

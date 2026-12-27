@@ -1,0 +1,543 @@
+"""Local PC shell execution actions (``surface="local_shell"``) with 3-tier safety, secret scrubbing, and network isolation.
+
+- ``read_only`` commands (git status/log/diff, systemctl --user status/is-active, journalctl --user,
+  ls, rg, grep, ps, nvidia-smi, pytest, ruff, commitments.py read subcommands, etc.) run immediately.
+- ``confirm`` commands (service start/stop/restart, git mutations, builds, arbitrary scripts) propose
+  a 1-click Apply card by default, or execute immediately when the user enabled session bypass.
+- ``blocked`` commands (credential paths, secret env dumps, catastrophic destructive ops, curl|sh)
+  are ALWAYS refused even with session bypass ON.
+- Private local threads enforce kernel network isolation (``unshare --user --map-current-user --net``)
+  so local shell commands cannot reach the internet while still accessing local files, git, GPU,
+  and systemd/journald over the user D-Bus socket.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from app.core.database import open_sqlite_connection
+from app.modules.ai.sensitivity import deterministic_floor_trigger
+from app.modules.workspace_actions.models import (
+    ActionOrigin,
+    ActionOutcome,
+    ActionRequest,
+    ChangeLine,
+    ShellExecAction,
+)
+
+MAX_STDOUT_CHARS = 16_000
+MAX_STDERR_CHARS = 8_000
+DEFAULT_TIMEOUT_S = 30
+MAX_TIMEOUT_S = 120
+_LAST_SHELL_RESULTS: dict[str, dict[str, Any]] = {}
+
+
+def _remember_shell_result(action_id: str, payload: dict[str, Any]) -> None:
+    if len(_LAST_SHELL_RESULTS) >= 64:
+        _LAST_SHELL_RESULTS.pop(next(iter(_LAST_SHELL_RESULTS)))
+    _LAST_SHELL_RESULTS[action_id] = payload
+
+
+def pop_shell_exec_result(action_id: str) -> dict[str, Any]:
+    return _LAST_SHELL_RESULTS.pop(action_id, {})
+
+_SECRET_ENV_SUBSTRINGS = (
+    "KEY",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "CREDENTIAL",
+    "AUTH",
+    "COOKIE",
+    "BEARER",
+    "PRIVATE",
+    "OPENAI_",
+    "ANTHROPIC_",
+    "GEMINI_",
+    "OPENROUTER_",
+    "SLACK_",
+    "AWS_",
+    "AZURE_",
+    "GCP_",
+    "GH_",
+    "GITHUB_",
+)
+_SAFE_ENV_EXACT = frozenset({
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "PATH",
+    "LANG",
+    "TERM",
+    "SHELL",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "JARVISOS_DATA_ROOT",
+    "VIRTUAL_ENV",
+    "PWD",
+    "TZ",
+})
+
+_SECRET_OUTPUT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b"),
+    re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{15,}\b"),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
+)
+
+_BLOCKED_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)(?:^|[\s'\"/])(?:\.ssh|\.gnupg|\.aws|\.netrc|\.config/gh)(?:/|\b)"), "Accesso a credenziali di sistema bloccato."),
+    (re.compile(r"(?i)/etc/shadow\b"), "Accesso a file di sistema sensibili bloccato."),
+    (re.compile(r"(?i)(?:^|[\s;|&])(?:printenv|export\s+-p)\b"), "Dump delle variabili d'ambiente bloccato."),
+    (re.compile(r"(?i)(?:^|[;&|]\s*)env(?:\s*$|\s*[;&|])"), "Dump delle variabili d'ambiente bloccato."),
+    (re.compile(r"(?i)/proc/\d+/environ\b"), "Lettura environ di processi bloccata."),
+    (re.compile(r"(?i)\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:/(?:\s|$|\*)|~(?:\s|$|/)|\$HOME(?:\s|$|/))"), "Rimozione ricorsiva catastrofica bloccata."),
+    (re.compile(r"(?i)\brm\s+-[a-z]*f[a-z]*r[a-z]*\s+(?:/(?:\s|$|\*)|~(?:\s|$|/)|\$HOME(?:\s|$|/))"), "Rimozione ricorsiva catastrofica bloccata."),
+    (re.compile(r"(?i)\b(?:mkfs(?:\.[a-z0-9]+)?|fdisk|parted|wipefs|shutdown|reboot|poweroff|halt)\b"), "Comando distruttivo di sistema bloccato."),
+    (re.compile(r"(?i)\bdd\s+if="), "Comando dd bloccato."),
+    (re.compile(r":\(\)\s*\{"), "Fork bomb bloccata."),
+    (re.compile(r"(?i)\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba|z|da)?sh\b"), "Esecuzione remota piped verso shell bloccata."),
+    (re.compile(r"(?i)\bchmod\s+-R\s+777\s+/"), "Modifica permessi ricorsiva su root bloccata."),
+)
+
+_FORBIDDEN_IN_READONLY_RE = re.compile(
+    r"(?:>>?|<<|`|$\(|\btee\b|\bsed\s+-i|\brm\b|\bmv\b|\bcp\b|\bchmod\b|\bchown\b|\bkill\b|\bpkill\b|\bsudo\b|\bapt(?:-get)?\b|\bpip\s+install\b|\bnpm\s+(?:install|ci|publish)\b|\bcurl\b|\bwget\b)"
+)
+
+_READONLY_SIMPLE_CMDS = frozenset({
+    "ls", "pwd", "cat", "head", "tail", "wc", "stat", "file", "find", "rg", "grep", "egrep", "fgrep",
+    "tree", "which", "type", "uname", "uptime", "df", "du", "free", "ps", "pgrep", "nvidia-smi",
+    "ss", "lsof", "date", "id", "whoami", "hostname", "echo", "printf", "sort", "uniq", "cut", "tr",
+    "awk", "jq", "sed", "dirname", "basename", "realpath", "readlink", "journalctl", "pytest",
+    "true", "false", "test",
+})
+_READONLY_GIT_SUBS = frozenset({
+    "status", "log", "diff", "show", "branch", "rev-parse", "describe", "tag", "grep", "ls-files",
+    "shortlog", "blame", "reflog", "worktree",
+})
+_READONLY_SYSTEMCTL_SUBS = frozenset({
+    "status", "is-active", "is-enabled", "is-failed", "list-units", "list-unit-files", "list-timers",
+    "show", "cat",
+})
+_READONLY_COMMITMENTS_SUBS = frozenset({"list", "show", "summary", "check", "stats"})
+_READONLY_CONTINUITY_SUBS = frozenset({"status", "doctor"})
+_READONLY_ROUTING_SUBS = frozenset({"status", "pick", "report"})
+
+_FORBIDDEN_CWD_PREFIXES = ("/proc", "/sys", "/dev", "/etc", "/root", "/boot")
+
+
+def _canonical(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def clean_shell_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a scrubbed child environment with zero API keys, tokens, or credentials."""
+    src = os.environ if base is None else base
+    env: dict[str, str] = {}
+    for k, v in src.items():
+        ku = k.upper()
+        if any(sub in ku for sub in _SECRET_ENV_SUBSTRINGS):
+            continue
+        if k in _SAFE_ENV_EXACT or ku.startswith("LC_"):
+            env[k] = v
+    # Ensure nvm node + ~/.local/bin are reachable when present
+    path_parts = [p for p in env.get("PATH", "/usr/local/bin:/usr/bin:/bin").split(":") if p]
+    home = Path(env.get("HOME", str(Path.home())))
+    extra_bins: list[str] = [str(home / ".local" / "bin")]
+    nvm_dir = home / ".nvm" / "versions" / "node"
+    if nvm_dir.is_dir():
+        bins = sorted(nvm_dir.glob("*/bin"))
+        if bins:
+            extra_bins.append(str(bins[-1]))
+    for b in reversed(extra_bins):
+        if Path(b).is_dir() and b not in path_parts:
+            path_parts.insert(0, b)
+    env["PATH"] = ":".join(path_parts)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env.setdefault("PAGER", "cat")
+    env.setdefault("SYSTEMD_PAGER", "cat")
+    return env
+
+
+def redact_shell_output(text: str, limit: int) -> tuple[str, bool]:
+    """Scrub secret-like tokens and cap length for safe return to model and SQLite."""
+    cleaned = text
+    for pat in _SECRET_OUTPUT_PATTERNS:
+        cleaned = pat.sub("[redacted]", cleaned)
+    truncated = len(cleaned) > limit
+    if truncated:
+        cleaned = cleaned[:limit] + f"\n… [output troncato a {limit} caratteri su {len(text)}]"
+    return cleaned, truncated
+
+
+def local_shell_has_secret(request: ActionRequest) -> bool:
+    trigger = deterministic_floor_trigger(
+        "\n".join(
+            part
+            for part in (
+                _canonical([action.model_dump(mode="json") for action in request.actions]),
+                request.rationale,
+            )
+            if part
+        )
+    )
+    return bool(trigger and trigger[0] == "S4")
+
+
+def redact_local_shell_request(request: ActionRequest) -> ActionRequest:
+    redacted = [
+        action.model_copy(update={"command": "[redacted]", "reason": None})
+        if isinstance(action, ShellExecAction)
+        else action
+        for action in request.actions
+    ]
+    return request.model_copy(update={"base_revision": "[redacted]", "rationale": None, "actions": redacted})
+
+
+def _segment_is_readonly(segment: str) -> bool:
+    seg = segment.strip()
+    if not seg:
+        return True
+    try:
+        tokens = shlex.split(seg)
+    except ValueError:
+        return False
+    if not tokens:
+        return True
+    # Skip leading KEY=VAL env assignments
+    idx = 0
+    while idx < len(tokens) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tokens[idx]):
+        idx += 1
+    if idx >= len(tokens):
+        return False
+    cmd = Path(tokens[idx]).name
+    rest = tokens[idx + 1:]
+
+    if cmd in _READONLY_SIMPLE_CMDS:
+        if cmd == "find" and any(t in {"-delete", "-exec", "-execdir", "-ok", "-okdir"} for t in rest):
+            return False
+        if cmd == "sed" and any(t == "-i" or t.startswith("-i") for t in rest):
+            return False
+        return True
+    if cmd == "git":
+        # Skip global flags like -C <dir>, --no-pager
+        sub_i = 0
+        while sub_i < len(rest) and rest[sub_i].startswith("-"):
+            if rest[sub_i] in {"-C", "-c", "--git-dir", "--work-tree"}:
+                sub_i += 2
+            else:
+                sub_i += 1
+        if sub_i >= len(rest):
+            return False
+        sub = rest[sub_i]
+        if sub == "worktree":
+            return sub_i + 1 < len(rest) and rest[sub_i + 1] == "list"
+        if sub == "branch":
+            return not any(t in {"-d", "-D", "-m", "-M", "--delete", "--move"} for t in rest[sub_i + 1:])
+        return sub in _READONLY_GIT_SUBS
+    if cmd == "systemctl":
+        non_flags = [t for t in rest if not t.startswith("-")]
+        return bool(non_flags) and non_flags[0] in _READONLY_SYSTEMCTL_SUBS
+    if cmd == "ruff":
+        return bool(rest) and rest[0] == "check" and "--fix" not in rest
+    if cmd in {"python", "python3"}:
+        if len(rest) >= 2 and rest[0] == "-m" and rest[1] in {"pytest", "ruff"}:
+            return rest[1] == "pytest" or (len(rest) >= 3 and rest[2] == "check" and "--fix" not in rest)
+        if rest:
+            script = Path(rest[0]).name
+            sub = rest[1] if len(rest) > 1 else ""
+            if script == "commitments.py":
+                return sub in _READONLY_COMMITMENTS_SUBS
+            if script == "relay_continuity.py":
+                if sub == "roadmap":
+                    return len(rest) >= 3 and rest[2] == "status"
+                return sub in _READONLY_CONTINUITY_SUBS
+            if script == "worker_routing.py":
+                return sub in _READONLY_ROUTING_SUBS
+        return False
+    return False
+
+
+def classify_shell_command(command: str) -> tuple[Literal["blocked", "read_only", "confirm"], str]:
+    """Classify a shell command into blocked, read_only (immediate), or confirm (approval/bypass)."""
+    cmd = command.strip()
+    if not cmd:
+        return "blocked", "Comando vuoto."
+    for pat, reason in _BLOCKED_PATTERNS:
+        if pat.search(cmd):
+            return "blocked", reason
+    # Harmless stderr redirects (2>/dev/null, 2>&1) are standard in read-only inspection commands.
+    cmd_for_ro = re.sub(r"(?:^|\s)2>(?:/dev/null|&1)(?=\s|$|[|;&])", " ", cmd)
+    if _FORBIDDEN_IN_READONLY_RE.search(cmd_for_ro) or "$(" in cmd_for_ro:
+        return "confirm", "Comando potenzialmente mutativo o con redirezione."
+    # Split on pipes, &&, ||, ;, newlines outside quotes (simple conservative split)
+    if any(ch in cmd_for_ro for ch in ("\n", "\r")):
+        return "confirm", "Comando multi-riga: richiede conferma o bypass."
+    segments = re.split(r"\s*(?:\|\||&&|\||;)\s*", cmd_for_ro)
+    if segments and all(_segment_is_readonly(seg) for seg in segments):
+        return "read_only", "Comando di sola lettura."
+    return "confirm", "Comando operativo/mutativo."
+
+
+def resolve_shell_cwd(requested: str | None) -> Path:
+    if requested and requested.strip():
+        raw = requested.strip().replace("\\", "/")
+        if raw.startswith("~/"):
+            cand = Path.home() / raw[2:]
+        else:
+            cand = Path(raw)
+        resolved = cand.resolve()
+    else:
+        default_repo = Path.home() / "src" / "JarvisOS"
+        resolved = default_repo.resolve() if default_repo.is_dir() else Path.home().resolve()
+    posix = resolved.as_posix()
+    if not resolved.is_dir():
+        raise ValueError(f"Directory di lavoro non trovata: {posix}")
+    if any(posix == p or posix.startswith(p + "/") for p in _FORBIDDEN_CWD_PREFIXES):
+        raise PermissionError(f"Directory di lavoro non consentita: {posix}")
+    return resolved
+
+
+def execute_shell_command(
+    command: str,
+    *,
+    cwd: Path,
+    timeout_s: int = DEFAULT_TIMEOUT_S,
+    isolate_network: bool = True,
+) -> dict[str, Any]:
+    """Execute a validated command with scrubbed env, optional network namespace isolation, and capped output."""
+    env = clean_shell_env()
+    clamped_timeout = max(1, min(int(timeout_s), MAX_TIMEOUT_S))
+    argv: list[str]
+    net_isolated = False
+    if isolate_network:
+        unshare = shutil.which("unshare")
+        if not unshare:
+            raise RuntimeError("Isolamento di rete (unshare) non disponibile su questo host.")
+        argv = [unshare, "--user", "--map-current-user", "--net", "--", "bash", "-lc", command]
+        net_isolated = True
+    else:
+        argv = ["bash", "-lc", command]
+
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=str(cwd),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=clamped_timeout,
+            check=False,
+        )
+        timed_out = False
+        exit_code = proc.returncode
+        raw_out = proc.stdout or ""
+        raw_err = proc.stderr or ""
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        exit_code = -1
+        raw_out = (exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""))
+        raw_err = (exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or ""))
+        raw_err = (raw_err + f"\n[timeout dopo {clamped_timeout}s]").strip()
+
+    stdout, out_trunc = redact_shell_output(raw_out, MAX_STDOUT_CHARS)
+    stderr, err_trunc = redact_shell_output(raw_err, MAX_STDERR_CHARS)
+    return {
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "stdout": stdout,
+        "stderr": stderr,
+        "stdout_truncated": out_trunc,
+        "stderr_truncated": err_trunc,
+        "cwd": cwd.as_posix(),
+        "network_isolated": net_isolated,
+    }
+
+
+def _format_preview(action: ShellExecAction, cwd: Path, result: dict[str, Any] | None = None) -> str:
+    header = f"$ {action.command}\n# cwd: {cwd.as_posix()}" + (" · rete isolata" if action.isolate_network else "")
+    if result is None:
+        return header
+    parts = [header, f"# exit_code: {result['exit_code']}"]
+    if result["stdout"]:
+        parts.append(result["stdout"][:4000])
+    if result["stderr"]:
+        parts.append(f"[stderr]\n{result['stderr'][:1500]}")
+    return "\n".join(parts)
+
+
+def submit_local_shell(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
+    from app.modules.workspace_actions.service import _outcome, _store
+
+    if local_shell_has_secret(request):
+        redacted = redact_local_shell_request(request)
+        return _store(
+            _outcome(
+                workspace_id, redacted, origin, "refused", "none",
+                "Comando shell rifiutato.",
+                reason="Rilevato contenuto sensibile o segreto (S4).",
+                reason_code="secret_detected",
+            ),
+            redacted, origin,
+        )
+
+    if origin.kind != "local":
+        return _store(
+            _outcome(
+                workspace_id, request, origin, "refused", "none",
+                "Shell locale consentita solo su chat locale.",
+                reason="I comandi shell sul PC possono essere eseguiti solo da modelli locali.",
+                reason_code="local_only",
+            ),
+            request, origin,
+        )
+
+    action = request.actions[0]
+    if not isinstance(action, ShellExecAction):
+        return _store(
+            _outcome(
+                workspace_id, request, origin, "refused", "none",
+                "Azione shell non valida.",
+                reason="Azione non supportata su local_shell.",
+                reason_code="shell_command_refused",
+            ),
+            request, origin,
+        )
+
+    kind, reason = classify_shell_command(action.command)
+    if kind == "blocked":
+        return _store(
+            _outcome(
+                workspace_id, request, origin, "refused", "none",
+                "Comando bloccato dalla policy di sicurezza.",
+                reason=reason,
+                reason_code="shell_command_refused",
+            ),
+            request, origin,
+        )
+
+    try:
+        cwd = resolve_shell_cwd(action.cwd)
+    except (ValueError, PermissionError, OSError) as exc:
+        return _store(
+            _outcome(
+                workspace_id, request, origin, "refused", "none",
+                "Directory di lavoro non valida.",
+                reason=str(exc),
+                reason_code="shell_cwd_refused",
+            ),
+            request, origin,
+        )
+
+    immediate = kind == "read_only" or action.bypass_confirm
+    if immediate:
+        try:
+            exec_result = execute_shell_command(
+                action.command,
+                cwd=cwd,
+                timeout_s=action.timeout_s,
+                isolate_network=action.isolate_network,
+            )
+        except RuntimeError as exc:
+            return _store(
+                _outcome(
+                    workspace_id, request, origin, "refused", "none",
+                    "Esecuzione shell non disponibile.",
+                    reason=str(exc),
+                    reason_code="shell_isolation_unavailable",
+                ),
+                request, origin,
+            )
+        summary = (
+            f"Comando eseguito (exit {exec_result['exit_code']}): {action.command[:100]}"
+            if not exec_result["timed_out"]
+            else f"Comando scaduto per timeout: {action.command[:100]}"
+        )
+        changes = [ChangeLine(label=cwd.as_posix(), before=None, after=_format_preview(action, cwd, exec_result))]
+        outcome = _outcome(
+            workspace_id, request, origin, "applied", "immediate",
+            summary,
+            changes=changes,
+        )
+        outcome.result_revision = f"exit:{exec_result['exit_code']}"
+        outcome.undo_available = False
+        stored = _store(outcome, request, origin)
+        _remember_shell_result(stored.action_id, {**exec_result, "classification": kind})
+        return stored
+
+    changes = [ChangeLine(label=cwd.as_posix(), before=None, after=_format_preview(action, cwd))]
+    summary = f"Comando da confermare: {action.command[:100]}"
+    outcome = _outcome(
+        workspace_id, request, origin, "proposed", "confirm",
+        summary,
+        changes=changes,
+    )
+    outcome.undo_available = False
+    stored = _store(outcome, request, origin)
+    _remember_shell_result(
+        stored.action_id,
+        {"classification": kind, "cwd": cwd.as_posix(), "network_isolated": action.isolate_network},
+    )
+    return stored
+
+
+def apply_local_shell(workspace_id: str, outcome: ActionOutcome, request: ActionRequest) -> ActionOutcome:
+    from app.modules.workspace_actions.service import ActionError, _save_outcome
+
+    with open_sqlite_connection() as connection:
+        claimed = connection.execute(
+            "UPDATE workspace_actions SET state='applying' WHERE id=? AND workspace_id=? AND state='proposed'",
+            (outcome.action_id, workspace_id),
+        ).rowcount == 1
+        connection.commit()
+    if not claimed:
+        raise ActionError("action_not_applicable", "Questo comando non è più in attesa di conferma.", 409)
+
+    action = request.actions[0]
+    if not isinstance(action, ShellExecAction):
+        raise ActionError("invalid_action", "Azione non supportata su local_shell.", 400)
+    kind, reason = classify_shell_command(action.command)
+    if kind == "blocked":
+        raise ActionError("shell_command_refused", reason, 403)
+    try:
+        cwd = resolve_shell_cwd(action.cwd)
+        exec_result = execute_shell_command(
+            action.command,
+            cwd=cwd,
+            timeout_s=action.timeout_s,
+            isolate_network=action.isolate_network,
+        )
+    except (ValueError, PermissionError, RuntimeError, OSError) as exc:
+        with open_sqlite_connection() as connection:
+            connection.execute(
+                "UPDATE workspace_actions SET state='proposed' WHERE id=? AND workspace_id=? AND state='applying'",
+                (outcome.action_id, workspace_id),
+            )
+            connection.commit()
+        raise ActionError("shell_exec_failed", str(exc), 400) from exc
+
+    now = datetime.now(UTC).isoformat()
+    updated = outcome.model_copy(
+        update={
+            "state": "applied",
+            "summary": f"Comando eseguito (exit {exec_result['exit_code']}): {action.command[:100]}",
+            "changes": [ChangeLine(label=cwd.as_posix(), before=None, after=_format_preview(action, cwd, exec_result))],
+            "result_revision": f"exit:{exec_result['exit_code']}",
+            "undo_available": False,
+            "updated_at": now,
+        }
+    )
+    _save_outcome(updated)
+    return updated

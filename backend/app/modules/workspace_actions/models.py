@@ -37,6 +37,7 @@ Surface = Literal[
     "queue",
     "memory",
     "local_files",
+    "local_shell",
 ]
 
 
@@ -623,6 +624,17 @@ class FileCreateAction(BaseModel):
 LocalFileAction = Annotated[FilePatchAction | FileCreateAction, Field(discriminator="op")]
 
 
+class ShellExecAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["shell_exec"]
+    command: str = Field(min_length=1, max_length=4000)
+    cwd: str | None = Field(default=None, max_length=1024)
+    timeout_s: int = Field(default=30, ge=1, le=120)
+    isolate_network: bool = True
+    bypass_confirm: bool = False
+    reason: str | None = Field(default=None, max_length=240)
+
+
 # ---------------------------------------------------------------- requests and outcomes
 class ActionRequest(BaseModel):
     """One atomic request: all actions apply together at ``base_revision`` or none do."""
@@ -642,6 +654,7 @@ class ActionRequest(BaseModel):
         | QueueAction
         | MemoryAction
         | LocalFileAction
+        | ShellExecAction
     ] = Field(min_length=1, max_length=40)
     rationale: str | None = Field(default=None, max_length=600)
 
@@ -663,6 +676,7 @@ class ActionRequest(BaseModel):
         queue_ops = {"queue_move", "queue_set_state", "queue_add", "queue_close"}
         memory_ops = {"memory_update"}
         local_file_ops = {"file_patch", "file_create"}
+        local_shell_ops = {"shell_exec"}
         if self.surface == "studio":
             if len(self.actions) != 1 or not isinstance(self.actions[0], StudioDraftAction):
                 raise ValueError("A Studio proposal contains exactly one studio_draft action.")
@@ -700,6 +714,10 @@ class ActionRequest(BaseModel):
             if any(action.op not in local_file_ops for action in self.actions):
                 raise ValueError("All actions must match the local_files surface.")
             return self
+        if self.surface == "local_shell":
+            if len(self.actions) != 1 or any(action.op not in local_shell_ops for action in self.actions):
+                raise ValueError("A local_shell request contains exactly one shell_exec action.")
+            return self
         if any(action.op == "set_cfd_study_template" for action in self.actions) and (
                 self.surface != "process" or len(self.actions) != 1):
             raise ValueError("set_cfd_study_template must be the only action in a Process request.")
@@ -713,6 +731,7 @@ class ActionRequest(BaseModel):
                 | queue_ops
                 | memory_ops
                 | local_file_ops
+                | local_shell_ops
             )
             for action in self.actions
         ):

@@ -71,6 +71,7 @@ from app.modules.workspace_actions.models import (
     QueueAction,
     SetCfdStudyTemplate,
     SetKpiPreferences,
+    ShellExecAction,
     StudioDraftAction,
     SurfaceBrief,
     SurfaceRef,
@@ -1606,6 +1607,14 @@ def _safe_refusal_request(request: ActionRequest) -> ActionRequest:
 
         if local_files_has_secret(request):
             return redact_local_files_request(request)
+    if request.surface == "local_shell":
+        from app.modules.workspace_actions.local_shell_actions import (
+            local_shell_has_secret,
+            redact_local_shell_request,
+        )
+
+        if local_shell_has_secret(request):
+            return redact_local_shell_request(request)
     return request
 
 
@@ -1793,6 +1802,10 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
         from app.modules.workspace_actions.local_file_actions import submit_local_files
 
         return submit_local_files(workspace_id, request, origin)
+    if request.surface == "local_shell":
+        from app.modules.workspace_actions.local_shell_actions import submit_local_shell
+
+        return submit_local_shell(workspace_id, request, origin)
     if request.surface == "studio":
         action = request.actions[0]
         if _secret_like(_canonical(action.model_dump(mode="json")), request.rationale):
@@ -2302,6 +2315,7 @@ def _unique_actions(
     | QueueAction
     | MemoryAction
     | LocalFileAction
+    | ShellExecAction
 ]:
     """Drop repeated idempotent assignments, preserving repeated additive actions."""
     actions: list[
@@ -2315,6 +2329,7 @@ def _unique_actions(
         | QueueAction
         | MemoryAction
         | LocalFileAction
+        | ShellExecAction
     ] = []
     seen: set[str] = set()
     for action in request.actions:
@@ -2935,6 +2950,10 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
         from app.modules.workspace_actions.local_file_actions import apply_local_files
 
         return apply_local_files(workspace_id, outcome, request)
+    if outcome.surface == "local_shell":
+        from app.modules.workspace_actions.local_shell_actions import apply_local_shell
+
+        return apply_local_shell(workspace_id, outcome, request)
     if outcome.surface == "process" and request.actions[0].op == "set_cfd_study_template":
         return _apply_study_template(workspace_id, outcome, request, origin)
     # Claim the proposal before any owner mutation. The outcome JSON remains proposed
