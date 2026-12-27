@@ -934,7 +934,7 @@ def test_euler_iate_validation_gci_verdicts_and_plane_d32(tmp_path: Path) -> Non
     assert val._criterion4_flow_verdict(
         flow=40, target_070=target, fit_base_ok=True, fit_fine_ok=True,
         p070_base=ok_plane, p070_fine=ok_plane, control_d32_070=0.002373,
-        control_fit_ok=True, sensitivities={"s1": {"fit_converged": True, "rel_shift_from_base": 0.01}},
+        control_fit_ok=True, sensitivities={f"s{i}": {"fit_converged": True, "rel_shift_from_base": 0.01} for i in range(5)},
     )["verdict"] == "pass"
 
     # Mixed mesh -> "does not decide" (not "miss")
@@ -944,13 +944,13 @@ def test_euler_iate_validation_gci_verdicts_and_plane_d32(tmp_path: Path) -> Non
         control_d32_070=0.002373, control_fit_ok=True, sensitivities=None,
     )["verdict"] == "does not decide"
 
-    # >3% mesh diff even when both outside same side -> "does not decide" (not "miss")
+    # >3% mesh diff with both outside on the same side is still a miss
     assert val._criterion4_flow_verdict(
         flow=100, target_070=0.003212, fit_base_ok=True, fit_fine_ok=True,
         p070_base={"central_d32_m": 0.0036, "half_window_rel_diff": 0.01},
         p070_fine={"central_d32_m": 0.0038, "half_window_rel_diff": 0.01},
         control_d32_070=0.00328, control_fit_ok=True, sensitivities=None,
-    )["verdict"] == "does not decide"
+    )["verdict"] == "miss"
 
     # Both outside same side with <3% mesh diff -> "miss"
     assert val._criterion4_flow_verdict(
@@ -976,7 +976,8 @@ def test_euler_iate_validation_gci_verdicts_and_plane_d32(tmp_path: Path) -> Non
         flow=100, target_070=0.003212, fit_base_ok=True, fit_fine_ok=True,
         p070_base={"central_d32_m": 0.003212, "half_window_rel_diff": 0.01},
         p070_fine={"central_d32_m": 0.003212, "half_window_rel_diff": 0.01},
-        control_d32_070=0.00328, control_fit_ok=True, sensitivities=None,
+        control_d32_070=0.00328, control_fit_ok=True,
+        sensitivities={f"s{i}": {"fit_converged": True, "rel_shift_from_base": 0.01} for i in range(5)},
     )["verdict"] == "pass"
 
     # 5. _check_euler_run log parsing and bounds check

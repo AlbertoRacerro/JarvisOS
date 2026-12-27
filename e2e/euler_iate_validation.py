@@ -2221,6 +2221,10 @@ def _criterion4_flow_verdict(
         d_b is not None and d_f is not None and ((d_b < lo and d_f < lo) or (d_b > hi and d_f > hi))
     )
     control_inside_band = bool(control_d32_070 is not None and lo <= control_d32_070 <= hi)
+    sensitivity_required = flow == 40 or d_b is None or (
+        target_070 * (1 - 2 * PRADES_BAND_REL) <= d_b
+        <= target_070 * (1 + 2 * PRADES_BAND_REL)
+    )
     sensitivity_exceeds_half_band = bool(
         sensitivities
         and any(
@@ -2237,15 +2241,19 @@ def _criterion4_flow_verdict(
         verdict, reason = "does not decide", "0.70 m d32 unavailable"
     elif not (steady_b and steady_f):
         verdict, reason = "does not decide", "half-window relative drift >= 3%"
-    elif not mesh_close:
-        verdict, reason = "does not decide", "base/fine mesh difference >= 3%"
-    elif flow == 40 and (not control_fit_ok or control_d32_070 is None or control_inside_band):
+    elif not control_fit_ok or control_d32_070 is None:
+        verdict, reason = "does not decide", "sources-off control failed or unavailable"
+    elif flow == 40 and control_inside_band:
         verdict, reason = "does not decide", "40 L/min sources-off control landed inside band or failed"
+    elif sensitivity_required and (not sensitivities or len(sensitivities) != 5):
+        verdict, reason = "does not decide", "required open-assumption sensitivities unavailable"
     elif both_outside_same_side:
         if sensitivity_exceeds_half_band:
             verdict, reason = "does not decide", "open-assumption sensitivity moved d32 by > 3%"
         else:
-            verdict, reason = "miss", "both meshes outside band on the same side with < 3% mesh diff"
+            verdict, reason = "miss", "both meshes outside band on the same side"
+    elif not mesh_close:
+        verdict, reason = "does not decide", "base/fine mesh difference >= 3%"
     elif both_inside:
         if sensitivity_exceeds_half_band:
             verdict, reason = "does not decide", "open-assumption sensitivity moved d32 by > 3%"
@@ -2678,7 +2686,7 @@ def _run_c4(
                     d_b is not None
                     and target_070 * (1.0 - 2.0 * PRADES_BAND_REL) <= d_b <= target_070 * (1.0 + 2.0 * PRADES_BAND_REL)
                 )
-                sensitivities = run_sensitivity_set(flow, d_b) if (flow == 40 or within_one_band_of_edge) else None
+                sensitivities = run_sensitivity_set(flow, d_b) if (flow == 40 or d_b is None or within_one_band_of_edge) else None
 
                 judged = _criterion4_flow_verdict(
                     flow=flow,

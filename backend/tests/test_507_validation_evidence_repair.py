@@ -1328,3 +1328,33 @@ def test_c4_clears_active_mesh_after_clean_mesh_before_mid_cfd_expiry(
     assert "active_mesh" not in disk
     assert disk["active_run"]["identifiers"]["run_id"] == "cfd-mid-1"
 
+
+
+@pytest.mark.parametrize(
+    ("base", "fine", "control", "control_fit", "sensitivities", "expected"),
+    [
+        (1.20, 1.30, 1.0, True, None, "miss"),
+        (0.80, 1.20, 1.0, True, None, "does not decide"),
+        (1.00, 1.20, 1.0, True, "complete", "does not decide"),
+        (1.00, 1.00, None, True, "complete", "does not decide"),
+        (1.00, 1.00, 1.0, False, "complete", "does not decide"),
+        (None, 1.00, 1.0, True, None, "does not decide"),
+        (1.00, 1.00, 1.0, True, None, "does not decide"),
+        (1.00, 1.00, 1.0, True, "complete", "pass"),
+    ],
+)
+def test_c4_verdict_mesh_control_and_sensitivity_requirements(
+    base, fine, control, control_fit, sensitivities, expected,
+):
+    val = _load_iate_val()
+    plane = lambda value: {"central_d32_m": value, "half_window_rel_diff": 0.01}  # noqa: E731
+    sensitivity_set = (
+        {f"s{i}": {"fit_converged": True, "rel_shift_from_base": 0.01} for i in range(5)}
+        if sensitivities else None
+    )
+    result = val._criterion4_flow_verdict(
+        flow=100, target_070=1.0, fit_base_ok=True, fit_fine_ok=True,
+        p070_base=plane(base), p070_fine=plane(fine), control_d32_070=control,
+        control_fit_ok=control_fit, sensitivities=sensitivity_set,
+    )
+    assert result["verdict"] == expected
