@@ -1422,12 +1422,27 @@ def _tool_forms() -> dict[str, Any]:
     return {str(tool["name"]): tool.get("inputSchema") for tool in _TOOLS}
 
 
+_LOCAL_PRIVATE_CAPABILITIES = frozenset({
+    "jarvis.repo_read",
+    "jarvis.memory_read",
+    "jarvis.memory_act",
+    "jarvis.file_edit",
+    "jarvis.calc_run",
+    "jarvis.records_read",
+    "jarvis.records_act",
+    "jarvis.queue_read",
+    "jarvis.queue_act",
+})
+
+
 def own_grant_id(live_grants: dict[str, CapabilityGrantRef], capability_id: str, given: object, ref: AgentSessionRef,
                  *, now: datetime) -> str:
     """The permission this conversation already has for this tool, when the model miscopied its id. It never grants one:
     a tool without a live permission stays refused."""
     stated = str(given or "none")
-    if documents_only(live_grants):
+    if documents_only(live_grants) and not is_pc_access_enabled():
+        return stated
+    if documents_only(live_grants) and capability_id not in _LOCAL_PRIVATE_CAPABILITIES:
         return stated
     held = live_grants.get(stated)
     if held is not None and held.capability_id == capability_id:
@@ -1456,9 +1471,11 @@ def dispatch_tool(
 ) -> StructuredToolResult:
     now = datetime.now(UTC)
     # Some tools (including external advice) normally operate without a grant.
-    if documents_only(live_grants) and call.capability_id != "jarvis.repo_read":
-        return StructuredToolResult(call_id=call.call_id, capability_id=call.capability_id,
-                                    status="refused", error_code="capability_denied", completed_at=now)
+    if documents_only(live_grants):
+        allowed_private = _LOCAL_PRIVATE_CAPABILITIES if is_pc_access_enabled() else frozenset({"jarvis.repo_read"})
+        if call.capability_id not in allowed_private:
+            return StructuredToolResult(call_id=call.call_id, capability_id=call.capability_id,
+                                        status="refused", error_code="capability_denied", completed_at=now)
     grant = live_grants.get(call.grant_id)
     error = "capability_denied"
     process_tools = {"jarvis.process_read", "jarvis.process_act"}

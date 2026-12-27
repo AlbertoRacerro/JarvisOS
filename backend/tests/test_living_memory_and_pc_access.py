@@ -38,9 +38,9 @@ from app.modules.workspaces.service import seed_default_workspace
 
 
 def test_verification_ignores_hyphenated_prose_words_but_catches_bad_units() -> None:
-    prose = verify_answer("Dai 142 spin-off analizzati, 3 co-founder e 5 follow-up restano aperti.", [])
+    prose = verify_answer("Dai 142 spin-off analizzati, 3 co-founder, punto 1Marco e punto 2Elena restano aperti.", [])
     assert prose["warning_count"] == 0, prose
-    bad = verify_answer("La massa stimata è 5 kgqq con lunghezza 12 mqqq.", [])
+    bad = verify_answer("La massa stimata è 5 kgqq con lunghezza 12 mqqq e 30 Paqq.", [])
     assert bad["warning_count"] >= 1
 
 
@@ -541,3 +541,285 @@ def test_unlocked_document_turn_allows_local_cowork_tools_and_blocks_web(
     assert "jarvis:living-memory" in sources
     edit_grant = next(g for g in worker.live_grants.values() if g.capability_id == "jarvis.file_edit")
     assert edit_grant.constraints.get("bypass_file_confirm") is True
+
+
+def test_dispatch_tool_allows_local_cowork_tools_under_documents_only_when_pc_access_enabled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Regression test: local_documents=True + PC access must NOT block memory/records/file_edit in dispatch_tool."""
+    from app.modules.agents.hermes.supervisor import own_grant_id
+
+    initialize_database()
+    workspace = seed_default_workspace()
+    ensure_ai_settings()
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "notes.md").write_text("# Notes\nLine 1\n", encoding="utf-8")
+    mem_dir = tmp_path / "mem"
+    monkeypatch.setenv("JARVISOS_DOCUMENT_ROOTS", json.dumps({"Docs": str(docs)}))
+    monkeypatch.setenv("JARVISOS_PC_ACCESS_ENABLED", "1")
+    monkeypatch.setenv("JARVISOS_PC_EXTRA_ROOTS", "{}")
+    monkeypatch.setenv("JARVISOS_MEMORY_DIR", str(mem_dir))
+
+    thread = create_thread(AIThreadCreate(workspace_id=workspace.id, title="Private cowork test"))
+    now = datetime.now(UTC)
+    session = AgentSessionRef(
+        workspace_id=workspace.id,
+        jarvis_thread_id=thread.id,
+        profile_id="isaac",
+        hermes_session_id="hs-priv",
+        upstream_revision="test-rev",
+        generation=1,
+    )
+    grants = {
+        "g-repo": CapabilityGrantRef(
+            grant_id="g-repo",
+            capability_id="jarvis.repo_read",
+            issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace.id, jarvis_thread_id=thread.id),
+            constraints={"local_documents": True, "route_class": "local:llamacpp", "is_local": True, "pc_access": True},
+            issued_at=now,
+            expires_at=now + timedelta(minutes=10),
+        ),
+        "g-mem-act": CapabilityGrantRef(
+            grant_id="g-mem-act",
+            capability_id="jarvis.memory_act",
+            issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace.id, jarvis_thread_id=thread.id),
+            constraints={"route_class": "local:llamacpp", "is_local": True},
+            issued_at=now,
+            expires_at=now + timedelta(minutes=10),
+        ),
+        "g-rec-act": CapabilityGrantRef(
+            grant_id="g-rec-act",
+            capability_id="jarvis.records_act",
+            issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace.id, jarvis_thread_id=thread.id),
+            constraints={"route_class": "local:llamacpp", "is_local": True},
+            issued_at=now,
+            expires_at=now + timedelta(minutes=10),
+        ),
+        "g-file-edit": CapabilityGrantRef(
+            grant_id="g-file-edit",
+            capability_id="jarvis.file_edit",
+            issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace.id, jarvis_thread_id=thread.id),
+            constraints={"route_class": "local:llamacpp", "is_local": True, "bypass_file_confirm": False},
+            issued_at=now,
+            expires_at=now + timedelta(minutes=10),
+        ),
+    }
+
+    # 1. memory_act succeeds even though g-repo carries local_documents=True
+    mem_res = dispatch_tool(
+        StructuredToolCall(
+            call_id="p1",
+            capability_id="jarvis.memory_act",
+            grant_id=own_grant_id(grants, "jarvis.memory_act", "miscopied-id", session, now=now),
+            correlation_id="p1",
+            session_ref=session,
+            arguments={
+                "actions": [{
+                    "op": "memory_update",
+                    "file": "ACTIVE_FOCUS.md",
+                    "mode": "append_bullet",
+                    "section": "Current Priorities",
+                    "content": "Follow up with external marine engineer on Dec 29.",
+                    "reason": "chat update",
+                }]
+            },
+            requested_at=now,
+            deadline_at=now + timedelta(seconds=30),
+        ),
+        live_grants=grants,
+        interaction_id="i-priv-1",
+    )
+    assert mem_res.status == "succeeded" and mem_res.result and mem_res.result["applied"] is True
+
+    # 2. records_act (Development calendar reminder) succeeds under local_documents=True
+    rem_res = dispatch_tool(
+        StructuredToolCall(
+            call_id="p2",
+            capability_id="jarvis.records_act",
+            grant_id="g-rec-act",
+            correlation_id="p2",
+            session_ref=session,
+            arguments={
+                "surface": "development",
+                "actions": [{
+                    "op": "add_reminder",
+                    "title": "Call with marine engineer",
+                    "date": "2026-12-29",
+                    "time": "15:00",
+                    "timezone": "Europe/Rome",
+                }],
+            },
+            requested_at=now,
+            deadline_at=now + timedelta(seconds=30),
+        ),
+        live_grants=grants,
+        interaction_id="i-priv-2",
+    )
+    assert rem_res.status == "succeeded" and rem_res.result and rem_res.result["applied"] is True
+
+    # 3. file_edit succeeds (proposed with diff) under local_documents=True
+    edit_res = dispatch_tool(
+        StructuredToolCall(
+            call_id="p3",
+            capability_id="jarvis.file_edit",
+            grant_id="g-file-edit",
+            correlation_id="p3",
+            session_ref=session,
+            arguments={
+                "actions": [{
+                    "op": "file_patch",
+                    "path": "Docs/notes.md",
+                    "old_text": "Line 1",
+                    "new_text": "Line 1 updated",
+                    "reason": "doc update",
+                }]
+            },
+            requested_at=now,
+            deadline_at=now + timedelta(seconds=30),
+        ),
+        live_grants=grants,
+        interaction_id="i-priv-3",
+    )
+    assert edit_res.status == "succeeded" and edit_res.result and edit_res.result["state"] == "proposed"
+
+    # 4. External/cloud tools remain strictly refused!
+    web_res = dispatch_tool(
+        StructuredToolCall(
+            call_id="p4",
+            capability_id="jarvis.web_search",
+            grant_id="g-repo",
+            correlation_id="p4",
+            session_ref=session,
+            arguments={"query": "ocean waves"},
+            requested_at=now,
+            deadline_at=now + timedelta(seconds=30),
+        ),
+        live_grants=grants,
+        interaction_id="i-priv-4",
+    )
+    assert web_res.status == "refused" and web_res.error_code == "capability_denied"
+
+
+def test_unified_background_capture_memory_agenda_decisions_pdf_and_study(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from app.modules.development.service import list_calendar_allocations, list_roadmap_items
+    from app.modules.memory.background_capture import run_background_capture_now
+    from app.modules.memory.literature_service import list_literature_sources
+    from app.modules.modeling.service import list_decisions
+
+    initialize_database()
+    workspace = seed_default_workspace()
+    ensure_ai_settings()
+    docs = tmp_path / "papers"
+    docs.mkdir()
+    pdf_file = docs / "airlift_degassing_2025.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n")
+    mem_dir = tmp_path / "bg-mem"
+
+    monkeypatch.setenv("JARVISOS_DOCUMENT_ROOTS", json.dumps({"Papers": str(docs)}))
+    monkeypatch.setenv("JARVISOS_PC_ACCESS_ENABLED", "1")
+    monkeypatch.setenv("JARVISOS_PC_EXTRA_ROOTS", "{}")
+    monkeypatch.setenv("JARVISOS_MEMORY_DIR", str(mem_dir))
+
+    ocr_started: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "app.modules.memory.structured_pdf.structured_view",
+        lambda wid, sid, *, start=False: ocr_started.append((wid, sid)) or {"state": "running"},
+    )
+    queued_studies: list[str] = []
+    monkeypatch.setattr(
+        "app.modules.memory.research_jobs.submit_job",
+        lambda wid, question, **kw: queued_studies.append(question) or SimpleNamespace(job_id="res-0000111122223333"),
+    )
+
+    thread = create_thread(AIThreadCreate(workspace_id=workspace.id, title="Background capture test"))
+
+    # Mock runner enforcing the exact real run_ai_task keyword signature!
+    def strict_run_ai_task(
+        *,
+        user_prompt: str,
+        task_kind: str,
+        route_class: str,
+        workspace_id: str,
+        metadata: dict[str, object],
+        structured_output_schema: dict[str, object],
+    ) -> SimpleNamespace:
+        assert task_kind == "general"
+        assert metadata.get("reasoning_effort") == "none"
+        assert "reminders" in structured_output_schema["properties"]  # type: ignore[operator]
+        payload = {
+            "memory_updates": [{
+                "file": "ENGINEERING_AND_SIMULATIONS.md",
+                "mode": "append_bullet",
+                "section": "Active Campaigns",
+                "content": "Airlift riser gas-holdup correlation selected for screening.",
+                "reason": "user technical update",
+            }],
+            "reminders": [{
+                "title": "Chiamata con ingegnere marino",
+                "date": "2026-12-29",
+                "time": "15:00",
+                "description": "Discussione generale su fatica strutturale in mare.",
+            }],
+            "roadmap_items": [{
+                "title": "Verificare correlazione airlift per degasaggio",
+                "item_type": "Investigation",
+                "priority": "High",
+                "must_finish_before": "2027-01-15",
+            }],
+            "decisions": [{
+                "title": "Airlift candidato iniziale per degasaggio",
+                "decision_text": "Valutare colonna airlift come riferimento base per degasaggio.",
+                "rationale": "Bassa complessita meccanica e letteratura consolidata.",
+            }],
+            "local_pdfs": [{
+                "path": "Papers/airlift_degassing_2025.pdf",
+                "title": "Airlift Degassing in Tubular Reactors (2025)",
+            }],
+            "literature_studies": [{
+                "topic": "Airlift degassing mass transfer efficiency in horizontal tubular photobioreactors",
+            }],
+        }
+        return SimpleNamespace(status="success", response=SimpleNamespace(text=json.dumps(payload)))
+
+    counts = run_background_capture_now(
+        interaction_id="i-bg-full-1",
+        workspace_id=workspace.id,
+        thread_id=thread.id,
+        route_class="local:llamacpp",
+        user_text="Il 29 dicembre alle 15:00 ho una chiamata con l'ingegnere marino. Guarda anche Papers/airlift_degassing_2025.pdf.",
+        assistant_text="Perfetto, ne teniamo traccia.",
+        runner=strict_run_ai_task,
+        allow_external_research=True,
+    )
+    assert counts == {"memory": 1, "development": 2, "decisions": 1, "local_pdfs": 1, "studies": 1}
+    assert any("ingegnere marino" in str(r.get("title", "")).lower() for r in list_calendar_allocations(workspace.id))
+    assert any("airlift" in str(r.get("title", "")).lower() for r in list_roadmap_items(workspace.id))
+    assert any("airlift" in d.title.lower() for d in list_decisions(workspace.id))
+    assert len(list_literature_sources(workspace.id).items) == 1
+    assert len(ocr_started) == 1
+    assert len(queued_studies) == 1
+    lit_md = read_memory_file("LITERATURE_AND_PATENTS.md")["content"]
+    assert "airlift_degassing_2025.pdf" in lit_md
+    assert "res-0000111122223333" in lit_md
+
+    # Second pass deduplicates calendar/roadmap/decisions/local PDFs!
+    counts_again = run_background_capture_now(
+        interaction_id="i-bg-full-2",
+        workspace_id=workspace.id,
+        thread_id=thread.id,
+        route_class="local:llamacpp",
+        user_text="Ribadisco la chiamata del 29 dicembre alle 15:00.",
+        assistant_text="Ok.",
+        runner=strict_run_ai_task,
+        allow_external_research=False,
+    )
+    assert counts_again["development"] == 0
+    assert counts_again["decisions"] == 0
+    assert counts_again["local_pdfs"] == 0
