@@ -66,6 +66,7 @@ from app.modules.workspace_actions.models import (
     InsertUnitAfter,
     ProcessAction,
     Quantity,
+    QueueAction,
     SetCfdStudyTemplate,
     SetKpiPreferences,
     StudioDraftAction,
@@ -2232,6 +2233,7 @@ def _unique_actions(
     | FetchEnvironmentProfile
     | DevelopmentRecordAction
     | DecisionRecordAction
+    | QueueAction
 ]:
     """Drop repeated idempotent assignments, preserving repeated additive actions."""
     actions: list[
@@ -2242,6 +2244,7 @@ def _unique_actions(
         | FetchEnvironmentProfile
         | DevelopmentRecordAction
         | DecisionRecordAction
+        | QueueAction
     ] = []
     seen: set[str] = set()
     for action in request.actions:

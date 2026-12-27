@@ -1355,18 +1355,6 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id), constraints=_turn_route(worker),
         issued_at=now, expires_at=now + lifetime,
     )
-    queue_read_grant_id = str(uuid4())
-    worker.live_grants[queue_read_grant_id] = CapabilityGrantRef(
-        grant_id=queue_read_grant_id, capability_id="jarvis.queue_read", issuer="jarvis_policy",
-        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id), constraints=_turn_route(worker),
-        issued_at=now, expires_at=now + lifetime,
-    )
-    queue_act_grant_id = str(uuid4())
-    worker.live_grants[queue_act_grant_id] = CapabilityGrantRef(
-        grant_id=queue_act_grant_id, capability_id="jarvis.queue_act", issuer="jarvis_policy",
-        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id), constraints=_turn_route(worker),
-        issued_at=now, expires_at=now + lifetime,
-    )
     freecad_params_read_grant_id = str(uuid4())
     worker.live_grants[freecad_params_read_grant_id] = CapabilityGrantRef(
         grant_id=freecad_params_read_grant_id, capability_id="jarvis.freecad_params_read", issuer="jarvis_policy",
@@ -1400,10 +1388,31 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         f"mcp__jarvis__jarvis_materials_read grant_id={materials_read_grant_id}; "
         f"mcp__jarvis__jarvis_materials_act grant_id={materials_act_grant_id}; "
         f"mcp__jarvis__jarvis_records_read grant_id={records_read_grant_id}; "
-        f"mcp__jarvis__jarvis_records_act grant_id={records_act_grant_id}; "
-        f"mcp__jarvis__jarvis_queue_read grant_id={queue_read_grant_id}; "
-        f"mcp__jarvis__jarvis_queue_act grant_id={queue_act_grant_id}."
+        f"mcp__jarvis__jarvis_records_act grant_id={records_act_grant_id}."
     )
+    queue_words = set(re.findall(r"[a-zA-ZÀ-ÿ0-9]+", (question or "").lower()))
+    include_queue = (
+        "supervisor_queue" in needs
+        or bool(queue_words & {"coda", "queue", "direttiva", "direttive", "impegni", "supervisor", "supervisore", "priorità", "priorita", "pausa", "lane"})
+    )
+    if include_queue:
+        queue_read_grant_id = str(uuid4())
+        worker.live_grants[queue_read_grant_id] = CapabilityGrantRef(
+            grant_id=queue_read_grant_id, capability_id="jarvis.queue_read", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id), constraints=_turn_route(worker),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        queue_act_grant_id = str(uuid4())
+        worker.live_grants[queue_act_grant_id] = CapabilityGrantRef(
+            grant_id=queue_act_grant_id, capability_id="jarvis.queue_act", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id), constraints=_turn_route(worker),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        calc_line = (
+            f"{calc_line} "
+            f"mcp__jarvis__jarvis_queue_read grant_id={queue_read_grant_id}; "
+            f"mcp__jarvis__jarvis_queue_act grant_id={queue_act_grant_id}."
+        )
     include_datasheet = (
         _has_datasheet_keywords(question)
         or getattr(brief, "surface", None) == "versions"

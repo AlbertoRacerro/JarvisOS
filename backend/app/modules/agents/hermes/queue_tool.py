@@ -47,8 +47,10 @@ def dispatch_queue_read_tool(
     if _outside(grant):
         return None, "capability_denied"
     args = call.arguments if isinstance(call.arguments, dict) else {}
-    lane = args.get("lane") if isinstance(args.get("lane"), str) and args["lane"].strip() else None
-    query = args.get("query").strip().lower() if isinstance(args.get("query"), str) and args["query"].strip() else ""
+    raw_lane = args.get("lane")
+    lane = raw_lane.strip() if isinstance(raw_lane, str) and raw_lane.strip() else None
+    raw_query = args.get("query")
+    query = raw_query.strip().lower() if isinstance(raw_query, str) and raw_query.strip() else ""
     include_paused = bool(args.get("include_paused", False))
     limit_raw = args.get("limit", 25)
     limit = max(1, min(60, int(limit_raw))) if isinstance(limit_raw, int) and not isinstance(limit_raw, bool) else 25

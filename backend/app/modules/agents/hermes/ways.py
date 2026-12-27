@@ -159,6 +159,8 @@ CONVERSATION_RULES = (
     "Default to a concise, direct, scannable answer: lead with the conclusion or recommended order, then only the "
     "concrete points that change a decision. Skip preambles, file-path inventories, and intermediate counting/arithmetic "
     "derivations unless the user explicitly asked for a count reconciliation or file audit; keep checks internal. "
+    "On non-engineering topics (documents, legal/NDA, directives, queue) skip engineering-default boilerplate and "
+    "state any missing fact in one brief line. "
     "Give a fuller multi-option breakdown only when the user explicitly asks to compare/explore in detail or a genuine "
     "multi-option engineering trade-off requires it, and keep each option tight.\n"
     "To a problem or a design question, focus on what helps most: how that piece of the world works, what practitioners "
