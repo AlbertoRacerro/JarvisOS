@@ -179,6 +179,7 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_memory_read", "jarvis_memory_read",
                                   "mcp__jarvis__jarvis_memory_act", "jarvis_memory_act",
                                   "mcp__jarvis__jarvis_file_edit", "jarvis_file_edit",
+                                  "mcp__jarvis__jarvis_shell", "jarvis_shell",
                                   "mcp__jarvis__jarvis_blocker_coverage_act", "jarvis_blocker_coverage_act",
                                   "mcp__jarvis__jarvis_environment_fetch", "jarvis_environment_fetch",
                                   "mcp__jarvis__jarvis_bench_read", "mcp__jarvis__jarvis_bench_run",
@@ -329,6 +330,10 @@ _HERMES_FILE_EDIT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.file_edit", route_id="ai-threads", action_class="PROPOSE",
     label="Propose or (with user session bypass) apply guarded local file edits with diff, backup, and Undo",
 )
+_HERMES_SHELL_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.shell_exec", route_id="ai-threads", action_class="PROPOSE",
+    label="Run guarded local shell commands (read-only immediate; mutating via 1-click Apply or session bypass)",
+)
 _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.blocker_coverage_act", route_id="ai-threads", action_class="PROPOSE",
     label="Create, update, link, or propose measurements on project blockers",
@@ -467,6 +472,8 @@ _TOOL_CAPABILITIES = {
     "mcp__jarvis__jarvis_memory_act": "jarvis.memory_act",
     "jarvis_file_edit": "jarvis.file_edit",
     "mcp__jarvis__jarvis_file_edit": "jarvis.file_edit",
+    "jarvis_shell": "jarvis.shell_exec",
+    "mcp__jarvis__jarvis_shell": "jarvis.shell_exec",
     "jarvis_blocker_coverage_act": "jarvis.blocker_coverage_act",
     "mcp__jarvis__jarvis_blocker_coverage_act": "jarvis.blocker_coverage_act",
     "jarvis_environment_fetch": "jarvis.environment_fetch",
@@ -488,7 +495,7 @@ for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABIL
                     _HERMES_DESIGN_DATASHEET_READ_CAPABILITY,
                     _HERMES_STRUCTURAL_SCREENING_READ_CAPABILITY,
                     _HERMES_FREECAD_FEM_READ_CAPABILITY, _HERMES_FREECAD_FEM_ACT_CAPABILITY,
-                    _HERMES_RECORDS_READ_CAPABILITY, _HERMES_RECORDS_ACT_CAPABILITY, _HERMES_QUEUE_READ_CAPABILITY, _HERMES_QUEUE_ACT_CAPABILITY, _HERMES_MEMORY_READ_CAPABILITY, _HERMES_MEMORY_ACT_CAPABILITY, _HERMES_FILE_EDIT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
+                    _HERMES_RECORDS_READ_CAPABILITY, _HERMES_RECORDS_ACT_CAPABILITY, _HERMES_QUEUE_READ_CAPABILITY, _HERMES_QUEUE_ACT_CAPABILITY, _HERMES_MEMORY_READ_CAPABILITY, _HERMES_MEMORY_ACT_CAPABILITY, _HERMES_FILE_EDIT_CAPABILITY, _HERMES_SHELL_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
                     _HERMES_DEV_READ_CAPABILITY, _HERMES_REPO_READ_CAPABILITY,
                     _HERMES_KNOWLEDGE_READ_CAPABILITY,
                     _HERMES_PAPER_SEARCH_CAPABILITY,
@@ -1424,9 +1431,11 @@ def _tool_forms() -> dict[str, Any]:
 
 _LOCAL_PRIVATE_CAPABILITIES = frozenset({
     "jarvis.repo_read",
+    "jarvis.dev_read",
     "jarvis.memory_read",
     "jarvis.memory_act",
     "jarvis.file_edit",
+    "jarvis.shell_exec",
     "jarvis.calc_run",
     "jarvis.records_read",
     "jarvis.records_act",
@@ -1757,6 +1766,17 @@ def dispatch_tool(
                     from app.modules.agents.hermes.file_edit_tool import dispatch_file_edit_tool
 
                     result, error = dispatch_file_edit_tool(
+                        call,
+                        scope.workspace_id,
+                        error,
+                        grant=grant,
+                        interaction_id=interaction_id,
+                        ai_job_id=ai_job_id,
+                    )
+                elif call.capability_id == "jarvis.shell_exec":
+                    from app.modules.agents.hermes.shell_tool import dispatch_shell_tool
+
+                    result, error = dispatch_shell_tool(
                         call,
                         scope.workspace_id,
                         error,
@@ -2596,9 +2616,11 @@ class HermesSupervisor:
                 if is_pc_access_enabled():
                     local_private_tools = {
                         "mcp__jarvis__jarvis_repo_read",
+                        "mcp__jarvis__jarvis_dev_read",
                         "mcp__jarvis__jarvis_memory_read",
                         "mcp__jarvis__jarvis_memory_act",
                         "mcp__jarvis__jarvis_file_edit",
+                        "mcp__jarvis__jarvis_shell",
                         "mcp__jarvis__jarvis_python",
                         "mcp__jarvis__jarvis_records_read",
                         "mcp__jarvis__jarvis_records_act",

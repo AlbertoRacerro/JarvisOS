@@ -212,13 +212,14 @@ NEEDS: dict[str, tuple[str, tuple[str, ...]]] = {
     "drawing": ("the shape of a part: draw, change or read its sketch; ask for a paper sketch only if "
                 "ambiguity blocks a result", ("cad_draft_read", "cad_draft")),
     "spreadsheet": ("the named parameters of a FreeCAD file", ("freecad_params_read", "freecad_params_act")),
-    "supervisor_queue": ("read, reorder, pause, resume, add, split or close tasks and directives in the supervisor work queue",
-                         ("queue_read", "queue_act")),
+    "supervisor_queue": ("read, reorder, pause, resume, add, split or close tasks and directives in the supervisor work queue, or inspect/control the supervisor service",
+                         ("queue_read", "queue_act", "dev_read", "shell")),
     "local_files": ("read, find, create or edit local files and documents on the user's computer",
-                    ("repo_read", "file_edit")),
+                    ("repo_read", "file_edit", "shell")),
     "memory": ("read, update, or search living project memory, past chats, or adjust Jarvis collaboration style",
                ("memory_read", "memory_act")),
-    "code": ("how Jarvis itself is built or is running", ("repo_read", "dev_read")),
+    "code": ("how Jarvis itself is built or is running, git/tests/logs/services/terminal commands",
+             ("repo_read", "dev_read", "shell")),
 }
 
 _NUMBER_CHECK_WAYS = frozenset({"explore", "challenge", "source", "brainstorm", "advice", "deep_research"})

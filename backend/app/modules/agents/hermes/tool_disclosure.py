@@ -89,8 +89,8 @@ TOOL_AREAS: dict[str, dict[str, Any]] = {
         ),
     },
     "code_dev": {
-        "description": "Repository & local PC file reading/editing, JarvisOS runtime/dev inspection, and editable supervisor queue.",
-        "tools": ("jarvis_dev_read", "jarvis_repo_read", "jarvis_file_edit", "jarvis_queue_read", "jarvis_queue_act"),
+        "description": "Repository & local PC file reading/editing, local bash shell (git, systemd, journalctl, pytest, scripts), JarvisOS runtime/dev inspection, and editable supervisor queue.",
+        "tools": ("jarvis_dev_read", "jarvis_repo_read", "jarvis_file_edit", "jarvis_shell", "jarvis_queue_read", "jarvis_queue_act"),
     },
 }
 
