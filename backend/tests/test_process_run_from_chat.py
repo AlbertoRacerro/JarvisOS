@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from app.core.database import initialize_database
 from app.modules.agents.hermes import process_run
 from app.modules.agents.hermes.supervisor import UPSTREAM_REVISION, dispatch_tool, refusal_message
 from app.modules.agents.hermes.worker_shim import Worker
@@ -121,6 +122,7 @@ EDIT = [{"op": "set_value", "target": "S1", "property": "pressure", "value": {"v
 
 @pytest.fixture()
 def applied(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    initialize_database()
     seen: dict[str, Any] = {"bases": [], "runs": []}
 
     def submit(_workspace_id: str, request: Any, _origin: Any) -> Any:

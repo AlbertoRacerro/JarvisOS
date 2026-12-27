@@ -5,8 +5,7 @@ from dataclasses import dataclass
 
 BASE_PRESENTATION_INSTRUCTIONS = (
     "Use LaTeX for formulas ($...$ inline, $$...$$ display); escape plain currency, e.g. \\$5. "
-    "Ask for a paper sketch only when a specific geometry, layout, or connection ambiguity blocks a reliable result. "
-    "Name the view needed and the missing dimension or relationship; never make a sketch a routine step."
+    "Ask for a paper sketch only when geometry/layout ambiguity blocks a result (name view & missing dimension)."
 )
 
 SHELDON_INSTRUCTION_BLOCK = (

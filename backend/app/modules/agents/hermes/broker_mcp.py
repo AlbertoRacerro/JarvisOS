@@ -405,15 +405,12 @@ _CAD_DRAFT_READ_TOOL = {
 _CAD_DRAFT_TOOL = {
     "name": "jarvis_cad_draft",
     "description": (
-        "Interpret an attached paper sketch with op='interpret_paper_sketch', listing typed per-dimension values, "
-        "units, provenance and required destinations; mark illegible required values unreadable with no value. "
-        "Render an ordinary CAD chat sketch (op='render_sketch') or create an on-request CAD draft in Design -> CAD (op='create_draft'). "
-        "Read stored designs first with jarvis_cad_draft_read, copy stored parts with source.stored, use typed parts where available and draft_body otherwise, "
-        "default to render_sketch (mode='2d' for flat/layout sketches, mode='3d' with STL when 3D helps), "
-        "Ask for a paper sketch only when a genuine geometry, layout, or connection ambiguity blocks a reliable result; "
-        "name the needed view and missing dimension or relationship. For a photo, report each dimension's provenance "
-        "and unreadable values; only a server-recorded user confirmation can authorize its CAD or Process handoff. "
-        "Use create_draft for ordinary non-photo sketches only when the engineer asks to save a draft in Design -> CAD."
+        "Interpret an attached paper sketch (op='interpret_paper_sketch') with per-dimension values, units, provenance, "
+        "and required destinations; mark illegible required values unreadable with no value. "
+        "Render a CAD chat sketch (op='render_sketch', mode='2d'|'3d') or save an on-request CAD draft (op='create_draft'). "
+        "Read stored designs first with jarvis_cad_draft_read; use source.stored to copy parts. "
+        "Ask for a paper sketch only when geometry/layout/connection ambiguity blocks a reliable result (name view & missing dimension). "
+        "Photo-derived CAD/Process handoff requires server-recorded user confirmation."
     ),
     "inputSchema": {
         "type": "object",
