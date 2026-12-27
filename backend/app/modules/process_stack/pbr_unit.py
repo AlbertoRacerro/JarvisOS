@@ -75,6 +75,9 @@ HRT_RANGE_D: Final = (0.1, 100.0)
 TEMPERATURE_DIFFERS_K: Final = 5.0
 VAPOR_LIMIT: Final = 1e-6
 _EPS: Final = 2.220446049250313e-16
+MONOTONE_LIGHT_FORMS: Final = frozenset({"light.monod", "light.hill"})
+INHIBITORY_LIGHT_FORMS: Final = frozenset({"light.haldane", "light.steele", "light.eilers_peeters_steady"})
+INHIBITORY_SCAN_POINTS: Final = 16
 
 PARAMETERS: Final = (
     "tube_inner_diameter", "tube_length", "tube_count", "liquid_velocity", "pump_efficiency",
@@ -209,25 +212,60 @@ class Growth:
             return forms.light_eilers_peeters_steady(irradiance, *self.light_parameters)
         return forms.light_hill(irradiance, *self.light_parameters)
 
+    def _depth(self) -> float:
+        return self.diameter if self.optics_geometry != "flat_slab" or self.slab_depth_m is None else self.slab_depth_m
+
+    def _check_optical_domain(self, biomass: float) -> float:
+        if not math.isfinite(biomass) or biomass < 0.0:
+            raise PbrFailure(
+                "PBR_NONPHYSICAL_STATE",
+                f"The culture biomass state ({biomass!r} kg/m³) is not finite and non-negative.",
+                {"biomass_kg_m3": biomass},
+            )
+        tau = self.extinction * biomass * self._depth()
+        if not math.isfinite(tau) or tau < 0.0:
+            raise PbrFailure(
+                "PBR_NONPHYSICAL_STATE",
+                f"The optical depth ({tau!r}) is not finite and non-negative.",
+                {"optical_depth": tau, "biomass_kg_m3": biomass},
+            )
+        if tau > cylinder.TAU_MAX:
+            raise _optics_failure(self, biomass)
+        return tau
+
+    def _peak_light_factor(self, incident: float) -> float:
+        if incident <= 0.0:
+            return 0.0
+        if self.optics_geometry == "flat_slab":
+            denom = 1.0 - self.front_wall_albedo * self.back_wall_albedo
+            max_local = incident * (1.0 + self.back_wall_albedo) / max(denom, 1e-12)
+        else:
+            max_local = incident
+        if self.light_form == "light.haldane":
+            K_I, K_i = self.light_parameters
+            i_opt = math.sqrt(K_I * K_i)
+            return self._light_scalar(min(max_local, i_opt))
+        if self.light_form == "light.steele":
+            I_opt = self.light_parameters[0]
+            return 1.0 if max_local >= I_opt else self._light_scalar(max_local)
+        if self.light_form == "light.eilers_peeters_steady":
+            I_opt = self.light_parameters[0]
+            return 1.0 if max_local >= I_opt else self._light_scalar(max_local)
+        return self._light_scalar(max_local)
+
     def light(self, par: float, biomass: float, diffuse_fraction: float | None = None) -> float:
+        tau = self._check_optical_domain(biomass)
         if par <= 0.0:
             return 0.0
         incident = par * self.wall_transmittance
         if incident <= 0.0:
             return 0.0
         if self.optics_geometry == "flat_slab":
-            depth = self.diameter if self.slab_depth_m is None else self.slab_depth_m
-            tau = slab.optical_depth(self.extinction, biomass, depth)
-            if tau > cylinder.TAU_MAX:
-                raise _optics_failure(self, biomass)
             return slab.response_average_tau(
                 self._light_response, incident, tau, self.back_wall_albedo, self.front_wall_albedo
             )
-        tau = cylinder.optical_depth(self.extinction, biomass, self.diameter)
         if tau <= 0.0:
             return self._light_scalar(incident)
-        if tau > cylinder.TAU_MAX:
-            raise _optics_failure(self, biomass)
         return cylinder.response_average_tau(
             self._light_response, incident, tau,
             self.diffuse_fraction if diffuse_fraction is None else diffuse_fraction
@@ -240,12 +278,23 @@ class Growth:
     def rates_at(self, par: float, temperature: float, biomass: float, nitrogen: float,
                  diffuse_fraction: float | None = None) -> tuple[float, float]:
         """Evaluate the reviewed hourly biological rates at explicit environmental inputs."""
+        self._check_optical_domain(biomass)
         thermal = self.thermal(temperature)
         growth = 0.0
         if par > 0.0 and thermal > 0.0:
             growth = (self.mu_max_h * self.light(par, biomass, diffuse_fraction) * thermal
                       * nitrogen_factor(nitrogen, self.nitrogen_half_saturation))
         return growth, self.loss(par)
+
+    def peak_net_growth(self, hour: float) -> float:
+        par, temperature = self.environment(hour)
+        thermal = self.thermal(temperature)
+        growth = 0.0
+        incident = par * self.wall_transmittance
+        if incident > 0.0 and thermal > 0.0:
+            growth = (self.mu_max_h * self._peak_light_factor(incident) * thermal
+                      * nitrogen_factor(self.inlet[1], self.nitrogen_half_saturation))
+        return growth - self.loss(par)
 
     def thin_net_growth(self, hour: float) -> float:
         par, temperature = self.environment(hour)
@@ -356,6 +405,28 @@ def thin_growth_rate(growth: Growth) -> float:
         value, _ = quad(growth.thin_net_growth, start, stop, epsabs=LAMBDA_EPSABS, epsrel=LAMBDA_EPSREL, limit=200)
         total += value
     return total / 24.0
+
+
+def peak_growth_rate(growth: Growth) -> float:
+    """Upper-bound daily net growth rate across all optical depths/irradiances at N = N_in, in h⁻¹."""
+    from scipy.integrate import quad
+
+    points = growth.breakpoints()
+    total = 0.0
+    for start, stop in zip(points, points[1:], strict=False):
+        if stop - start <= 1e-12:
+            continue
+        value, _ = quad(growth.peak_net_growth, start, stop, epsabs=LAMBDA_EPSABS, epsrel=LAMBDA_EPSREL, limit=200)
+        total += value
+    return total / 24.0
+
+
+def is_inhibitory_light_form(light_form: str) -> bool:
+    return light_form in INHIBITORY_LIGHT_FORMS
+
+
+def _is_inhibitory_self_shading(growth: Growth) -> bool:
+    return is_inhibitory_light_form(growth.light_form) and growth.extinction > 0.0
 
 
 @dataclass
@@ -489,6 +560,16 @@ class _Solution:
     bracket: tuple[float, float]
     map_evaluations: int
     root_residual: float
+    inhibitory_self_shading: bool = False
+    scan_interval: tuple[float, float] | None = None
+    scan_points: int | None = None
+    domain_limit: str | None = None
+    domain_cap_kg_m3: float | None = None
+    lambda_upper_h: float | None = None
+    alternative_branches: tuple[tuple[float, float], ...] = ()
+    coexistence_with_washout: bool = False
+    unstable_threshold_bracket: tuple[float, float] | None = None
+    failed_scan_trials: int = 0
 
 
 def _no_finite(growth: Growth, lambda_h: float, reason: str, detail: dict[str, Any] | None = None) -> PbrFailure:
@@ -523,6 +604,197 @@ def _linear_fixed_point(growth: Growth, clock: _Clock) -> tuple[float, int]:
     return -beta / slope, 2
 
 
+def _inhibitory_unresolved(
+    growth: Growth,
+    lambda_h: float,
+    scan_low: float,
+    scan_high: float,
+    scan_points: int,
+    termination_reason: str,
+    detail: dict[str, Any] | None = None,
+) -> PbrFailure:
+    # Keep key facts in the first sentence (<= 160 chars) for PbrResults.tsx firstSentence and 240-char briefs.
+    message = (
+        f"Scan [{scan_low:.3g}, {scan_high:.3g}] kg/m³ ({scan_points} pts, res {X_RESOLUTION:g}): "
+        f"{termination_reason}; sub-grid lobe or coexistence uncertain. "
+        f"Λ = {lambda_h:.4g} 1/h, D = {growth.dilution_h:.4g} 1/h; adjust HRT, PAR, or k_X."
+    )
+    return PbrFailure(
+        "PBR_BRANCH_UNRESOLVED",
+        message,
+        {
+            "lambda_h": lambda_h,
+            "dilution_h": growth.dilution_h,
+            "resolution_kg_m3": X_RESOLUTION,
+            "scan_interval_kg_m3": [scan_low, scan_high],
+            "scan_points": scan_points,
+            "termination_reason": termination_reason,
+            **(detail or {}),
+        },
+    )
+
+
+def _inhibitory_scan_grid(x_in: float, x_low: float, x_domain_max: float) -> list[float]:
+    log_min = max(x_low, X_RESOLUTION)
+    if x_domain_max <= log_min:
+        pts = [0.0, x_domain_max] if x_in > 0.0 else [x_domain_max]
+    else:
+        ratio = x_domain_max / log_min
+        pts = [log_min * (ratio ** (idx / (INHIBITORY_SCAN_POINTS - 1))) for idx in range(INHIBITORY_SCAN_POINTS)]
+        pts[0] = log_min
+        pts[-1] = x_domain_max
+        if x_in > 0.0:
+            pts.append(0.0)
+            if log_min < x_in < x_domain_max:
+                pts.append(x_in)
+    pts.sort()
+    dedup: list[float] = []
+    for val in pts:
+        if not dedup or abs(val - dedup[-1]) > 1e-12 * max(1.0, abs(val)):
+            dedup.append(val)
+    return dedup
+
+
+def _solve_inhibitory(growth: Growth, clock: _Clock, lambda_h: float) -> _Solution:
+    """Bounded deterministic scan + highest-branch selection for inhibitory self-shading (spec 517)."""
+    x_in, _, _ = growth.inlet
+    q, dilution = growth.nitrogen_quota, growth.dilution_h
+    cap = _tau_cap(growth)
+    x_low = 0.0 if x_in > 0.0 else X_RESOLUTION
+    if q > 0.0:
+        x_nitrogen = growth.z_in / q
+        if x_in == 0.0 and x_nitrogen <= X_RESOLUTION:
+            raise _inhibitory_unresolved(
+                growth, lambda_h, x_low, x_nitrogen, 0,
+                "nitrogen-limited upper bound at or below resolution",
+                {"upper_bound_kg_m3": x_nitrogen},
+            )
+        x_domain_max = min(x_nitrogen, cap)
+        domain_limit = "optical_cap" if cap < x_nitrogen else "nitrogen_cap"
+    else:
+        x_domain_max = cap
+        domain_limit = "optical_cap"
+    if x_low > x_domain_max:
+        if x_low > cap:
+            raise _optics_failure(growth, x_low)
+        raise _inhibitory_unresolved(
+            growth, lambda_h, x_low, x_domain_max, 0,
+            "lower bound exceeds feasible domain",
+            {"upper_bound_kg_m3": x_domain_max},
+        )
+    lambda_upper = peak_growth_rate(growth)
+    if x_in == 0.0 and lambda_upper < dilution * (1.0 - TIE_REL):
+        return _Solution(
+            "washout", lambda_h, 0.0, (0.0, 0.0), 0, 0.0,
+            inhibitory_self_shading=True, domain_limit=domain_limit,
+            domain_cap_kg_m3=x_domain_max, lambda_upper_h=lambda_upper,
+        )
+
+    grid = _inhibitory_scan_grid(x_in, x_low, x_domain_max)
+    func = _Map(growth, clock)
+    trials: list[tuple[float, float | None, str | None]] = []
+    for x0 in grid:
+        clock.check()
+        try:
+            trials.append((x0, func(x0), None))
+        except PbrFailure as exc:
+            trials.append((x0, None, exc.code))
+
+    # Split into contiguous valid segments so a bracket never spans a failed trial.
+    segments: list[list[tuple[float, float]]] = []
+    current: list[tuple[float, float]] = []
+    failed_codes: list[str] = []
+    for x0, fx, err_code in trials:
+        if fx is None:
+            if err_code:
+                failed_codes.append(err_code)
+            if current:
+                segments.append(current)
+                current = []
+        else:
+            current.append((x0, fx))
+    if current:
+        segments.append(current)
+
+    stable_brackets: list[tuple[float, float, float, float]] = []
+    unstable_brackets: list[tuple[float, float]] = []
+    for seg in segments:
+        for idx in range(len(seg) - 1):
+            x_a, f_a = seg[idx]
+            x_b, f_b = seg[idx + 1]
+            tol_a, tol_b = _residual_tolerance(x_a), _residual_tolerance(x_b)
+            if abs(f_a) <= tol_a and x_a > 0.0 and (x_in > 0.0 or x_a > X_RESOLUTION * (1.0 + 1e-9)):
+                prev_f = seg[idx - 1][1] if idx > 0 else None
+                if (prev_f is not None and prev_f > _residual_tolerance(seg[idx - 1][0])) or f_b < -tol_b:
+                    stable_brackets.append((x_a, f_a, x_a, f_a))
+            if f_a > tol_a and f_b <= tol_b:
+                stable_brackets.append((x_a, f_a, x_b, f_b))
+            elif f_a < -tol_a and f_b > tol_b:
+                unstable_brackets.append((x_a, x_b))
+        if seg:
+            x_last, f_last = seg[-1]
+            if (abs(f_last) <= _residual_tolerance(x_last) and x_last > 0.0
+                    and (x_in > 0.0 or x_last > X_RESOLUTION * (1.0 + 1e-9))
+                    and len(seg) >= 2 and seg[-2][1] > _residual_tolerance(seg[-2][0])):
+                stable_brackets.append((x_last, f_last, x_last, f_last))
+
+    # Refine from highest to lowest stable positive bracket.
+    for idx in range(len(stable_brackets) - 1, -1, -1):
+        x_a, f_a, x_b, f_b = stable_brackets[idx]
+        try:
+            if x_a == x_b or abs(f_b) <= _residual_tolerance(x_b):
+                cand = _Root(x_b, (x_a, x_b), f_b, 0)
+            else:
+                cand = _brent(func, x_a, f_a, x_b, f_b)
+        except PbrFailure:
+            continue
+        if x_in == 0.0 and cand.x <= X_RESOLUTION * (1.0 + 1e-9):
+            continue
+        alternatives = tuple((b[0], b[2]) for b in stable_brackets[:idx])
+        coexistence = x_in == 0.0 and (lambda_h < dilution or len(unstable_brackets) > 0)
+        return _Solution(
+            "productive", lambda_h, cand.x, cand.bracket, len(func.points), cand.residual,
+            inhibitory_self_shading=True, scan_interval=(grid[0], grid[-1]),
+            scan_points=len(grid), domain_limit=domain_limit, domain_cap_kg_m3=x_domain_max,
+            lambda_upper_h=lambda_upper, alternative_branches=alternatives,
+            coexistence_with_washout=coexistence,
+            unstable_threshold_bracket=unstable_brackets[-1] if unstable_brackets else None,
+            failed_scan_trials=len(failed_codes),
+        )
+
+    # No stable positive root was resolved. Never return "washout" here.
+    valid_points = [pt for seg in segments for pt in seg]
+    if not valid_points:
+        if all(code == "PBR_OPTICS_OUT_OF_RANGE" for code in failed_codes):
+            raise _optics_failure(growth, cap)
+        raise _inhibitory_unresolved(
+            growth, lambda_h, grid[0], grid[-1], len(grid),
+            "all scan trials failed",
+            {"failed_codes": failed_codes, "domain_limit": domain_limit, "upper_bound_kg_m3": x_domain_max},
+        )
+    last_x, last_f = valid_points[-1]
+    if last_f > _residual_tolerance(last_x) and (
+        domain_limit == "optical_cap" or "PBR_OPTICS_OUT_OF_RANGE" in failed_codes
+    ):
+        raise _optics_failure(growth, cap)
+    if failed_codes:
+        reason = "scan truncated by failed trials"
+    elif last_f > _residual_tolerance(last_x) and domain_limit == "nitrogen_cap":
+        reason = "nitrogen cap reached without sign change"
+    else:
+        reason = "no lobe resolved (peak >= D)"
+    raise _inhibitory_unresolved(
+        growth, lambda_h, grid[0], grid[-1], len(grid), reason,
+        {
+            "domain_limit": domain_limit,
+            "upper_bound_kg_m3": x_domain_max,
+            "lambda_upper_h": lambda_upper,
+            "failed_scan_trials": len(failed_codes),
+            "failed_codes": failed_codes,
+        },
+    )
+
+
 def solve_periodic(growth: Growth, clock: _Clock) -> _Solution:
     """Branch rule + bracketed root of the 24-hour map (spec 170 capability 4)."""
     x_in, n_in, _ = growth.inlet
@@ -543,6 +815,8 @@ def solve_periodic(growth: Growth, clock: _Clock) -> _Solution:
             raise _no_finite(growth, lambda_h, "growth does not depend on biomass (q = 0 and k_X = 0) and Λ > D, "
                              "so the only periodic state is an unstable washout.")
         return _Solution("washout", lambda_h, 0.0, (0.0, 0.0), 0, 0.0)
+    if _is_inhibitory_self_shading(growth):
+        return _solve_inhibitory(growth, clock, lambda_h)
     if x_in == 0.0 and lambda_h < dilution:
         return _Solution("washout", lambda_h, 0.0, (0.0, 0.0), 0, 0.0)
 
@@ -1057,11 +1331,32 @@ def evaluate_pbr(unit: dict[str, Any], inlet: dict[str, Any], context: JarvisUni
     }
     findings = []
     if solution.branch == "washout":
-        findings.append(_finding("warning", "PBR_WASHOUT", tag,
-                                 f"Washout: thin-culture growth Λ = {solution.lambda_h:.4g} 1/h does not exceed dilution "
-                                 f"D = {dilution_h:.4g} 1/h, so no biomass is retained. Lengthen HRT above "
-                                 f"{(1.0 / solution.lambda_h / 24.0) if solution.lambda_h > 0 else math.inf:.3g} d or "
-                                 "improve light/nitrogen."))
+        if solution.inhibitory_self_shading and solution.lambda_upper_h is not None:
+            findings.append(_finding(
+                "warning", "PBR_WASHOUT", tag,
+                f"Washout: thin-culture Λ = {solution.lambda_h:.4g} 1/h and peak self-shaded growth "
+                f"Λ_upper = {solution.lambda_upper_h:.4g} 1/h are both below dilution D = {dilution_h:.4g} 1/h, "
+                "so no productive periodic state can be sustained."))
+        else:
+            findings.append(_finding("warning", "PBR_WASHOUT", tag,
+                                     f"Washout: thin-culture growth Λ = {solution.lambda_h:.4g} 1/h does not exceed dilution "
+                                     f"D = {dilution_h:.4g} 1/h, so no biomass is retained. Lengthen HRT above "
+                                     f"{(1.0 / solution.lambda_h / 24.0) if solution.lambda_h > 0 else math.inf:.3g} d or "
+                                     "improve light/nitrogen."))
+    if solution.inhibitory_self_shading and solution.coexistence_with_washout:
+        findings.append(_finding(
+            "warning", "PBR_BRANCH_COEXISTENCE", tag,
+            f"Coexistence with washout: thin-culture Λ = {solution.lambda_h:.4g} 1/h < D = {dilution_h:.4g} 1/h, "
+            "so low-density inoculum decays to washout while self-shading sustains the selected highest productive branch."))
+    if solution.inhibitory_self_shading and solution.alternative_branches:
+        findings.append(_finding(
+            "info", "PBR_ALTERNATIVE_BRANCHES", tag,
+            f"Resolved {len(solution.alternative_branches)} lower stable branch(es) in addition to the selected "
+            f"highest branch within {solution.domain_limit or 'domain'} ({solution.domain_cap_kg_m3:.4g} kg/m³)."))
+    if solution.inhibitory_self_shading and solution.failed_scan_trials > 0:
+        findings.append(_finding(
+            "info", "PBR_SCAN_TRIALS_SKIPPED", tag,
+            f"{solution.failed_scan_trials} scan trial(s) hit optical or non-physical limits and were excluded from bracketing."))
     if not HRT_RANGE_D[0] <= hrt_d <= HRT_RANGE_D[1]:
         findings.append(_finding("warning", "PBR_HRT_OUT_OF_RANGE", tag,
                                  f"Hydraulic residence time {hrt_d:.3g} d (process-inlet basis) is outside the 0.1–100 d "
@@ -1109,7 +1404,54 @@ def evaluate_pbr(unit: dict[str, Any], inlet: dict[str, Any], context: JarvisUni
     if cfd and cfd.get("obsolete_reasons"):
         caveats.append("Loop hydraulics use a pinned CFD reduced model that is obsolete (" + "; ".join(cfd["obsolete_reasons"])
                        + "); the pin is kept until re-pinned or cleared.")
+    if solution.inhibitory_self_shading:
+        caveats.append("Photoinhibitory self-shading: thin-culture Λ < D does not preclude a productive branch, "
+                       "and a productive branch may coexist with washout (inoculum-dependent) or alternative branches.")
+        if solution.scan_interval is not None:
+            caveats.append(
+                f"Branch search scanned [{solution.scan_interval[0]:.3g}, {solution.scan_interval[1]:.3g}] kg/m³ "
+                f"({solution.scan_points} pts, limit: {solution.domain_limit} at {solution.domain_cap_kg_m3:.4g} kg/m³, "
+                f"τ_max = {cylinder.TAU_MAX:g})."
+            )
+        elif solution.domain_cap_kg_m3 is not None:
+            caveats.append(
+                f"Feasible domain limited by {solution.domain_limit} at {solution.domain_cap_kg_m3:.4g} kg/m³ "
+                f"(τ_max = {cylinder.TAU_MAX:g}); washout certified by peak-growth exclusion bound."
+            )
     hydraulics_block = cfd or {"fidelity": CORRELATION_FIDELITY}
+    numerics_block: dict[str, Any] = {
+        "map_evaluations": solution.map_evaluations,
+        "bracket": {"value": list(solution.bracket), "units": "kg/m³"},
+        "root_residual": {"value": solution.root_residual, "units": "kg/m³"},
+        "periodicity": {name: {"residual": residual, "tolerance": limit, "units": "kg/m³"}
+                        for name, residual, limit in zip(("biomass", "nitrogen", "oxygen"), orbit.residuals,
+                                                         orbit.tolerances, strict=True)},
+        "z_identity_max": {"value": orbit.z_identity_max, "units": "kg/m³"},
+        "generation_allowance": {name: {"value": value, "units": "kg/s"} for name, value in allowance.items()},
+        "wall_time_s": time.monotonic() - started,
+    }
+    if solution.inhibitory_self_shading:
+        numerics_block["inhibitory_self_shading"] = True
+        if solution.scan_interval is not None:
+            numerics_block["scan_interval"] = {"value": list(solution.scan_interval), "units": "kg/m³"}
+            numerics_block["scan_points"] = solution.scan_points
+        if solution.domain_limit is not None:
+            numerics_block["domain_limit"] = {
+                "kind": solution.domain_limit,
+                "upper_bound_kg_m3": solution.domain_cap_kg_m3,
+                "optical_cap_kg_m3": _tau_cap(growth),
+            }
+        if solution.lambda_upper_h is not None:
+            numerics_block["lambda_upper_h"] = {"value": solution.lambda_upper_h, "units": "1/h"}
+        numerics_block["coexistence_with_washout"] = solution.coexistence_with_washout
+        if solution.unstable_threshold_bracket is not None:
+            numerics_block["unstable_threshold_bracket"] = {
+                "value": list(solution.unstable_threshold_bracket), "units": "kg/m³",
+            }
+        numerics_block["alternative_branches"] = [
+            {"value": list(branch_bracket), "units": "kg/m³"} for branch_bracket in solution.alternative_branches
+        ]
+        numerics_block["failed_scan_trials"] = solution.failed_scan_trials
     result = {
         "owner": "jarvis_bio", "calculated": True, "evaluator": EVALUATOR_ID, "model_version": MODEL_VERSION,
         "fidelity": FIDELITY, "hydraulics_model": hydraulics_block, "branch": solution.branch, "caveats": caveats, "findings": findings,
@@ -1119,17 +1461,7 @@ def evaluate_pbr(unit: dict[str, Any], inlet: dict[str, Any], context: JarvisUni
                       "set_digest": parameter_set["digest"], "form_versions": dict(card["form_versions"]),
                       "n_source": n_source},
         "reported": reported,
-        "numerics": {
-            "map_evaluations": solution.map_evaluations,
-            "bracket": {"value": list(solution.bracket), "units": "kg/m³"},
-            "root_residual": {"value": solution.root_residual, "units": "kg/m³"},
-            "periodicity": {name: {"residual": residual, "tolerance": limit, "units": "kg/m³"}
-                            for name, residual, limit in zip(("biomass", "nitrogen", "oxygen"), orbit.residuals,
-                                                             orbit.tolerances, strict=True)},
-            "z_identity_max": {"value": orbit.z_identity_max, "units": "kg/m³"},
-            "generation_allowance": {name: {"value": value, "units": "kg/s"} for name, value in allowance.items()},
-            "wall_time_s": time.monotonic() - started,
-        },
+        "numerics": numerics_block,
     }
     evaluation = JarvisUnitEvaluation(outlets={"outlet": outlet}, result=result, culture_generation=generation,
                                       culture_generation_units={name: "kg/s" for name in generation},

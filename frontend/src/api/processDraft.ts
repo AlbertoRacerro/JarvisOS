@@ -517,6 +517,15 @@ export type PbrNumerics = {
   map_evaluations?: number; bracket?: { value: [number, number]; units?: string };
   periodicity?: Record<string, { residual: number; tolerance: number; units?: string }>;
   z_identity_max?: { value: number; units?: string }; wall_time_s?: number;
+  inhibitory_self_shading?: boolean;
+  scan_interval?: { value: [number, number]; units?: string };
+  scan_points?: number;
+  domain_limit?: { kind?: string; upper_bound_kg_m3?: number; optical_cap_kg_m3?: number };
+  lambda_upper_h?: { value: number; units?: string };
+  coexistence_with_washout?: boolean;
+  unstable_threshold_bracket?: { value: [number, number]; units?: string };
+  alternative_branches?: Array<{ value: [number, number]; units?: string }>;
+  failed_scan_trials?: number;
 };
 export type UnitResult = {
   owner?: "dwsim" | "jarvis_bio"; calculated: boolean; error?: string; evaluator?: string; version?: number; model_version?: string;

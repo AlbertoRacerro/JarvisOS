@@ -307,18 +307,29 @@ export function severityWord(severity: string): { text: string; tone: "danger" |
 }
 
 // ------------------------------------------------------------------ result wording
-export function branchExplanation(branch: string | undefined): string {
-  if (branch === "washout") return "Washout: dilution outpaces growth, so no steady culture is sustained in the reactor and only biomass arriving in the feed leaves.";
-  if (branch === "productive") return "Productive: growth balances dilution at a positive steady culture, so the reactor holds a living culture and delivers biomass.";
+export function branchExplanation(branch: string | undefined, coexistenceWithWashout?: boolean, inhibitorySelfShading?: boolean): string {
+  if (branch === "washout") {
+    if (inhibitorySelfShading) return "Washout: no steady culture is sustained in the reactor because peak self-shaded growth is also below dilution, so only feed biomass leaves.";
+    return "Washout: dilution outpaces growth, so no steady culture is sustained in the reactor and only biomass arriving in the feed leaves.";
+  }
+  if (branch === "productive") {
+    if (coexistenceWithWashout) return "Productive: growth balances dilution at the highest resolved self-shaded steady culture, coexisting with washout (sufficient inoculum is required to avoid washout).";
+    if (inhibitorySelfShading) return "Productive: growth balances dilution at the highest resolved positive steady culture (under photoinhibition, reachability can depend on inoculum).";
+    return "Productive: growth balances dilution at a positive steady culture, so the reactor holds a living culture and delivers biomass.";
+  }
   return "Branch not reported.";
 }
 
-export function growthVersusDilution(lambdaH: unknown, dilutionH: unknown): string {
+export function growthVersusDilution(lambdaH: unknown, dilutionH: unknown, inhibitorySelfShading?: boolean, branch?: string): string {
   if (typeof lambdaH !== "number" || typeof dilutionH !== "number") return "Growth rate and dilution rate were not reported.";
   const text = `Thin-culture growth Λ = ${formatSig(lambdaH)} h⁻¹ and dilution D = ${formatSig(dilutionH)} h⁻¹`;
-  if (lambdaH > dilutionH) return `${text}: Λ is greater than D, so growth can outrun washout.`;
-  if (lambdaH < dilutionH) return `${text}: Λ is smaller than D, so the culture is washed out faster than it can grow.`;
-  return `${text}: Λ equals D, which is the washout threshold.`;
+  if (lambdaH > dilutionH) return `${text}: Λ is greater than D, so thin-culture growth can outrun washout.`;
+  if (lambdaH < dilutionH) {
+    if (inhibitorySelfShading && branch === "productive") return `${text}: Λ is smaller than D in the thin-culture limit (low inoculum washes out), while self-shading sustains the resolved productive branch.`;
+    if (inhibitorySelfShading && branch === "washout") return `${text}: Λ is smaller than D and peak self-shaded growth is also below D, so no productive branch can persist.`;
+    return `${text}: Λ is smaller than D in the thin-culture limit; monotone cultures wash out, whereas photoinhibitory self-shading can still sustain a productive branch at higher biomass.`;
+  }
+  return `${text}: Λ equals D, which is the thin-culture washout threshold.`;
 }
 
 export function gasTransferWords(kgPerDay: unknown): string {
