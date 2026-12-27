@@ -186,10 +186,28 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
       const cardReason = (action.state === "refused" || action.state === "stale") && action.reason
         ? action.reason
         : cardErrors[action.action_id] ?? null;
-      const assistantWritten = (action.surface === "development" || action.surface === "decisions" || action.surface === "queue" || action.surface === "memory" || action.surface === "local_files")
+      const assistantWritten = (action.surface === "development" || action.surface === "decisions" || action.surface === "queue" || action.surface === "memory" || action.surface === "local_files" || action.surface === "local_shell")
         && action.tier === "immediate"
         && action.state !== "refused"
         && action.state !== "stale";
+      if (assistantWritten && action.state === "applied") {
+        return <details className="jarvis-action-compact" key={action.action_id} aria-label={`${presentation.label} workspace action`}>
+          <summary><span>{actionSummaryText(action)}</span></summary>
+          <div className="jarvis-action-compact__body">
+            {action.surface === "local_files" && action.changes.map((change, index) => (
+              <div key={`${change.label}-${index}`} className="jarvis-file-diff"><small>{change.label}</small><ColoredDiff text={change.after ?? ""} /></div>
+            ))}
+            {action.surface === "local_shell" && action.changes.map((change, index) => (
+              <pre key={`${change.label}-${index}`}>{change.after ?? ""}</pre>
+            ))}
+            {action.surface !== "local_files" && action.surface !== "local_shell" && action.changes.length > 0 && <ul>{action.changes.map((change, index) => <li key={`${change.label}-${index}`}><strong>{change.label}</strong>: {change.before ? `${change.before} → ` : ""}{change.after ?? "—"}</li>)}</ul>}
+            <div className="jarvis-action-compact__footer">
+              {action.undo_available && <button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Undo ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onUndo)}>Undo</button>}
+              {action.result_revision && <small>Revision {action.result_revision.split(":", 1)[0]}</small>}
+            </div>
+          </div>
+        </details>;
+      }
       return <section className={`jarvis-action-card jarvis-action-card--${presentation.tone}`} key={action.action_id} aria-label={`${presentation.label} workspace action`}>
         <header>
           <strong>{presentation.label}</strong>
@@ -205,7 +223,13 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
             <ColoredDiff text={change.after ?? ""} />
           </details>
         ))}
-        {action.surface !== "studio" && action.surface !== "local_files" && !action.sketch && action.changes.length > 0 && <ul>{action.changes.map((change, index) => <li key={`${change.label}-${index}`}><strong>{change.label}</strong>: {change.before ? `${change.before} → ` : ""}{change.after ?? "—"}</li>)}</ul>}
+        {action.surface === "local_shell" && action.changes.length > 0 && action.changes.map((change, index) => (
+          <details key={`${change.label}-${index}`} className="jarvis-file-diff" open={action.state === "proposed"}>
+            <summary>Shell · <code>{change.label}</code></summary>
+            <pre>{change.after ?? ""}</pre>
+          </details>
+        ))}
+        {action.surface !== "studio" && action.surface !== "local_files" && action.surface !== "local_shell" && !action.sketch && action.changes.length > 0 && <ul>{action.changes.map((change, index) => <li key={`${change.label}-${index}`}><strong>{change.label}</strong>: {change.before ? `${change.before} → ` : ""}{change.after ?? "—"}</li>)}</ul>}
         {cardReason && <p className="jarvis-action-card__reason" role="alert">{cardReason}</p>}
         {action.state === "proposed" && <div className="jarvis-action-card__buttons"><button type="button" className="jarvis-primary-button" disabled={busyId === action.action_id} aria-label={`Apply ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onApply)}>Apply</button><button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Dismiss ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onDismiss)}>Dismiss</button></div>}
         {action.state === "applied" && action.undo_available && <button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Undo ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onUndo)}>Undo</button>}
