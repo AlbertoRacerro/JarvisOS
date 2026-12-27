@@ -1,6 +1,6 @@
 # 517 — INHIBITORY-LIGHT-WASHOUT-1: Honest periodic branch resolution and coexistence uncertainty for inhibitory light forms
 
-Status: planned
+Status: ready
 Depends on: none
 Per il maintainer: Corregge il fotobioreattore quando la luce inibisce a bassa densità ma l'auto-ombreggiamento sostiene la coltura, mostrando limiti e incertezza.
 
@@ -27,12 +27,12 @@ Replaces the unconditional `x_in == 0.0 and lambda_h < dilution` washout shortcu
 
 ## What you will see
 
-Nei risultati del fotobioreattore in Process, quando il modello usa una curva di luce con fotoinibizione e auto-ombreggiamento:
+Apri Process, seleziona il fotobioreattore e apri i risultati, quando il modello usa una curva di luce con fotoinibizione e auto-ombreggiamento:
 - Se esiste un ramo produttivo auto-ombreggiato risolvibile, il solutore sceglie deterministicamente il ramo stabile positivo più alto e segnala eventuali rami alternativi, la coesistenza con il dilavamento (dipendenza dall'inoculo) e i limiti della ricerca.
 - Il dilavamento (`washout`) viene dichiarato solo con ingresso nullo ($X_{\text{in}} = 0$) e un limite di esclusione difendibile; se non è possibile escludere rami produttivi stretti o la scansione è troncata, il solutore fallisce con `PBR_BRANCH_UNRESOLVED` (o `PBR_OPTICS_OUT_OF_RANGE`) mostrando un messaggio limitato e azionabile con intervallo scansionato, risoluzione, motivo di terminazione e incertezza anche nell'adattatore, nella UI e nella chat.
 - Nessun comportamento cambia per i modelli di luce monotoni, senza retroazione o con sola retroazione da azoto ($k_X = 0$).
 
-## Code facts checked at `dc62edfa`
+## Code facts
 
 - `backend/app/modules/bio_models/forms.py::light_monod`, `backend/app/modules/bio_models/forms.py::light_hill` are monotone non-decreasing in irradiance `I >= 0`, whereas `backend/app/modules/bio_models/forms.py::light_haldane`, `backend/app/modules/bio_models/forms.py::light_steele`, and `backend/app/modules/bio_models/forms.py::light_eilers_peeters_steady` are non-monotone (photoinhibitory at high `I`).
 - `backend/app/modules/process_stack/pbr_unit.py::Growth._light_response` and `backend/app/modules/process_stack/pbr_unit.py::Growth._light_scalar` dispatch all five `light.*` forms; `Growth.light` applies `self.wall_transmittance`, checks `tau > cylinder.TAU_MAX` (`_optics_failure`), and calls `backend/app/modules/bio_models/cylinder.py::response_average_tau` (whose docstring notes it is uncapped) or `backend/app/modules/bio_models/slab.py::response_average_tau` (after `slab.optical_depth`, which rejects `biomass < 0`), while `Growth.thin_net_growth` evaluates `self._light_scalar(par)` at `N = self.inlet[1]`.
@@ -42,6 +42,10 @@ Nei risultati del fotobioreattore in Process, quando il modello usa una curva di
 - `backend/app/modules/process_stack/pbr_unit.py::PbrFailure` truncates its message to 600 chars; `evaluate_pbr` emits `PBR_WASHOUT` in `findings`, `CAVEATS` in `caveats`, `branch`, and `numerics` **only** when `solve_periodic` and `certify` succeed (unresolved runs raise `PbrFailure` with no `findings` or `numerics`).
 - `backend/app/modules/process_stack/pbr_adapter.py::PbrUnitT1Evaluator._run` maps `PbrFailure` to `EvaluationRefusal("invalid_input", exc.code, str(exc))`.
 - `frontend/src/components/process/pbrLogic.ts::branchExplanation`, `growthVersusDilution`, `pbrFailureHeading`, `frontend/src/components/process/PbrResults.tsx` (which renders `firstSentence(failure.message)` and full `failure.message` in `title` on failure), and `backend/app/modules/workspace_actions/service.py::_pbr_brief_rows` / `_BRANCH_MEANING` (which surfaces `errors.code` and `errors.message[:240]` on failure, and `branch` + `_BRANCH_MEANING` on success) present PBR outcomes to users and chat.
+
+## Review decisions
+
+Accepted the exclusion and branch selection concerns. A finite search can report only resolved roots. A failed trial must split the search interval so a bracket never spans a known gap. Accepted the three follow-up findings. Failures use the existing bounded message, deadlines retain TimeoutError, and validation covers intermediate states even in darkness, before the early returns in Growth.light. A pre-scan tie retains its existing diagnostic because no scan took place.
 
 ## Capability map entries touched
 
