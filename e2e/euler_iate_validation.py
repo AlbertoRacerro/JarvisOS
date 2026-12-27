@@ -18,7 +18,10 @@ Drives the product chain in-process on a fresh temporary ``JARVISOS_DATA_ROOT``:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import contextvars
 import json
+import math
 import os
 import re
 import shutil
@@ -27,7 +30,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -38,7 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT / "e2e"))
 
-from euler_deen_validation import (  # noqa: E402
+from euler_deen_validation import (
     CLOSURES,
     MEMORY_LIMIT_MB,
     MIB,
@@ -50,6 +53,304 @@ from euler_deen_validation import (  # noqa: E402
 
 LOG_LIMIT_MB = 64
 DISK_LIMIT_MB = 8192
+MAX_DIAG_TEXT_LEN = 300
+MAX_DIAG_LIST_ITEMS = 16
+MAX_OBS_LIST_ITEMS = 32
+MIN_SOLVER_WALL_SECONDS = 10.0
+
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+_TOKEN_PREFIX_RE = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pous]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|AKIA[0-9A-Z]{16})"
+)
+_SECRET_ASSIGN_RE = re.compile(
+    r"(?i)\b(api[_ -]?key|apikey|access_token|refresh_token|token|password|passwd|secret(?:_key)?|"
+    r"private_key|authorization|cookie)\s*([:=])\s*"
+    r"(?:\"(?:[^\"\\]|\\.)*\"?|'(?:[^'\\]|\\.)*'?|[^\s,;'\"]+)"
+)
+_URL_CREDS_RE = re.compile(r"(?i)(https?://)([^/\s:@]+):([^/\s@]+)@")
+_RAW_LOG_KEYS = frozenset({"stdout", "stderr", "raw_log", "log_text", "solver_log", "output", "env"})
+
+
+def _utc_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _sanitize_text(value: Any, *, max_len: int = MAX_DIAG_TEXT_LEN) -> str:
+    """Redact common secret patterns, collapse line breaks, and bound text length."""
+    text = str(value)
+    text = _BEARER_RE.sub("Bearer [redacted]", text)
+    text = _TOKEN_PREFIX_RE.sub("[redacted]", text)
+    text = _SECRET_ASSIGN_RE.sub(r"\1\2[redacted]", text)
+    text = _URL_CREDS_RE.sub(r"\1[redacted]:[redacted]@", text)
+    text = " ".join(text.split())
+    if len(text) <= max_len:
+        return text
+    return text[: max(1, max_len - 3)] + "..."
+
+
+def _sanitize_opt_str(value: Any, *, max_len: int = MAX_DIAG_TEXT_LEN) -> str | None:
+    if value is None:
+        return None
+    text = _sanitize_text(value, max_len=max_len)
+    return text or None
+
+
+def _sanitize_text_list(
+    items: Any,
+    *,
+    max_items: int = MAX_DIAG_LIST_ITEMS,
+    max_len: int = MAX_DIAG_TEXT_LEN,
+) -> list[str]:
+    if items is None:
+        return []
+    if isinstance(items, str | bytes) or not isinstance(items, Sequence | set | tuple | list):
+        items = [items]
+    out: list[str] = []
+    for item in items:
+        if len(out) >= max_items:
+            break
+        cleaned = _sanitize_text(item, max_len=max_len)
+        if cleaned:
+            out.append(cleaned)
+    return out
+
+
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _sanitize_json_value(
+    value: Any,
+    *,
+    max_str: int = MAX_DIAG_TEXT_LEN,
+    max_items: int = MAX_OBS_LIST_ITEMS,
+) -> Any:
+    """Recursively sanitize values for safe, finite, bounded JSON serialization."""
+    if value is None or isinstance(value, bool | int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, np.floating | np.integer):
+        return _sanitize_json_value(value.item(), max_str=max_str, max_items=max_items)
+    if isinstance(value, Path):
+        return _sanitize_text(str(value), max_len=max_str)
+    if isinstance(value, str | bytes):
+        raw = value.decode("utf-8", errors="replace") if isinstance(value, bytes) else value
+        return _sanitize_text(raw, max_len=max_str)
+    if isinstance(value, Mapping):
+        clean: dict[str, Any] = {}
+        for k, v in value.items():
+            key = _sanitize_text(k, max_len=128)
+            if key.lower() in _RAW_LOG_KEYS:
+                continue
+            clean[key] = _sanitize_json_value(v, max_str=max_str, max_items=max_items)
+        return clean
+    if isinstance(value, Sequence | set | tuple | list):
+        items = list(value)[:max_items]
+        return [_sanitize_json_value(item, max_str=max_str, max_items=max_items) for item in items]
+    return _sanitize_text(value, max_len=max_str)
+
+
+def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
+    """Atomically write bounded finite JSON via same-directory temp file + fsync + replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    clean_payload = _sanitize_json_value(payload, max_items=256)
+    encoded = json.dumps(clean_payload, indent=2, sort_keys=True, allow_nan=False)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
+        raise
+
+
+def _sanitize_tool_runs(tool_runs: Any, *, max_items: int = MAX_DIAG_LIST_ITEMS) -> list[dict[str, Any]]:
+    if not isinstance(tool_runs, Sequence) or isinstance(tool_runs, str | bytes):
+        return []
+    out: list[dict[str, Any]] = []
+    for entry in tool_runs[:max_items]:
+        if not isinstance(entry, Mapping):
+            continue
+        usage = entry.get("usage")
+        survivors = entry.get("survivors")
+        out.append({
+            "tool": _sanitize_opt_str(entry.get("tool")),
+            "returncode": entry.get("returncode") if isinstance(entry.get("returncode"), int) else None,
+            "code": _sanitize_opt_str(entry.get("code")),
+            "log": _sanitize_opt_str(entry.get("log")),
+            "log_sha256": _sanitize_opt_str(entry.get("log_sha256"), max_len=128),
+            "usage": _sanitize_json_value(usage) if isinstance(usage, Mapping) else None,
+            "survivors": (
+                _sanitize_json_value(list(survivors)[:max_items])
+                if isinstance(survivors, Sequence) and not isinstance(survivors, str | bytes)
+                else []
+            ),
+        })
+    return out
+
+
+def _extract_run_diagnostics(
+    detail: Mapping[str, Any] | None,
+    *,
+    run_id: str | None = None,
+    component_id: str | None = None,
+    mesh_id: str | None = None,
+) -> dict[str, Any]:
+    """Extract safe, bounded failure reasons, observable errors, termination details, and run identifiers."""
+    src = detail if isinstance(detail, Mapping) else {}
+    obs = src.get("observables") if isinstance(src.get("observables"), Mapping) else {}
+    state = _sanitize_opt_str(src.get("state"))
+    message = _sanitize_opt_str(src.get("message"))
+    reasons = _sanitize_text_list(src.get("reasons"))
+    if not reasons and message and state != "finished":
+        reasons = [message]
+    observable_errors = _sanitize_text_list(src.get("observable_errors"))
+    limit = src.get("limit")
+    if isinstance(limit, Mapping):
+        clean_limit: Any = _sanitize_json_value(limit)
+    else:
+        clean_limit = _sanitize_opt_str(limit)
+    return {
+        "run_identifiers": {
+            "run_id": _sanitize_opt_str(src.get("run_id") or run_id),
+            "component_id": _sanitize_opt_str(src.get("component_id") or component_id),
+            "mesh_run_id": _sanitize_opt_str(src.get("mesh_run_id") or mesh_id),
+            "setup_digest": _sanitize_opt_str(src.get("setup_digest"), max_len=128),
+            "candidate_digest": _sanitize_opt_str(src.get("candidate_digest"), max_len=128),
+            "mesh_setup_digest": _sanitize_opt_str(src.get("mesh_setup_digest"), max_len=128),
+        },
+        "failure_reasons": reasons,
+        "observable_errors": observable_errors,
+        "termination": {
+            "state": state,
+            "status": _sanitize_opt_str(src.get("status")),
+            "message": message,
+            "limit": clean_limit,
+            "final_time": _sanitize_opt_str(src.get("final_time")),
+            "final_time_s": _finite_float(obs.get("final_time_s")),
+            "wall_time_s": _finite_float(_run_wall_time_s(src)),
+            "started_at": _sanitize_opt_str(src.get("started_at")),
+            "finished_at": _sanitize_opt_str(src.get("finished_at")),
+            "user_stopped_kept": src.get("user_stopped_kept") if isinstance(src.get("user_stopped_kept"), bool) else None,
+            "residual_converged": src.get("residual_converged") if isinstance(src.get("residual_converged"), bool) else None,
+            "events_truncated": src.get("events_truncated") if isinstance(src.get("events_truncated"), bool) else None,
+            "stale": src.get("stale") if isinstance(src.get("stale"), bool) else None,
+            "stale_reasons": _sanitize_text_list(src.get("stale_reasons")),
+            "tool_runs": _sanitize_tool_runs(src.get("tool_runs")),
+        },
+    }
+
+
+class SuiteBudgetExhausted(RuntimeError):
+    """Raised when the optional overall suite wall-clock time budget is exhausted."""
+
+
+class SuiteBudget:
+    """Optional overall suite wall-clock time budget with per-call timeout ceiling."""
+
+    def __init__(
+        self,
+        overall_budget_s: float | None,
+        per_call_ceiling_s: float,
+        *,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        if overall_budget_s is not None and (not math.isfinite(overall_budget_s) or overall_budget_s <= 0):
+            raise ValueError("overall_budget_s must be positive and finite")
+        if not math.isfinite(per_call_ceiling_s) or per_call_ceiling_s <= 0:
+            raise ValueError("per_call_ceiling_s must be positive and finite")
+        self.overall_budget_s = float(overall_budget_s) if overall_budget_s is not None else None
+        self.per_call_ceiling_s = float(per_call_ceiling_s)
+        self.clock = time.monotonic if clock is None else clock
+        self.started_at_monotonic = float(self.clock())
+        self.deadline_monotonic = (
+            self.started_at_monotonic + self.overall_budget_s
+            if self.overall_budget_s is not None
+            else None
+        )
+        self.exhausted_flag = False
+
+    def elapsed_s(self) -> float:
+        return max(0.0, float(self.clock()) - self.started_at_monotonic)
+
+    def remaining_s(self) -> float | None:
+        if self.deadline_monotonic is None:
+            return None
+        rem = max(0.0, self.deadline_monotonic - float(self.clock()))
+        if rem <= 0.0:
+            self.exhausted_flag = True
+        return rem
+
+    def exhausted(self) -> bool:
+        rem = self.remaining_s()
+        return rem is not None and rem <= 0.0
+
+    def check(self, context: str = "suite step") -> None:
+        if self.exhausted():
+            raise SuiteBudgetExhausted(
+                f"suite time budget ({self.overall_budget_s:g}s) exhausted before {context}"
+            )
+
+    def next_call_timeout_s(self, requested_s: float | None = None, *, context: str = "solver call") -> float:
+        base = self.per_call_ceiling_s if requested_s is None else min(float(requested_s), self.per_call_ceiling_s)
+        if self.deadline_monotonic is None:
+            return base
+        rem = self.remaining_s()
+        if rem is None:
+            return base
+        if rem <= 0.0:
+            raise SuiteBudgetExhausted(
+                f"suite time budget ({self.overall_budget_s:g}s) exhausted before {context}"
+            )
+        return min(base, rem)
+
+    def snapshot(self) -> dict[str, Any]:
+        rem = self.remaining_s()
+        return {
+            "overall_budget_s": self.overall_budget_s,
+            "per_call_ceiling_s": self.per_call_ceiling_s,
+            "elapsed_s": round(self.elapsed_s(), 6),
+            "remaining_s": round(rem, 6) if rem is not None else None,
+            "exhausted": self.exhausted_flag or (rem is not None and rem <= 0.0),
+        }
+
+
+_ACTIVE_BUDGET: contextvars.ContextVar[SuiteBudget | None] = contextvars.ContextVar(
+    "euler_iate_active_budget", default=None
+)
+
+
+@contextlib.contextmanager
+def _budget_scope(budget: SuiteBudget | None) -> Iterator[None]:
+    if budget is None:
+        yield
+        return
+    token = _ACTIVE_BUDGET.set(budget)
+    try:
+        yield
+    finally:
+        _ACTIVE_BUDGET.reset(token)
+
+
+def _resolve_budget(args: argparse.Namespace, budget: SuiteBudget | None = None) -> SuiteBudget:
+    if budget is not None:
+        return budget
+    active = _ACTIVE_BUDGET.get()
+    if active is not None:
+        return active
+    return SuiteBudget(getattr(args, "suite_budget_s", None), float(args.timeout_s))
 
 # Prades-Mateu et al. (2025), Water 17(24):3473 (0 mg/L surfactant)
 PRADES_DATA: dict[int, dict[str, float]] = {
@@ -203,19 +504,30 @@ def _setup_and_mesh(
             "expected_active_version_id": version_id,
         }),
     )
+    active_budget = _ACTIVE_BUDGET.get()
+    if active_budget is not None:
+        active_budget.check(f"mesh setup {label}")
     comp = next(item.model_dump() for item in list_design_components(project_id, version_id) if item.id == comp["id"])
     mesh_run = start_component_mesh_run(project_id, version_id, comp["id"])
     mesh_id = mesh_run["run_id"]
-    deadline = time.time() + 1800
+    clock = active_budget.clock if active_budget is not None else time.monotonic
+    deadline = clock() + 1800.0
+    if active_budget is not None and active_budget.deadline_monotonic is not None:
+        deadline = min(deadline, active_budget.deadline_monotonic)
     while True:
         mesh = get_component_mesh_run(project_id, version_id, comp["id"], mesh_id)
-        if mesh["state"] not in ("queued", "running"):
+        if mesh["state"] not in ("queued", "running", "stopping"):
             break
-        if time.time() > deadline:
-            raise RuntimeError("mesh run timed out")
+        if clock() > deadline:
+            if active_budget is not None and active_budget.exhausted():
+                raise SuiteBudgetExhausted(
+                    f"suite time budget exhausted during mesh run (component_id={comp['id']} mesh_run_id={mesh_id})"
+                )
+            raise RuntimeError(f"mesh run timed out (component_id={comp['id']} mesh_run_id={mesh_id})")
         time.sleep(2)
     if mesh["state"] != "finished" or (mesh.get("mesh") or {}).get("status") != "meshed":
-        raise RuntimeError(f"mesh failed: {mesh.get('state')} {mesh.get('message')}")
+        msg = _sanitize_text(mesh.get("message") or "")
+        raise RuntimeError(f"mesh failed (component_id={comp['id']} mesh_run_id={mesh_id}): {mesh.get('state')} {msg}")
     comp = next(item.model_dump() for item in list_design_components(project_id, version_id) if item.id == comp["id"])
     return comp, mesh_id
 
@@ -238,26 +550,50 @@ def _run_cfd(
         start_component_generic_cfd_run,
     )
 
+    active_budget = _ACTIVE_BUDGET.get()
+    effective_timeout = (
+        active_budget.next_call_timeout_s(timeout_s, context="cfd run")
+        if active_budget is not None
+        else float(timeout_s)
+    )
+    run_values = dict(values)
+    if "wall_seconds" in run_values:
+        capped_wall = min(float(run_values["wall_seconds"]), float(effective_timeout))
+        run_values["wall_seconds"] = max(int(MIN_SOLVER_WALL_SECONDS), int(capped_wall))
+
     set_component_generic_cfd_setup(
         project_id,
         version_id,
         component["id"],
         GenericCfdSetupSet.model_validate({
             "mesh_run_id": mesh_id,
-            "settings": {"values": values, "sources": {k: "user" for k in values}},
+            "settings": {"values": run_values, "sources": {k: "user" for k in run_values}},
             "expected_revision": component["revision"],
             "expected_active_version_id": version_id,
         }),
     )
     run = start_component_generic_cfd_run(project_id, version_id, component["id"])
     run_id = run["run_id"]
-    deadline = time.time() + timeout_s + 600
+    clock = active_budget.clock if active_budget is not None else time.monotonic
+    call_start = clock()
+    if active_budget is not None and active_budget.deadline_monotonic is not None:
+        deadline = min(call_start + effective_timeout, active_budget.deadline_monotonic)
+    else:
+        deadline = call_start + effective_timeout + 600.0
+    timed_out = False
     while True:
         detail = get_component_generic_cfd_run(project_id, version_id, component["id"], run_id)
-        if detail["state"] not in ("queued", "running"):
+        if detail["state"] not in ("queued", "running", "stopping"):
             break
-        if time.time() > deadline:
-            raise RuntimeError("Euler-Euler run timed out")
+        if clock() > deadline:
+            timed_out = True
+            with contextlib.suppress(Exception):
+                from app.modules.workspaces.design_generic_cfd import (
+                    stop_component_generic_cfd_run,
+                )
+
+                stop_component_generic_cfd_run(project_id, version_id, component["id"], run_id)
+            break
         time.sleep(5)
     comp_after = next(
         item.model_dump()
@@ -267,7 +603,27 @@ def _run_cfd(
     component.update(comp_after)
     with open_data_ws(project_id, version_id) as data_ws:
         case_dir = _run_dir(data_ws, component["id"], run_id) / "case"
-    return detail, case_dir
+    if timed_out:
+        if active_budget is not None and active_budget.exhausted():
+            raise SuiteBudgetExhausted(
+                f"suite time budget exhausted while waiting for run_id={run_id} component_id={component['id']}"
+            )
+        detail_out = {
+            **detail,
+            "state": "failed",
+            "status": "refused",
+            "reasons": [*_sanitize_text_list(detail.get("reasons")), f"per_call_ceiling_exceeded: {effective_timeout:g}s"],
+            "limit": {"name": "per_call_ceiling_s", "value": effective_timeout},
+            "run_id": detail.get("run_id") or run_id,
+            "component_id": detail.get("component_id") or component.get("id"),
+            "mesh_run_id": detail.get("mesh_run_id") or mesh_id,
+        }
+        return detail_out, case_dir
+    detail_out = dict(detail)
+    detail_out.setdefault("run_id", run_id)
+    detail_out.setdefault("component_id", component.get("id"))
+    detail_out.setdefault("mesh_run_id", mesh_id)
+    return detail_out, case_dir
 
 
 class open_data_ws:
@@ -291,7 +647,7 @@ class open_data_ws:
         return None
 
 
-def _measure_rho_in_out(case_dir: Path, inlet_patch: str, z_fs: float, z_in: float, d_slice: float,
+def _measure_rho_in_out(case_dir: Path, inlet_patch: str, z_fs: float | None, z_in: float, d_slice: float,
                         start: float, end: float, interval: float) -> tuple[float, float, dict[str, Any]]:
     """Compute time-averaged inlet and comparison-slab gas densities from solver p and T.air fields."""
     from app.modules.bluecad.cfd_pipe.euler_euler_execution import (
@@ -307,20 +663,38 @@ def _measure_rho_in_out(case_dir: Path, inlet_patch: str, z_fs: float, z_in: flo
         read_polymesh,
     )
 
+    if z_fs is None or not math.isfinite(float(z_fs)):
+        raise ValueError("comparison slab unavailable: free surface height z_fs is missing")
+    if not math.isfinite(float(d_slice)) or float(d_slice) <= 0.0:
+        raise ValueError("comparison slab unavailable: slice thickness d_slice must be positive")
+    z_fs_f = float(z_fs)
+    d_slice_f = float(d_slice)
+
     mesh = read_polymesh(case_dir / "constant" / "polyMesh")
     fc, fa = face_geometry(mesh["points"], mesh["faces"])
     cc, vols = cell_geometry(mesh, fc, fa)
+    if len(vols) == 0:
+        raise ValueError("comparison slab unavailable: mesh has no cells")
     thermo = (case_dir / "constant" / "thermophysicalProperties.air").read_text(encoding="utf-8")
     mol_match = re.search(r"\bmolWeight\s+([0-9.eE+-]+)\s*;", thermo)
     if mol_match is None:
         raise ValueError("molWeight missing")
-    r_spec = 8314.46261815324 / float(mol_match.group(1))
+    mol_weight = float(mol_match.group(1))
+    if not math.isfinite(mol_weight) or mol_weight <= 0.0:
+        raise ValueError("molWeight must be positive and finite")
+    r_spec = 8314.46261815324 / mol_weight
     inlet_start, inlet_count = mesh["patches"][inlet_patch]
+    if inlet_count <= 0:
+        raise ValueError(f"inlet patch {inlet_patch!r} has no faces")
     inlet_areas = np.linalg.norm(fa[inlet_start:inlet_start + inlet_count], axis=1)
 
-    aerated_h = z_fs - z_in
-    z_slab = z_fs - 0.1 * aerated_h
-    slab_geom = np.abs(cc[:, 2] - z_slab) <= 0.5 * d_slice + 1e-12
+    aerated_h = z_fs_f - float(z_in)
+    if aerated_h <= 0.0 or 0.1 * aerated_h < d_slice_f:
+        raise ValueError("comparison slab unavailable: 0.1 H < D")
+    z_slab = z_fs_f - 0.1 * aerated_h
+    slab_geom = np.abs(cc[:, 2] - z_slab) <= 0.5 * d_slice_f + 1e-12
+    if not slab_geom.any():
+        raise ValueError("comparison slab unavailable: no mesh cells in slab")
 
     time_dirs = sorted(
         (p for p in case_dir.iterdir() if p.is_dir() and (t := _numeric_dir(p)) is not None and start <= t <= end and t > 0),
@@ -347,16 +721,27 @@ def _measure_rho_in_out(case_dir: Path, inlet_patch: str, z_fs: float, z_in: flo
         a_in = arr(tdir, "alpha.air", inlet_count, patch=inlet_patch)
         p_in = arr(tdir, "p", inlet_count, patch=inlet_patch)
         t_in = arr(tdir, "T.air", inlet_count, patch=inlet_patch)
+        if (t_in <= 0).any() or not (np.isfinite(a_in).all() and np.isfinite(p_in).all() and np.isfinite(t_in).all()):
+            raise ValueError("non-finite or non-positive inlet field values for rho_in")
         rho_i = p_in / (r_spec * t_in)
-        w_i = w_t * a_in * inlet_areas
-        rho_in_num += float(np.sum(w_i * rho_i))
-        rho_in_den += float(np.sum(w_i))
-        rho_in_vals.append(rho_i)
+        w_i = w_t * np.maximum(a_in, 0.0) * inlet_areas
+        if float(np.sum(w_i)) > 0.0:
+            rho_in_num += float(np.sum(w_i * rho_i))
+            rho_in_den += float(np.sum(w_i))
+            rho_in_vals.append(rho_i)
 
         a_c = arr(tdir, "alpha.air", len(vols))
         p_c = arr(tdir, "p", len(vols))
         t_c = arr(tdir, "T.air", len(vols))
-        mask = slab_geom & (a_c >= BUBBLY_ALPHA_MIN) & (a_c <= BUBBLY_ALPHA_MAX) & (cc[:, 2] < z_fs)
+        mask = (
+            slab_geom
+            & (a_c >= BUBBLY_ALPHA_MIN)
+            & (a_c <= BUBBLY_ALPHA_MAX)
+            & (cc[:, 2] < z_fs_f)
+            & np.isfinite(p_c)
+            & np.isfinite(t_c)
+            & (t_c > 0.0)
+        )
         if mask.any():
             rho_c = p_c[mask] / (r_spec * t_c[mask])
             w_o = w_t * a_c[mask] * vols[mask]
@@ -364,8 +749,15 @@ def _measure_rho_in_out(case_dir: Path, inlet_patch: str, z_fs: float, z_in: flo
             rho_out_den += float(np.sum(w_o))
             rho_out_vals.append(rho_c)
 
+    if rho_in_den <= 0.0 or not rho_in_vals:
+        raise ValueError("inlet has no positive gas-volume weight for rho_in")
+    if rho_out_den <= 0.0 or not rho_out_vals:
+        raise ValueError("comparison slab has no bubbly-region cells for rho_out")
+
     rho_in = rho_in_num / rho_in_den
     rho_out = rho_out_num / rho_out_den
+    if not (math.isfinite(rho_in) and rho_in > 0.0 and math.isfinite(rho_out) and rho_out > 0.0):
+        raise ValueError("measured rho_in or rho_out is non-finite or non-positive")
     spread = {
         "rho_in_min": float(min(v.min() for v in rho_in_vals)),
         "rho_in_max": float(max(v.max() for v in rho_in_vals)),
@@ -412,28 +804,30 @@ def _run_wall_time_s(detail: Mapping[str, Any]) -> float | None:
     started_at, finished_at = detail.get("started_at"), detail.get("finished_at")
     if not started_at or not finished_at:
         return None
-    return (datetime.fromisoformat(finished_at) - datetime.fromisoformat(started_at)).total_seconds()
+    try:
+        return (datetime.fromisoformat(str(finished_at)) - datetime.fromisoformat(str(started_at))).total_seconds()
+    except (ValueError, TypeError):
+        return None
 
 
 def _check_euler_run(
     detail: Mapping[str, Any],
-    case_dir: Path,
+    case_dir: Path | None,
     *,
     end_time_s: float,
     check_deen_bands: bool = False,
 ) -> dict[str, Any]:
     """Verify solver log completion, alpha bounds, temperature telemetry, and optional Deen bands."""
-    from euler_deen_validation import (  # noqa: E402
+    from app.modules.bluecad.cfd_pipe.euler_euler_execution import parse_euler_log
+    from euler_deen_validation import (
         ALPHA_MIN_ROUNDOFF_TOL,
         HOLDUP_BAND,
         MAX_LIQUID_DRIFT,
         MIN_UPWARD_LIQUID_M_S,
     )
 
-    from app.modules.bluecad.cfd_pipe.euler_euler_execution import parse_euler_log
-
-    log_path = case_dir / "twoPhaseEulerFoam.log"
-    solver_log = log_path.read_text(errors="replace") if log_path.is_file() else ""
+    log_path = (case_dir / "twoPhaseEulerFoam.log") if case_dir is not None else None
+    solver_log = log_path.read_text(errors="replace") if (log_path is not None and log_path.is_file()) else ""
     log_time, _, alpha_min, log_alpha_max, _, log_complete = parse_euler_log(solver_log)
     delta_ts = re.findall(r"^\s*deltaT = ([0-9.eE+-]+)", solver_log, re.MULTILINE)
     last_delta_t = float(delta_ts[-1]) if delta_ts else None
@@ -447,7 +841,7 @@ def _check_euler_run(
 
     checks: dict[str, bool] = {
         "completed": (
-            detail["state"] == "finished"
+            detail.get("state") == "finished"
             and log_complete
             and final_time is not None
             and final_time >= end_time_s - end_tol
@@ -474,8 +868,11 @@ def _check_euler_run(
             "liquid_volume_drift": drift is not None and abs(drift) <= MAX_LIQUID_DRIFT,
             "upward_liquid_velocity": upward is not None and upward > MIN_UPWARD_LIQUID_M_S,
         })
+    diag = _extract_run_diagnostics(detail)
     return {
         "passed": all(checks.values()),
+        "state": diag["termination"]["state"],
+        "status": diag["termination"]["status"],
         "checks": checks,
         "alpha_min": alpha_min,
         "log_alpha_max": log_alpha_max,
@@ -483,7 +880,11 @@ def _check_euler_run(
         "log_time": log_time,
         "final_time_s": final_time,
         "end_tol": end_tol,
-        "obs": obs,
+        "obs": _sanitize_json_value(obs),
+        "run_identifiers": diag["run_identifiers"],
+        "failure_reasons": diag["failure_reasons"],
+        "observable_errors": diag["observable_errors"],
+        "termination": diag["termination"],
     }
 
 
@@ -511,6 +912,8 @@ def _measure_gas_rise_velocity(
     mesh = read_polymesh(case_dir / "constant" / "polyMesh")
     fc, fa = face_geometry(mesh["points"], mesh["faces"])
     cc, vols = cell_geometry(mesh, fc, fa)
+    if len(vols) == 0:
+        return None
     g = np.asarray(gravity, dtype=float)
     axis = -g / float(np.linalg.norm(g))
     cell_s = cc @ axis
@@ -527,13 +930,19 @@ def _measure_gas_rise_velocity(
         u_p = parse_foam_field((p / "U.air").read_text(encoding="utf-8"), vector=True)["internalField"]
         a_arr = np.full(len(vols), float(a_p[1])) if a_p[0] == "uniform" else np.asarray(a_p[1], dtype=float)
         u_arr = np.broadcast_to(np.asarray(u_p[1], dtype=float), (len(vols), 3)) if u_p[0] == "uniform" else np.asarray(u_p[1], dtype=float)
-        mask = below_fs & (a_arr >= BUBBLY_ALPHA_MIN) & (a_arr <= BUBBLY_ALPHA_MAX)
+        mask = (
+            below_fs
+            & (a_arr >= BUBBLY_ALPHA_MIN)
+            & (a_arr <= BUBBLY_ALPHA_MAX)
+            & np.isfinite(a_arr)
+            & np.isfinite(u_arr).all(axis=1)
+        )
         if mask.any():
             u_rise = u_arr[mask] @ axis
             w = a_arr[mask] * vols[mask]
             num += float(np.sum(w * u_rise))
             den += float(np.sum(w))
-    return float(num / den) if den > 0 else None
+    return float(num / den) if (den > 0.0 and math.isfinite(num / den)) else None
 
 
 def _plane_d32(
@@ -560,9 +969,35 @@ def _plane_d32(
         read_polymesh,
     )
 
+    if not math.isfinite(float(d_slice)) or float(d_slice) <= 0.0:
+        return {
+            "central_d32_m": None,
+            "full_section_d32_m": None,
+            "half1_d32_m": None,
+            "half2_d32_m": None,
+            "half_window_rel_diff": None,
+            "z_fs_m": None,
+            "bubbly_cell_count": 0,
+            "central_empty": True,
+            "full_section_empty": True,
+            "slab_reason": "invalid_slice_thickness",
+        }
     mesh = read_polymesh(case_dir / "constant" / "polyMesh")
     fc, fa = face_geometry(mesh["points"], mesh["faces"])
     cc, vols = cell_geometry(mesh, fc, fa)
+    if len(vols) == 0:
+        return {
+            "central_d32_m": None,
+            "full_section_d32_m": None,
+            "half1_d32_m": None,
+            "half2_d32_m": None,
+            "half_window_rel_diff": None,
+            "z_fs_m": None,
+            "bubbly_cell_count": 0,
+            "central_empty": True,
+            "full_section_empty": True,
+            "slab_reason": "empty_mesh",
+        }
     g = np.asarray(gravity, dtype=float)
     axis = -g / float(np.linalg.norm(g))
     cell_s = cc @ axis
@@ -590,16 +1025,27 @@ def _plane_d32(
     in_center = in_z & (np.abs(cc[:, 0]) <= 0.10) & (np.abs(cc[:, 1]) <= 0.10)
 
     def pool(mask_base: np.ndarray, t_lo: float, t_hi: float, *, include_hi: bool = True) -> float | None:
+        if not mask_base.any():
+            return None
         num = den = 0.0
         for t, a_arr, d_arr in time_samples:
             if not (t_lo <= t <= t_hi if include_hi else t_lo <= t < t_hi):
                 continue
-            m = mask_base & (a_arr >= BUBBLY_ALPHA_MIN) & (a_arr <= BUBBLY_ALPHA_MAX)
+            m = mask_base & (a_arr >= BUBBLY_ALPHA_MIN) & (a_arr <= BUBBLY_ALPHA_MAX) & np.isfinite(a_arr)
             if m.any():
+                if not np.isfinite(d_arr[m]).all() or (d_arr[m] <= 0.0).any():
+                    return None
                 w = a_arr[m] * vols[m]
                 num += float(np.sum(w))
                 den += float(np.sum(w / d_arr[m]))
-        return float(num / den) if den > 0 else None
+        if den <= 0.0 or num <= 0.0:
+            return None
+        val = num / den
+        return float(val) if math.isfinite(val) else None
+
+    any_bubbly = np.zeros(len(vols), dtype=bool)
+    for _, a_arr, _ in time_samples:
+        any_bubbly |= in_center & (a_arr >= BUBBLY_ALPHA_MIN) & (a_arr <= BUBBLY_ALPHA_MAX)
 
     mid = 0.5 * (start + end)
     c_all = pool(in_center, start, end, include_hi=True)
@@ -607,6 +1053,11 @@ def _plane_d32(
     c_h2 = pool(in_center, mid, end, include_hi=True)
     f_all = pool(in_z, start, end, include_hi=True)
     steady_diff = abs(c_h1 - c_h2) / c_all if (c_all and c_h1 and c_h2) else None
+    slab_reason: str | None = None
+    if not time_samples:
+        slab_reason = "no_time_samples"
+    elif c_all is None:
+        slab_reason = "empty_bubbly_slab"
     return {
         "central_d32_m": c_all,
         "full_section_d32_m": f_all,
@@ -614,196 +1065,321 @@ def _plane_d32(
         "half2_d32_m": c_h2,
         "half_window_rel_diff": steady_diff,
         "z_fs_m": z_fs,
+        "bubbly_cell_count": int(np.count_nonzero(any_bubbly)),
+        "central_empty": c_all is None,
+        "full_section_empty": f_all is None,
+        "slab_reason": slab_reason,
     }
 
 
-def _run_preflight(project_id: str, version_id: str, data_ws: str, args: argparse.Namespace) -> dict[str, Any]:
+def _run_preflight(
+    project_id: str,
+    version_id: str,
+    data_ws: str,
+    args: argparse.Namespace,
+    *,
+    budget: SuiteBudget | None = None,
+) -> dict[str, Any]:
     """Run Spec 507 preflight: empty-sources test, C2 column sizing/budget/transit time, and brief RAS Deen check."""
-    from euler_deen_validation import (  # noqa: E402
+    from app.modules.bluecad.cfd_pipe.mesh_limits import LIMIT_FIELDS
+    from euler_deen_validation import (
         LIQUID_HEIGHT_M,
         SUPERFICIAL_GAS_M_S,
         geometry_spec,
     )
 
-    from app.modules.bluecad.cfd_pipe.mesh_limits import LIMIT_FIELDS
+    active_budget = _resolve_budget(args, budget)
+    with _budget_scope(active_budget):
+        c2_eval: dict[str, Any] = {}
+        obs: dict[str, Any] = {}
+        cell_budget = int(LIMIT_FIELDS["cell_limit"].default)
+        base_cells = 0
+        fine_est_cells = 15 * 15 * 110
+        cell_budget_ok = False
+        empty_sources_accepted = False
+        eps: Any = None
+        eps_ok = False
+        rise_velocity_m_s: float | None = None
+        h_aerated = 1.80
+        transit_time_s: float | None = None
+        c2_averaging_start_s = 25.0
+        transit_ok = False
+        deen_eval: dict[str, Any] = {}
 
-    c2_comp, c2_mesh_id = _setup_and_mesh(
-        data_ws=data_ws, project_id=project_id, version_id=version_id,
-        geometry=_c2_geometry(height_m=2.20), label="preflight_c2_col",
-        blocks=[10, 10, 110],
-    )
-    c2_preflight_vals = {
-        "solver_mode": "twoPhaseEulerFoam",
-        "diameter_model": "IATE",
-        "gravity_m_s2": [0.0, 0.0, -9.81],
-        "bubble_diameter_m": 0.004,
-        "iate_source_wake_entrainment": "no",
-        "iate_source_random_coalescence": "no",
-        "iate_source_turbulent_breakup": "no",
-        **CLOSURES,
-        "inlet_alpha_gas": 0.5,
-        "inlet_gas_velocity_m_s": 0.125,
-        "initial_liquid_fill_fraction": round(1.66 / 2.20, 6),
-        "end_time_s": 12.0,
-        "averaging_start_s": 6.0,
-        "write_interval_s": 1.0,
-        "delta_t_s": 1e-4,
-        "max_delta_t_s": 0.02,
-        "n_outer_correctors": 1,
-        "n_correctors": 3,
-        "processors": args.processors,
-        "wall_seconds": int(args.timeout_s),
-        "memory_mb": MEMORY_LIMIT_MB,
-        "log_mb": int(args.log_mb),
-        "disk_mb": int(args.disk_mb),
-    }
-    c2_detail, c2_case_dir = _run_cfd(
-        project_id=project_id, version_id=version_id, component=c2_comp, mesh_id=c2_mesh_id,
-        values=c2_preflight_vals, timeout_s=args.timeout_s,
-    )
-    c2_eval = _check_euler_run(c2_detail, c2_case_dir, end_time_s=12.0)
-    empty_sources_accepted = c2_eval["passed"]
-    obs = c2_detail.get("observables") or {}
+        try:
+            active_budget.check("preflight c2")
+            c2_comp, c2_mesh_id = _setup_and_mesh(
+                data_ws=data_ws, project_id=project_id, version_id=version_id,
+                geometry=_c2_geometry(height_m=2.20), label="preflight_c2_col",
+                blocks=[10, 10, 110],
+            )
+            c2_preflight_vals = {
+                "solver_mode": "twoPhaseEulerFoam",
+                "diameter_model": "IATE",
+                "gravity_m_s2": [0.0, 0.0, -9.81],
+                "bubble_diameter_m": 0.004,
+                "iate_source_wake_entrainment": "no",
+                "iate_source_random_coalescence": "no",
+                "iate_source_turbulent_breakup": "no",
+                **CLOSURES,
+                "inlet_alpha_gas": 0.5,
+                "inlet_gas_velocity_m_s": 0.125,
+                "initial_liquid_fill_fraction": round(1.66 / 2.20, 6),
+                "end_time_s": 12.0,
+                "averaging_start_s": 6.0,
+                "write_interval_s": 1.0,
+                "delta_t_s": 1e-4,
+                "max_delta_t_s": 0.02,
+                "n_outer_correctors": 1,
+                "n_correctors": 3,
+                "processors": args.processors,
+                "wall_seconds": int(args.timeout_s),
+                "memory_mb": MEMORY_LIMIT_MB,
+                "log_mb": int(args.log_mb),
+                "disk_mb": int(args.disk_mb),
+            }
+            c2_call_timeout = active_budget.next_call_timeout_s(args.timeout_s, context="preflight c2")
+            c2_detail, c2_case_dir = _run_cfd(
+                project_id=project_id, version_id=version_id, component=c2_comp, mesh_id=c2_mesh_id,
+                values=c2_preflight_vals, timeout_s=c2_call_timeout,
+            )
+            c2_eval = _check_euler_run(c2_detail, c2_case_dir, end_time_s=12.0)
+            empty_sources_accepted = c2_eval["passed"]
+            obs = c2_detail.get("observables") or {}
 
-    cell_budget = int(LIMIT_FIELDS["cell_limit"].default)
-    base_cells = _mesh_cell_count(c2_detail, [10, 10, 110])
-    fine_est_cells = 15 * 15 * 110
-    cell_budget_ok = base_cells <= cell_budget and fine_est_cells <= cell_budget
+            base_cells = _mesh_cell_count(c2_detail, [10, 10, 110])
+            cell_budget_ok = base_cells <= cell_budget and fine_est_cells <= cell_budget
 
-    eps = obs.get("dispersion_gas_holdup")
-    z_fs = obs.get("free_surface_height_m")
-    rise_velocity_m_s = _measure_gas_rise_velocity(c2_case_dir, z_fs, 6.0, 12.0) if empty_sources_accepted else None
-    h_aerated = (z_fs - 0.04) if z_fs is not None else 1.80
-    transit_time_s = (h_aerated / rise_velocity_m_s) if (rise_velocity_m_s and rise_velocity_m_s > 0) else None
-    c2_averaging_start_s = 25.0
-    transit_ok = transit_time_s is not None and c2_averaging_start_s >= 3.0 * transit_time_s
-    eps_ok = eps is not None and eps <= 0.1
+            eps = obs.get("dispersion_gas_holdup")
+            z_fs = obs.get("free_surface_height_m")
+            rise_velocity_m_s = _measure_gas_rise_velocity(c2_case_dir, z_fs, 6.0, 12.0) if empty_sources_accepted else None
+            h_aerated = (z_fs - 0.04) if z_fs is not None else 1.80
+            transit_time_s = (h_aerated / rise_velocity_m_s) if (rise_velocity_m_s and rise_velocity_m_s > 0) else None
+            transit_ok = transit_time_s is not None and c2_averaging_start_s >= 3.0 * transit_time_s
+            eps_ok = eps is not None and eps <= 0.1
 
-    # Brief RAS Deen check (Spec 507 Design constraints: shipped IATE tutorial is laminar, so test RAS Deen briefly)
-    deen_comp, deen_mesh_id = _setup_and_mesh(
-        data_ws=data_ws, project_id=project_id, version_id=version_id,
-        geometry=geometry_spec(10.0, 10.0), label="preflight_ras_deen", blocks=[15, 15, 55],
-    )
-    u_gas_deen = SUPERFICIAL_GAS_M_S * (0.15 * 0.15) / (0.5 * 0.03 * 0.03)
-    deen_brief_vals = {
-        "solver_mode": "twoPhaseEulerFoam",
-        "diameter_model": "IATE",
-        "gravity_m_s2": [0.0, 0.0, -9.81],
-        "bubble_diameter_m": 0.004,
-        **CLOSURES,
-        "operating_temp_k": 293.15,
-        "inlet_alpha_gas": 0.5,
-        "inlet_gas_velocity_m_s": round(u_gas_deen, 6),
-        "inlet_liquid_velocity_m_s": 0.0,
-        "initial_liquid_fill_fraction": round(LIQUID_HEIGHT_M / 0.55, 6),
-        "end_time_s": 2.0,
-        "averaging_start_s": 1.0,
-        "write_interval_s": 0.5,
-        "delta_t_s": 1e-4,
-        "max_delta_t_s": 0.01,
-        "n_outer_correctors": 1,
-        "n_correctors": 3,
-        "processors": args.processors,
-        "wall_seconds": int(args.timeout_s),
-        "memory_mb": MEMORY_LIMIT_MB,
-        "log_mb": int(args.log_mb),
-        "disk_mb": int(args.disk_mb),
-    }
-    deen_detail, deen_case_dir = _run_cfd(
-        project_id=project_id, version_id=version_id, component=deen_comp, mesh_id=deen_mesh_id,
-        values=deen_brief_vals, timeout_s=args.timeout_s,
-    )
-    deen_eval = _check_euler_run(deen_detail, deen_case_dir, end_time_s=2.0)
+            # Brief RAS Deen check (Spec 507 Design constraints: shipped IATE tutorial is laminar, so test RAS Deen briefly)
+            active_budget.check("preflight ras deen")
+            deen_comp, deen_mesh_id = _setup_and_mesh(
+                data_ws=data_ws, project_id=project_id, version_id=version_id,
+                geometry=geometry_spec(10.0, 10.0), label="preflight_ras_deen", blocks=[15, 15, 55],
+            )
+            u_gas_deen = SUPERFICIAL_GAS_M_S * (0.15 * 0.15) / (0.5 * 0.03 * 0.03)
+            deen_brief_vals = {
+                "solver_mode": "twoPhaseEulerFoam",
+                "diameter_model": "IATE",
+                "gravity_m_s2": [0.0, 0.0, -9.81],
+                "bubble_diameter_m": 0.004,
+                **CLOSURES,
+                "operating_temp_k": 293.15,
+                "inlet_alpha_gas": 0.5,
+                "inlet_gas_velocity_m_s": round(u_gas_deen, 6),
+                "inlet_liquid_velocity_m_s": 0.0,
+                "initial_liquid_fill_fraction": round(LIQUID_HEIGHT_M / 0.55, 6),
+                "end_time_s": 2.0,
+                "averaging_start_s": 1.0,
+                "write_interval_s": 0.5,
+                "delta_t_s": 1e-4,
+                "max_delta_t_s": 0.01,
+                "n_outer_correctors": 1,
+                "n_correctors": 3,
+                "processors": args.processors,
+                "wall_seconds": int(args.timeout_s),
+                "memory_mb": MEMORY_LIMIT_MB,
+                "log_mb": int(args.log_mb),
+                "disk_mb": int(args.disk_mb),
+            }
+            deen_call_timeout = active_budget.next_call_timeout_s(args.timeout_s, context="preflight ras deen")
+            deen_detail, deen_case_dir = _run_cfd(
+                project_id=project_id, version_id=version_id, component=deen_comp, mesh_id=deen_mesh_id,
+                values=deen_brief_vals, timeout_s=deen_call_timeout,
+            )
+            deen_eval = _check_euler_run(deen_detail, deen_case_dir, end_time_s=2.0)
+        except SuiteBudgetExhausted as exc:
+            return {
+                "passed": False,
+                "partial": True,
+                "stopped_reason": "suite_budget_exhausted",
+                "error": _sanitize_text(str(exc)),
+                "budget": active_budget.snapshot(),
+                "empty_sources_accepted": empty_sources_accepted,
+                "sources_encoding": _sanitize_opt_str(obs.get("iate_sources_encoding")),
+                "detail_state": c2_eval.get("state"),
+                "reasons": c2_eval.get("failure_reasons", []),
+                "run_identifiers": c2_eval.get("run_identifiers"),
+                "failure_reasons": c2_eval.get("failure_reasons", []),
+                "observable_errors": c2_eval.get("observable_errors", []),
+                "termination": c2_eval.get("termination"),
+                "cell_budget": cell_budget,
+                "c2_base_cells": base_cells,
+                "c2_fine_est_cells": fine_est_cells,
+                "cell_budget_ok": cell_budget_ok,
+                "eps": eps,
+                "eps_within_0_1_sizing": eps_ok,
+                "rise_velocity_m_s": rise_velocity_m_s,
+                "h_aerated_m": h_aerated,
+                "transit_time_s": transit_time_s,
+                "c2_averaging_start_s": c2_averaging_start_s,
+                "transit_ok": transit_ok,
+                "ras_deen_brief_check": {
+                    "passed": bool(deen_eval.get("passed", False)),
+                    "checks": deen_eval.get("checks", {}),
+                    "alpha_min": deen_eval.get("alpha_min"),
+                    "final_time_s": deen_eval.get("final_time_s"),
+                    "run_identifiers": deen_eval.get("run_identifiers"),
+                    "failure_reasons": deen_eval.get("failure_reasons", []),
+                    "observable_errors": deen_eval.get("observable_errors", []),
+                    "termination": deen_eval.get("termination"),
+                },
+            }
 
-    passed = empty_sources_accepted and cell_budget_ok and transit_ok and deen_eval["passed"]
-    return {
-        "passed": passed,
-        "empty_sources_accepted": empty_sources_accepted,
-        "sources_encoding": obs.get("iate_sources_encoding"),
-        "detail_state": c2_detail["state"],
-        "reasons": c2_detail.get("reasons"),
-        "cell_budget": cell_budget,
-        "c2_base_cells": base_cells,
-        "c2_fine_est_cells": fine_est_cells,
-        "cell_budget_ok": cell_budget_ok,
-        "eps": eps,
-        "eps_within_0_1_sizing": eps_ok,
-        "rise_velocity_m_s": rise_velocity_m_s,
-        "h_aerated_m": h_aerated,
-        "transit_time_s": transit_time_s,
-        "c2_averaging_start_s": c2_averaging_start_s,
-        "transit_ok": transit_ok,
-        "ras_deen_brief_check": {
-            "passed": deen_eval["passed"],
-            "checks": deen_eval["checks"],
-            "alpha_min": deen_eval["alpha_min"],
-            "final_time_s": deen_eval["final_time_s"],
-        },
-    }
+        passed = empty_sources_accepted and cell_budget_ok and transit_ok and deen_eval["passed"]
+        return {
+            "passed": passed,
+            "partial": False,
+            "empty_sources_accepted": empty_sources_accepted,
+            "sources_encoding": _sanitize_opt_str(obs.get("iate_sources_encoding")),
+            "detail_state": c2_eval["state"],
+            "reasons": c2_eval["failure_reasons"],
+            "run_identifiers": c2_eval["run_identifiers"],
+            "failure_reasons": c2_eval["failure_reasons"],
+            "observable_errors": c2_eval["observable_errors"],
+            "termination": c2_eval["termination"],
+            "cell_budget": cell_budget,
+            "c2_base_cells": base_cells,
+            "c2_fine_est_cells": fine_est_cells,
+            "cell_budget_ok": cell_budget_ok,
+            "eps": eps,
+            "eps_within_0_1_sizing": eps_ok,
+            "rise_velocity_m_s": rise_velocity_m_s,
+            "h_aerated_m": h_aerated,
+            "transit_time_s": transit_time_s,
+            "c2_averaging_start_s": c2_averaging_start_s,
+            "transit_ok": transit_ok,
+            "ras_deen_brief_check": {
+                "passed": deen_eval["passed"],
+                "checks": deen_eval["checks"],
+                "alpha_min": deen_eval["alpha_min"],
+                "final_time_s": deen_eval["final_time_s"],
+                "run_identifiers": deen_eval["run_identifiers"],
+                "failure_reasons": deen_eval["failure_reasons"],
+                "observable_errors": deen_eval["observable_errors"],
+                "termination": deen_eval["termination"],
+            },
+        }
 
 
-def _run_c2(project_id: str, version_id: str, data_ws: str, args: argparse.Namespace) -> dict[str, Any]:
+def _run_c2(
+    project_id: str,
+    version_id: str,
+    data_ws: str,
+    args: argparse.Namespace,
+    *,
+    budget: SuiteBudget | None = None,
+) -> dict[str, Any]:
     """Run Spec 507 Criterion 2 on base and refined H=2.20 m column with sources off."""
     from app.modules.bluecad.cfd_pipe.euler_euler_execution import criterion2_verdict
 
+    active_budget = _resolve_budget(args, budget)
     results: list[dict[str, Any]] = []
     mesh_cells: dict[str, int] = {}
-    for label, blocks in (("base", [10, 10, 110]), ("fine", [15, 15, 110])):
-        comp, mesh_id = _setup_and_mesh(
-            data_ws=data_ws, project_id=project_id, version_id=version_id,
-            geometry=_c2_geometry(height_m=2.20), label=f"c2_{label}", blocks=blocks,
-        )
-        vals = {
-            "solver_mode": "twoPhaseEulerFoam",
-            "diameter_model": "IATE",
-            "gravity_m_s2": [0.0, 0.0, -9.81],
-            "bubble_diameter_m": 0.004,
-            "iate_source_wake_entrainment": "no",
-            "iate_source_random_coalescence": "no",
-            "iate_source_turbulent_breakup": "no",
-            **CLOSURES,
-            "inlet_alpha_gas": 0.5,
-            "inlet_gas_velocity_m_s": 0.125,
-            "initial_liquid_fill_fraction": round(1.66 / 2.20, 6),
-            "end_time_s": 40.0,
-            "averaging_start_s": 25.0,
-            "write_interval_s": 1.0,
-            "delta_t_s": 1e-4,
-            "max_delta_t_s": 0.02,
-            "n_outer_correctors": 1,
-            "n_correctors": 3,
-            "processors": args.processors,
-            "wall_seconds": int(args.timeout_s),
-            "memory_mb": MEMORY_LIMIT_MB,
-            "log_mb": int(args.log_mb),
-            "disk_mb": int(args.disk_mb),
-        }
-        detail, case_dir = _run_cfd(
-            project_id=project_id, version_id=version_id, component=comp, mesh_id=mesh_id,
-            values=vals, timeout_s=args.timeout_s,
-        )
-        mesh_cells[label] = _mesh_cell_count(detail, blocks)
-        run_eval = _check_euler_run(detail, case_dir, end_time_s=40.0, check_deen_bands=False)
-        obs = detail.get("observables") or {}
-        d_in = obs.get("inlet_sauter_diameter_m")
-        d_out = obs.get("comparison_slab_d32_m")
-        z_fs = obs.get("free_surface_height_m")
-        d_slice = obs.get("slice_thickness_d_m")
-        if not run_eval["passed"]:
-            results.append({"mesh": label, "cells": mesh_cells[label], "run_eval": run_eval,
-                            "verdict": {"passed": False, "attribution": "solver_check_failed"}, "obs": obs})
-        elif d_in and d_out and z_fs and d_slice:
-            rho_in, rho_out, spread = _measure_rho_in_out(
-                case_dir, "inlet", z_fs, 0.04, d_slice, 25.0, 40.0, 1.02
-            )
-            verdict = criterion2_verdict(d_out / d_in, rho_in, rho_out, band_rel=0.004)
-            results.append({"mesh": label, "cells": mesh_cells[label], "run_eval": run_eval,
-                            "d_in": d_in, "d_out": d_out,
-                            "rho_in": rho_in, "rho_out": rho_out, "spread": spread,
-                            "verdict": verdict, "obs": obs})
-        else:
-            results.append({"mesh": label, "cells": mesh_cells[label], "run_eval": run_eval,
-                            "verdict": {"passed": False, "attribution": "slab_unavailable"}, "obs": obs})
+    partial = False
+    stopped_reason: str | None = None
+
+    with _budget_scope(active_budget):
+        for label, blocks in (("base", [10, 10, 110]), ("fine", [15, 15, 110])):
+            try:
+                active_budget.check(f"c2 {label}")
+                comp, mesh_id = _setup_and_mesh(
+                    data_ws=data_ws, project_id=project_id, version_id=version_id,
+                    geometry=_c2_geometry(height_m=2.20), label=f"c2_{label}", blocks=blocks,
+                )
+                vals = {
+                    "solver_mode": "twoPhaseEulerFoam",
+                    "diameter_model": "IATE",
+                    "gravity_m_s2": [0.0, 0.0, -9.81],
+                    "bubble_diameter_m": 0.004,
+                    "iate_source_wake_entrainment": "no",
+                    "iate_source_random_coalescence": "no",
+                    "iate_source_turbulent_breakup": "no",
+                    **CLOSURES,
+                    "inlet_alpha_gas": 0.5,
+                    "inlet_gas_velocity_m_s": 0.125,
+                    "initial_liquid_fill_fraction": round(1.66 / 2.20, 6),
+                    "end_time_s": 40.0,
+                    "averaging_start_s": 25.0,
+                    "write_interval_s": 1.0,
+                    "delta_t_s": 1e-4,
+                    "max_delta_t_s": 0.02,
+                    "n_outer_correctors": 1,
+                    "n_correctors": 3,
+                    "processors": args.processors,
+                    "wall_seconds": int(args.timeout_s),
+                    "memory_mb": MEMORY_LIMIT_MB,
+                    "log_mb": int(args.log_mb),
+                    "disk_mb": int(args.disk_mb),
+                }
+                call_timeout = active_budget.next_call_timeout_s(args.timeout_s, context=f"c2 {label}")
+                detail, case_dir = _run_cfd(
+                    project_id=project_id, version_id=version_id, component=comp, mesh_id=mesh_id,
+                    values=vals, timeout_s=call_timeout,
+                )
+            except SuiteBudgetExhausted:
+                partial = True
+                stopped_reason = "suite_budget_exhausted"
+                break
+
+            mesh_cells[label] = _mesh_cell_count(detail, blocks)
+            run_eval = _check_euler_run(detail, case_dir, end_time_s=40.0, check_deen_bands=False)
+            obs = detail.get("observables") or {}
+            clean_obs = _sanitize_json_value(obs)
+            d_in = obs.get("inlet_sauter_diameter_m")
+            d_out = obs.get("comparison_slab_d32_m")
+            z_fs = obs.get("free_surface_height_m")
+            d_slice = obs.get("slice_thickness_d_m")
+            base_diag = {
+                "mesh": label,
+                "cells": mesh_cells[label],
+                "run_eval": run_eval,
+                "run_identifiers": run_eval["run_identifiers"],
+                "failure_reasons": run_eval["failure_reasons"],
+                "observable_errors": run_eval["observable_errors"],
+                "termination": run_eval["termination"],
+                "obs": clean_obs,
+            }
+            if not run_eval["passed"]:
+                results.append({
+                    **base_diag,
+                    "verdict": {"passed": False, "attribution": "solver_check_failed"},
+                })
+            elif d_in and d_out and z_fs and d_slice:
+                try:
+                    rho_in, rho_out, spread = _measure_rho_in_out(
+                        case_dir, "inlet", z_fs, 0.04, d_slice, 25.0, 40.0, 1.02
+                    )
+                    verdict = criterion2_verdict(d_out / d_in, rho_in, rho_out, band_rel=0.004)
+                    results.append({
+                        **base_diag,
+                        "d_in": d_in,
+                        "d_out": d_out,
+                        "rho_in": rho_in,
+                        "rho_out": rho_out,
+                        "spread": spread,
+                        "verdict": verdict,
+                    })
+                except (ValueError, ZeroDivisionError, KeyError, FileNotFoundError) as exc:
+                    slab_reason = _sanitize_text(str(exc))
+                    results.append({
+                        **base_diag,
+                        "failure_reasons": _sanitize_text_list([*run_eval["failure_reasons"], slab_reason]),
+                        "verdict": {"passed": False, "attribution": "slab_unavailable", "reason": slab_reason},
+                    })
+            else:
+                slab_reason = _sanitize_text(str(obs.get("comparison_slab_status") or "slab_unavailable"))
+                results.append({
+                    **base_diag,
+                    "verdict": {"passed": False, "attribution": "slab_unavailable", "reason": slab_reason},
+                })
 
     gci = None
     ref_ratio = None
@@ -814,8 +1390,14 @@ def _run_c2(project_id: str, version_id: str, data_ws: str, args: argparse.Names
         if mesh_cells.get("fine", 0) > mesh_cells.get("base", 0) > 0:
             ref_ratio = (mesh_cells["fine"] / mesh_cells["base"]) ** (1.0 / 3.0)
             gci = _roache_gci(r0, r1, ref_ratio, p=p_order, safety_factor=1.25)
-    passed = all(r["verdict"].get("passed") for r in results) and gci is not None and gci <= 0.004
-    return {
+    passed = (
+        not partial
+        and len(results) == 2
+        and all(r["verdict"].get("passed") for r in results)
+        and gci is not None
+        and gci <= 0.004
+    )
+    out: dict[str, Any] = {
         "runs": results,
         "gci": gci,
         "gci_details": {
@@ -826,101 +1408,173 @@ def _run_c2(project_id: str, version_id: str, data_ws: str, args: argparse.Names
             "cells_fine": mesh_cells.get("fine"),
             "band_limit": 0.004,
         },
+        "partial": partial,
         "passed": passed,
     }
+    if stopped_reason is not None:
+        out["stopped_reason"] = stopped_reason
+        out["budget"] = active_budget.snapshot()
+    return out
 
 
-def _run_c3(project_id: str, version_id: str, data_ws: str, args: argparse.Namespace) -> dict[str, Any]:
+def _run_c3(
+    project_id: str,
+    version_id: str,
+    data_ws: str,
+    args: argparse.Namespace,
+    *,
+    budget: SuiteBudget | None = None,
+) -> dict[str, Any]:
     """Run Spec 507 Criterion 3: Deen 2001 with IATE + Spec 507 fallback contract."""
-    from euler_deen_validation import (  # noqa: E402
+    from euler_deen_validation import (
         LIQUID_HEIGHT_M,
         SUPERFICIAL_GAS_M_S,
         geometry_spec,
     )
 
-    comp, mesh_id = _setup_and_mesh(
-        data_ws=data_ws, project_id=project_id, version_id=version_id,
-        geometry=geometry_spec(10.0, 10.0), label="c3_deen_iate", blocks=[15, 15, 55],
-    )
-    u_gas = SUPERFICIAL_GAS_M_S * (0.15 * 0.15) / (0.5 * 0.03 * 0.03)
-    base_vals = {
-        "solver_mode": "twoPhaseEulerFoam",
-        "diameter_model": "IATE",
-        "gravity_m_s2": [0.0, 0.0, -9.81],
-        "bubble_diameter_m": 0.004,
-        **CLOSURES,
-        "operating_temp_k": 293.15,
-        "inlet_alpha_gas": 0.5,
-        "inlet_gas_velocity_m_s": round(u_gas, 6),
-        "inlet_liquid_velocity_m_s": 0.0,
-        "initial_liquid_fill_fraction": round(LIQUID_HEIGHT_M / 0.55, 6),
-        "end_time_s": 40.0,
-        "averaging_start_s": 15.0,
-        "write_interval_s": 1.0,
-        "delta_t_s": 1e-4,
-        "max_delta_t_s": 0.02,
-        "n_outer_correctors": 1,
-        "n_correctors": 3,
-        "processors": args.processors,
-        "wall_seconds": int(args.timeout_s),
-        "memory_mb": MEMORY_LIMIT_MB,
-        "log_mb": int(args.log_mb),
-        "disk_mb": int(args.disk_mb),
-    }
+    active_budget = _resolve_budget(args, budget)
     history: list[dict[str, Any]] = []
-    detail, case_dir = _run_cfd(
-        project_id=project_id, version_id=version_id, component=comp, mesh_id=mesh_id,
-        values=base_vals, timeout_s=args.timeout_s,
-    )
-    eval_default = _check_euler_run(detail, case_dir, end_time_s=40.0, check_deen_bands=True)
-    history.append({
-        "step": "tutorial_defaults",
-        "state": detail["state"],
-        "passed": eval_default["passed"],
-        "checks": eval_default["checks"],
-        "alpha_min": eval_default["alpha_min"],
-        "final_time_s": eval_default["final_time_s"],
-        "obs": eval_default["obs"],
-    })
-    if eval_default["passed"]:
-        return {"passed": True, "used_step": "tutorial_defaults", "history": history}
-
-    # Spec 507 Criterion 3 fallback: try sources-off first; if even sources-off fails, Criterion 3 fails immediately.
     third_note = "third fallback step skipped: gas_residual_alpha was already 0.01"
-    sources_off_vals = {
-        **base_vals,
-        "iate_source_wake_entrainment": "no",
-        "iate_source_random_coalescence": "no",
-        "iate_source_turbulent_breakup": "no",
-    }
-    detail_off, case_dir_off = _run_cfd(
-        project_id=project_id, version_id=version_id, component=comp, mesh_id=mesh_id,
-        values=sources_off_vals, timeout_s=args.timeout_s,
-    )
-    eval_off = _check_euler_run(detail_off, case_dir_off, end_time_s=40.0, check_deen_bands=True)
-    history.append({
-        "step": "fallback_sources_off",
-        "state": detail_off["state"],
-        "passed": eval_off["passed"],
-        "checks": eval_off["checks"],
-        "alpha_min": eval_off["alpha_min"],
-        "final_time_s": eval_off["final_time_s"],
-        "obs": eval_off["obs"],
-    })
-    if eval_off["passed"]:
+
+    with _budget_scope(active_budget):
+        try:
+            active_budget.check("c3 setup")
+            comp, mesh_id = _setup_and_mesh(
+                data_ws=data_ws, project_id=project_id, version_id=version_id,
+                geometry=geometry_spec(10.0, 10.0), label="c3_deen_iate", blocks=[15, 15, 55],
+            )
+            u_gas = SUPERFICIAL_GAS_M_S * (0.15 * 0.15) / (0.5 * 0.03 * 0.03)
+            base_vals = {
+                "solver_mode": "twoPhaseEulerFoam",
+                "diameter_model": "IATE",
+                "gravity_m_s2": [0.0, 0.0, -9.81],
+                "bubble_diameter_m": 0.004,
+                **CLOSURES,
+                "operating_temp_k": 293.15,
+                "inlet_alpha_gas": 0.5,
+                "inlet_gas_velocity_m_s": round(u_gas, 6),
+                "inlet_liquid_velocity_m_s": 0.0,
+                "initial_liquid_fill_fraction": round(LIQUID_HEIGHT_M / 0.55, 6),
+                "end_time_s": 40.0,
+                "averaging_start_s": 15.0,
+                "write_interval_s": 1.0,
+                "delta_t_s": 1e-4,
+                "max_delta_t_s": 0.02,
+                "n_outer_correctors": 1,
+                "n_correctors": 3,
+                "processors": args.processors,
+                "wall_seconds": int(args.timeout_s),
+                "memory_mb": MEMORY_LIMIT_MB,
+                "log_mb": int(args.log_mb),
+                "disk_mb": int(args.disk_mb),
+            }
+            call_timeout = active_budget.next_call_timeout_s(args.timeout_s, context="c3 tutorial_defaults")
+            detail, case_dir = _run_cfd(
+                project_id=project_id, version_id=version_id, component=comp, mesh_id=mesh_id,
+                values=base_vals, timeout_s=call_timeout,
+            )
+        except SuiteBudgetExhausted as exc:
+            return {
+                "passed": False,
+                "partial": True,
+                "used_step": None,
+                "failed_at": "tutorial_defaults",
+                "stopped_reason": "suite_budget_exhausted",
+                "error": _sanitize_text(str(exc)),
+                "budget": active_budget.snapshot(),
+                "history": history,
+            }
+
+        eval_default = _check_euler_run(detail, case_dir, end_time_s=40.0, check_deen_bands=True)
+        history.append({
+            "step": "tutorial_defaults",
+            "state": eval_default["state"],
+            "passed": eval_default["passed"],
+            "checks": eval_default["checks"],
+            "alpha_min": eval_default["alpha_min"],
+            "final_time_s": eval_default["final_time_s"],
+            "obs": eval_default["obs"],
+            "run_identifiers": eval_default["run_identifiers"],
+            "failure_reasons": eval_default["failure_reasons"],
+            "observable_errors": eval_default["observable_errors"],
+            "termination": eval_default["termination"],
+        })
+        if eval_default["passed"]:
+            return {
+                "passed": True,
+                "partial": False,
+                "used_step": "tutorial_defaults",
+                "run_identifiers": eval_default["run_identifiers"],
+                "termination": eval_default["termination"],
+                "history": history,
+            }
+
+        # Spec 507 Criterion 3 fallback: try sources-off first; if even sources-off fails, Criterion 3 fails immediately.
+        sources_off_vals = {
+            **base_vals,
+            "iate_source_wake_entrainment": "no",
+            "iate_source_random_coalescence": "no",
+            "iate_source_turbulent_breakup": "no",
+        }
+        try:
+            fallback_timeout = active_budget.next_call_timeout_s(args.timeout_s, context="c3 fallback_sources_off")
+            detail_off, case_dir_off = _run_cfd(
+                project_id=project_id, version_id=version_id, component=comp, mesh_id=mesh_id,
+                values=sources_off_vals, timeout_s=fallback_timeout,
+            )
+        except SuiteBudgetExhausted as exc:
+            return {
+                "passed": False,
+                "partial": True,
+                "used_step": None,
+                "failed_at": "tutorial_defaults",
+                "stopped_reason": "suite_budget_exhausted",
+                "error": _sanitize_text(str(exc)),
+                "third_fallback_note": third_note,
+                "run_identifiers": eval_default["run_identifiers"],
+                "failure_reasons": eval_default["failure_reasons"],
+                "observable_errors": eval_default["observable_errors"],
+                "termination": eval_default["termination"],
+                "budget": active_budget.snapshot(),
+                "history": history,
+            }
+
+        eval_off = _check_euler_run(detail_off, case_dir_off, end_time_s=40.0, check_deen_bands=True)
+        history.append({
+            "step": "fallback_sources_off",
+            "state": eval_off["state"],
+            "passed": eval_off["passed"],
+            "checks": eval_off["checks"],
+            "alpha_min": eval_off["alpha_min"],
+            "final_time_s": eval_off["final_time_s"],
+            "obs": eval_off["obs"],
+            "run_identifiers": eval_off["run_identifiers"],
+            "failure_reasons": eval_off["failure_reasons"],
+            "observable_errors": eval_off["observable_errors"],
+            "termination": eval_off["termination"],
+        })
+        if eval_off["passed"]:
+            return {
+                "passed": True,
+                "partial": False,
+                "used_step": "fallback_sources_off",
+                "third_fallback_note": third_note,
+                "run_identifiers": eval_off["run_identifiers"],
+                "termination": eval_off["termination"],
+                "history": history,
+            }
         return {
-            "passed": True,
-            "used_step": "fallback_sources_off",
+            "passed": False,
+            "partial": False,
+            "used_step": None,
+            "failed_at": "fallback_sources_off",
             "third_fallback_note": third_note,
+            "run_identifiers": eval_off["run_identifiers"],
+            "failure_reasons": eval_off["failure_reasons"],
+            "observable_errors": eval_off["observable_errors"],
+            "termination": eval_off["termination"],
             "history": history,
         }
-    return {
-        "passed": False,
-        "used_step": None,
-        "failed_at": "fallback_sources_off",
-        "third_fallback_note": third_note,
-        "history": history,
-    }
 
 
 def _next_diameter_guess(
@@ -964,6 +1618,8 @@ def _fit_inlet_diameter(
     d_slice: float,
     timeout_s: float,
     max_iters: int = 6,
+    on_iteration: Callable[[dict[str, Any]], None] | None = None,
+    budget: SuiteBudget | None = None,
 ) -> dict[str, Any]:
     """Adjust ``bubble_diameter_m`` until 0.20 m central ``d32`` matches ``target_020`` within 1%."""
     d_min = float(base_settings.get("iate_d_min_m", 1e-4))
@@ -978,41 +1634,100 @@ def _fit_inlet_diameter(
     case_dir = Path()
     p020: dict[str, Any] | None = None
     rel_err: float | None = None
+    active_budget = budget or _ACTIVE_BUDGET.get()
 
     for iteration in range(max_iters):
+        if active_budget is not None:
+            call_timeout = active_budget.next_call_timeout_s(
+                timeout_s, context=f"fit iteration {iteration}"
+            )
+        else:
+            call_timeout = float(timeout_s)
         vals = {**base_settings, "bubble_diameter_m": d_guess}
         detail, case_dir = _run_cfd(
             project_id=project_id, version_id=version_id, component=component, mesh_id=mesh_id,
-            values=vals, timeout_s=timeout_s,
+            values=vals, timeout_s=call_timeout,
         )
-        if detail["state"] != "finished":
-            history.append({
-                "iter": iteration, "bubble_diameter_m": d_guess, "state": detail["state"],
-                "d32_020_m": None, "rel_err_020": None,
-            })
+        diag = _extract_run_diagnostics(
+            detail,
+            component_id=str(component.get("id") or "") or None,
+            mesh_id=mesh_id,
+        )
+        clean_settings = _sanitize_json_value(vals, max_items=64)
+        clean_obs = _sanitize_json_value(detail.get("observables") or {})
+        if detail.get("state") != "finished":
+            iter_record = {
+                "iter": iteration,
+                "bubble_diameter_m": d_guess,
+                "settings": clean_settings,
+                "identifiers": diag["run_identifiers"],
+                "state": diag["termination"]["state"],
+                "status": diag["termination"]["status"],
+                "failure_reasons": diag["failure_reasons"],
+                "observable_errors": diag["observable_errors"],
+                "termination": diag["termination"],
+                "d32_020_m": None,
+                "rel_err_020": None,
+                "plane_020": None,
+                "obs": clean_obs,
+                "checkpointed_at": _utc_now(),
+            }
+            history.append(iter_record)
+            if on_iteration is not None:
+                on_iteration(iter_record)
             return {
                 "converged": False, "detail": detail, "case_dir": case_dir,
                 "bubble_diameter_m": d_guess, "plane_020": None, "rel_err_020": None,
                 "history": history,
+                "run_identifiers": diag["run_identifiers"],
+                "failure_reasons": diag["failure_reasons"],
+                "observable_errors": diag["observable_errors"],
+                "termination": diag["termination"],
             }
         p020 = _plane_d32(case_dir, PRADES_PLANE_020_M, d_slice, start, end)
         d_020 = p020["central_d32_m"]
         rel_err = abs(d_020 - target_020) / target_020 if (d_020 is not None and target_020 > 0) else None
-        history.append({
-            "iter": iteration, "bubble_diameter_m": d_guess, "state": detail["state"],
-            "d32_020_m": d_020, "rel_err_020": rel_err,
-        })
+        iter_reasons = list(diag["failure_reasons"])
+        if d_020 is None and p020.get("slab_reason"):
+            iter_reasons = _sanitize_text_list([*iter_reasons, f"plane_020:{p020['slab_reason']}"])
+        iter_record = {
+            "iter": iteration,
+            "bubble_diameter_m": d_guess,
+            "settings": clean_settings,
+            "identifiers": diag["run_identifiers"],
+            "state": diag["termination"]["state"],
+            "status": diag["termination"]["status"],
+            "failure_reasons": iter_reasons,
+            "observable_errors": diag["observable_errors"],
+            "termination": diag["termination"],
+            "d32_020_m": d_020,
+            "rel_err_020": rel_err,
+            "plane_020": _sanitize_json_value(p020),
+            "obs": clean_obs,
+            "checkpointed_at": _utc_now(),
+        }
+        history.append(iter_record)
+        if on_iteration is not None:
+            on_iteration(iter_record)
         if d_020 is None or rel_err is None:
             return {
                 "converged": False, "detail": detail, "case_dir": case_dir,
                 "bubble_diameter_m": d_guess, "plane_020": p020, "rel_err_020": None,
                 "history": history,
+                "run_identifiers": diag["run_identifiers"],
+                "failure_reasons": iter_reasons,
+                "observable_errors": diag["observable_errors"],
+                "termination": diag["termination"],
             }
         if rel_err <= 0.01:
             return {
                 "converged": True, "detail": detail, "case_dir": case_dir,
                 "bubble_diameter_m": d_guess, "plane_020": p020, "rel_err_020": rel_err,
                 "history": history,
+                "run_identifiers": diag["run_identifiers"],
+                "failure_reasons": iter_reasons,
+                "observable_errors": diag["observable_errors"],
+                "termination": diag["termination"],
             }
         pairs.append((d_guess, d_020))
         next_guess = _next_diameter_guess(pairs, target_020, d_min=d_min, d_max=d_max)
@@ -1020,10 +1735,19 @@ def _fit_inlet_diameter(
             break
         d_guess = next_guess
 
+    last_diag = _extract_run_diagnostics(
+        detail,
+        component_id=str(component.get("id") or "") or None,
+        mesh_id=mesh_id,
+    )
     return {
         "converged": False, "detail": detail, "case_dir": case_dir,
         "bubble_diameter_m": d_guess, "plane_020": p020, "rel_err_020": rel_err,
         "history": history,
+        "run_identifiers": last_diag["run_identifiers"],
+        "failure_reasons": last_diag["failure_reasons"],
+        "observable_errors": last_diag["observable_errors"],
+        "termination": last_diag["termination"],
     }
 
 
@@ -1157,220 +1881,420 @@ def _run_c4(
     args: argparse.Namespace,
     *,
     include_other_flows: bool = True,
+    checkpoint_path: Path | None = None,
+    on_checkpoint: Callable[[dict[str, Any]], None] | None = None,
+    budget: SuiteBudget | None = None,
 ) -> dict[str, Any]:
     """Run Spec 507 Criterion 4 on Prades-Mateu et al. (2025) with fitting, controls, sensitivities, and GCI."""
+    active_budget = _resolve_budget(args, budget)
     mesh_overrides = {"surfaceLevel": [0, 0], "padding_fraction": 0.016646}
-    base_comp, base_mesh = _setup_and_mesh(
-        data_ws=data_ws, project_id=project_id, version_id=version_id,
-        geometry=_prades_geometry(), label="c4_prades_base",
-        blocks=PRADES_BASE_BLOCKS, mesh_overrides=mesh_overrides,
-    )
-    fine_comp, fine_mesh = _setup_and_mesh(
-        data_ws=data_ws, project_id=project_id, version_id=version_id,
-        geometry=_prades_geometry(), label="c4_prades_fine",
-        blocks=PRADES_FINE_BLOCKS, mesh_overrides=mesh_overrides,
-    )
-    sparger_meshes: dict[float, tuple[dict[str, Any], str]] = {}
-
-    def get_sparger_mesh(side_m: float) -> tuple[dict[str, Any], str]:
-        if side_m not in sparger_meshes:
-            sparger_meshes[side_m] = _setup_and_mesh(
-                data_ws=data_ws, project_id=project_id, version_id=version_id,
-                geometry=_prades_geometry(sparger_side_m=side_m),
-                label=f"c4_prades_sparger_{round(side_m * 100):02d}",
-                blocks=PRADES_BASE_BLOCKS, mesh_overrides=mesh_overrides,
-            )
-        return sparger_meshes[side_m]
-
-    def run_sensitivity_set(flow: int, d_base_070: float | None) -> dict[str, dict[str, Any]]:
-        target_020 = PRADES_DATA[flow]["d32_020_mm"] / 1000.0
-        specs = (
-            ("sparger_side_012", {"sparger_side_m": 0.12}),
-            ("sparger_side_032", {"sparger_side_m": 0.32}),
-            ("liquid_level_072", {"liquid_level_m": 0.72}),
-            ("liquid_level_078", {"liquid_level_m": 0.78}),
-            ("inlet_alpha_007", {"inlet_alpha": 0.07}),
-        )
-        out: dict[str, dict[str, Any]] = {}
-        for name, kw in specs:
-            side = float(kw.get("sparger_side_m", 0.20))
-            comp, mid = (base_comp, base_mesh) if side == 0.20 else get_sparger_mesh(side)
-            settings = _prades_base_settings(
-                flow, args,
-                inlet_alpha=float(kw.get("inlet_alpha", 0.5)),
-                sparger_side_m=side,
-                liquid_level_m=float(kw.get("liquid_level_m", 0.74)),
-            )
-            fit = _fit_inlet_diameter(
-                project_id=project_id, version_id=version_id, component=comp, mesh_id=mid,
-                base_settings=settings, target_020=target_020, d_slice=0.02, timeout_s=args.timeout_s,
-            )
-            p070 = _plane_d32(fit["case_dir"], PRADES_PLANE_070_M, 0.02, 20.0, 60.0) if fit["detail"].get("state") == "finished" else None
-            d_sens = p070["central_d32_m"] if p070 else None
-            rel_shift = abs(d_sens - d_base_070) / d_base_070 if (d_sens is not None and d_base_070) else None
-            out[name] = {
-                "state": fit["detail"].get("state"),
-                "fitted_bubble_diameter_m": fit["bubble_diameter_m"],
-                "fit_converged": fit["converged"],
-                "fit_rel_err_020": fit["rel_err_020"],
-                "plane_020": fit["plane_020"],
-                "plane_070": p070,
-                "rel_shift_from_base": rel_shift,
-                "exceeds_half_band": rel_shift is None or rel_shift > 0.03,
-            }
-        return out
-
+    completed_trials: list[dict[str, Any]] = []
     verdicts: dict[int, dict[str, Any]] = {}
-    for flow in (40, 100):
-        target_020 = PRADES_DATA[flow]["d32_020_mm"] / 1000.0
-        target_070 = PRADES_DATA[flow]["d32_070_mm"] / 1000.0
-        common = _prades_base_settings(flow, args)
-
-        fit_base = _fit_inlet_diameter(
-            project_id=project_id, version_id=version_id, component=base_comp, mesh_id=base_mesh,
-            base_settings=common, target_020=target_020, d_slice=0.02, timeout_s=args.timeout_s,
-        )
-        base_detail = fit_base["detail"]
-        p070_base = _plane_d32(fit_base["case_dir"], PRADES_PLANE_070_M, 0.02, 20.0, 60.0) if base_detail.get("state") == "finished" else None
-
-        fit_fine = _fit_inlet_diameter(
-            project_id=project_id, version_id=version_id, component=fine_comp, mesh_id=fine_mesh,
-            base_settings=common, target_020=target_020, d_slice=0.01, timeout_s=args.timeout_s,
-        )
-        fine_detail = fit_fine["detail"]
-        p070_fine = _plane_d32(fit_fine["case_dir"], PRADES_PLANE_070_M, 0.01, 20.0, 60.0) if fine_detail.get("state") == "finished" else None
-
-        # Sources-off control run at this flow (base mesh)
-        ctrl_settings = {
-            **common,
-            "iate_source_wake_entrainment": "no",
-            "iate_source_random_coalescence": "no",
-            "iate_source_turbulent_breakup": "no",
-        }
-        fit_ctrl = _fit_inlet_diameter(
-            project_id=project_id, version_id=version_id, component=base_comp, mesh_id=base_mesh,
-            base_settings=ctrl_settings, target_020=target_020, d_slice=0.02, timeout_s=args.timeout_s,
-        )
-        p070_ctrl = _plane_d32(fit_ctrl["case_dir"], PRADES_PLANE_070_M, 0.02, 20.0, 60.0) if fit_ctrl["detail"].get("state") == "finished" else None
-        d_ctrl = p070_ctrl["central_d32_m"] if p070_ctrl else None
-
-        d_b = p070_base["central_d32_m"] if p070_base else None
-        d_f = p070_fine["central_d32_m"] if p070_fine else None
-        cells_base = _mesh_cell_count(base_detail, PRADES_BASE_BLOCKS)
-        cells_fine = _mesh_cell_count(fine_detail, PRADES_FINE_BLOCKS)
-        ref_ratio = (cells_fine / cells_base) ** (1.0 / 3.0) if (cells_fine > cells_base > 0) else None
-        gci = _roache_gci(d_b, d_f, ref_ratio, p=1.0, safety_factor=1.25)
-
-        # Sensitivity set: always at 40 L/min; at 100 L/min only if base run lies within 1 band (6%) of an edge.
-        within_one_band_of_edge = bool(
-            d_b is not None
-            and target_070 * (1.0 - 2.0 * PRADES_BAND_REL) <= d_b <= target_070 * (1.0 + 2.0 * PRADES_BAND_REL)
-        )
-        sensitivities = run_sensitivity_set(flow, d_b) if (flow == 40 or within_one_band_of_edge) else None
-
-        judged = _criterion4_flow_verdict(
-            flow=flow,
-            target_070=target_070,
-            fit_base_ok=fit_base["converged"],
-            fit_fine_ok=fit_fine["converged"],
-            p070_base=p070_base,
-            p070_fine=p070_fine,
-            control_d32_070=d_ctrl,
-            control_fit_ok=fit_ctrl["converged"],
-            sensitivities=sensitivities,
-        )
-        base_obs = base_detail.get("observables") or {}
-        fine_obs = fine_detail.get("observables") or {}
-        verdicts[flow] = {
-            **judged,
-            "base_state": base_detail.get("state"),
-            "fine_state": fine_detail.get("state"),
-            "base_fit": {
-                "converged": fit_base["converged"],
-                "bubble_diameter_m": fit_base["bubble_diameter_m"],
-                "rel_err_020": fit_base["rel_err_020"],
-                "history": fit_base["history"],
-            },
-            "fine_fit": {
-                "converged": fit_fine["converged"],
-                "bubble_diameter_m": fit_fine["bubble_diameter_m"],
-                "rel_err_020": fit_fine["rel_err_020"],
-                "history": fit_fine["history"],
-            },
-            "plane_020_base": fit_base["plane_020"],
-            "plane_020_fine": fit_fine["plane_020"],
-            "plane_070_base": p070_base,
-            "plane_070_fine": p070_fine,
-            "gci": gci,
-            "gci_details": {
-                "ref_ratio": ref_ratio,
-                "formal_order_p": 1.0,
-                "safety_factor": 1.25,
-                "cells_base": cells_base,
-                "cells_fine": cells_fine,
-            },
-            "control_sources_off": {
-                "state": fit_ctrl["detail"].get("state"),
-                "fit_converged": fit_ctrl["converged"],
-                "bubble_diameter_m": fit_ctrl["bubble_diameter_m"],
-                "rel_err_020": fit_ctrl["rel_err_020"],
-                "plane_070": p070_ctrl,
-                "control_inside_band": judged["control_inside_band"],
-                "note": (
-                    "40 L/min control expected below band (~2.373 mm); landing inside invalidates pass"
-                    if flow == 40
-                    else "100 L/min control expected inside band (~3.280 mm); flow only rejects excessive growth"
-                ),
-            },
-            "sensitivities": sensitivities,
-            "sensitivities_skipped_reason": (
-                None if sensitivities is not None else "100 L/min base run farther than 6% outside band edge"
-            ),
-            "shown_not_decisive": {
-                "measured_holdup": PRADES_DATA[flow]["holdup"],
-                "base_holdup": base_obs.get("dispersion_gas_holdup"),
-                "fine_holdup": fine_obs.get("dispersion_gas_holdup"),
-                "base_liquid_drift": base_obs.get("liquid_volume_drift_rel"),
-                "fine_liquid_drift": fine_obs.get("liquid_volume_drift_rel"),
-                "base_wall_time_s": _run_wall_time_s(base_detail),
-                "fine_wall_time_s": _run_wall_time_s(fine_detail),
-            },
-        }
-
     other_flows: dict[int, dict[str, Any]] = {}
-    if include_other_flows:
-        for flow in (20, 60, 80):
-            target_020 = PRADES_DATA[flow]["d32_020_mm"] / 1000.0
-            target_070 = PRADES_DATA[flow]["d32_070_mm"] / 1000.0
-            settings = _prades_base_settings(flow, args)
-            fit = _fit_inlet_diameter(
-                project_id=project_id, version_id=version_id, component=base_comp, mesh_id=base_mesh,
-                base_settings=settings, target_020=target_020, d_slice=0.02, timeout_s=args.timeout_s,
-            )
-            p070 = _plane_d32(fit["case_dir"], PRADES_PLANE_070_M, 0.02, 20.0, 60.0) if fit["detail"].get("state") == "finished" else None
-            d_070 = p070["central_d32_m"] if p070 else None
-            obs = fit["detail"].get("observables") or {}
-            other_flows[flow] = {
-                "verdict": "does not decide",
-                "state": fit["detail"].get("state"),
-                "fit_converged": fit["converged"],
-                "bubble_diameter_m": fit["bubble_diameter_m"],
-                "rel_err_020": fit["rel_err_020"],
-                "plane_020": fit["plane_020"],
-                "plane_070": p070,
-                "target_070_m": target_070,
-                "rel_deviation": ((d_070 - target_070) / target_070) if d_070 is not None else None,
-                "measured_holdup": PRADES_DATA[flow]["holdup"],
-                "gas_holdup": obs.get("dispersion_gas_holdup"),
-                "liquid_drift": obs.get("liquid_volume_drift_rel"),
-                "wall_time_s": _run_wall_time_s(fit["detail"]),
-            }
-
-    return {
+    checkpoint_state: dict[str, Any] = {
+        "spec": "507",
+        "criterion": "criterion_4",
+        "status": "in_progress",
+        "partial": True,
+        "passed": False,
+        "updated_at": _utc_now(),
+        "completed_trials": completed_trials,
+        "active_trial": None,
         "flows": verdicts,
         "other_flows": other_flows,
-        "passed": all(v["verdict"] == "pass" for v in verdicts.values()),
+        "budget": active_budget.snapshot(),
+        "error": None,
     }
+
+    def flush_checkpoint() -> None:
+        checkpoint_state["updated_at"] = _utc_now()
+        checkpoint_state["budget"] = active_budget.snapshot()
+        if checkpoint_path is not None:
+            _atomic_write_json(checkpoint_path, checkpoint_state)
+        if on_checkpoint is not None:
+            on_checkpoint(_sanitize_json_value(checkpoint_state, max_items=256))
+
+    def run_fitted_trial(
+        *,
+        trial_id: str,
+        flow: int,
+        role: str,
+        variant: str | None,
+        component: dict[str, Any],
+        mesh_id: str,
+        settings: Mapping[str, Any],
+        target_020: float,
+        d_slice: float,
+        d_base_070: float | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        active_trial = {
+            "trial_id": trial_id,
+            "flow": flow,
+            "role": role,
+            "variant": variant,
+            "started_at": _utc_now(),
+            "fit_iterations": [],
+        }
+        checkpoint_state["active_trial"] = active_trial
+
+        def on_iter(iter_record: dict[str, Any]) -> None:
+            active_trial["fit_iterations"].append(iter_record)
+            flush_checkpoint()
+
+        fit = _fit_inlet_diameter(
+            project_id=project_id,
+            version_id=version_id,
+            component=component,
+            mesh_id=mesh_id,
+            base_settings=settings,
+            target_020=target_020,
+            d_slice=d_slice,
+            timeout_s=args.timeout_s,
+            on_iteration=on_iter,
+            budget=active_budget,
+        )
+        detail = fit["detail"]
+        p070 = (
+            _plane_d32(fit["case_dir"], PRADES_PLANE_070_M, d_slice, 20.0, 60.0)
+            if detail.get("state") == "finished"
+            else None
+        )
+        d_070 = p070["central_d32_m"] if p070 else None
+        rel_shift = abs(d_070 - d_base_070) / d_base_070 if (d_070 is not None and d_base_070) else None
+        final_settings = _sanitize_json_value({**settings, "bubble_diameter_m": fit["bubble_diameter_m"]}, max_items=64)
+        trial_record: dict[str, Any] = {
+            "trial_id": trial_id,
+            "flow": flow,
+            "role": role,
+            "variant": variant,
+            "settings": final_settings,
+            "identifiers": fit["run_identifiers"],
+            "state": detail.get("state"),
+            "status": detail.get("status"),
+            "failure_reasons": fit["failure_reasons"],
+            "observable_errors": fit["observable_errors"],
+            "termination": fit["termination"],
+            "fit_converged": fit["converged"],
+            "fitted_bubble_diameter_m": fit["bubble_diameter_m"],
+            "fit_rel_err_020": fit["rel_err_020"],
+            "fit_iterations": fit["history"],
+            "measured": {
+                "plane_020": _sanitize_json_value(fit["plane_020"]),
+                "plane_070": _sanitize_json_value(p070),
+                "obs": _sanitize_json_value(detail.get("observables") or {}),
+            },
+            "completed_at": _utc_now(),
+        }
+        if d_base_070 is not None:
+            trial_record["measured"]["rel_shift_from_base"] = rel_shift
+        completed_trials.append(trial_record)
+        checkpoint_state["active_trial"] = None
+        flush_checkpoint()
+        return fit, p070
+
+    with _budget_scope(active_budget):
+        try:
+            active_budget.check("c4 base mesh setup")
+            base_comp, base_mesh = _setup_and_mesh(
+                data_ws=data_ws, project_id=project_id, version_id=version_id,
+                geometry=_prades_geometry(), label="c4_prades_base",
+                blocks=PRADES_BASE_BLOCKS, mesh_overrides=mesh_overrides,
+            )
+            active_budget.check("c4 fine mesh setup")
+            fine_comp, fine_mesh = _setup_and_mesh(
+                data_ws=data_ws, project_id=project_id, version_id=version_id,
+                geometry=_prades_geometry(), label="c4_prades_fine",
+                blocks=PRADES_FINE_BLOCKS, mesh_overrides=mesh_overrides,
+            )
+            sparger_meshes: dict[float, tuple[dict[str, Any], str]] = {}
+
+            def get_sparger_mesh(side_m: float) -> tuple[dict[str, Any], str]:
+                if side_m not in sparger_meshes:
+                    active_budget.check(f"c4 sparger mesh {side_m:g}")
+                    sparger_meshes[side_m] = _setup_and_mesh(
+                        data_ws=data_ws, project_id=project_id, version_id=version_id,
+                        geometry=_prades_geometry(sparger_side_m=side_m),
+                        label=f"c4_prades_sparger_{round(side_m * 100):02d}",
+                        blocks=PRADES_BASE_BLOCKS, mesh_overrides=mesh_overrides,
+                    )
+                return sparger_meshes[side_m]
+
+            def run_sensitivity_set(flow: int, d_base_070: float | None) -> dict[str, dict[str, Any]]:
+                target_020 = PRADES_DATA[flow]["d32_020_mm"] / 1000.0
+                specs = (
+                    ("sparger_side_012", {"sparger_side_m": 0.12}),
+                    ("sparger_side_032", {"sparger_side_m": 0.32}),
+                    ("liquid_level_072", {"liquid_level_m": 0.72}),
+                    ("liquid_level_078", {"liquid_level_m": 0.78}),
+                    ("inlet_alpha_007", {"inlet_alpha": 0.07}),
+                )
+                out: dict[str, dict[str, Any]] = {}
+                for name, kw in specs:
+                    side = float(kw.get("sparger_side_m", 0.20))
+                    comp, mid = (base_comp, base_mesh) if side == 0.20 else get_sparger_mesh(side)
+                    settings = _prades_base_settings(
+                        flow, args,
+                        inlet_alpha=float(kw.get("inlet_alpha", 0.5)),
+                        sparger_side_m=side,
+                        liquid_level_m=float(kw.get("liquid_level_m", 0.74)),
+                    )
+                    fit, p070 = run_fitted_trial(
+                        trial_id=f"flow_{flow}_sens_{name}",
+                        flow=flow,
+                        role="sensitivity",
+                        variant=name,
+                        component=comp,
+                        mesh_id=mid,
+                        settings=settings,
+                        target_020=target_020,
+                        d_slice=0.02,
+                        d_base_070=d_base_070,
+                    )
+                    d_sens = p070["central_d32_m"] if p070 else None
+                    rel_shift = abs(d_sens - d_base_070) / d_base_070 if (d_sens is not None and d_base_070) else None
+                    out[name] = {
+                        "state": fit["detail"].get("state"),
+                        "run_identifiers": fit["run_identifiers"],
+                        "failure_reasons": fit["failure_reasons"],
+                        "observable_errors": fit["observable_errors"],
+                        "termination": fit["termination"],
+                        "fitted_bubble_diameter_m": fit["bubble_diameter_m"],
+                        "fit_converged": fit["converged"],
+                        "fit_rel_err_020": fit["rel_err_020"],
+                        "plane_020": fit["plane_020"],
+                        "plane_070": p070,
+                        "rel_shift_from_base": rel_shift,
+                        "exceeds_half_band": rel_shift is None or rel_shift > 0.03,
+                    }
+                return out
+
+            for flow in (40, 100):
+                target_020 = PRADES_DATA[flow]["d32_020_mm"] / 1000.0
+                target_070 = PRADES_DATA[flow]["d32_070_mm"] / 1000.0
+                common = _prades_base_settings(flow, args)
+
+                fit_base, p070_base = run_fitted_trial(
+                    trial_id=f"flow_{flow}_base",
+                    flow=flow,
+                    role="base",
+                    variant=None,
+                    component=base_comp,
+                    mesh_id=base_mesh,
+                    settings=common,
+                    target_020=target_020,
+                    d_slice=0.02,
+                )
+                base_detail = fit_base["detail"]
+
+                fit_fine, p070_fine = run_fitted_trial(
+                    trial_id=f"flow_{flow}_fine",
+                    flow=flow,
+                    role="fine",
+                    variant=None,
+                    component=fine_comp,
+                    mesh_id=fine_mesh,
+                    settings=common,
+                    target_020=target_020,
+                    d_slice=0.01,
+                )
+                fine_detail = fit_fine["detail"]
+
+                # Sources-off control run at this flow (base mesh)
+                ctrl_settings = {
+                    **common,
+                    "iate_source_wake_entrainment": "no",
+                    "iate_source_random_coalescence": "no",
+                    "iate_source_turbulent_breakup": "no",
+                }
+                fit_ctrl, p070_ctrl = run_fitted_trial(
+                    trial_id=f"flow_{flow}_control_sources_off",
+                    flow=flow,
+                    role="control_sources_off",
+                    variant=None,
+                    component=base_comp,
+                    mesh_id=base_mesh,
+                    settings=ctrl_settings,
+                    target_020=target_020,
+                    d_slice=0.02,
+                )
+                d_ctrl = p070_ctrl["central_d32_m"] if p070_ctrl else None
+
+                d_b = p070_base["central_d32_m"] if p070_base else None
+                d_f = p070_fine["central_d32_m"] if p070_fine else None
+                cells_base = _mesh_cell_count(base_detail, PRADES_BASE_BLOCKS)
+                cells_fine = _mesh_cell_count(fine_detail, PRADES_FINE_BLOCKS)
+                ref_ratio = (cells_fine / cells_base) ** (1.0 / 3.0) if (cells_fine > cells_base > 0) else None
+                gci = _roache_gci(d_b, d_f, ref_ratio, p=1.0, safety_factor=1.25)
+
+                # Sensitivity set: always at 40 L/min; at 100 L/min only if base run lies within 1 band (6%) of an edge.
+                within_one_band_of_edge = bool(
+                    d_b is not None
+                    and target_070 * (1.0 - 2.0 * PRADES_BAND_REL) <= d_b <= target_070 * (1.0 + 2.0 * PRADES_BAND_REL)
+                )
+                sensitivities = run_sensitivity_set(flow, d_b) if (flow == 40 or within_one_band_of_edge) else None
+
+                judged = _criterion4_flow_verdict(
+                    flow=flow,
+                    target_070=target_070,
+                    fit_base_ok=fit_base["converged"],
+                    fit_fine_ok=fit_fine["converged"],
+                    p070_base=p070_base,
+                    p070_fine=p070_fine,
+                    control_d32_070=d_ctrl,
+                    control_fit_ok=fit_ctrl["converged"],
+                    sensitivities=sensitivities,
+                )
+                base_obs = base_detail.get("observables") or {}
+                fine_obs = fine_detail.get("observables") or {}
+                verdicts[flow] = {
+                    **judged,
+                    "base_state": base_detail.get("state"),
+                    "fine_state": fine_detail.get("state"),
+                    "base_fit": {
+                        "converged": fit_base["converged"],
+                        "bubble_diameter_m": fit_base["bubble_diameter_m"],
+                        "rel_err_020": fit_base["rel_err_020"],
+                        "run_identifiers": fit_base["run_identifiers"],
+                        "failure_reasons": fit_base["failure_reasons"],
+                        "observable_errors": fit_base["observable_errors"],
+                        "termination": fit_base["termination"],
+                        "history": fit_base["history"],
+                    },
+                    "fine_fit": {
+                        "converged": fit_fine["converged"],
+                        "bubble_diameter_m": fit_fine["bubble_diameter_m"],
+                        "rel_err_020": fit_fine["rel_err_020"],
+                        "run_identifiers": fit_fine["run_identifiers"],
+                        "failure_reasons": fit_fine["failure_reasons"],
+                        "observable_errors": fit_fine["observable_errors"],
+                        "termination": fit_fine["termination"],
+                        "history": fit_fine["history"],
+                    },
+                    "plane_020_base": fit_base["plane_020"],
+                    "plane_020_fine": fit_fine["plane_020"],
+                    "plane_070_base": p070_base,
+                    "plane_070_fine": p070_fine,
+                    "gci": gci,
+                    "gci_details": {
+                        "ref_ratio": ref_ratio,
+                        "formal_order_p": 1.0,
+                        "safety_factor": 1.25,
+                        "cells_base": cells_base,
+                        "cells_fine": cells_fine,
+                    },
+                    "control_sources_off": {
+                        "state": fit_ctrl["detail"].get("state"),
+                        "run_identifiers": fit_ctrl["run_identifiers"],
+                        "failure_reasons": fit_ctrl["failure_reasons"],
+                        "observable_errors": fit_ctrl["observable_errors"],
+                        "termination": fit_ctrl["termination"],
+                        "fit_converged": fit_ctrl["converged"],
+                        "bubble_diameter_m": fit_ctrl["bubble_diameter_m"],
+                        "rel_err_020": fit_ctrl["rel_err_020"],
+                        "plane_070": p070_ctrl,
+                        "control_inside_band": judged["control_inside_band"],
+                        "note": (
+                            "40 L/min control expected below band (~2.373 mm); landing inside invalidates pass"
+                            if flow == 40
+                            else "100 L/min control expected inside band (~3.280 mm); flow only rejects excessive growth"
+                        ),
+                    },
+                    "sensitivities": sensitivities,
+                    "sensitivities_skipped_reason": (
+                        None if sensitivities is not None else "100 L/min base run farther than 6% outside band edge"
+                    ),
+                    "shown_not_decisive": {
+                        "measured_holdup": PRADES_DATA[flow]["holdup"],
+                        "base_holdup": base_obs.get("dispersion_gas_holdup"),
+                        "fine_holdup": fine_obs.get("dispersion_gas_holdup"),
+                        "base_liquid_drift": base_obs.get("liquid_volume_drift_rel"),
+                        "fine_liquid_drift": fine_obs.get("liquid_volume_drift_rel"),
+                        "base_wall_time_s": _run_wall_time_s(base_detail),
+                        "fine_wall_time_s": _run_wall_time_s(fine_detail),
+                    },
+                }
+                flush_checkpoint()
+
+            if include_other_flows:
+                for flow in (20, 60, 80):
+                    target_020 = PRADES_DATA[flow]["d32_020_mm"] / 1000.0
+                    target_070 = PRADES_DATA[flow]["d32_070_mm"] / 1000.0
+                    settings = _prades_base_settings(flow, args)
+                    fit, p070 = run_fitted_trial(
+                        trial_id=f"other_flow_{flow}",
+                        flow=flow,
+                        role="other_flow",
+                        variant=None,
+                        component=base_comp,
+                        mesh_id=base_mesh,
+                        settings=settings,
+                        target_020=target_020,
+                        d_slice=0.02,
+                    )
+                    d_070 = p070["central_d32_m"] if p070 else None
+                    obs = fit["detail"].get("observables") or {}
+                    other_flows[flow] = {
+                        "verdict": "does not decide",
+                        "state": fit["detail"].get("state"),
+                        "run_identifiers": fit["run_identifiers"],
+                        "failure_reasons": fit["failure_reasons"],
+                        "observable_errors": fit["observable_errors"],
+                        "termination": fit["termination"],
+                        "fit_converged": fit["converged"],
+                        "bubble_diameter_m": fit["bubble_diameter_m"],
+                        "rel_err_020": fit["rel_err_020"],
+                        "plane_020": fit["plane_020"],
+                        "plane_070": p070,
+                        "target_070_m": target_070,
+                        "rel_deviation": ((d_070 - target_070) / target_070) if d_070 is not None else None,
+                        "measured_holdup": PRADES_DATA[flow]["holdup"],
+                        "gas_holdup": obs.get("dispersion_gas_holdup"),
+                        "liquid_drift": obs.get("liquid_volume_drift_rel"),
+                        "wall_time_s": _run_wall_time_s(fit["detail"]),
+                    }
+                    flush_checkpoint()
+
+            passed = (
+                set(verdicts.keys()) == {40, 100}
+                and all(v["verdict"] == "pass" for v in verdicts.values())
+            )
+            checkpoint_state["status"] = "completed"
+            checkpoint_state["partial"] = False
+            checkpoint_state["passed"] = passed
+            flush_checkpoint()
+            return {
+                "flows": verdicts,
+                "other_flows": other_flows,
+                "completed_trials": completed_trials,
+                "partial": False,
+                "passed": passed,
+            }
+        except SuiteBudgetExhausted as exc:
+            checkpoint_state["status"] = "partial_budget_exhausted"
+            checkpoint_state["partial"] = True
+            checkpoint_state["passed"] = False
+            checkpoint_state["stopped_reason"] = "suite_budget_exhausted"
+            checkpoint_state["error"] = _sanitize_text(str(exc))
+            flush_checkpoint()
+            return {
+                "flows": verdicts,
+                "other_flows": other_flows,
+                "completed_trials": completed_trials,
+                "active_trial": checkpoint_state["active_trial"],
+                "partial": True,
+                "passed": False,
+                "stopped_reason": "suite_budget_exhausted",
+                "error": checkpoint_state["error"],
+                "budget": checkpoint_state["budget"],
+            }
+        except BaseException as exc:
+            checkpoint_state["status"] = "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed"
+            checkpoint_state["partial"] = True
+            checkpoint_state["passed"] = False
+            checkpoint_state["stopped_reason"] = type(exc).__name__
+            checkpoint_state["error"] = _sanitize_text(f"{type(exc).__name__}: {exc}")
+            flush_checkpoint()
+            raise
 
 
 def main() -> int:
@@ -1380,12 +2304,16 @@ def main() -> int:
     parser.add_argument("--suite", choices=("all", "preflight", "c2", "c3", "c4"), default="all")
     parser.add_argument("--processors", type=int, default=1)
     parser.add_argument("--timeout-s", type=float, default=4 * 3600)
+    parser.add_argument("--suite-budget-s", type=float, default=None,
+                        help="optional overall suite wall-clock time budget in seconds")
     parser.add_argument("--log-mb", type=int, default=LOG_LIMIT_MB, help="captured solver log limit in MiB")
     parser.add_argument("--disk-mb", type=int, default=DISK_LIMIT_MB, help="case disk limit in MiB")
     parser.add_argument("--skip-other-flows", action="store_true",
                         help="skip non-deciding 20/60/80 L/min runs in Criterion 4")
     args = parser.parse_args()
     check_wall_time_domain(args.timeout_s, parser.error)
+    if args.suite_budget_s is not None and (not math.isfinite(args.suite_budget_s) or args.suite_budget_s <= 0):
+        parser.error("--suite-budget-s must be a positive finite number")
 
     evidence = Path(args.evidence).resolve()
     evidence.mkdir(parents=True, exist_ok=True)
@@ -1418,28 +2346,102 @@ def main() -> int:
         data_ws = str(conn.execute("SELECT data_workspace_id FROM design_project_versions WHERE id = ?",
                                    (version_id,)).fetchone()[0])
 
+    budget = SuiteBudget(args.suite_budget_s, float(args.timeout_s))
     summary: dict[str, Any] = {
         "spec": "507",
         "head": subprocess.run(["git", "rev-parse", "HEAD"], check=False, cwd=ROOT, capture_output=True, text=True).stdout.strip(),
         "suite": args.suite,
+        "partial": False,
+        "passed": False,
+        "budget": budget.snapshot(),
         "results": {},
     }
+
+    def persist_summary() -> None:
+        summary["budget"] = budget.snapshot()
+        _atomic_write_json(evidence / "summary.json", summary)
+
+    def on_c4_checkpoint(snap: dict[str, Any]) -> None:
+        summary["results"]["criterion_4"] = snap
+        persist_summary()
+
+    suite_steps: list[tuple[str, str]] = []
+    if args.suite in ("all", "preflight"):
+        suite_steps.append(("preflight", "preflight"))
+    if args.suite in ("all", "c2"):
+        suite_steps.append(("c2", "criterion_2"))
+    if args.suite in ("all", "c3"):
+        suite_steps.append(("c3", "criterion_3"))
+    if args.suite in ("all", "c4"):
+        suite_steps.append(("c4", "criterion_4"))
+
     try:
-        if args.suite in ("all", "preflight"):
-            summary["results"]["preflight"] = _run_preflight(ws["id"], version_id, data_ws, args)
-        if args.suite in ("all", "c2"):
-            summary["results"]["criterion_2"] = _run_c2(ws["id"], version_id, data_ws, args)
-        if args.suite in ("all", "c3"):
-            summary["results"]["criterion_3"] = _run_c3(ws["id"], version_id, data_ws, args)
-        if args.suite in ("all", "c4"):
-            summary["results"]["criterion_4"] = _run_c4(
-                ws["id"], version_id, data_ws, args,
-                include_other_flows=not args.skip_other_flows,
-            )
-        summary["passed"] = all(bool(v.get("passed")) for v in summary["results"].values())
+        with _budget_scope(budget):
+            for step_name, result_key in suite_steps:
+                if budget.exhausted():
+                    summary["partial"] = True
+                    summary["stopped_reason"] = "suite_budget_exhausted"
+                    break
+                if step_name == "preflight":
+                    summary["results"][result_key] = _run_preflight(
+                        ws["id"], version_id, data_ws, args, budget=budget
+                    )
+                elif step_name == "c2":
+                    summary["results"][result_key] = _run_c2(
+                        ws["id"], version_id, data_ws, args, budget=budget
+                    )
+                elif step_name == "c3":
+                    summary["results"][result_key] = _run_c3(
+                        ws["id"], version_id, data_ws, args, budget=budget
+                    )
+                elif step_name == "c4":
+                    summary["results"][result_key] = _run_c4(
+                        ws["id"], version_id, data_ws, args,
+                        include_other_flows=not args.skip_other_flows,
+                        checkpoint_path=evidence / "c4_checkpoint.json",
+                        on_checkpoint=on_c4_checkpoint,
+                        budget=budget,
+                    )
+                persist_summary()
+                if summary["results"][result_key].get("partial"):
+                    summary["partial"] = True
+                    summary["stopped_reason"] = summary["results"][result_key].get(
+                        "stopped_reason", "suite_budget_exhausted"
+                    )
+                    break
+
+        any_partial = bool(summary.get("partial")) or any(
+            bool(v.get("partial")) for v in summary["results"].values()
+        )
+        all_expected_present = all(k in summary["results"] for _, k in suite_steps)
+        summary["partial"] = any_partial
+        summary["passed"] = (
+            not any_partial
+            and all_expected_present
+            and bool(summary["results"])
+            and all(bool(v.get("passed")) for v in summary["results"].values())
+        )
         return 0 if summary["passed"] else 1
+    except SuiteBudgetExhausted as exc:
+        summary["partial"] = True
+        summary["passed"] = False
+        summary["stopped_reason"] = "suite_budget_exhausted"
+        summary["error"] = _sanitize_text(str(exc))
+        return 1
+    except KeyboardInterrupt:
+        summary["partial"] = True
+        summary["passed"] = False
+        summary["stopped_reason"] = "interrupted"
+        summary["error"] = "KeyboardInterrupt"
+        return 130
+    except Exception as exc:  # noqa: BLE001 - persist bounded partial summary on any validation driver error
+        summary["partial"] = True
+        summary["passed"] = False
+        summary["stopped_reason"] = type(exc).__name__
+        summary["error"] = _sanitize_text(f"{type(exc).__name__}: {exc}")
+        return 1
     finally:
-        (evidence / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True))
+        persist_summary()
 
 
 if __name__ == "__main__":

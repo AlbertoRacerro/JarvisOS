@@ -1,0 +1,806 @@
+"""Offline tests for Spec 507 validation driver evidence, checkpointing, budget, and slab guards."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import sys
+import types
+from argparse import Namespace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+
+def _load_iate_val():
+    e2e_dir = str(Path(__file__).resolve().parents[2] / "e2e")
+    if e2e_dir not in sys.path:
+        sys.path.insert(0, e2e_dir)
+    return importlib.import_module("euler_iate_validation")
+
+
+def _write_minimal_polymesh(poly: Path, *, z_edges: list[float]) -> None:
+    """Create a 1x1xN Cartesian polyMesh with an ``inlet`` (z=min) and ``outlet`` (z=max)."""
+    poly.mkdir(parents=True, exist_ok=True)
+    nz = len(z_edges) - 1
+    pts: list[tuple[float, float, float]] = []
+    for k in range(nz + 1):
+        z = z_edges[k]
+        pts.extend([(0.0, 0.0, z), (1.0, 0.0, z), (1.0, 1.0, z), (0.0, 1.0, z)])
+
+    def p(i: int, j: int, k: int) -> int:
+        return k * 4 + {(0, 0): 0, (1, 0): 1, (1, 1): 2, (0, 1): 3}[(i, j)]
+
+    faces: list[tuple[int, ...]] = []
+    owners: list[int] = []
+    neighbours: list[int] = []
+    for k in range(1, nz):
+        faces.append((p(0, 0, k), p(1, 0, k), p(1, 1, k), p(0, 1, k)))
+        owners.append(k - 1)
+        neighbours.append(k)
+    n_internal = len(faces)
+    patches: list[tuple[str, int, int]] = []
+
+    inlet_start = len(faces)
+    faces.append((p(0, 0, 0), p(0, 1, 0), p(1, 1, 0), p(1, 0, 0)))
+    owners.append(0)
+    patches.append(("inlet", inlet_start, 1))
+
+    outlet_start = len(faces)
+    faces.append((p(0, 0, nz), p(1, 0, nz), p(1, 1, nz), p(0, 1, nz)))
+    owners.append(nz - 1)
+    patches.append(("outlet", outlet_start, 1))
+
+    walls_start = len(faces)
+    for k in range(nz):
+        faces.append((p(0, 0, k), p(1, 0, k), p(1, 0, k + 1), p(0, 0, k + 1)))
+        owners.append(k)
+        faces.append((p(0, 1, k), p(0, 1, k + 1), p(1, 1, k + 1), p(1, 1, k)))
+        owners.append(k)
+        faces.append((p(0, 0, k), p(0, 0, k + 1), p(0, 1, k + 1), p(0, 1, k)))
+        owners.append(k)
+        faces.append((p(1, 0, k), p(1, 1, k), p(1, 1, k + 1), p(1, 0, k + 1)))
+        owners.append(k)
+    patches.append(("walls", walls_start, len(faces) - walls_start))
+
+    (poly / "points").write_text(
+        f"{len(pts)}\n(\n" + "\n".join(f"({x} {y} {z})" for x, y, z in pts) + "\n)\n",
+        encoding="utf-8",
+    )
+    (poly / "faces").write_text(
+        f"{len(faces)}\n(\n" + "\n".join(f"{len(f)}({' '.join(map(str, f))})" for f in faces) + "\n)\n",
+        encoding="utf-8",
+    )
+    (poly / "owner").write_text(f"{len(owners)}\n(\n" + "\n".join(map(str, owners)) + "\n)\n", encoding="utf-8")
+    (poly / "neighbour").write_text(
+        f"{len(neighbours)}\n(\n" + "\n".join(map(str, neighbours)) + "\n)\n", encoding="utf-8"
+    )
+    boundary_lines = [
+        f"{len(patches)}",
+        "(",
+        *[f"    {name} {{ type patch; nFaces {count}; startFace {start}; }}" for name, start, count in patches],
+        ")",
+    ]
+    (poly / "boundary").write_text("\n".join(boundary_lines) + "\n", encoding="utf-8")
+    assert n_internal == nz - 1
+
+
+def _args(**overrides: Any) -> Namespace:
+    base = {
+        "processors": 1,
+        "timeout_s": 120.0,
+        "suite_budget_s": None,
+        "log_mb": 64,
+        "disk_mb": 1024,
+        "skip_other_flows": False,
+    }
+    base.update(overrides)
+    return Namespace(**base)
+
+
+def _fake_detail(
+    *,
+    run_id: str,
+    component_id: str = "comp-1",
+    mesh_run_id: str = "mesh-1",
+    state: str = "finished",
+    status: str = "finished",
+    reasons: list[str] | None = None,
+    observable_errors: list[str] | None = None,
+    limit: dict[str, Any] | None = None,
+    tool_runs: list[dict[str, Any]] | None = None,
+    observables: dict[str, Any] | None = None,
+    message: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "run_id": run_id,
+        "component_id": component_id,
+        "mesh_run_id": mesh_run_id,
+        "setup_digest": f"sha256:setup-{run_id}",
+        "candidate_digest": "sha256:cand-1",
+        "mesh_setup_digest": "sha256:mesh-setup-1",
+        "state": state,
+        "status": status,
+        "reasons": reasons or [],
+        "observable_errors": observable_errors or [],
+        "limit": limit,
+        "tool_runs": tool_runs or [],
+        "message": message,
+        "observables": observables or {},
+        "started_at": "2026-12-27T10:00:00Z",
+        "finished_at": "2026-12-27T10:00:05Z",
+    }
+
+
+def _write_clean_euler_log(case_dir: Path, *, end_time: float = 40.0) -> None:
+    case_dir.mkdir(parents=True, exist_ok=True)
+    (case_dir / "twoPhaseEulerFoam.log").write_text(
+        f"Time = {end_time:g}\ndeltaT = 0.01\nCourant Number mean: 0.1 max: 0.3\n"
+        "Phase-1 volume fraction = 0.02 Min(alpha.air) = 0 Max(alpha.air) = 1.0\nEnd\n",
+        encoding="utf-8",
+    )
+
+
+def test_c3_and_all_failed_evaluations_preserve_safe_bounded_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    val = _load_iate_val()
+    huge_text = "x" * 2000
+    secret_reason = "failed with Bearer super_secret_token_999 and api_key=my_raw_secret_val"
+    secret_obs_err = f"obs fail password=topsecret https://alice:s3cr3t@example.org/x {huge_text}"
+    many_reasons = [secret_reason, *[f"reason-{i}" for i in range(30)]]
+
+    def fake_setup_and_mesh(**kwargs: Any) -> tuple[dict[str, Any], str]:
+        label = kwargs["label"]
+        return {"id": f"comp-{label}", "revision": 1}, f"mesh-{label}"
+
+    call_idx = 0
+
+    def fake_run_cfd(**kwargs: Any) -> tuple[dict[str, Any], Path]:
+        nonlocal call_idx
+        call_idx += 1
+        case_dir = tmp_path / f"case_{call_idx}"
+        case_dir.mkdir(parents=True, exist_ok=True)
+        detail = _fake_detail(
+            run_id=f"run-{call_idx}",
+            component_id=kwargs["component"]["id"],
+            mesh_run_id=kwargs["mesh_id"],
+            state="failed",
+            status="refused",
+            reasons=many_reasons,
+            observable_errors=[secret_obs_err],
+            limit={"name": "wall_seconds", "value": 120, "note": "token=abc123hidden"},
+            tool_runs=[
+                {
+                    "tool": "openfoam_twophaseeulerfoam",
+                    "returncode": 1,
+                    "code": "SOLVER_FAILED",
+                    "log": "twoPhaseEulerFoam.log",
+                    "log_sha256": "deadbeef",
+                    "stdout": "RAW_SOLVER_LOG_MUST_NOT_LEAK " + huge_text,
+                    "stderr": "RAW_STDERR_MUST_NOT_LEAK",
+                    "survivors": [4321],
+                }
+            ],
+            message="solver failed gh" + f"p_secretTokenValue1234567890 {huge_text}",
+            observables={"final_time_s": 5.0, "max_gas_holdup": 0.9},
+        )
+        return detail, case_dir
+
+    monkeypatch.setattr(val, "_setup_and_mesh", fake_setup_and_mesh)
+    monkeypatch.setattr(val, "_run_cfd", fake_run_cfd)
+
+    # 1. C3 failure preserves both steps' safe bounded metadata and top-level failure details
+    c3 = val._run_c3("proj", "ver", "ws", _args())
+    assert c3["passed"] is False
+    assert c3["failed_at"] == "fallback_sources_off"
+    assert len(c3["history"]) == 2
+    assert c3["history"][0]["step"] == "tutorial_defaults"
+    assert c3["history"][1]["step"] == "fallback_sources_off"
+    for entry in (c3, *c3["history"]):
+        assert entry["run_identifiers"]["run_id"] in {"run-1", "run-2"}
+        assert entry["run_identifiers"]["component_id"] == "comp-c3_deen_iate"
+        assert entry["run_identifiers"]["mesh_run_id"] == "mesh-c3_deen_iate"
+        assert entry["run_identifiers"]["setup_digest"].startswith("sha256:setup-")
+        assert len(entry["failure_reasons"]) == val.MAX_DIAG_LIST_ITEMS
+        assert all(len(r) <= val.MAX_DIAG_TEXT_LEN for r in entry["failure_reasons"])
+        assert len(entry["observable_errors"]) == 1
+        assert len(entry["observable_errors"][0]) <= val.MAX_DIAG_TEXT_LEN
+        assert entry["termination"]["state"] == "failed"
+        assert entry["termination"]["status"] == "refused"
+        assert entry["termination"]["limit"]["name"] == "wall_seconds"
+        assert entry["termination"]["tool_runs"][0]["tool"] == "openfoam_twophaseeulerfoam"
+        assert entry["termination"]["tool_runs"][0]["returncode"] == 1
+        assert "stdout" not in entry["termination"]["tool_runs"][0]
+        assert "stderr" not in entry["termination"]["tool_runs"][0]
+    serialized = json.dumps(c3)
+    for forbidden in (
+        "super_secret_token_999",
+        "my_raw_secret_val",
+        "topsecret",
+        "s3cr3t",
+        "abc123hidden",
+        "RAW_SOLVER_LOG_MUST_NOT_LEAK",
+        "RAW_STDERR_MUST_NOT_LEAK",
+        "secretTokenValue1234567890",
+    ):
+        assert forbidden not in serialized
+
+    # 2. C2 and preflight failures preserve run_identifiers, failure_reasons, observable_errors, termination
+    c2 = val._run_c2("proj", "ver", "ws", _args())
+    assert c2["passed"] is False
+    assert len(c2["runs"]) == 2
+    for run_entry in c2["runs"]:
+        assert run_entry["verdict"]["attribution"] == "solver_check_failed"
+        assert run_entry["run_identifiers"]["run_id"] is not None
+        assert len(run_entry["failure_reasons"]) == val.MAX_DIAG_LIST_ITEMS
+        assert len(run_entry["observable_errors"]) == 1
+        assert run_entry["termination"]["limit"]["name"] == "wall_seconds"
+
+    pre = val._run_preflight("proj", "ver", "ws", _args())
+    assert pre["passed"] is False
+    assert pre["run_identifiers"]["run_id"] is not None
+    assert len(pre["failure_reasons"]) == val.MAX_DIAG_LIST_ITEMS
+    assert len(pre["observable_errors"]) == 1
+    assert pre["termination"]["state"] == "failed"
+    assert pre["ras_deen_brief_check"]["run_identifiers"]["run_id"] is not None
+    assert len(pre["ras_deen_brief_check"]["failure_reasons"]) == val.MAX_DIAG_LIST_ITEMS
+
+
+def test_c4_atomic_checkpoint_per_iteration_trial_and_retain_on_interruption(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    val = _load_iate_val()
+    checkpoint_path = tmp_path / "c4_checkpoint.json"
+
+    def fake_setup_and_mesh(**kwargs: Any) -> tuple[dict[str, Any], str]:
+        label = kwargs["label"]
+        return {"id": f"comp-{label}", "revision": 1}, f"mesh-{label}"
+
+    call_log: list[dict[str, Any]] = []
+    snapshots_seen_before_next_call: list[dict[str, Any]] = []
+
+    def fake_run_cfd(**kwargs: Any) -> tuple[dict[str, Any], Path]:
+        # Observe checkpoint state BEFORE executing this call (after first call completed)
+        if checkpoint_path.is_file():
+            snapshots_seen_before_next_call.append(json.loads(checkpoint_path.read_text(encoding="utf-8")))
+        call_no = len(call_log) + 1
+        call_log.append(dict(kwargs["values"]))
+        if call_no == 4:
+            raise KeyboardInterrupt("simulated user interruption on trial 2 iter 1")
+        case_dir = tmp_path / f"c4_case_{call_no}"
+        case_dir.mkdir(parents=True, exist_ok=True)
+        return (
+            _fake_detail(
+                run_id=f"c4-run-{call_no}",
+                component_id=kwargs["component"]["id"],
+                mesh_run_id=kwargs["mesh_id"],
+                state="finished",
+                status="finished",
+                observables={"dispersion_gas_holdup": 0.02, "liquid_volume_drift_rel": 0.001, "final_time_s": 60.0},
+            ),
+            case_dir,
+        )
+
+    # First 2 calls: flow 40 base needs 2 fit iterations (miss then match);
+    # Call 3: flow 40 fine iter 0 misses; Call 4: flow 40 fine iter 1 raises KeyboardInterrupt.
+    plane_seq = iter([
+        {"central_d32_m": 0.002500, "half_window_rel_diff": 0.01},  # call 1 @ 0.20 m (off target -> 2nd iter)
+        {"central_d32_m": 0.002355, "half_window_rel_diff": 0.01},  # call 2 @ 0.20 m (matches)
+        {"central_d32_m": 0.002704, "half_window_rel_diff": 0.01},  # call 2 @ 0.70 m
+        {"central_d32_m": 0.002600, "half_window_rel_diff": 0.01},  # call 3 @ 0.20 m (off target -> 2nd iter)
+    ])
+
+    monkeypatch.setattr(val, "_setup_and_mesh", fake_setup_and_mesh)
+    monkeypatch.setattr(val, "_run_cfd", fake_run_cfd)
+    monkeypatch.setattr(val, "_plane_d32", lambda *_a, **_kw: next(plane_seq))
+
+    with pytest.raises(KeyboardInterrupt):
+        val._run_c4("proj", "ver", "ws", _args(), checkpoint_path=checkpoint_path)
+
+    # Before call 2 started, iteration 0 of flow_40_base was already checkpointed on disk
+    assert len(snapshots_seen_before_next_call) >= 3
+    snap_before_call2 = snapshots_seen_before_next_call[0]
+    assert snap_before_call2["active_trial"]["trial_id"] == "flow_40_base"
+    assert len(snap_before_call2["active_trial"]["fit_iterations"]) == 1
+    iter0 = snap_before_call2["active_trial"]["fit_iterations"][0]
+    assert iter0["settings"]["bubble_diameter_m"] == pytest.approx(0.002355)
+    assert iter0["identifiers"]["run_id"] == "c4-run-1"
+    assert iter0["d32_020_m"] == pytest.approx(0.002500)
+
+    # Before call 3 started, flow_40_base was committed to completed_trials
+    snap_before_call3 = snapshots_seen_before_next_call[1]
+    assert len(snap_before_call3["completed_trials"]) == 1
+    assert snap_before_call3["completed_trials"][0]["trial_id"] == "flow_40_base"
+    assert len(snap_before_call3["completed_trials"][0]["fit_iterations"]) == 2
+    assert snap_before_call3["completed_trials"][0]["measured"]["plane_070"]["central_d32_m"] == pytest.approx(0.002704)
+
+    # After KeyboardInterrupt, checkpoint is retained with completed trial + active trial's completed iter 0
+    final_ckpt = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    assert final_ckpt["partial"] is True
+    assert final_ckpt["passed"] is False
+    assert final_ckpt["status"] == "interrupted"
+    assert final_ckpt["stopped_reason"] == "KeyboardInterrupt"
+    assert len(final_ckpt["completed_trials"]) == 1
+    assert final_ckpt["completed_trials"][0]["trial_id"] == "flow_40_base"
+    assert final_ckpt["active_trial"]["trial_id"] == "flow_40_fine"
+    assert len(final_ckpt["active_trial"]["fit_iterations"]) == 1
+    assert final_ckpt["active_trial"]["fit_iterations"][0]["identifiers"]["run_id"] == "c4-run-3"
+    # No leftover .tmp files
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_suite_budget_per_call_ceiling_honest_partial_stop_and_never_partial_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    val = _load_iate_val()
+
+    now = [100.0]
+
+    def fake_clock() -> float:
+        return now[0]
+
+    # 1. SuiteBudget math: per-call ceiling & remaining cap
+    budget = val.SuiteBudget(overall_budget_s=25.0, per_call_ceiling_s=15.0, clock=fake_clock)
+    assert budget.next_call_timeout_s(40.0) == pytest.approx(15.0)
+    now[0] = 118.0
+    assert budget.next_call_timeout_s(40.0) == pytest.approx(7.0)
+    now[0] = 125.0
+    assert budget.exhausted() is True
+    with pytest.raises(val.SuiteBudgetExhausted):
+        budget.next_call_timeout_s(40.0)
+
+    # 2. C4 stops honestly on budget exhaustion after flow 40 passes (flow 100 never ran -> passed MUST be False)
+    now[0] = 0.0
+    c4_budget = val.SuiteBudget(overall_budget_s=30.0, per_call_ceiling_s=20.0, clock=fake_clock)
+    ckpt = tmp_path / "c4_budget_ckpt.json"
+
+    monkeypatch.setattr(
+        val,
+        "_setup_and_mesh",
+        lambda **kw: ({"id": f"comp-{kw['label']}", "revision": 1}, f"mesh-{kw['label']}"),
+    )
+
+    timeouts_seen: list[float] = []
+
+    def fake_run_cfd_budget(**kwargs: Any) -> tuple[dict[str, Any], Path]:
+        timeouts_seen.append(float(kwargs["timeout_s"]))
+        # First 8 calls (flow 40 base, fine, ctrl, 5 sensitivities) take 3s each = 24s; 9th call takes 6s -> hits 30s!
+        now[0] += 3.0 if len(timeouts_seen) <= 8 else 6.0
+        case_dir = tmp_path / f"bcase_{len(timeouts_seen)}"
+        case_dir.mkdir(parents=True, exist_ok=True)
+        return (
+            _fake_detail(
+                run_id=f"brun-{len(timeouts_seen)}",
+                component_id=kwargs["component"]["id"],
+                mesh_run_id=kwargs["mesh_id"],
+                state="finished",
+                status="finished",
+                observables={"dispersion_gas_holdup": 0.02, "liquid_volume_drift_rel": 0.001, "final_time_s": 60.0},
+            ),
+            case_dir,
+        )
+
+    def fake_plane_d32(case_dir: Path, z_plane_m: float, *_a: Any, **_kw: Any) -> dict[str, Any]:
+        # Call 3 is flow 40 control_sources_off -> give 0.002373 at 0.70m so flow 40 passes!
+        if z_plane_m == val.PRADES_PLANE_070_M and case_dir.name == "bcase_3":
+            return {"central_d32_m": 0.002373, "half_window_rel_diff": 0.01}
+        if z_plane_m == val.PRADES_PLANE_070_M:
+            return {"central_d32_m": 0.002704, "half_window_rel_diff": 0.01}
+        return {"central_d32_m": 0.002355, "half_window_rel_diff": 0.01}
+
+    monkeypatch.setattr(val, "_run_cfd", fake_run_cfd_budget)
+    monkeypatch.setattr(val, "_plane_d32", fake_plane_d32)
+
+    res = val._run_c4(
+        "proj",
+        "ver",
+        "ws",
+        _args(timeout_s=20.0, suite_budget_s=30.0),
+        checkpoint_path=ckpt,
+        budget=c4_budget,
+    )
+    assert res["partial"] is True
+    assert res["passed"] is False
+    assert res["stopped_reason"] == "suite_budget_exhausted"
+    assert res["flows"][40]["verdict"] == "pass"
+    assert 100 not in res["flows"]
+    # Per-call ceiling & remaining budget capped later calls
+    assert max(timeouts_seen) <= 20.0
+    assert min(timeouts_seen) < 20.0
+    ckpt_disk = json.loads(ckpt.read_text(encoding="utf-8"))
+    assert ckpt_disk["partial"] is True
+    assert ckpt_disk["passed"] is False
+    assert len(ckpt_disk["completed_trials"]) == 8
+    assert ckpt_disk["active_trial"]["trial_id"] == "flow_100_base"
+    assert len(ckpt_disk["active_trial"]["fit_iterations"]) == 1
+
+
+def test_run_cfd_enforces_per_call_ceiling_and_budget_on_hung_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    val = _load_iate_val()
+    now = [0.0]
+    budget = val.SuiteBudget(overall_budget_s=50.0, per_call_ceiling_s=12.0, clock=lambda: now[0])
+    stopped_calls: list[tuple[str, str, str, str]] = []
+    saved_wall_seconds: list[int] = []
+
+    fake_design_comps = types.ModuleType("app.modules.workspaces.design_components")
+    fake_design_comps.list_design_components = lambda _p, _v: [
+        types.SimpleNamespace(id="comp-1", model_dump=lambda: {"id": "comp-1", "revision": 2})
+    ]
+
+    fake_generic_cfd = types.ModuleType("app.modules.workspaces.design_generic_cfd")
+
+    class _FakeSetupSet:
+        @staticmethod
+        def model_validate(payload: dict[str, Any]) -> dict[str, Any]:
+            saved_wall_seconds.append(int(payload["settings"]["values"]["wall_seconds"]))
+            return payload
+
+    fake_generic_cfd.GenericCfdSetupSet = _FakeSetupSet
+    fake_generic_cfd.set_component_generic_cfd_setup = lambda *_a: None
+    fake_generic_cfd.start_component_generic_cfd_run = lambda *_a: {"run_id": "hung-run-1"}
+
+    def fake_get_run(*_a: Any) -> dict[str, Any]:
+        now[0] += 7.0
+        return {"state": "running", "reasons": []}
+
+    fake_generic_cfd.get_component_generic_cfd_run = fake_get_run
+    fake_generic_cfd.stop_component_generic_cfd_run = lambda p, v, c, r: stopped_calls.append((p, v, c, r))
+
+    fake_case_runs = types.ModuleType("app.modules.bluecad.cfd_pipe.case_runs")
+    fake_case_runs._run_dir = lambda _ws, comp_id, run_id: tmp_path / comp_id / run_id
+
+    monkeypatch.setitem(sys.modules, "app.modules.workspaces.design_components", fake_design_comps)
+    monkeypatch.setitem(sys.modules, "app.modules.workspaces.design_generic_cfd", fake_generic_cfd)
+    monkeypatch.setitem(sys.modules, "app.modules.bluecad.cfd_pipe.case_runs", fake_case_runs)
+    monkeypatch.setattr(val, "open_data_ws", lambda _p, _v: _NullWsCtx("ws-1"))
+    monkeypatch.setattr(val.time, "sleep", lambda _s: None)
+
+    with val._budget_scope(budget):
+        detail, _ = val._run_cfd(
+            project_id="p1",
+            version_id="v1",
+            component={"id": "comp-1", "revision": 1},
+            mesh_id="mesh-1",
+            values={"wall_seconds": 999},
+            timeout_s=30.0,
+        )
+    assert saved_wall_seconds == [12]  # capped by per_call_ceiling_s=12
+    assert stopped_calls == [("p1", "v1", "comp-1", "hung-run-1")]
+    assert detail["state"] == "failed"
+    assert detail["run_id"] == "hung-run-1"
+    assert detail["limit"] == {"name": "per_call_ceiling_s", "value": 12.0}
+    assert any("per_call_ceiling_exceeded" in r for r in detail["reasons"])
+
+    # Now exhaust overall suite budget while polling -> raises SuiteBudgetExhausted
+    now[0] = 45.0
+    with val._budget_scope(budget), pytest.raises(val.SuiteBudgetExhausted):
+        val._run_cfd(
+            project_id="p1",
+            version_id="v1",
+            component={"id": "comp-1", "revision": 2},
+            mesh_id="mesh-1",
+            values={"wall_seconds": 999},
+            timeout_s=30.0,
+        )
+
+
+class _NullWsCtx:
+    def __init__(self, ws: str) -> None:
+        self.ws = ws
+
+    def __enter__(self) -> str:
+        return self.ws
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+
+def test_main_cli_suite_budget_partial_stop_and_invalid_budget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    val = _load_iate_val()
+    reg = tmp_path / "reg.yaml"
+    reg.write_text("tools: {}\n", encoding="utf-8")
+    ev_dir = tmp_path / "evidence"
+
+    # Invalid --suite-budget-s is refused by parser
+    monkeypatch.setattr(sys, "argv", ["prog", str(ev_dir), "--registry", str(reg), "--suite-budget-s", "0"])
+    with pytest.raises(SystemExit) as exc_info:
+        val.main()
+    assert exc_info.value.code != 0
+
+    # Valid --suite-budget-s stops honestly between suites when budget runs out
+    fake_db = types.ModuleType("app.core.database")
+    fake_db.initialize_database = lambda: None
+
+    class _FakeConn:
+        def execute(self, *_a: Any) -> Any:
+            return types.SimpleNamespace(fetchone=lambda: ("data-ws-1",))
+
+        def __enter__(self) -> _FakeConn:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+    fake_db.open_sqlite_connection = lambda **_kw: _FakeConn()
+
+    fake_limits = types.ModuleType("app.modules.bluecad.cfd_pipe.mesh_limits")
+    fake_limits.read_host = lambda _p: types.SimpleNamespace(available_memory_bytes=16 * 1024**3)
+    fake_limits.host_ceilings = lambda _r: {"memory_bytes": 4 * 1024**3}
+
+    fake_versions = types.ModuleType("app.modules.workspaces.design_versions")
+    fake_versions.list_design_versions = lambda _ws_id: types.SimpleNamespace(
+        model_dump=lambda: {"active_version_id": "ver-1"}
+    )
+    fake_ws_models = types.ModuleType("app.modules.workspaces.models")
+    fake_ws_models.WorkspaceCreate = lambda **kw: kw
+    fake_ws_routes = types.ModuleType("app.modules.workspaces.routes")
+    fake_ws_routes.create_workspace_endpoint = lambda _req: types.SimpleNamespace(model_dump=lambda: {"id": "ws-1"})
+
+    monkeypatch.setitem(sys.modules, "app.core.database", fake_db)
+    monkeypatch.setitem(sys.modules, "app.modules.bluecad.cfd_pipe.mesh_limits", fake_limits)
+    monkeypatch.setitem(sys.modules, "app.modules.workspaces.design_versions", fake_versions)
+    monkeypatch.setitem(sys.modules, "app.modules.workspaces.models", fake_ws_models)
+    monkeypatch.setitem(sys.modules, "app.modules.workspaces.routes", fake_ws_routes)
+
+    now = [0.0]
+    monkeypatch.setattr(val.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(val, "check_host_memory", lambda *_a: None)
+
+    def fake_preflight(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        now[0] += 12.0  # exceeds 10s suite budget during preflight -> c2/c3/c4 must not run
+        return {"passed": True, "partial": False}
+
+    called_c2 = []
+    monkeypatch.setattr(val, "_run_preflight", fake_preflight)
+    monkeypatch.setattr(val, "_run_c2", lambda *_a, **_kw: called_c2.append(1) or {"passed": True})
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["prog", str(ev_dir), "--registry", str(reg), "--suite", "all", "--timeout-s", "15", "--suite-budget-s", "10"],
+    )
+
+    rc = val.main()
+    assert rc == 1
+    assert called_c2 == []
+    summary = json.loads((ev_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["partial"] is True
+    assert summary["passed"] is False
+    assert summary["stopped_reason"] == "suite_budget_exhausted"
+    assert "preflight" in summary["results"]
+    assert "criterion_2" not in summary["results"]
+
+
+def test_empty_bubbly_slab_guards_in_rho_c2_and_plane_d32(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    val = _load_iate_val()
+
+    # 1. _measure_rho_in_out with no bubbly cells in the comparison slab raises ValueError cleanly
+    case_dir = tmp_path / "rho_empty_slab"
+    _write_minimal_polymesh(case_dir / "constant" / "polyMesh", z_edges=[0.0, 0.5, 1.0, 1.5, 2.0])
+    (case_dir / "constant" / "thermophysicalProperties.air").write_text("molWeight 28.96;\n", encoding="utf-8")
+    for t_int in range(25, 41):
+        tdir = case_dir / str(t_int)
+        tdir.mkdir(parents=True)
+        # Slab at z_fs=2.0, z_in=0.0 -> z_slab=1.8 (cell 3, z in [1.5, 2.0]). Put alpha=0.0 in cell 3 (no bubbles)!
+        (tdir / "alpha.air").write_text(
+            "internalField nonuniform List<scalar> 4(0.1 0.1 0.1 0.0);\n"
+            "boundaryField { inlet { type fixedValue; value uniform 0.5; } }\n",
+            encoding="utf-8",
+        )
+        (tdir / "p").write_text(
+            "internalField uniform 101325;\n"
+            "boundaryField { inlet { type calculated; value uniform 110000; } }\n",
+            encoding="utf-8",
+        )
+        (tdir / "T.air").write_text(
+            "internalField uniform 293.15;\n"
+            "boundaryField { inlet { type fixedValue; value uniform 293.15; } }\n",
+            encoding="utf-8",
+        )
+    with pytest.raises(ValueError, match="no bubbly-region cells"):
+        val._measure_rho_in_out(case_dir, "inlet", 2.0, 0.0, 0.15, 25.0, 40.0, 10.0)
+    with pytest.raises(ValueError, match="free surface height"):
+        val._measure_rho_in_out(case_dir, "inlet", None, 0.0, 0.15, 25.0, 40.0, 10.0)
+    with pytest.raises(ValueError, match="0.1 H < D"):
+        val._measure_rho_in_out(case_dir, "inlet", 2.0, 0.0, 0.3, 25.0, 40.0, 10.0)
+
+    # 2. _run_c2 handles empty bubbly slab cleanly as slab_unavailable with preserved diagnostics
+    _write_clean_euler_log(case_dir, end_time=40.0)
+    monkeypatch.setattr(
+        val,
+        "_setup_and_mesh",
+        lambda **kw: ({"id": f"comp-{kw['label']}", "revision": 1}, f"mesh-{kw['label']}"),
+    )
+    monkeypatch.setattr(
+        val,
+        "_run_cfd",
+        lambda **kw: (
+            _fake_detail(
+                run_id=f"c2-{kw['mesh_id']}",
+                component_id=kw["component"]["id"],
+                mesh_run_id=kw["mesh_id"],
+                state="finished",
+                status="finished",
+                observables={
+                    "final_time_s": 40.0,
+                    "max_gas_holdup": 0.5,
+                    "inlet_sauter_diameter_m": 0.004,
+                    "comparison_slab_d32_m": 0.0041,
+                    "free_surface_height_m": 2.0,
+                    "slice_thickness_d_m": 0.15,
+                },
+            ),
+            case_dir,
+        ),
+    )
+    c2 = val._run_c2("proj", "ver", "ws", _args())
+    assert c2["passed"] is False
+    assert all(r["verdict"]["attribution"] == "slab_unavailable" for r in c2["runs"])
+    assert all("no bubbly-region cells" in r["verdict"]["reason"] for r in c2["runs"])
+    assert all(r["run_identifiers"]["run_id"] is not None for r in c2["runs"])
+
+    # 3. _plane_d32 handles empty bubbly slab & non-positive d.air without ZeroDivisionError or NaN
+    plane_case = tmp_path / "plane_empty"
+    _write_minimal_polymesh(plane_case / "constant" / "polyMesh", z_edges=[0.0, 0.5, 1.0])
+    pt = plane_case / "30"
+    pt.mkdir(parents=True)
+    (pt / "alpha.air").write_text("internalField uniform 0.0;\n", encoding="utf-8")
+    (pt / "d.air").write_text("internalField uniform 0.003;\n", encoding="utf-8")
+    res_empty = val._plane_d32(plane_case, 0.25, 0.5, 20.0, 60.0)
+    assert res_empty["central_d32_m"] is None
+    assert res_empty["central_empty"] is True
+    assert res_empty["slab_reason"] == "empty_bubbly_slab"
+
+    # Invalid d_slice <= 0
+    res_bad_slice = val._plane_d32(plane_case, 0.25, 0.0, 20.0, 60.0)
+    assert res_bad_slice["central_d32_m"] is None
+    assert res_bad_slice["slab_reason"] == "invalid_slice_thickness"
+
+
+def test_c3_fallback_policy_preserved_and_budget_stop_is_honest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    val = _load_iate_val()
+    monkeypatch.setattr(
+        val,
+        "_setup_and_mesh",
+        lambda **kw: ({"id": f"comp-{kw['label']}", "revision": 1}, f"mesh-{kw['label']}"),
+    )
+
+    now = [0.0]
+
+    def run_seq(results: list[dict[str, Any]]):
+        idx = 0
+
+        def _fake(**kwargs: Any) -> tuple[dict[str, Any], Path]:
+            nonlocal idx
+            idx += 1
+            now[0] += 6.0
+            case_dir = tmp_path / f"c3case_{idx}_{int(now[0])}"
+            _write_clean_euler_log(case_dir, end_time=40.0)
+            spec = results[idx - 1]
+            return (
+                _fake_detail(
+                    run_id=f"c3-run-{idx}",
+                    component_id=kwargs["component"]["id"],
+                    mesh_run_id=kwargs["mesh_id"],
+                    **spec,
+                ),
+                case_dir,
+            )
+
+        return _fake
+
+    # 1. Tutorial defaults fail -> fallback_sources_off passes -> C3 passes with step 0 failure reasons kept
+    monkeypatch.setattr(
+        val,
+        "_run_cfd",
+        run_seq([
+            {"state": "failed", "status": "refused", "reasons": ["kappai diverged"], "observables": {"final_time_s": 5.0}},
+            {
+                "state": "finished",
+                "status": "finished",
+                "observables": {
+                    "final_time_s": 40.0,
+                    "max_gas_holdup": 0.4,
+                    "dispersion_gas_holdup": 0.02,
+                    "liquid_volume_drift_rel": 0.005,
+                    "mean_upward_liquid_velocity_m_s": 0.08,
+                },
+            },
+        ]),
+    )
+    c3_ok = val._run_c3("proj", "ver", "ws", _args())
+    assert c3_ok["passed"] is True
+    assert c3_ok["used_step"] == "fallback_sources_off"
+    assert c3_ok["history"][0]["failure_reasons"] == ["kappai diverged"]
+    assert c3_ok["history"][0]["run_identifiers"]["run_id"] == "c3-run-1"
+    assert c3_ok["history"][1]["run_identifiers"]["run_id"] == "c3-run-2"
+
+    # 2. Budget runs out after tutorial_defaults fails -> stops honestly before fallback_sources_off
+    now[0] = 0.0
+    budget = val.SuiteBudget(overall_budget_s=5.0, per_call_ceiling_s=10.0, clock=lambda: now[0])
+    monkeypatch.setattr(
+        val,
+        "_run_cfd",
+        run_seq([
+            {"state": "failed", "status": "refused", "reasons": ["kappai diverged"], "observables": {"final_time_s": 5.0}},
+        ]),
+    )
+    c3_partial = val._run_c3("proj", "ver", "ws", _args(suite_budget_s=5.0), budget=budget)
+    assert c3_partial["passed"] is False
+    assert c3_partial["partial"] is True
+    assert c3_partial["stopped_reason"] == "suite_budget_exhausted"
+    assert len(c3_partial["history"]) == 1
+    assert c3_partial["failure_reasons"] == ["kappai diverged"]
+
+
+def test_c4_partial_during_other_flows_never_counts_as_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    val = _load_iate_val()
+    now = [0.0]
+    # 40 L/min (8 calls) + 100 L/min (base, fine, ctrl, 5 sens = 8 calls -> 16 calls * 2s = 32s; other_flows hits 33s)
+    # Note: 100 L/min sensitivities run when base d_070 is within 6% of edge (e.g. target_070 = 0.003212).
+    budget = val.SuiteBudget(overall_budget_s=32.0, per_call_ceiling_s=10.0, clock=lambda: now[0])
+    ckpt = tmp_path / "c4_other_partial.json"
+
+    monkeypatch.setattr(
+        val,
+        "_setup_and_mesh",
+        lambda **kw: ({"id": f"comp-{kw['label']}", "revision": 1}, f"mesh-{kw['label']}"),
+    )
+
+    call_no = 0
+
+    def fake_run_cfd(**kwargs: Any) -> tuple[dict[str, Any], Path]:
+        nonlocal call_no
+        call_no += 1
+        now[0] += 2.0
+        case_dir = tmp_path / f"ofcase_{call_no}"
+        case_dir.mkdir(parents=True, exist_ok=True)
+        return (
+            _fake_detail(
+                run_id=f"ofrun-{call_no}",
+                component_id=kwargs["component"]["id"],
+                mesh_run_id=kwargs["mesh_id"],
+                state="finished",
+                status="finished",
+                observables={"dispersion_gas_holdup": 0.02, "liquid_volume_drift_rel": 0.001, "final_time_s": 60.0},
+            ),
+            case_dir,
+        )
+
+    def fake_plane(case_dir: Path, z_plane_m: float, *_a: Any, **_kw: Any) -> dict[str, Any]:
+        idx = int(case_dir.name.split("_")[1])
+        is_flow_100 = idx > 8
+        if z_plane_m == val.PRADES_PLANE_020_M:
+            return {"central_d32_m": 0.003255 if is_flow_100 else 0.002355, "half_window_rel_diff": 0.01}
+        if idx == 3:
+            return {"central_d32_m": 0.002373, "half_window_rel_diff": 0.01}
+        return {"central_d32_m": 0.003212 if is_flow_100 else 0.002704, "half_window_rel_diff": 0.01}
+
+    monkeypatch.setattr(val, "_run_cfd", fake_run_cfd)
+    monkeypatch.setattr(val, "_plane_d32", fake_plane)
+
+    res = val._run_c4(
+        "proj",
+        "ver",
+        "ws",
+        _args(timeout_s=10.0, suite_budget_s=32.0),
+        include_other_flows=True,
+        checkpoint_path=ckpt,
+        budget=budget,
+    )
+    assert res["flows"][40]["verdict"] == "pass"
+    assert res["flows"][100]["verdict"] == "pass"
+    assert res["partial"] is True
+    assert res["passed"] is False
+    assert res["stopped_reason"] == "suite_budget_exhausted"
