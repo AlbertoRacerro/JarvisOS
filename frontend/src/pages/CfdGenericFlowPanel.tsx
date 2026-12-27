@@ -923,8 +923,8 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
         await Promise.resolve(onChanged?.()).catch(() => undefined);
       }
     } finally {
+      onRepostprocessBusy?.(false);
       if (alive.current) {
-        onRepostprocessBusy?.(false);
         setRepostBusyRunId(null);
       }
     }

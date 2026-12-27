@@ -182,7 +182,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const [genericRunsState, setGenericRunsState] = useState<{ key: string | null; runs: GenericCfdRun[] }>({ key: null, runs: [] });
   const genericCfdRuns = genericRunsState.runs;
   const [genericRunsEpoch, setGenericRunsEpoch] = useState(0);
-  const [genericRepostBusy, setGenericRepostBusy] = useState(false);
+  const [genericRepostBusyKey, setGenericRepostBusyKey] = useState<string | null>(null);
   const [compareIds, setCompareIds] = useState<string[] | null>(null);
   const [environmentOpen, setEnvironmentOpen] = useState(false);
   const [versions, setVersions] = useState<DesignVersionSet | null>(null);
@@ -395,6 +395,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     ? `${currentCfdKey}:${selected.revision}:${selectedNode}:${genericRunsEpoch}`
     : null;
   const genericRunsLoading = Boolean(genericRunsTargetKey && genericRunsState.key !== genericRunsTargetKey);
+  const genericRepostBusy = currentCfdKey !== null && genericRepostBusyKey === currentCfdKey;
   if (cfdReadOf.current !== currentCfdKey && (cfdRuns !== null || genericRunsState.runs.length > 0 || genericRunsState.key !== null || compareIds !== null)) {
     setCfdRuns(null);
     setGenericRunsState({ key: null, runs: [] });
@@ -409,7 +410,6 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
       setCfdRead({ state: "loading" });
       setCfdRuns(null);
       setGenericRunsState({ key: null, runs: [] });
-      setGenericRepostBusy(false);
       setCompareIds(null);
     }
     if (projectId && active && selected && sameProject) {
@@ -744,7 +744,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
               </dl>
               {sourceError ? <p role="status" className="design-project__error">{sourceError}</p> : null}
             </> : selectedNode === "Mesh" && active ? <CfdMeshPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} />
-              : selectedNode === "Physics" && active ? <CfdGenericFlowPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} onRunsChange={onGenericRunsChange} onRepostprocessBusy={setGenericRepostBusy} initialRunId={view.runId} />
+              : selectedNode === "Physics" && active ? <CfdGenericFlowPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} onRunsChange={onGenericRunsChange} onRepostprocessBusy={(busy) => { const key = `${active.id}:${selected.id}`; setGenericRepostBusyKey((prev) => (busy ? key : prev === key ? null : prev)); }} initialRunId={view.runId} />
               : selectedNode === "Results" ? <>
                 {flat ? <CfdRunPicker runs={cfdRuns} chosen={compareIds} onChoose={setCompareIds} />
                   : active ? <FluidSetup key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} runs={Array.isArray(cfdRuns) ? cfdRuns : cfdRuns === "unavailable" ? [] : null}

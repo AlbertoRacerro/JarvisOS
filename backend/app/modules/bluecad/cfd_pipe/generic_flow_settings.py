@@ -647,8 +647,8 @@ def generic_flow_run_limits(
     effective_wall = wall if remaining_wall_seconds is None else min(wall, float(remaining_wall_seconds))
     return RunLimits(
         wall_seconds=effective_wall,
-        memory_bytes=int(admission.values["memory_mb"]) * MIB,
-        disk_bytes=int(admission.values["disk_mb"]) * MIB,
+        memory_bytes=int(admission.values.get("memory_mb", int(LIMIT_FIELDS["memory_bytes"].default) // MIB)) * MIB,
+        disk_bytes=int(admission.values.get("disk_mb", int(LIMIT_FIELDS["disk_bytes"].default) // MIB)) * MIB,
         output_bytes=int(admission.values.get("log_mb", int(LIMIT_FIELDS["output_bytes"].default) // MIB)) * MIB,
         disk_path=case_dir,
     )

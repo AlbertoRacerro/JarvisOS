@@ -342,7 +342,7 @@ assert.match(panel, /surfaces_enabled/);
 assert.match(panel, /cutting_planes/);
 assert.match(panel, /Riesegui post-processo 3D/);
 assert.match(panel, /Fixed 3D post-process settings/);
-assert.match(panel, /finally\s*\{\s*if\s*\(alive\.current\)\s*\{\s*onRepostprocessBusy\?\.\(false\);/);
+assert.match(panel, /finally\s*\{\s*onRepostprocessBusy\?\.\(false\);\s*if\s*\(alive\.current\)\s*\{\s*setRepostBusyRunId\(null\);/);
 
 const designCss = fs.readFileSync(new URL("../src/pages/designProject.css", import.meta.url), "utf8");
 assert.match(designCss, /\.space3d-part__messages\s*\{[^}]*display:\s*grid[^}]*gap:/);
@@ -364,6 +364,9 @@ assert.match(partView, /<option value="generic">Campo CFD 3D<\/option>/);
 const page = fs.readFileSync(new URL("../src/pages/DesignProject.tsx", import.meta.url), "utf8");
 assert.match(page, /listComponentGenericCfdRuns/);
 assert.match(page, /genericRuns=\{genericCfdRuns\}/);
+assert.match(page, /const \[genericRepostBusyKey, setGenericRepostBusyKey\] = useState<string \| null>\(null\);/);
+assert.match(page, /const genericRepostBusy = currentCfdKey !== null && genericRepostBusyKey === currentCfdKey;/);
+assert.match(page, /setGenericRepostBusyKey\(\(prev\) => \(busy \? key : prev === key \? null : prev\)\)/);
 assert.match(canvas, /genericPainted \? \(genericScope \? <small/);
 
 // 7. Regression tests for P1 (stale/failed fields & reload guard) and P2 (scope isolation, ppDirty, slice_1)
