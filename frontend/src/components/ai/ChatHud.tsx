@@ -405,8 +405,12 @@ export function ChatHud({
               : workerPause?.paused
                 ? (workerPause.model_loaded
                   ? "Worker locali del supervisor in pausa. Clicca per riattivarli (oppure premi Libera VRAM)."
-                  : "Worker locali in pausa e VRAM liberata: GPU pronta per trascrizione o altre app. Clicca per riattivare i worker.")
-                : "1-click: mette in pausa i worker locali del supervisor al primo checkpoint sicuro e libera automaticamente la VRAM (per usare l'app di trascrizione)."
+                  : `Worker locali in pausa e VRAM liberata: GPU pronta per trascrizione o altre app.${
+                    workerPause.auto_resume_in_s != null
+                      ? ` Ripresa automatica tra ~${Math.max(1, Math.ceil(workerPause.auto_resume_in_s / 60))} min se la GPU resta libera.`
+                      : " Ripresa automatica dopo 5 min di GPU completamente libera."
+                  } Clicca per riattivare subito.`)
+                : "1-click: mette in pausa i worker locali del supervisor al primo checkpoint sicuro e libera automaticamente la VRAM (si riattiva da solo dopo 5 min di GPU libera)."
           }
           onClick={() => onToggleWorkerPause(!workerPause?.paused, !workerPause?.paused)}
         >

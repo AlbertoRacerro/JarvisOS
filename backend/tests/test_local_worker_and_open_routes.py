@@ -293,3 +293,64 @@ def test_local_worker_pause_api_status_and_stale_pid(tmp_path: Path, monkeypatch
     st3 = model_registry.set_local_worker_pause(paused=False)
     assert st3["paused"] is False
     assert st3["safe_to_use_gpu"] is False
+
+
+def test_local_worker_auto_resume_after_continuous_gpu_idle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.local_ai.runtime import model_registry
+
+    pause_path = tmp_path / "local-workers-pause.json"
+    active_path = tmp_path / "local-worker-active.json"
+    monkeypatch.setenv("JARVISOS_LOCAL_WORKERS_PAUSE_FILE", str(pause_path))
+    monkeypatch.setenv("JARVISOS_LOCAL_WORKER_ACTIVE_FILE", str(active_path))
+    monkeypatch.setenv("JARVISOS_GPU_AUTO_RESUME_SECONDS", "300")
+    monkeypatch.setattr(model_registry, "list_models", lambda: {"registry_present": True, "models": [], "active_id": None})
+    monkeypatch.setattr(model_registry, "unload_active_model", lambda: {"unloaded": True, "stopped_models": []})
+
+    reloaded = {"count": 0}
+    clock = {"now": datetime(2026, 12, 27, 18, 0, 0, tzinfo=UTC)}
+    gpu_state = {"available": True, "gpu_util_pct": 0, "vram_used_mib": 2500, "compute_apps": 1, "idle": False}
+
+    model_registry.set_local_worker_pause(paused=True, unload_model=True)
+
+    # 1. External app (e.g. Whisper) holds VRAM -> never resumes or kills it
+    r1 = model_registry.tick_local_worker_auto_resume(
+        gpu_probe=lambda: dict(gpu_state),
+        now_fn=lambda: clock["now"],
+        start_model_fn=lambda: reloaded.__setitem__("count", reloaded["count"] + 1),
+    )
+    assert r1["action"] == "busy"
+    assert reloaded["count"] == 0
+
+    # 2. User closes Whisper -> GPU idle, timer starts (0s elapsed)
+    gpu_state.update(vram_used_mib=320, compute_apps=0, idle=True)
+    r2 = model_registry.tick_local_worker_auto_resume(
+        gpu_probe=lambda: dict(gpu_state),
+        now_fn=lambda: clock["now"],
+        start_model_fn=lambda: reloaded.__setitem__("count", reloaded["count"] + 1),
+    )
+    assert r2["action"] == "waiting"
+    assert r2["remaining_s"] == 300
+
+    # 3. After 2 minutes still waiting
+    clock["now"] += timedelta(seconds=120)
+    r3 = model_registry.tick_local_worker_auto_resume(
+        gpu_probe=lambda: dict(gpu_state),
+        now_fn=lambda: clock["now"],
+        start_model_fn=lambda: reloaded.__setitem__("count", reloaded["count"] + 1),
+    )
+    assert r3["action"] == "waiting"
+    assert r3["remaining_s"] == 180
+    assert reloaded["count"] == 0
+
+    # 4. After 5+ minutes continuous idle -> auto-resumes workers and reloads model
+    clock["now"] += timedelta(seconds=185)
+    r4 = model_registry.tick_local_worker_auto_resume(
+        gpu_probe=lambda: dict(gpu_state),
+        now_fn=lambda: clock["now"],
+        start_model_fn=lambda: reloaded.__setitem__("count", reloaded["count"] + 1),
+    )
+    assert r4["action"] == "resumed"
+    assert reloaded["count"] == 1
+    assert model_registry.get_local_worker_pause_status()["paused"] is False
