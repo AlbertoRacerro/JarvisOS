@@ -1272,3 +1272,59 @@ def test_c4_mesh_budget_expiry_preserves_active_mesh_and_ids_in_checkpoint(
     assert disk["active_mesh"]["identifiers"]["mesh_run_id"] == "mesh-c4-exp"
     assert disk["active_mesh"]["termination"]["limit"] == {"name": "suite_budget_s", "value": 12.0}
 
+
+def test_c4_clears_active_mesh_after_clean_mesh_before_mid_cfd_expiry(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A finished mesh must not linger as stale active_mesh when a later CFD run hits budget expiry."""
+    val = _load_iate_val()
+    ckpt = tmp_path / "c4_checkpoint.json"
+    now = [0.0]
+
+    _install_fake_mesh_modules(
+        monkeypatch,
+        get_mesh_fn=lambda _p, _v, _c, r: {
+            "run_id": r,
+            "state": "finished",
+            "mesh": {"status": "meshed"},
+        },
+        stop_fn=lambda _p, _v, _c, r: {"run_id": r, "state": "finished", "stop": "noop"},
+        mesh_run_id="mesh-clean-1",
+    )
+
+    def fake_cfd_budget_expiry(**kwargs):
+        now[0] += 50.0
+        raise val.SuiteBudgetExhausted(
+            "suite time budget exhausted during CFD run (run_id=cfd-mid-1)",
+            active_context={
+                "kind": "cfd",
+                "active": False,
+                "state": "cancelled",
+                "identifiers": {"run_id": "cfd-mid-1", "component_id": "comp-mesh-1", "mesh_run_id": "mesh-clean-1"},
+                "settings": {"bubble_diameter_m": 0.004},
+                "failure_reasons": ["suite_budget_exhausted: 30s"],
+                "observable_errors": [],
+                "termination": {"state": "cancelled", "active": False},
+            },
+        )
+
+    monkeypatch.setattr(val, "_run_cfd", fake_cfd_budget_expiry)
+    budget = val.SuiteBudget(overall_budget_s=30.0, per_call_ceiling_s=30.0, clock=lambda: now[0])
+    res = val._run_c4(
+        "proj",
+        "ver",
+        "ws",
+        _args(timeout_s=30.0, suite_budget_s=30.0),
+        include_other_flows=False,
+        checkpoint_path=ckpt,
+        budget=budget,
+    )
+    assert res["partial"] is True
+    assert res["stopped_reason"] == "suite_budget_exhausted"
+    assert "active_mesh" not in res
+    assert res["active_run"]["identifiers"]["run_id"] == "cfd-mid-1"
+
+    disk = json.loads(ckpt.read_text(encoding="utf-8"))
+    assert "active_mesh" not in disk
+    assert disk["active_run"]["identifiers"]["run_id"] == "cfd-mid-1"
+

@@ -600,7 +600,7 @@ def _setup_and_mesh(
         mesh = get_component_mesh_run(project_id, version_id, comp["id"], mesh_id)
         if mesh["state"] not in ("queued", "running", "stopping"):
             break
-        if clock() > deadline:
+        if clock() >= deadline:
             stop_requested = False
             stop_response: dict[str, Any] | None = None
             stop_error: str | None = None
@@ -705,7 +705,36 @@ def _setup_and_mesh(
         time.sleep(2)
     if mesh["state"] != "finished" or (mesh.get("mesh") or {}).get("status") != "meshed":
         msg = _sanitize_text(mesh.get("message") or "")
+        mesh_diag = _extract_run_diagnostics(
+            {**(mesh_run if isinstance(mesh_run, Mapping) else {}), **dict(mesh), "mesh_run_id": mesh_id},
+            run_id=mesh_id,
+            component_id=comp.get("id"),
+            mesh_id=mesh_id,
+        )
+        _notify_active_run({
+            "kind": "mesh",
+            "active": False,
+            "state": _sanitize_opt_str(mesh.get("state")) or "failed",
+            "status": _sanitize_opt_str((mesh.get("mesh") or {}).get("status")),
+            "identifiers": mesh_diag["run_identifiers"],
+            "settings": mesh_settings_snapshot,
+            "failure_reasons": _sanitize_text_list([*mesh_diag["failure_reasons"], msg] if msg else mesh_diag["failure_reasons"]),
+            "observable_errors": mesh_diag["observable_errors"],
+            "termination": {**mesh_diag["termination"], "active": False},
+        })
         raise RuntimeError(f"mesh failed (component_id={comp['id']} mesh_run_id={mesh_id}): {mesh.get('state')} {msg}")
+    _notify_active_run({
+        "kind": "mesh",
+        "active": False,
+        "state": "finished",
+        "status": "meshed",
+        "identifiers": {
+            "run_id": _sanitize_opt_str(mesh_id),
+            "component_id": _sanitize_opt_str(comp.get("id")),
+            "mesh_run_id": _sanitize_opt_str(mesh_id),
+        },
+        "termination": {"state": "finished", "active": False},
+    })
     comp = next(item.model_dump() for item in list_design_components(project_id, version_id) if item.id == comp["id"])
     return comp, mesh_id
 
@@ -814,7 +843,7 @@ def _run_cfd(
         detail = get_component_generic_cfd_run(project_id, version_id, component["id"], run_id)
         if detail["state"] not in ("queued", "running", "stopping"):
             break
-        if clock() > deadline:
+        if clock() >= deadline:
             timed_out = True
             try:
                 from app.modules.workspaces.design_generic_cfd import (
@@ -2365,7 +2394,10 @@ def _run_c4(
 
     def on_active_run(payload: dict[str, Any]) -> None:
         if payload.get("kind") == "mesh":
-            checkpoint_state["active_mesh"] = payload
+            if payload.get("active") is False and payload.get("state") == "finished":
+                checkpoint_state.pop("active_mesh", None)
+            else:
+                checkpoint_state["active_mesh"] = payload
             if payload.get("limitations"):
                 checkpoint_state["limitations"] = _sanitize_text_list(payload["limitations"])
             flush_checkpoint()
