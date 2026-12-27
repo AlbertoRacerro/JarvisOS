@@ -94,6 +94,26 @@ def test_tab_separated_catalog_parses_real_agy_models(monkeypatch: pytest.Monkey
     assert models.resolve("worker_agy-sonnet", "unused", {}) == "claude-sonnet-4-5-high"
 
 
+def test_helium_unversioned_and_future_versioned_catalog_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = (
+        b"gemini-helium-low\tGemini Helium (Low)\n"
+        b"gemini-helium-medium\tGemini Helium (Medium)\n"
+        b"gemini-helium-high\tGemini Helium (High)\n"
+        b"gemini-helium-low-preview\tGemini Helium (Low Preview)\n"
+        b"gemini-latest-helium-low\tGemini Latest Helium (Low)\n"
+    )
+    parsed = models.parse_catalog(raw, "agy")
+    monkeypatch.setattr(models, "catalog", lambda *a, **kw: parsed)
+    assert models.resolve("worker_helium-low", "unused", {}) == "gemini-helium-low"
+    assert models.resolve("worker_helium-medium", "unused", {}) == "gemini-helium-medium"
+    assert models.resolve("worker_helium-high", "unused", {}) == "gemini-helium-high"
+    for bad in ("gemini-helium-high", "gemini-helium-low-preview", "gemini-latest-helium-low"):
+        with pytest.raises(models.Refused, match="model_not_authorized"):
+            models.resolve("worker_helium-low", "unused", {}, exact=bad)
+    monkeypatch.setattr(models, "catalog", lambda *a, **kw: frozenset({"gemini-helium-high", "gemini-5-helium-high"}))
+    assert models.resolve("worker_helium-high", "unused", {}) == "gemini-5-helium-high"
+
+
 def test_tab_separated_catalog_allows_mixed_lines_and_max_length_name() -> None:
     long_name = "X" * 160
     raw = f"gemini-4-argon-low\t{long_name}\ngemini-4.1-argon-low\n".encode()

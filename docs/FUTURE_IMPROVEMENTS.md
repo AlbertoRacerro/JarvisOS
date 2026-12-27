@@ -367,3 +367,11 @@ Each entry must contain:
 - **Disposition:** PARK until the unrefined Case 3 runs show whether spikes persist without refinement.
 - **Expected benefit:** the bubble advisory compares cell size with bubble diameter, and Euler-Euler meshes start without sub-bubble wall refinement.
 - **Likely surface:** `backend/app/modules/bluecad/cfd_pipe/bubble_regime.py`, `snappy_settings.py`.
+
+### F51 — Native Jarvis-styled Galaxy and System Structure graph views in Coding → Repository — PARK
+
+- **Origin:** maintainer product direction, 2026-12-27; post-Alpha after installing `codebase-memory-mcp 0.13.0` (`CBM Lens Beta` on `http://127.0.0.1:9749`).
+- **Observation:** `CBM Lens Beta` renders a dark-mode 3D Galaxy and System Structure graph of the repository, but its standalone web UI uses an external black/neon-green chrome and sends `CSP: frame-ancestors 'none'`, so it cannot be cleanly iframed inside JarvisOS. For Alpha, `Coding → Repository` exposes a lightweight `Grafo 3D ↗` link to port `9749`.
+- **Disposition:** PARK (post-Alpha). Building a native Three.js/WebGL Galaxy + System Structure canvas inside JarvisOS (dark graph surface matching the JarvisOS theme, reading structured node/edge/community data from `codebase-memory-mcp` without CBM Lens's surrounding UI chrome) is outside Alpha scope and needs its own bounded spec after Alpha.
+- **Expected benefit:** interactive architectural overview (Galaxy + System Structure) embedded directly in `Coding → Repository` with JarvisOS visual coherence.
+- **Likely surface:** `frontend/src/pages/CodingWorkbench.tsx`, a dedicated graph canvas component, and a read-only backend adapter over the `codebase-memory-mcp` SQLite/JSON graph index.
