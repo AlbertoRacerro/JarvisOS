@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -427,6 +428,41 @@ def test_postwrite_failure_preserves_intervening_edit(monkeypatch: pytest.Monkey
     assert paper_sketch.current(ws, thread)["handoff_state"] == "failed"
 
 
+def test_handoff_records_its_own_revision_when_edit_precedes_projection(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.process_stack import draft
+    from app.modules.process_stack.draft_models import AddStream
+    from app.modules.workspace_actions import service
+
+    ws, thread, interaction = _session()
+    shown = create_from_image(ws, thread, interaction, _process_input())
+    confirm(ws, thread, SketchConfirmation(revision=shown["revision"], destination="process", base_revision="new"))
+    original_projection = draft.projection
+    intervening = {}
+
+    def projection_after_edit(workspace_id, draft_id, **kwargs):
+        revision = kwargs.get("revision")
+        if revision and revision.startswith("2:") and not intervening:
+            intervening["started"] = True
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                intervening["revision"] = pool.submit(
+                    draft.patch, workspace_id, draft_id, revision,
+                    [AddStream(op="add_stream", id="later", tag="LATER", x=0, y=0)],
+                ).result(timeout=5)["revision"]
+        return original_projection(workspace_id, draft_id, **kwargs)
+
+    monkeypatch.setattr(draft, "projection", projection_after_edit)
+    applied = handoff(ws, thread, SketchHandoff(revision=shown["revision"], destination="process", base_revision="new"))
+    with open_sqlite_connection() as conn:
+        action_id = conn.execute("SELECT id FROM workspace_actions WHERE workspace_id=?", (ws,)).fetchone()[0]
+    outcome = service.get(ws, action_id)
+    assert outcome.result_revision == applied["result_revision"]
+    assert outcome.result_revision.startswith("2:")
+    assert intervening["revision"].startswith("3:")
+    with pytest.raises(service.ActionError, match="changed after this action"):
+        service.undo(ws, action_id)
+    assert draft.projection(ws, applied["draft_id"])["revision"] == intervening["revision"]
+
+
 def test_process_handoff_applies_confirmed_topology_only() -> None:
     from app.modules.process_stack import draft
 
@@ -499,6 +535,27 @@ def test_hermes_early_dispatch_receives_image_unavailable_instruction(monkeypatc
     assert thread_service.submit_interaction(workspace_id=ws, thread_id=thread, payload=payload) == "captured"
     assert captured["images"] == []
     assert any(block["source"] == "jarvis:image-unavailable" for block in captured["context_blocks"])
+
+
+def test_document_turn_preserves_image_unavailable_instruction(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.ai import thread_service
+    from app.modules.ai.thread_models import AIThreadSubmit
+
+    monkeypatch.setattr("app.modules.agents.hermes.roles.require_local_role_route", lambda _route: None)
+    monkeypatch.setattr(thread_service, "_grant_lifetime", lambda _worker: timedelta(minutes=5))
+    monkeypatch.setattr(thread_service, "is_pc_access_enabled", lambda: False)
+    monkeypatch.setattr(thread_service, "document_roots", lambda: {})
+    monkeypatch.setattr(thread_service, "project_branches", lambda _prompt, _roots: [])
+    captured = {}
+    worker = SimpleNamespace(live_grants={}, selected_turn_route=lambda: "local:general",
+                             turn=lambda *args, **kwargs: captured.update(kwargs) or {})
+    payload = AIThreadSubmit.model_validate({"request_id": str(uuid4()), "prompt": "Describe image"})
+    block = {"source": "jarvis:image-unavailable", "content": "The image was not shown."}
+    recorded = []
+    thread_service._run_document_turn(worker, payload.prompt, payload, "workspace", "thread", "interaction",
+                                      [], lambda blocks, prompt: recorded.extend(blocks), [block])
+    assert block in recorded
+    assert block in captured["context_blocks"]
 
 
 def _add_interaction(workspace_id: str, thread_id: str, index: int, *, image_count: int = 0) -> str:

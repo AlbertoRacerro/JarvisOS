@@ -1412,8 +1412,8 @@ def _create_draft_locked(workspace_id: str, name: str, draft_id: str) -> dict[st
     """Create while holding the workspace draft lock (also used by first-sheet handoff)."""
     directory = drafts_root(workspace_id) / draft_id
     with _lock(directory):
-        _write_revision(directory, empty_document(name), parent=None, actor="operator", ops=[])
-    return projection(workspace_id, draft_id)
+        record = _write_revision(directory, empty_document(name), parent=None, actor="operator", ops=[])
+    return projection(workspace_id, draft_id, revision=record["revision"])
 
 
 def fork_drafts(source_workspace_id: str, target_workspace_id: str) -> dict[str, dict[str, str]]:
@@ -1469,10 +1469,10 @@ def patch(workspace_id: str, draft_id: str, expected_revision: str, ops: list[An
             studio_unit.resolver(workspace_id),
             setting_source=_setting_source_for(actor, provenance),
         )
-        _write_revision(directory, document, parent=head["revision"], actor=actor,
+        record = _write_revision(directory, document, parent=head["revision"], actor=actor,
                         ops=[op.model_dump(mode="json") if isinstance(op, BaseModel) else op for op in ops],
                         provenance=provenance)
-    return projection(workspace_id, draft_id)
+    return projection(workspace_id, draft_id, revision=record["revision"])
 
 
 def restore(workspace_id: str, draft_id: str, expected_revision: str, source_revision: str) -> dict[str, Any]:
@@ -1804,10 +1804,11 @@ def dynamic_content(document: dict[str, Any]) -> dict[str, Any]:
     return content if any(content.values()) else {}
 
 
-def projection(workspace_id: str, draft_id: str, *, read_only: bool = False) -> dict[str, Any]:
+def projection(workspace_id: str, draft_id: str, *, read_only: bool = False,
+               revision: str | None = None) -> dict[str, Any]:
     directory = draft_dir(workspace_id, draft_id, read_only=read_only)
-    head = _head(directory)
-    record = load_revision(directory, head["revision"])
+    record = load_revision(directory, revision or _head(directory)["revision"])
+    head = record
     document = record["document"]
     runs = list_runs(directory)
     solved = _converged(runs)

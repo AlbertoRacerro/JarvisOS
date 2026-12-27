@@ -636,7 +636,7 @@ def _submit_hermes_interaction(
                 result: dict[str, Any] = {}
                 if private:
                     result = _run_document_turn(worker, prompt, payload, workspace_id, thread_id, interaction_id,
-                                                images, record_sent)
+                                                images, record_sent, blocks)
                 elif (not images and not payload.files and turn_weight(prompt, has_ui_context=payload.ui_context is not None) == "light"
                         and _is_local_turn(worker)):
                     # Spec 375: one tool-less low-effort step with the page description; no grants are installed.
@@ -785,6 +785,7 @@ def _submit_hermes_interaction(
 def _run_document_turn(
     worker: HermesSupervisor, prompt: str, payload: AIThreadSubmit, workspace_id: str, thread_id: str,
     interaction_id: str, images: list[str] | None, record_sent: Callable[..., None] | None,
+    context_blocks: list[dict[str, Any]],
 ) -> dict[str, Any]:
     from app.modules.agents.hermes.roles import require_local_role_route
     from app.modules.ai.agent_contracts import CapabilityGrantRef, CapabilityScope
@@ -867,6 +868,7 @@ def _run_document_turn(
             "For web or changes the user must open a new chat."
         )
     blocks: list[dict[str, Any]] = [{"source": "jarvis:agent-grant", "content": grant_intro}]
+    blocks.extend(block for block in context_blocks if block.get("source") == "jarvis:image-unavailable")
     if pc_unlocked:
         from app.modules.memory.living_memory import living_memory_brief
 
