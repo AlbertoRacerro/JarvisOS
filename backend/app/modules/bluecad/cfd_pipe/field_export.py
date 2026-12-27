@@ -490,6 +490,7 @@ def read_generic_field_surfaces_3d(
     patches: Mapping[str, str],
     cutting_planes: Sequence[Mapping[str, Any]] = (),
     include_geometry: bool = True,
+    final_time: str | None = None,
 ) -> dict[str, Any]:
     """Read bounded 3D flow and wall surfaces for steady generic CFD in exact CAD Z-up metres."""
     if solver_mode == "twoPhaseEulerFoam":
@@ -525,10 +526,20 @@ def read_generic_field_surfaces_3d(
 
         flow_time, flow_dir = latest_flow
         wall_time, wall_dir = latest_wall
-        if flow_time != wall_time:
+        if float(flow_time) != float(wall_time):
             return _unavailable(
                 f"3D flow export time ({flow_time}) does not match 3D wall export time ({wall_time})"
             )
+
+        if final_time is not None:
+            try:
+                expected_time = float(final_time)
+            except (TypeError, ValueError):
+                return _unavailable("the recorded final solver time is invalid")
+            if not math.isfinite(expected_time) or float(flow_time) != expected_time:
+                return _unavailable(
+                    f"3D export time ({flow_time}) does not match final solver time ({final_time})"
+                )
 
         flow_grouped, flow_err = _group_generic_vtk_files(
             flow_dir, time=flow_time, surface_names=flow_surface_names,

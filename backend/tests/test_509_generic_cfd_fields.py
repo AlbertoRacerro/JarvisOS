@@ -1169,3 +1169,42 @@ def test_repostprocess_preserves_each_log(tmp_path, monkeypatch):
         data = (tmp_path / record["log"]).read_bytes()
         assert data == expected.encode()
         assert hashlib.sha256(data).hexdigest() == record["log_sha256"]
+
+
+@pytest.mark.parametrize("include_geometry", [False, True])
+def test_fields_staleness_uses_locked_export_snapshot(monkeypatch, include_geometry):
+    current = {"candidate_digest": "geometry", "geometry_error": None, "mesh_setup_digest": "mesh",
+               "setup_digest": "setup", "mesh_run_id": "run", "postprocess_setup_digest": "new"}
+    monkeypatch.setattr(design_generic_cfd, "_generic_run_context", lambda *_: ("workspace", current))
+    monkeypatch.setattr(case_runs, "read_generic_flow_run", lambda *_: {
+        **current, "postprocess_setup_digest": "old",
+    })
+    monkeypatch.setattr(case_runs, "read_generic_flow_run_fields_3d", lambda *_, **__: {
+        **current, "status": "available",
+    })
+    result = design_generic_cfd._generic_cfd_run_fields_3d_payload(
+        "project", "version", "component", "run", include_geometry=include_geometry,
+    )
+    assert result["postprocess_setup_digest"] == "new"
+    assert result["stale_reasons"] == []
+    assert result["stale"] is False
+
+
+@pytest.mark.parametrize("include_geometry", [False, True])
+def test_fields_require_export_at_recorded_final_time(tmp_path, monkeypatch, include_geometry):
+    path = tmp_path / "run"
+    path.mkdir()
+    _write_generic_vtk_export(path / "case", patches=PATCHES_SINGLE_BODY)
+    record = {"kind": "generic_flow", "state": "finished", "solver_mode": "simpleFoam",
+              "final_time": "200", "patches": PATCHES_SINGLE_BODY}
+    case_runs._write(path / "run.json", record)
+    monkeypatch.setattr(case_runs, "_run_dir", lambda *_: path)
+    result = case_runs.read_generic_flow_run_fields_3d("w", "c", "r", include_geometry=include_geometry)
+    assert result["status"] == "unavailable"
+    assert "final solver time" in result["reason"]
+    record["final_time"] = "1e2"
+    case_runs._write(path / "run.json", record)
+    assert case_runs.read_generic_flow_run_fields_3d("w", "c", "r", include_geometry=include_geometry)["status"] == "available"
+    record["final_time"] = None
+    case_runs._write(path / "run.json", record)
+    assert case_runs.read_generic_flow_run_fields_3d("w", "c", "r", include_geometry=include_geometry)["status"] == "unavailable"

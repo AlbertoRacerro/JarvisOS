@@ -1,3 +1,4 @@
+import { ShapeUtils, Vector2 } from "three";
 import type {
   CfdField3d,
   CfdField3dSurface,
@@ -280,6 +281,23 @@ export function genericProbeValue(patch: GenericSurfacePatch, indices: readonly 
   return indices.reduce((sum, index, i) => sum + patch.values[index]! * weights[i]!, 0);
 }
 
+// Project onto the plane with the largest normal component before triangulating.
+function genericPolygonTriangles(points: readonly Vec3[], polygon: readonly number[]): number[] {
+  if (polygon.length < 3) return [];
+  if (polygon.length === 3) return [...polygon];
+  const normal = [0, 0, 0];
+  for (let i = 0; i < polygon.length; i++) {
+    const a = points[polygon[i]!]!, b = points[polygon[(i + 1) % polygon.length]!]!;
+    normal[0]! += (a[1] - b[1]) * (a[2] + b[2]);
+    normal[1]! += (a[2] - b[2]) * (a[0] + b[0]);
+    normal[2]! += (a[0] - b[0]) * (a[1] + b[1]);
+  }
+  const axis = longestAxis({ min: [0, 0, 0], max: normal.map(Math.abs) as unknown as Vec3 });
+  const axes = [0, 1, 2].filter((i) => i !== axis);
+  const contour = polygon.map((index) => new Vector2(points[index]![axes[0]!]!, points[index]![axes[1]!]!));
+  return ShapeUtils.triangulateShape(contour, []).flatMap((triangle) => triangle.map((i) => polygon[i]!));
+}
+
 export function genericSurfaceMeshes(
   field: AvailableGenericField,
   fieldName: string,
@@ -290,30 +308,24 @@ export function genericSurfaceMeshes(
   for (const surface of field.surfaces) {
     if (visibleSurfaces && !visibleSurfaces.has(surface.name)) continue;
     if (!surfaceHasField(surface, fieldName)) continue;
-    let triCount = 0;
-    for (const polygon of surface.polygons) {
-      if (polygon.length >= 3) triCount += polygon.length - 2;
-    }
-    if (triCount <= 0) continue;
+    const indices = surface.polygons.flatMap((polygon) => genericPolygonTriangles(surface.points, polygon));
+    if (!indices.length) continue;
+    const triCount = indices.length / 3;
     const positions = new Float32Array(triCount * 9);
     const values = new Float32Array(triCount * 3);
     const vectors = fieldName === "U" || fieldName === "wallShearStress" ? new Float32Array(triCount * 9) : null;
     let pOff = 0;
     let vOff = 0;
-    for (const polygon of surface.polygons) {
-      for (let j = 1; j + 1 < polygon.length; j++) {
-        for (const index of [polygon[0]!, polygon[j]!, polygon[j + 1]!]) {
-          const gltfPt = cadToGltf(surface.points[index]!);
-          positions[pOff++] = gltfPt[0];
-          positions[pOff++] = gltfPt[1];
-          positions[pOff++] = gltfPt[2];
-          const raw = genericRawScalarAt(surface, fieldName, index) ?? NaN;
-          values[vOff++] = convertGenericFieldValue(fieldName, raw, rhoRefKgM3).value;
-          if (vectors) {
-            const vector = (surface.fields as Record<string, { values: unknown[] }>)[fieldName]?.values[index];
-            for (let c = 0; c < 3; c++) vectors[(vOff - 1) * 3 + c] = Array.isArray(vector) ? Number(vector[c]) : NaN;
-          }
-        }
+    for (const index of indices) {
+      const gltfPt = cadToGltf(surface.points[index]!);
+      positions[pOff++] = gltfPt[0];
+      positions[pOff++] = gltfPt[1];
+      positions[pOff++] = gltfPt[2];
+      const raw = genericRawScalarAt(surface, fieldName, index) ?? NaN;
+      values[vOff++] = convertGenericFieldValue(fieldName, raw, rhoRefKgM3).value;
+      if (vectors) {
+        const vector = (surface.fields as Record<string, { values: unknown[] }>)[fieldName]?.values[index];
+        for (let c = 0; c < 3; c++) vectors[(vOff - 1) * 3 + c] = Array.isArray(vector) ? Number(vector[c]) : NaN;
       }
     }
     out.push({ name: surface.name, kind: surface.kind, positions, values, vectors });

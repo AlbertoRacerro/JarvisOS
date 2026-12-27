@@ -208,6 +208,36 @@ for (const name of ["U", "wallShearStress"]) {
 const scalarPatch = genericSurfaceMeshes(opposing, "p_rgh", 998)[0];
 assert.equal(genericProbeValue(scalarPatch, indices, weights, "p_rgh", 998), 1.5 * 998);
 
+// Concave L-shaped polygon: its notch must remain unpainted in both orientations.
+for (const tilt of [false, true]) for (const reverse of [false, true]) {
+  const xy = [[0, 0], [3, 0], [3, 1], [1, 1], [1, 3], [0, 3]];
+  const points = xy.map(([x, y]) => tilt ? [x, y, x + 2 * y] : [x, y, 0]);
+  const polygon = xy.map((_, i) => i);
+  if (reverse) polygon.reverse();
+  const surface = structuredClone(genericPayload.surfaces[0]);
+  surface.points = points;
+  surface.polygons = [polygon];
+  surface.fields.U.values = xy.map(([x, y]) => [x, y, x - y]);
+  surface.fields["|U|"].values = surface.fields.U.values.map((v) => Math.hypot(...v));
+  const patch = genericSurfaceMeshes({ ...genericPayload, surfaces: [surface] }, "U", null)[0];
+  assert.equal(patch.positions.length, 36);
+  let area = 0;
+  for (let i = 0; i < patch.values.length; i += 3) {
+    const vertices = [0, 1, 2].map (j => gltfToCad(Array.from(patch.positions.slice((i + j) * 3, (i + j + 1) * 3))));
+    const [a, b, c] = vertices;
+    area += Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2;
+    const cx = (a[0] + b[0] + c[0]) / 3, cy = (a[1] + b[1] + c[1]) / 3;
+    assert.ok(cx <= 1 || cy <= 1, "triangle must not cover the notch");
+    for (let j = 0; j < 3; j++) {
+      const [x, y] = vertices[j];
+      assert.deepEqual(Array.from(patch.vectors.slice((i + j) * 3, (i + j + 1) * 3)), [x, y, x - y]);
+      assert.ok(Math.abs(patch.values[i + j] - Math.hypot(x, y, x - y)) < 1e-6);
+    }
+    assert.ok(Math.abs(genericProbeValue(patch, [i, i + 1, i + 2], [1/3, 1/3, 1/3], "U", null) - Math.hypot(cx, cy, cx - cy)) < 1e-6);
+  }
+  assert.equal(area, 5);
+}
+
 const colors = buildGenericColorArray(wssMeshes[0].values, 0.01 * 998, 0.03 * 998);
 assert.ok(colors instanceof Float32Array);
 assert.equal(colors.length, 9);

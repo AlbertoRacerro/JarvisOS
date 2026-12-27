@@ -734,8 +734,13 @@ def _read_generic_flow_run_fields_3d(
             "reason": "the run case directory is not inside the run",
         }
 
+    if not record.get("final_time"):
+        return {**provenance, "status": "unavailable", "source_files": [],
+                "reason": "the run has no recorded final solver time"}
+
     result = read_generic_field_surfaces_3d(
         case,
+        final_time=str(record["final_time"]),
         solver_mode=str(solver_mode or ""),
         simulation_type=str(settings_values.get("simulationType", "RAS")),
         patches=record.get("patches") or {},

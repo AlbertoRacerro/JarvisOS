@@ -1207,16 +1207,15 @@ def _generic_cfd_run_fields_3d_payload(
 ) -> dict[str, Any]:
     workspace_id, current = _generic_run_context(project_id, version_id, component_id)
     try:
-        record = case_runs.read_generic_flow_run(workspace_id, component_id, run_id)
         payload = case_runs.read_generic_flow_run_fields_3d(
             workspace_id, component_id, run_id, include_geometry=include_geometry
         )
     except case_runs.CaseRunError as error:
         raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
 
-    stale_reasons = _run_stale_reasons(record, current)
+    stale_reasons = _run_stale_reasons(payload, current)
     current_pp = current.get("postprocess_setup_digest")
-    if current_pp is not None and current_pp != record.get("postprocess_setup_digest"):
+    if current_pp is not None and current_pp != payload.get("postprocess_setup_digest"):
         stale_reasons.append("postprocess_setup_changed")
     return {
         **payload,
@@ -1231,7 +1230,7 @@ def get_generic_cfd_run_fields_3d_availability(
     component_id: str,
     run_id: str,
 ) -> dict[str, Any]:
-    """Return 3D field availability and staleness metadata without parsing VTK vertex/polygon geometry."""
+    """Validate 3D field geometry and return availability and staleness without including geometry."""
     return _generic_cfd_run_fields_3d_payload(
         project_id, version_id, component_id, run_id, include_geometry=False
     )
