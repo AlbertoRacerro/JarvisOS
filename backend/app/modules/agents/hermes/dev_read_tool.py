@@ -259,10 +259,19 @@ def _handle_supervisor() -> dict[str, Any]:
         snap = relay_monitor.snapshot()
     except Exception as exc:
         snap = {"state": "unknown", "reason": f"snapshot_error:{type(exc).__name__}"}
+    recent_timeline: list[dict[str, Any]] = []
+    try:
+        tl = relay_monitor.timeline(None, start="turn", limit=25)
+        raw_items = tl.get("items") if isinstance(tl, dict) else None
+        if isinstance(raw_items, list):
+            recent_timeline = _scrub_value(raw_items[-25:], home_str)
+    except Exception:
+        recent_timeline = []
     scrubbed = _scrub_value(snap, home_str)
     return {
         "op": "supervisor",
         "snapshot": scrubbed,
+        "recent_timeline": recent_timeline,
         **scrubbed,
     }
 

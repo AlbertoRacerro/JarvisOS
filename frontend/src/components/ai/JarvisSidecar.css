@@ -121,7 +121,16 @@
   font-size: 12px;
 }
 .jarvis-surface-summary { margin-top: 6px !important; padding: 4px 7px; border-radius: 5px; background: var(--color-bg-subtle); color: var(--color-text-secondary); font-size: 11px; overflow-wrap: anywhere; }
-.jarvis-action-list { display: grid; gap: 6px; margin-top: 8px; min-width: 0; }
+.jarvis-action-list { display: grid; gap: 4px; margin-top: 6px; min-width: 0; }
+.jarvis-action-compact { min-width: 0; font-size: 11px; color: var(--color-text-muted); }
+.jarvis-action-compact > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); padding: 1px 0; }
+.jarvis-action-compact > summary::-webkit-details-marker { display: none; }
+.jarvis-action-compact > summary::before { content: "▸"; font-size: 9px; opacity: .75; }
+.jarvis-action-compact[open] > summary::before { content: "▾"; }
+.jarvis-action-compact > summary:hover { color: var(--color-text-primary); }
+.jarvis-action-compact__body { margin-top: 4px; padding: 6px 8px; border-left: 2px solid var(--color-border-default); background: var(--color-bg-subtle); border-radius: 4px; color: var(--color-text-secondary); overflow-x: auto; }
+.jarvis-action-compact__body pre { margin: 0; font-family: 'IBM Plex Mono', Consolas, monospace; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
+.jarvis-action-compact__footer { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
 .jarvis-action-card { min-width: 0; padding: 8px 9px; border: 1px solid var(--color-border-default); border-radius: 8px; background: var(--color-bg-surface); overflow-wrap: anywhere; }
 .jarvis-action-card header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--color-text-secondary); font-size: 11px; }
 .jarvis-assistant-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--color-accent-border-strong); background: var(--color-bg-subtle); color: var(--color-text-primary); font-size: 10px; font-weight: 600; font-style: normal; white-space: nowrap; }

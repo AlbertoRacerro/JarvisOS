@@ -1565,6 +1565,28 @@ _FILE_EDIT_TOOL = {
         "additionalProperties": False,
     },
 }
+_SHELL_TOOL = {
+    "name": "jarvis_shell",
+    "description": (
+        "Run a local bash command on the user's machine (local routes with PC access enabled). "
+        "Read-only commands (systemctl --user status/is-active, journalctl --user, git status/log/diff, "
+        "pytest, ruff check, nvidia-smi, ls, rg, grep, commitments.py list/show, relay_continuity.py status) "
+        "run immediately; mutating commands (start/stop/restart services, git commit, builds, scripts) "
+        "propose a 1-click Apply card or run immediately when session bypass is ON. Secrets and catastrophic ops are blocked."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "command": {"type": "string", "minLength": 1, "maxLength": 4000},
+            "cwd": {"type": "string", "maxLength": 1024},
+            "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120},
+            "reason": {"type": "string", "maxLength": 240},
+        },
+        "required": ["grant_id", "command"],
+        "additionalProperties": False,
+    },
+}
 _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOOL, _KNOWLEDGE_READ_TOOL,
           _PROCESS_READ_TOOL, _PROCESS_ACT_TOOL,
           _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _FREECAD_PARAMS_READ_TOOL, _FREECAD_PARAMS_ACT_TOOL,
@@ -1575,7 +1597,7 @@ _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOO
           _STRUCTURAL_SCREENING_READ_TOOL,
           _FREECAD_FEM_READ_TOOL, _FREECAD_FEM_ACT_TOOL,
           _RECORDS_READ_TOOL, _RECORDS_ACT_TOOL, _QUEUE_READ_TOOL, _QUEUE_ACT_TOOL,
-          _MEMORY_READ_TOOL, _MEMORY_ACT_TOOL, _FILE_EDIT_TOOL,
+          _MEMORY_READ_TOOL, _MEMORY_ACT_TOOL, _FILE_EDIT_TOOL, _SHELL_TOOL,
           _BLOCKER_COVERAGE_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_WEB_SEARCH_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
