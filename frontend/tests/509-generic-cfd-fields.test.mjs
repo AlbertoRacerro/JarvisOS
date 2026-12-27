@@ -286,5 +286,252 @@ assert.match(partView, /<option value="generic">Campo CFD 3D<\/option>/);
 const page = fs.readFileSync(new URL("../src/pages/DesignProject.tsx", import.meta.url), "utf8");
 assert.match(page, /listComponentGenericCfdRuns/);
 assert.match(page, /genericRuns=\{genericCfdRuns\}/);
+assert.match(canvas, /genericPainted \? \(genericScope \? <small/);
+
+// 7. Regression tests for P1 (stale/failed fields & reload guard) and P2 (scope isolation, ppDirty, slice_1)
+const { all, fakeFetch, installDom, loader, mount, one } = await import("./support/fakeDom.mjs");
+installDom();
+
+const runId = "a".repeat(32);
+const baseRun = (over = {}) => ({
+  run_id: runId,
+  component_id: "c1",
+  kind: "generic_flow",
+  state: "finished",
+  solver_mode: "buoyantBoussinesqSimpleFoam",
+  final_time: "250",
+  mesh_run_id: "m".repeat(32),
+  postprocess_setup_digest: "sha256:pp1",
+  postprocess_export_valid: true,
+  settings: { values: { rho_ref: 998 }, sources: { rho_ref: "user" } },
+  stale: false,
+  stale_reasons: [],
+  residual_converged: true,
+  user_stopped_kept: false,
+  coverage: { unmodelled: [] },
+  queued_at: "2026-12-27T00:00:00Z",
+  ...over,
+});
+
+// 7a. DesignPartView: reload guard hides obsolete field, postprocess_setup_changed alert appears,
+// and activeGenericRun.stale is never suppressed by cached genericFirst.raw.stale === false.
+{
+  const canvasProps = [];
+  const load = loader({
+    "components/space3d/SpaceCanvas": {
+      __esModule: true,
+      default: (p) => {
+        canvasProps.push(p);
+        return null;
+      },
+    },
+    "components/space3d/FluidDock": { __esModule: true, default: () => null, MotionDock: () => null },
+    "components/space3d/LiveRun": { __esModule: true, default: () => null },
+  });
+  const ui = mount(load);
+  const PartView = load("pages/DesignPartView").default;
+
+  let fieldsResponse = () => ({ ...genericPayload, postprocess_setup_digest: "sha256:pp1", stale: false, stale_reasons: [] });
+  let pendingResolve = null;
+  const calls = fakeFetch((_method, path) => {
+    if (path.endsWith("/fields-3d")) {
+      const next = fieldsResponse();
+      if (next && typeof next.then === "function") return next;
+      return next;
+    }
+    return {};
+  });
+
+  const renderView = (over = {}) =>
+    ui.render(
+      ui.React.createElement(PartView, {
+        projectId: "p1",
+        versionId: "v1",
+        componentId: "c1",
+        geometryUrl: null,
+        geometryState: "none",
+        lens: "fluid",
+        runs: [],
+        genericRuns: [baseRun()],
+        genericRunsLoading: false,
+        genericRefreshKey: "v1:c1:1:Physics:0",
+        runsRead: "ready",
+        motion: null,
+        follow: { runId: null, points: [], cursor: 0 },
+        past: { follow: { runId: null, points: [], cursor: 0 }, failed: null },
+        problem: null,
+        onStop: async () => {},
+        onLook: () => {},
+        ...over,
+      }),
+    );
+
+  await renderView();
+  assert.equal(calls.filter((c) => c.path.endsWith("/fields-3d")).length, 1);
+  assert.equal(canvasProps.at(-1).genericField.run_id, "run-509");
+  assert.equal(all(ui.container, "p").filter((n) => n.getAttribute("role") === "alert").length, 0);
+
+  // During reload (genericRunsLoading=true), obsolete cached field must be cleared immediately and no fetch fired yet
+  const fetchesBeforeReload = calls.filter((c) => c.path.endsWith("/fields-3d")).length;
+  await renderView({ genericRunsLoading: true, genericRefreshKey: "v1:c1:1:Physics:0" });
+  assert.equal(canvasProps.at(-1).genericField, null, "obsolete field hidden while genericRunsLoading");
+  assert.equal(calls.filter((c) => c.path.endsWith("/fields-3d")).length, fetchesBeforeReload);
+
+  // When genericRunsLoading finishes with a new genericRefreshKey and /fields-3d is pending, obsolete field stays hidden
+  fieldsResponse = () => new Promise((resolve) => { pendingResolve = resolve; });
+  await renderView({ genericRunsLoading: false, genericRefreshKey: "v1:c1:2:Results:1" });
+  assert.equal(canvasProps.at(-1).genericField, null, "obsolete field stays hidden while fields-3d reloads");
+  assert.equal(calls.filter((c) => c.path.endsWith("/fields-3d")).length, fetchesBeforeReload + 1);
+
+  // Resolve /fields-3d with postprocess_setup_changed (even though R1.postprocess_setup_digest did not change)
+  await ui.act(() => {
+    pendingResolve({ ...genericPayload, postprocess_setup_digest: "sha256:pp1", stale: true, stale_reasons: ["postprocess_setup_changed"] });
+  });
+  assert.equal(canvasProps.at(-1).genericField.run_id, "run-509");
+  const alertNode = one(ui.container, "p", /Campo 3D obsoleto/);
+  assert.match(alertNode.textContent, /3D post-process settings were saved again/);
+
+  // activeGenericRun.stale === true must still show alert even if /fields-3d returned stale: false
+  fieldsResponse = () => ({ ...genericPayload, stale: false, stale_reasons: [] });
+  await renderView({
+    genericRuns: [baseRun({ stale: true, stale_reasons: ["setup_changed"] })],
+    genericRunsLoading: false,
+    genericRefreshKey: "v1:c1:3:Results:2",
+  });
+  const setupAlert = one(ui.container, "p", /Campo 3D obsoleto/);
+  assert.match(setupAlert.textContent, /setup was saved again/);
+  await ui.unmount();
+}
+
+// 7b. DesignProject + CfdGenericFlowPanel + DesignPartView: failed re-postprocess clears old field
+// and CfdGenericFlowPanel preserves ppDirty on Jarvis change and defaults new plane name to slice_1.
+{
+  const canvasProps = [];
+  const nothing = () => null;
+  const load = loader({
+    "components/space3d/SpaceCanvas": {
+      __esModule: true,
+      default: (p) => {
+        canvasProps.push(p);
+        return null;
+      },
+    },
+    "components/space3d/FluidDock": { __esModule: true, default: nothing, MotionDock: nothing },
+    "components/space3d/LiveRun": { __esModule: true, default: nothing },
+    "pages/CfdMeshPanel": { __esModule: true, default: nothing },
+    "pages/CfdLightHistorySection": { __esModule: true, default: nothing },
+    "pages/FluidSetup": { __esModule: true, default: nothing },
+    "pages/CfdResultsCompare": { CfdResultBlocks: nothing, CfdRunPicker: nothing },
+    "pages/ReducedModelsPanel": { __esModule: true, default: nothing },
+    "pages/Studio": { __esModule: true, default: nothing },
+    "pages/DesignFeatureInspector": { __esModule: true, default: nothing },
+    "stages/ProcessDraftEditor": { __esModule: true, default: nothing },
+    "stages/EnvironmentPanel": { __esModule: true, default: nothing },
+    "components/BluecadGlbViewer": { __esModule: true, default: nothing },
+    "components/design/GuidedFlowBar": { __esModule: true, default: nothing },
+    "components/design/VersionPareto": { VersionPareto: nothing },
+    "components/design/VersionRobustness": { VersionRobustness: nothing },
+    "components/design/VersionSimilarity": { __esModule: true, default: nothing },
+    "components/design/EvidenceDistance": { __esModule: true, default: nothing },
+    "components/design/DesignRequirements": { __esModule: true, default: nothing },
+    "components/design/DesignGovernance": { __esModule: true, default: nothing },
+  });
+  const ui = mount(load);
+  const Page = load("pages/DesignProject").default;
+  const ppSchema = {
+    version: "bluecad_generic_flow_postprocess_settings_v1",
+    settings: {
+      surfaces_enabled: { section: "postprocess", dictionary: "system/controlDict", default: true, unit: "boolean", kind: "bool", domain: "true or false" },
+      cutting_planes: { section: "postprocess", dictionary: "system/controlDict", default: [], unit: "m", kind: "cutting_plane_list", domain: "0 to 6", max_items: 6 },
+    },
+    fixed_settings: { interpolationScheme: { value: "cellPoint", dictionary: "system/controlDict", reason: "POINT_DATA" } },
+    sources: ["chat", "default", "local_model", "user"],
+  };
+  let ppSetup = {
+    component_id: "c1",
+    settings: { values: { surfaces_enabled: true, cutting_planes: [] }, sources: { surfaces_enabled: "default", cutting_planes: "default" } },
+    postprocess_setup_digest: "sha256:pp1",
+    updated_at: null,
+    source: "default",
+    saved: false,
+  };
+  let exportValid = true;
+  let compRevision = 1;
+  fakeFetch((method, path) => {
+    if (path === "/workspaces") return [{ id: "p1", name: "Project 1" }];
+    if (path.endsWith("/design-versions")) {
+      return { project_id: "p1", active_version_id: "v1", versions: [{ id: "v1", project_id: "p1", label: "V1", data_workspace_id: "w1" }] };
+    }
+    if (path.endsWith("/components")) {
+      return [{ id: "c1", project_id: "p1", version_id: "v1", parent_id: null, name: "Bend", revision: compRevision, models: [], geometry_candidate_id: null }];
+    }
+    if (path.endsWith("/generic-cfd-schema")) {
+      return { version: "v1", settings: { solver_mode: { section: "solver", dictionary: "system/controlDict", default: "simpleFoam", unit: "solver", kind: "enum", domain: "simpleFoam", choices: ["simpleFoam"] } }, patch_roles: ["inlet", "outlet", "enclosure_wall"], deferred_settings: {}, sources: ["default", "user"], host_ceilings: {} };
+    }
+    if (path.endsWith("/generic-cfd-setup")) {
+      return { component_id: "c1", mesh_run_id: "m".repeat(32), settings: { values: { solver_mode: "simpleFoam" }, sources: { solver_mode: "user" } }, setup_digest: "sha256:s1", candidate_digest: "sha256:c1", mesh_setup_digest: "sha256:ms1", updated_at: "2026-12-27T00:00:00Z", source: "user", stale: false, stale_reasons: [] };
+    }
+    if (path.endsWith("/cfd-mesh/setup")) return { mapping: { enclosure_id: "e1", solid_id: null }, stale: false };
+    if (path.endsWith("/cfd-mesh-runs")) return [{ run_id: "m".repeat(32), kind: "mesh", state: "finished", stale: false, mesh: { status: "meshed", cells: 100 }, queued_at: "2026-12-27T00:00:00Z" }];
+    if (path.endsWith("/generic-cfd-postprocess-schema")) return ppSchema;
+    if (path.endsWith("/generic-cfd-postprocess-setup")) return ppSetup;
+    if (path.endsWith("/generic-cfd-runs")) return [baseRun({ postprocess_export_valid: exportValid })];
+    if (path.endsWith("/fields-3d")) {
+      return exportValid
+        ? { ...genericPayload, postprocess_setup_digest: "sha256:pp1", stale: false, stale_reasons: [] }
+        : { status: "unavailable", reason: "3D surface re-sampling did not complete; the export provenance is unavailable", stale: false, stale_reasons: [] };
+    }
+    if (method === "POST" && path.endsWith("/postprocess")) {
+      exportValid = false;
+      return [409, { detail: { code: "cfd_postprocess_failed", message: "openfoam_postprocess: exit_1" } }];
+    }
+    if (path.includes("/events?")) return { run_id: runId, state: "finished", live: false, events: [], cursor: 0 };
+    return [];
+  });
+
+  window.location.pathname = "/design/project";
+  window.location.search = "?stage=cfd&component=c1&node=physics";
+  await ui.render(
+    ui.React.createElement(Page, {
+      projectId: "p1",
+      onProjectChange: () => {},
+      search: window.location.search,
+      navigate: () => {},
+      engineeringProperties: { set: () => {}, clear: () => {} },
+    }),
+  );
+
+  // Initial field loaded on Physics
+  assert.equal(canvasProps.at(-1).genericField.run_id, "run-509");
+
+  // Click "Add cutting plane" -> default name must be slice_1 (not plane_1)
+  await ui.click(one(ui.container, "button", "Add cutting plane"));
+  const planeInput = one(ui.container, "input", "Plane 1 name");
+  assert.equal(planeInput.value, "slice_1");
+  await ui.type(planeInput, "my_unsaved_plane");
+
+  // Jarvis change while ppDirty === true must NOT overwrite unsaved cutting-plane edit
+  ppSetup = {
+    component_id: "c1",
+    settings: { values: { surfaces_enabled: true, cutting_planes: [{ name: "jarvis_plane", point_m: [0, 0, 0], normal: [1, 0, 0] }] }, sources: { surfaces_enabled: "default", cutting_planes: "chat" } },
+    postprocess_setup_digest: "sha256:pp_jarvis",
+    updated_at: "2026-12-27T01:00:00Z",
+    source: "agent",
+    saved: true,
+  };
+  await ui.act(() => {
+    window.dispatchEvent(new Event("jarvis:change"));
+  });
+  assert.equal(one(ui.container, "input", "Plane 1 name").value, "my_unsaved_plane");
+  assert.match(ui.container.textContent, /Jarvis changed 3D post-process settings while you have unsaved 3D edits/);
+
+  // Failed re-postprocess while on Physics must invalidate & clear old 3D export immediately
+  await ui.click(one(ui.container, "button", "Riesegui post-processo 3D"));
+  assert.equal(canvasProps.at(-1).genericField, null, "failed repostprocess clears obsolete 3D field");
+  assert.match(ui.container.textContent, /3D surface re-sampling did not complete/);
+  assert.match(ui.container.textContent, /openfoam_postprocess: exit_1/);
+
+  await ui.unmount();
+}
 
 console.log("509 generic CFD 3D fields UI ok");

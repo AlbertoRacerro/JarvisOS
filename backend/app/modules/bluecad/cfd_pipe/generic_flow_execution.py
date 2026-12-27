@@ -1873,7 +1873,7 @@ def execute_generic_flow(
                 files=files, iterations=rows, coverage=coverage,
             )
 
-        if resolved_postprocess.values["surfaces_enabled"]:
+        if resolved_postprocess.values["surfaces_enabled"] and _latest_time_dir(case_dir, allow_zero=False) is not None:
             functions = _generic_3d_surface_functions(
                 solver_mode, str(v.get("simulationType", "RAS")), patches, resolved_postprocess,
             )
@@ -1996,7 +1996,8 @@ def repostprocess_generic_flow(
     try:
         tool_info = resolve_tool("openfoam_postprocess", registry_path)
     except ToolRegistryError as exc:
-        return {"status": "refused", "reason": f"{exc.code}: {exc}"}
+        safe_msg = re.sub(r"(?:[A-Za-z]:[\\/][^\s'\"]+|/[^\s'\"]+)", "<path>", exc.message)
+        return {"status": "refused", "reason": f"{exc.code}: {safe_msg}"}
 
     tool_versions = {"openfoam_postprocess": tool_info["version_pin"]}
     if postprocess_dict_text is not None:

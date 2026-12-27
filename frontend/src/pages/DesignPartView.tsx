@@ -52,37 +52,44 @@ function useGenericRunField(
   versionId: string,
   componentId: string,
   run: GenericCfdRun | undefined,
+  refreshKey = "",
+  runsLoading = false,
 ): GenericRead {
-  const [read, setRead] = useState<GenericRead & { id?: string }>({ shown: null, raw: null, state: "none" });
+  const [read, setRead] = useState<GenericRead & { key?: string }>({ shown: null, raw: null, state: "none" });
   const id = run?.state === "finished" ? run.run_id : undefined;
   const ppDigest = run?.postprocess_setup_digest ?? "";
+  const exportValid = run?.postprocess_export_valid;
+  const runStale = run?.stale ? "1" : "0";
+  const fieldKey = id
+    ? `${projectId}:${versionId}:${componentId}:${id}:${ppDigest}:${exportValid ?? ""}:${runStale}:${refreshKey}`
+    : "";
   useEffect(() => {
-    if (!id || !run) return;
+    if (runsLoading || !id || !run || !fieldKey) return;
     let live = true;
-    setRead({ shown: null, raw: null, state: "loading", id });
+    setRead({ shown: null, raw: null, state: "loading", key: fieldKey });
     void getComponentGenericCfdRunFields3d(projectId, versionId, componentId, id)
       .then((payload) => {
         if (!live) return;
         const rawRho = payload.rho_ref_kg_m3 ?? run.settings?.values?.rho_ref;
         const density = typeof rawRho === "number" && Number.isFinite(rawRho) ? rawRho : null;
         if (payload.status === "too_large") {
-          setRead({ id, state: "too_large", shown: null, raw: payload, reason: payload.reason });
+          setRead({ key: fieldKey, state: "too_large", shown: null, raw: payload, reason: payload.reason });
         } else if (payload.status === "unavailable") {
-          setRead({ id, state: "unavailable", shown: null, raw: payload, reason: payload.reason });
+          setRead({ key: fieldKey, state: "unavailable", shown: null, raw: payload, reason: payload.reason });
         } else if (!validGenericField3d(payload)) {
-          setRead({ id, state: "failed", shown: null, raw: payload });
+          setRead({ key: fieldKey, state: "failed", shown: null, raw: payload });
         } else {
-          setRead({ id, state: "ready", shown: { run, field: payload, density }, raw: payload });
+          setRead({ key: fieldKey, state: "ready", shown: { run, field: payload, density }, raw: payload });
         }
       })
       .catch(() => {
-        if (live) setRead({ id, state: "failed", shown: null, raw: null });
+        if (live) setRead({ key: fieldKey, state: "failed", shown: null, raw: null });
       });
     return () => {
       live = false;
     };
-  }, [projectId, versionId, componentId, id, ppDigest]); // eslint-disable-line react-hooks/exhaustive-deps
-  return id && read.id === id ? read : { shown: null, raw: null, state: id ? "loading" : "none" };
+  }, [projectId, versionId, componentId, id, fieldKey, runsLoading]); // eslint-disable-line react-hooks/exhaustive-deps
+  return !runsLoading && id && read.key === fieldKey ? read : { shown: null, raw: null, state: id ? "loading" : "none" };
 }
 
 /** What the run was asked to reach: the target its residuals are read against, and where it gives up. */
@@ -100,11 +107,13 @@ function useRunSolver(projectId: string, versionId: string, componentId: string,
 }
 
 /** The part, whatever the physics: one 3D view that keeps its place while the lens changes, and the charts tied to it. */
-export default function DesignPartView({ projectId, versionId, componentId, geometryUrl, geometryState, lens, runs, genericRuns = [], runsRead, motion, follow, past, problem, onStop, onLook }: Readonly<{
+export default function DesignPartView({ projectId, versionId, componentId, geometryUrl, geometryState, lens, runs, genericRuns = [], genericRunsLoading = false, genericRefreshKey = "", runsRead, motion, follow, past, problem, onStop, onLook }: Readonly<{
   projectId: string; versionId: string; componentId: string; geometryUrl: string | null; geometryState: GeometryState; lens: Lens;
   /** The runs chosen in the inspector: the first is painted on the part, the second is the "before" of the charts. */
   runs: readonly CfdRun[];
   genericRuns?: readonly GenericCfdRun[];
+  genericRunsLoading?: boolean;
+  genericRefreshKey?: string;
   /** Until the list of runs is read, nothing can be said about them. */
   runsRead: "loading" | "failed" | "ready"; motion: Motion | null;
   /** The run being followed, and the ways to stop it or read an older one's residuals. */
@@ -126,15 +135,23 @@ export default function DesignPartView({ projectId, versionId, componentId, geom
 
   const first = useRunField(projectId, versionId, componentId, finished[0]);
   const second = useRunField(projectId, versionId, componentId, finished[1]);
-  const genericFirst = useGenericRunField(projectId, versionId, componentId, activeGenericFinished);
+  const genericFirst = useGenericRunField(
+    projectId,
+    versionId,
+    componentId,
+    activeGenericFinished,
+    genericRefreshKey,
+    genericRunsLoading,
+  );
   const waiting = runs[0] && runs[0].state !== "finished" ? runs[0] : null;
   const solver = useRunSolver(projectId, versionId, componentId, runs[0]?.run_id);
   const fluid = lens === "fluid";
 
-  const genericStaleReasons = genericFirst.raw?.stale_reasons?.length
-    ? genericFirst.raw.stale_reasons
-    : (activeGenericRun?.stale_reasons ?? []);
-  const genericStale = Boolean(genericFirst.raw?.stale ?? activeGenericRun?.stale);
+  const genericStaleReasons = Array.from(new Set([
+    ...(genericFirst.raw?.stale_reasons ?? []),
+    ...(activeGenericRun?.stale_reasons ?? []),
+  ]));
+  const genericStale = Boolean(genericFirst.raw?.stale) || Boolean(activeGenericRun?.stale);
   const genericNotConverged = Boolean(
     activeGenericFinished
     && activeGenericFinished.solver_mode !== "twoPhaseEulerFoam"

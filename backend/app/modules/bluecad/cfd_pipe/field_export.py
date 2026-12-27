@@ -374,9 +374,10 @@ def read_field_surfaces_3d(case: Path) -> dict[str, Any]:
 
 def _match_generic_surface(stem: str, surface_names: Iterable[str], field_names: Iterable[str]) -> str | None:
     """Match combined or per-field OpenFOAM VTK filenames strictly against declared surface names."""
-    for name in surface_names:
-        if stem == name:
-            return name
+    names = list(surface_names)
+    if stem in names:
+        return stem
+    for name in names:
         for field_name in field_names:
             if stem in {f"{field_name}_{name}", f"{name}_{field_name}"}:
                 return name
@@ -492,6 +493,7 @@ def read_generic_field_surfaces_3d(
     simulation_type: str,
     patches: Mapping[str, str],
     cutting_planes: Sequence[Mapping[str, Any]] = (),
+    include_geometry: bool = True,
 ) -> dict[str, Any]:
     """Read bounded 3D flow and wall surfaces for steady generic CFD in exact CAD Z-up metres."""
     if solver_mode == "twoPhaseEulerFoam":
@@ -561,6 +563,8 @@ def read_generic_field_surfaces_3d(
                     "bytes": total_bytes,
                     "reason": f"combined 3D VTK files including {name} exceed {MAX_FILE_BYTES} bytes ({total_bytes} bytes); it is not truncated",
                 }
+            if not include_geometry:
+                continue
             flow_merged = _merge_generic_surface_files(name, flow_grouped[name])
             points, polygons = flow_merged["points"], flow_merged["polygons"]
             p_count, c_count = len(points), len(polygons)
@@ -606,6 +610,14 @@ def read_generic_field_surfaces_3d(
                 "fields": fields_out,
             })
 
+        if not include_geometry:
+            return {
+                "status": "available",
+                "time": flow_time,
+                "coordinate_frame": "cad_z_up_m",
+                "exported_fields": [*flow_fields, *wall_fields],
+            }
+
         return {
             "status": "available",
             "time": flow_time,
@@ -615,5 +627,9 @@ def read_generic_field_surfaces_3d(
             "cell_count": total_cells,
             "exported_fields": [*flow_fields, *wall_fields],
         }
-    except (FieldExportError, OSError, UnicodeDecodeError) as exc:
+    except FieldExportError as exc:
         return _unavailable(f"the 3D field export could not be read: {exc}")
+    except UnicodeDecodeError:
+        return _unavailable("the 3D field export contains invalid UTF-8")
+    except OSError as exc:
+        return _unavailable(f"the 3D field export could not be read ({exc.strerror or type(exc).__name__})")

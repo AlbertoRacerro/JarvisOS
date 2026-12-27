@@ -75,6 +75,8 @@ type Props = {
   versionId: string;
   component: DesignComponent;
   onChanged?: () => Promise<void> | void;
+  onRunsChange?: (runs: GenericCfdRun[]) => void;
+  onRepostprocessBusy?: (busy: boolean) => void;
   /** A run whose evidence and log open with the panel (link from a Process value, spec 505). */
   initialRunId?: string | null;
 };
@@ -83,6 +85,13 @@ const ACTIVE = new Set(["queued", "running", "stopping"]);
 const TABLE_SCROLL = { overflowX: "auto", overflowWrap: "normal" } as const;
 const RELOAD_CODES = new Set(["revision_changed", "source_mismatch"]);
 const POLL_MS = 1500;
+
+const nextPlaneName = (planes: readonly { name: string }[]): string => {
+  const used = new Set(planes.map((plane) => plane.name.trim()));
+  let idx = 1;
+  while (used.has(`slice_${idx}`)) idx += 1;
+  return `slice_${idx}`;
+};
 
 const errorText = (cause: unknown, fallback: string) => refusalOf(cause, fallback).text;
 const fmtResidual = (value: number | null | undefined) => (value == null ? "n/a" : Number(value).toPrecision(4));
@@ -495,7 +504,7 @@ function GenericCfdRunEvidence({
 }
 
 /** Spec 491: Design -> CFD -> Physics interface for generic turbulent flow and Boussinesq heat transfer. */
-export default function CfdGenericFlowPanel({ projectId, versionId, component, onChanged, initialRunId = null }: Props) {
+export default function CfdGenericFlowPanel({ projectId, versionId, component, onChanged, onRunsChange, onRepostprocessBusy, initialRunId = null }: Props) {
   const componentId = component.id;
   const setupSectionRef = useRef<HTMLElement | null>(null);
   const [loadedSchema, setSchema] = useState<GenericCfdSchema | null>(null);
@@ -537,8 +546,11 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
   const shownFor = useRef("");
   const jarvisChanged = useRef(false);
   const dirtyRef = useRef(false);
+  const ppDirtyRef = useRef(false);
   const savedRef = useRef(saved);
   savedRef.current = saved;
+  const savedPpRef = useRef(savedPp);
+  savedPpRef.current = savedPp;
   const listRequest = useRef(0);
   const cursorRef = useRef(0);
   useEffect(() => {
@@ -577,19 +589,24 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
         if (byJarvis && dirtyRef.current) {
           if (JSON.stringify(loadedSetup) !== JSON.stringify(savedRef.current))
             setEditNotice("Jarvis changed this setup while something here is still to be saved.");
-          return;
-        }
-        setDomain(meshDomain(loadedMeshSetup));
-        setMeshSetup(loadedMeshSetup);
-        setSchema(loadedSchema);
-        setSaved(loadedSetup);
-        setMeshRuns(loadedMeshRuns);
-        setDraft(draftFrom(loadedSchema, loadedSetup, loadedMeshRuns));
-        if (ppSchemaRes.status === "fulfilled" && ppSetupRes.status === "fulfilled") {
-          setPpSchema(ppSchemaRes.value);
-          setSavedPp(ppSetupRes.value);
-          setPpDraft(postprocessDraftFrom(ppSetupRes.value));
         } else {
+          setDomain(meshDomain(loadedMeshSetup));
+          setMeshSetup(loadedMeshSetup);
+          setSchema(loadedSchema);
+          setSaved(loadedSetup);
+          setMeshRuns(loadedMeshRuns);
+          setDraft(draftFrom(loadedSchema, loadedSetup, loadedMeshRuns));
+        }
+        if (ppSchemaRes.status === "fulfilled" && ppSetupRes.status === "fulfilled") {
+          if (byJarvis && ppDirtyRef.current) {
+            if (JSON.stringify(ppSetupRes.value) !== JSON.stringify(savedPpRef.current))
+              setPpNotice("Jarvis changed 3D post-process settings while you have unsaved 3D edits.");
+          } else {
+            setPpSchema(ppSchemaRes.value);
+            setSavedPp(ppSetupRes.value);
+            setPpDraft(postprocessDraftFrom(ppSetupRes.value));
+          }
+        } else if (!(byJarvis && ppDirtyRef.current)) {
           const reason = ppSchemaRes.status === "rejected" ? ppSchemaRes.reason : ppSetupRes.status === "rejected" ? ppSetupRes.reason : null;
           setPpLoadError(errorText(reason, "3D post-process schema or setup could not be read."));
         }
@@ -609,6 +626,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
         if (alive.current && req === listRequest.current) {
           setRuns(items);
           setListError(null);
+          onRunsChange?.(items);
         }
       })
       .catch((cause: unknown) => {
@@ -616,7 +634,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
           setListError(errorText(cause, "Generic CFD runs are unavailable."));
         }
       });
-  }, [projectId, versionId, componentId]);
+  }, [projectId, versionId, componentId, onRunsChange]);
 
   useEffect(() => {
     void loadRuns();
@@ -837,6 +855,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
 
   const savedPpDraft = useMemo(() => (savedPp ? postprocessDraftFrom(savedPp) : null), [savedPp]);
   const ppDirty = !!(ppDraft && savedPpDraft && postprocessDraftDiffers(ppDraft, savedPpDraft));
+  ppDirtyRef.current = ppDirty;
   const ppProblems = useMemo(
     () => (ppDraft ? postprocessDraftProblems(ppDraft, ppSchema?.settings?.cutting_planes?.max_items ?? 6) : []),
     [ppDraft, ppSchema],
@@ -890,6 +909,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
   const handleRepostprocess = async (run: GenericCfdRun) => {
     setRepostError(null);
     setRepostBusyRunId(run.run_id);
+    onRepostprocessBusy?.(true);
     try {
       const updated = await repostprocessComponentGenericCfdRun(projectId, versionId, componentId, run.run_id);
       if (!alive.current) return;
@@ -897,8 +917,13 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
       await loadRuns();
       await onChanged?.();
     } catch (cause) {
-      if (alive.current) setRepostError(errorText(cause, "3D post-process re-sampling failed."));
+      if (alive.current) {
+        setRepostError(errorText(cause, "3D post-process re-sampling failed."));
+        await loadRuns().catch(() => undefined);
+        await Promise.resolve(onChanged?.()).catch(() => undefined);
+      }
     } finally {
+      onRepostprocessBusy?.(false);
       if (alive.current) setRepostBusyRunId(null);
     }
   };
@@ -1249,7 +1274,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
                             cuttingPlanes: [
                               ...ppDraft.cuttingPlanes,
                               {
-                                name: `plane_${ppDraft.cuttingPlanes.length + 1}`,
+                                name: nextPlaneName(ppDraft.cuttingPlanes),
                                 point_m: ["0", "0", "0"],
                                 normal: ["0", "0", "1"],
                               },

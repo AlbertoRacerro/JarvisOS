@@ -40,6 +40,7 @@ from app.modules.workspaces.design_generic_cfd import (
     get_component_light_history_run,
     get_component_light_history_schema,
     get_component_light_history_setup,
+    get_generic_cfd_run_fields_3d_availability,
     light_history_schema,
     list_component_generic_cfd_runs,
     list_component_light_history_runs,
@@ -490,7 +491,7 @@ def dispatch_generic_cfd_read_tool(
                 **compact,
             }, error
         run = get_component_generic_cfd_run(project_id, version_id, component_id, req_run_id.strip())  # type: ignore[union-attr]
-        fields_3d = get_component_generic_cfd_run_fields_3d(
+        fields_3d = get_generic_cfd_run_fields_3d_availability(
             project_id, version_id, component_id, req_run_id.strip()  # type: ignore[union-attr]
         )
         return {

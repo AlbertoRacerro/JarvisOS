@@ -531,6 +531,7 @@ export type GenericCfdRun = {
   final_time?: string | null;
   postprocess_settings?: Sourced;
   postprocess_setup_digest?: string | null;
+  postprocess_export_valid?: boolean;
   velocity?: { time: string; sha256: string; polymesh_sha256?: Record<string, string> } | null;
   observables?: GenericCfdObservables;
   observable_errors?: string[];

@@ -660,7 +660,7 @@ GENERIC_FLOW_POSTPROCESS_SETTINGS_VERSION = "bluecad_generic_flow_postprocess_se
 GENERIC_FIELDS_3D_FLOW_FUNCTION = "generic_fields_3d_flow"
 GENERIC_FIELDS_3D_WALL_FUNCTION = "generic_fields_3d_wall"
 MAX_CUTTING_PLANES = 6
-CUTTING_PLANE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+CUTTING_PLANE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}\Z")
 _POSTPROCESS_KEYS = ("surfaces_enabled", "cutting_planes")
 
 
@@ -756,7 +756,7 @@ def admit_generic_flow_postprocess_settings(
                 "SETTING_WRONG_TYPE", "cutting_planes", f"cutting plane #{idx + 1} name must be a string",
                 {"index": idx, "name": name},
             )
-        if not CUTTING_PLANE_NAME_RE.match(name):
+        if not CUTTING_PLANE_NAME_RE.fullmatch(name):
             raise GenericFlowSettingError(
                 "SETTING_OUT_OF_DOMAIN", "cutting_planes",
                 "cutting plane name must match [A-Za-z][A-Za-z0-9_]* (1 to 64 chars)",

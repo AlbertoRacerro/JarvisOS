@@ -645,14 +645,22 @@ def read_generic_flow_run(workspace_id: str, component_id: str, run_id: str) -> 
     return {**record, "live": record["state"] in ACTIVE_STATES}
 
 
-def read_generic_flow_run_fields_3d(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:
+def read_generic_flow_run_fields_3d(
+    workspace_id: str,
+    component_id: str,
+    run_id: str,
+    *,
+    include_geometry: bool = True,
+) -> dict[str, Any]:
     """Read a complete export and its matching provenance under the per-run lock."""
     path = _run_dir(workspace_id, component_id, run_id)
     with _run_postprocess_lock(path):
-        return _read_generic_flow_run_fields_3d(path, run_id)
+        return _read_generic_flow_run_fields_3d(path, run_id, include_geometry=include_geometry)
 
 
-def _read_generic_flow_run_fields_3d(path: Path, run_id: str) -> dict[str, Any]:
+def _read_generic_flow_run_fields_3d(
+    path: Path, run_id: str, *, include_geometry: bool = True
+) -> dict[str, Any]:
     record = _settled(path, _read(path))
     if record.get("kind") != "generic_flow":
         raise CaseRunError("cfd_run_not_found", "Generic CFD run was not found", 404)
@@ -732,7 +740,10 @@ def _read_generic_flow_run_fields_3d(path: Path, run_id: str) -> dict[str, Any]:
         simulation_type=str(settings_values.get("simulationType", "RAS")),
         patches=record.get("patches") or {},
         cutting_planes=postprocess_values.get("cutting_planes") or (),
+        include_geometry=include_geometry,
     )
+    if isinstance(result.get("reason"), str):
+        result = {**result, "reason": _plain(result["reason"])}
     source_files: list[str] = []
     if result.get("status") == "available":
         seen: set[str] = set()
@@ -794,7 +805,7 @@ def repostprocess_generic_flow_run(
                 final_time=record.get("final_time"),
             )
         except ValueError as exc:
-            raise CaseRunError("cfd_postprocess_invalid_patches", str(exc), 409) from exc
+            raise CaseRunError("cfd_postprocess_invalid_patches", _plain(str(exc)), 409) from exc
 
         if res.get("status") != "finished":
             if res.get("tool_runs") or res.get("tool_versions"):
@@ -809,7 +820,7 @@ def repostprocess_generic_flow_run(
                     })
             raise CaseRunError(
                 "cfd_postprocess_failed",
-                str(res.get("reason") or "3D post-process re-sampling failed"),
+                _plain(str(res.get("reason") or "3D post-process re-sampling failed")),
                 409,
             )
         with _lock:

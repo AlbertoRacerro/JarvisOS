@@ -917,3 +917,221 @@ LOOKUP_TABLE default
             strict_arrays=True,
             allow_cell_data=False,
         )
+
+
+def test_509_p2_fixes_paths_collision_newline_parallel_and_get_run_lightweight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. P2-5: trailing newline in cutting plane name is rejected
+    with pytest.raises(GenericFlowSettingError, match="SETTING_OUT_OF_DOMAIN"):
+        admit_generic_flow_postprocess_settings(
+            {"cutting_planes": [{"name": "mid_z\n", "point_m": [0, 0, 0], "normal": [0, 0, 1]}]},
+            None,
+        )
+
+    # 2. P2-4: patch names colliding with <other>_<field> (wall + wall_T, inlet + inlet_p) match exact patch first
+    collision_patches = {
+        "enclosure_wall": "wall",
+        "solid_wall": "wall_T",
+        "inlet": "inlet",
+        "outlet": "inlet_p",
+    }
+    coll_case = tmp_path / "coll_case"
+    _write_generic_vtk_export(
+        coll_case,
+        time_name="50",
+        solver_mode="buoyantBoussinesqSimpleFoam",
+        simulation_type="RAS",
+        patches=collision_patches,
+    )
+    coll_res = field_export.read_generic_field_surfaces_3d(
+        coll_case,
+        solver_mode="buoyantBoussinesqSimpleFoam",
+        simulation_type="RAS",
+        patches=collision_patches,
+    )
+    assert coll_res["status"] == "available"
+    assert {s["name"] for s in coll_res["surfaces"]} == {"wall", "wall_T", "inlet", "inlet_p"}
+
+    # 3. P2-1: OSError and ToolRegistryError never leak host filesystem paths
+    orig_read_text = Path.read_text
+
+    def _boom_read_text(self: Path, *args, **kwargs) -> str:
+        if self.name == "inlet.vtk":
+            raise PermissionError(13, "Permission denied", "/home/secret/host/data/inlet.vtk")
+        return orig_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _boom_read_text)
+    io_err = field_export.read_generic_field_surfaces_3d(
+        coll_case,
+        solver_mode="buoyantBoussinesqSimpleFoam",
+        simulation_type="RAS",
+        patches=collision_patches,
+    )
+    assert io_err["status"] == "unavailable"
+    assert "/home/secret" not in io_err["reason"]
+    monkeypatch.undo()
+
+    from app.modules.bluecad.registry import ToolRegistryError
+
+    (coll_case / "constant" / "polyMesh").mkdir(parents=True, exist_ok=True)
+    (coll_case / "50").mkdir(parents=True, exist_ok=True)
+    adm = admit_generic_flow_settings({"solver_mode": "simpleFoam"}, {"solver_mode": "user"}, internal_body=True)
+    pp = admit_generic_flow_postprocess_settings(None, None)
+
+    def _missing_registry(*_a, **_kw):
+        raise ToolRegistryError("REGISTRY_NOT_FOUND", "Registry not found: /home/secret/host/bluecad_tools.yaml")
+
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", _missing_registry)
+    reg_err = repostprocess_generic_flow(
+        adm, pp, patches=PATCHES_TWO_BODY, case_dir=coll_case, final_time="50",
+    )
+    assert reg_err["status"] == "refused"
+    assert "/home/secret" not in reg_err["reason"]
+    assert reg_err["reason"].count("REGISTRY_NOT_FOUND") == 1
+
+    # Also through case_runs.repostprocess_generic_flow_run
+    run_path = tmp_path / "run_p2_1"
+    run_path.mkdir()
+    (run_path / "case" / "constant" / "polyMesh").mkdir(parents=True)
+    (run_path / "case" / "50").mkdir(parents=True)
+    case_runs._write(run_path / "run.json", {
+        "kind": "generic_flow", "state": "finished", "solver_mode": "simpleFoam", "final_time": "50",
+        "settings": {"values": adm.values, "sources": adm.sources}, "setup_digest": adm.setup_digest,
+        "patches": PATCHES_TWO_BODY,
+    })
+    monkeypatch.setattr(case_runs, "_run_dir", lambda *_args: run_path)
+    with pytest.raises(case_runs.CaseRunError) as exc_info:
+        case_runs.repostprocess_generic_flow_run("w", "c", "r", pp)
+    assert "/home/secret" not in exc_info.value.message
+    monkeypatch.undo()
+
+    # 4. P2-2: parallel run with endTime < writeInterval and no convergence skips openfoam_postprocess
+    from tests.test_491_generic_flow_execution import _mesh_fixture, _solver_log
+
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    par_adm = admit_generic_flow_settings(
+        {"solver_mode": "simpleFoam", "processors": 2, "endTime": 1, "writeInterval": 10},
+        {"solver_mode": "user", "processors": "user", "endTime": "user", "writeInterval": "user"},
+        host_readings=HOST,
+    )
+    prefix = tmp_path / "ompi"
+    (prefix / "lib" / "mpich-3.3").mkdir(parents=True)
+    (prefix / "bin").mkdir(parents=True)
+    (prefix / "lib" / "mpich-3.3" / "libPstream.so").write_bytes(b"so")
+    monkeypatch.setattr(
+        generic_flow_execution, "resolve_tool",
+        lambda tid, _reg=None: {"version_pin": "v2412", "entrypoint": str(prefix / "bin" / "simpleFoam")},
+    )
+    par_calls: list[str] = []
+    unconv_log = _solver_log(1, thermal=False, turb=("k", "omega"), residual=1e-1)
+
+    def _par_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        par_calls.append(tool_id)
+        if tool_id == "openfoam_mpiexec" and on_stdout is not None:
+            on_stdout(unconv_log)
+            return ToolRunResult(0, unconv_log, "")
+        return ToolRunResult(0, "ok\n", "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", _par_run)
+    par_case = tmp_path / "par_no_write"
+    par_res = generic_flow_execution.execute_generic_flow(
+        par_adm,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=par_case,
+        current_candidate_digest=mesh_rec["candidate_digest"],
+        current_mesh_setup_digest=mesh_rec["setup_digest"],
+    )
+    assert par_res.status == "finished"
+    assert par_res.final_time is None
+    assert par_calls == ["openfoam_decomposepar", "openfoam_mpiexec", "openfoam_reconstructpar"]
+    assert field_export.read_generic_field_surfaces_3d(
+        par_case, solver_mode="simpleFoam", simulation_type="RAS", patches=PATCHES_TWO_BODY,
+    )["status"] == "unavailable"
+
+
+def test_509_hermes_get_run_avoids_full_vtk_geometry_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id = _project(client, "gcfd-509-getrun")
+        _add_candidate(project_id, "cand-509-gr", SPEC)
+        _attach(client, base, project_id, component_id, "geometry", candidate_id="cand-509-gr")
+
+        faces = client.get(f"{base}/{component_id}/cfd-mesh/faces").json()
+        rev = next(c for c in client.get(base).json() if c["id"] == component_id)["revision"]
+        assert client.put(
+            f"{base}/{component_id}/cfd-mesh/setup",
+            json={
+                "mapping": _mapping(faces),
+                "settings": {"values": {"surfaceLevel": [2, 3]}, "sources": {"surfaceLevel": "user"}},
+                "expected_revision": rev,
+                "expected_active_version_id": project_id,
+            },
+        ).status_code == 200
+
+        monkeypatch.setattr(
+            case_runs,
+            "run_snappy_mesh",
+            lambda *_a, **_kw: SnappyMeshExecution(status="meshed", settings={"values": {}}, limits={"values": {}}, cells=4200),
+        )
+        mesh_run_id = client.post(f"{base}/{component_id}/cfd-mesh-runs").json()["run_id"]
+        assert _wait(client, f"{base}/{component_id}/cfd-mesh-runs/{mesh_run_id}", {"finished"})["state"] == "finished"
+
+        rev = next(c for c in client.get(base).json() if c["id"] == component_id)["revision"]
+        assert client.put(
+            f"{base}/{component_id}/generic-cfd-setup",
+            json={
+                "mesh_run_id": mesh_run_id,
+                "settings": {"values": {"solver_mode": "simpleFoam"}, "sources": {"solver_mode": "user"}},
+                "expected_revision": rev,
+                "expected_active_version_id": project_id,
+            },
+        ).status_code == 200
+
+        def _fake_exec(admission, *, mesh_run_id, mesh_run_record, mesh_setup, mesh_case_dir, case_dir,
+                       current_candidate_digest, current_mesh_setup_digest, expected_setup_digest=None,
+                       postprocess=None, **_kw):
+            (case_dir / "constant" / "polyMesh").mkdir(parents=True, exist_ok=True)
+            (case_dir / "100").mkdir(parents=True, exist_ok=True)
+            _write_generic_vtk_export(case_dir, time_name="100", patches=PATCHES_TWO_BODY)
+            return generic_flow_execution.GenericFlowExecution(
+                status="finished",
+                solver_mode=admission.values["solver_mode"],
+                settings={"values": dict(admission.values), "sources": dict(admission.sources)},
+                setup_digest=admission.setup_digest,
+                postprocess_settings={"values": dict(postprocess.values), "sources": dict(postprocess.sources)} if postprocess else {},
+                postprocess_setup_digest=postprocess.postprocess_setup_digest if postprocess else None,
+                mesh_run_id=mesh_run_id,
+                candidate_digest=current_candidate_digest,
+                mesh_setup_digest=current_mesh_setup_digest,
+                patches=PATCHES_TWO_BODY,
+                tool_versions={"openfoam_simplefoam": "openfoam-2412"},
+                residual_converged=True,
+                final_time="100",
+            )
+
+        monkeypatch.setattr(case_runs, "execute_generic_flow", _fake_exec)
+        run_id = client.post(f"{base}/{component_id}/generic-cfd-runs").json()["run_id"]
+        assert _wait(client, f"{base}/{component_id}/generic-cfd-runs/{run_id}", {"finished"})["state"] == "finished"
+
+        def _forbid_vtk_parse(*_a, **_kw):
+            raise AssertionError("get_run must not parse VTK geometry")
+
+        monkeypatch.setattr(field_export, "parse_legacy_vtk", _forbid_vtk_parse)
+        now = datetime.now(UTC)
+        tc = StructuredToolCall(
+            call_id="c-getrun",
+            capability_id="jarvis.generic_cfd_read",
+            grant_id="grant-509-gr",
+            correlation_id="corr-509-gr",
+            arguments={"op": "get_run", "component_id": component_id, "run_id": run_id},
+            requested_at=now,
+            deadline_at=now + timedelta(seconds=60),
+        )
+        res, err = dispatch_generic_cfd_read_tool(tc, project_id, "")
+        assert err == "" and res is not None
+        assert res["fields_3d_availability"]["status"] == "available"
+        assert set(res["fields_3d_availability"]["exported_fields"]) == {"p", "U", "wallShearStress", "yPlus"}

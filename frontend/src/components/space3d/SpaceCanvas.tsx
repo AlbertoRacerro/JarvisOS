@@ -377,7 +377,7 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, g
       }
     } else drawPart();
     scene.userData.dirty = true;
-    const key = `${geometryUrl ?? "field"}:${scale}:${genericPainted ? "generic" : lens === "structure" && motion ? "motion" : "part"}`;
+    const key = `${geometryUrl ?? "field"}:${scale}:${!part && genericPainted ? "generic" : lens === "structure" && motion ? "motion" : "part"}`;
     if (framed.current !== key) { framed.current = key; stage.look(VIEWS[0]![2]); }
   }, [part, bounds, painted, patches, range, place, nearest, genericPainted, genericPatches, genericRange, activeGenericField, genericRhoRef, scale, lens, motion, way, name, density, geometryUrl]);
 
@@ -436,6 +436,6 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, g
         onClick={() => setChoice(!enlarged)}>Sezione ×{number(ratio)}</button> : null}
       {painted?.symmetry.mirror_planes.length ? <button type="button" aria-pressed={closed} title="Chiude il tubo e mostra la parete tutta intorno" onClick={() => setClosed(!closed)}>Tubo intero</button> : null}
     </div> : null}
-    {hover ? <div className="space3d__probe" data-flip={hover.flip || undefined} role="status" style={{ left: hover.left, top: hover.top }}><strong>{hover.value}</strong><span>{hover.where}</span>{scope ? <small title={scope}>{scope.split(" · ")[0]}</small> : null}{genericPainted && genericScope ? <small title={genericScope}>{genericScope.split(" · ")[0]}</small> : null}</div> : null}
+    {hover ? <div className="space3d__probe" data-flip={hover.flip || undefined} role="status" style={{ left: hover.left, top: hover.top }}><strong>{hover.value}</strong><span>{hover.where}</span>{genericPainted ? (genericScope ? <small title={genericScope}>{genericScope.split(" · ")[0]}</small> : null) : <>{scope ? <small title={scope}>{scope.split(" · ")[0]}</small> : null}</>}</div> : null}
   </section>;
 }

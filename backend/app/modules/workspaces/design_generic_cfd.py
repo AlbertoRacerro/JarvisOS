@@ -1197,18 +1197,20 @@ def undo_component_generic_cfd_postprocess_setup(
     return {"undone": True, "undo_token": undo_token, "revision": next_revision, "postprocess_setup": restored}
 
 
-@router.get("/{component_id}/generic-cfd-runs/{run_id}/fields-3d")
-def get_component_generic_cfd_run_fields_3d(
+def _generic_cfd_run_fields_3d_payload(
     project_id: str,
     version_id: str,
     component_id: str,
     run_id: str,
+    *,
+    include_geometry: bool,
 ) -> dict[str, Any]:
-    """Return bounded 3D surface fields and full provenance for a generic CFD run (spec 509)."""
     workspace_id, current = _generic_run_context(project_id, version_id, component_id)
     try:
         record = case_runs.read_generic_flow_run(workspace_id, component_id, run_id)
-        payload = case_runs.read_generic_flow_run_fields_3d(workspace_id, component_id, run_id)
+        payload = case_runs.read_generic_flow_run_fields_3d(
+            workspace_id, component_id, run_id, include_geometry=include_geometry
+        )
     except case_runs.CaseRunError as error:
         raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
 
@@ -1221,6 +1223,31 @@ def get_component_generic_cfd_run_fields_3d(
         "stale": bool(stale_reasons),
         "stale_reasons": stale_reasons,
     }
+
+
+def get_generic_cfd_run_fields_3d_availability(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+    run_id: str,
+) -> dict[str, Any]:
+    """Return 3D field availability and staleness metadata without parsing VTK vertex/polygon geometry."""
+    return _generic_cfd_run_fields_3d_payload(
+        project_id, version_id, component_id, run_id, include_geometry=False
+    )
+
+
+@router.get("/{component_id}/generic-cfd-runs/{run_id}/fields-3d")
+def get_component_generic_cfd_run_fields_3d(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+    run_id: str,
+) -> dict[str, Any]:
+    """Return bounded 3D surface fields and full provenance for a generic CFD run (spec 509)."""
+    return _generic_cfd_run_fields_3d_payload(
+        project_id, version_id, component_id, run_id, include_geometry=True
+    )
 
 
 def perform_repostprocess_component_generic_cfd_run(
