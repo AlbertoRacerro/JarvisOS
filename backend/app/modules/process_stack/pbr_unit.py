@@ -752,21 +752,42 @@ def _solve_inhibitory(growth: Growth, clock: _Clock, lambda_h: float) -> _Soluti
     stable_brackets: list[tuple[float, float, float, float]] = []
     unstable_brackets: list[tuple[float, float]] = []
     for seg in segments:
+        covered_zero_until = -1
         for idx in range(len(seg) - 1):
             x_a, f_a = seg[idx]
             x_b, f_b = seg[idx + 1]
             tol_a, tol_b = _residual_tolerance(x_a), _residual_tolerance(x_b)
             if abs(f_a) <= tol_a and x_a > 0.0 and (x_in > 0.0 or x_a > X_RESOLUTION * (1.0 + 1e-9)):
                 prev_positive = idx > 0 and seg[idx - 1][1] > _residual_tolerance(seg[idx - 1][0])
-                if not prev_positive and f_b < -tol_b:
-                    stable_brackets.append((x_a, f_a, x_b, f_b))
+                if not prev_positive and idx >= covered_zero_until:
+                    if abs(f_b) <= tol_b:
+                        end = idx + 1
+                        while end + 1 < len(seg) and abs(seg[end][1]) <= _residual_tolerance(seg[end][0]):
+                            end += 1
+                        if seg[end][1] < -_residual_tolerance(seg[end][0]):
+                            stable_brackets.append((x_a, f_a, seg[end][0], seg[end][1]))
+                            covered_zero_until = end
+                    elif f_b < -tol_b:
+                        stable_brackets.append((x_a, f_a, x_b, f_b))
             if f_a > tol_a and f_b <= tol_b:
-                if abs(f_b) <= tol_b and idx + 2 < len(seg):
-                    x_c, f_c = seg[idx + 2]
-                    if f_c < -_residual_tolerance(x_c):
-                        stable_brackets.append((x_a, f_a, x_c, f_c))
-                        continue
-                stable_brackets.append((x_a, f_a, x_b, f_b))
+                if abs(f_b) <= tol_b:
+                    end = idx + 1
+                    while end + 1 < len(seg) and abs(seg[end][1]) <= _residual_tolerance(seg[end][0]):
+                        end += 1
+                    end_x, end_f = seg[end]
+                    end_tol = _residual_tolerance(end_x)
+                    if end_f < -end_tol:
+                        stable_brackets.append((x_a, f_a, end_x, end_f))
+                        covered_zero_until = end
+                    elif end_f > end_tol:
+                        prev_x, prev_f = seg[end - 1]
+                        stable_brackets.append((x_a, f_a, prev_x, prev_f))
+                        covered_zero_until = end - 1
+                    else:
+                        stable_brackets.append((x_a, f_a, end_x, end_f))
+                        covered_zero_until = end
+                else:
+                    stable_brackets.append((x_a, f_a, x_b, f_b))
             elif f_a < -tol_a and f_b > tol_b:
                 unstable_brackets.append((x_a, x_b))
 
@@ -775,22 +796,16 @@ def _solve_inhibitory(growth: Growth, clock: _Clock, lambda_h: float) -> _Soluti
     for idx in range(len(stable_brackets) - 1, -1, -1):
         x_a, f_a, x_b, f_b = stable_brackets[idx]
         try:
-            if x_a == x_b:
-                rf_b = refine_func(x_b)
-                if abs(rf_b) > _residual_tolerance(x_b):
-                    continue
+            rf_a = refine_func(x_a)
+            rf_b = refine_func(x_b)
+            if abs(rf_a) <= _residual_tolerance(x_a):
+                cand = _Root(x_a, (x_a, x_b), rf_a, 0)
+            elif abs(rf_b) <= _residual_tolerance(x_b):
                 cand = _Root(x_b, (x_a, x_b), rf_b, 0)
+            elif rf_a > _residual_tolerance(x_a) and rf_b <= _residual_tolerance(x_b):
+                cand = _brent(refine_func, x_a, rf_a, x_b, rf_b)
             else:
-                rf_a = refine_func(x_a)
-                rf_b = refine_func(x_b)
-                if abs(rf_a) <= _residual_tolerance(x_a):
-                    cand = _Root(x_a, (x_a, x_b), rf_a, 0)
-                elif abs(rf_b) <= _residual_tolerance(x_b):
-                    cand = _Root(x_b, (x_a, x_b), rf_b, 0)
-                elif rf_a > _residual_tolerance(x_a) and rf_b <= _residual_tolerance(x_b):
-                    cand = _brent(refine_func, x_a, rf_a, x_b, rf_b)
-                else:
-                    continue
+                continue
         except PbrFailure as exc:
             failed_codes.append(exc.code)
             continue

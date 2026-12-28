@@ -650,3 +650,67 @@ def test_refinement_pbr_failure_code_is_recorded_in_unresolved_error(
     assert exc.detail["failed_scan_trials"] == 1
     assert exc.detail["failed_codes"] == ["PBR_PERIODIC_STEADY_FAILED"]
     assert exc.detail["termination_reason"] == "scan truncated by failed trials"
+
+
+@pytest.mark.parametrize("x_exact_root", [1.25, 1.75])
+def test_consecutive_near_zero_points_bridge_without_spurious_alternative(
+    monkeypatch: pytest.MonkeyPatch,
+    x_exact_root: float,
+) -> None:
+    """Two consecutive near-zero points (+ -> 0 -> 0 -> -) bridge to one bracket covering the full run."""
+    g = _growth(
+        light_form="light.steele",
+        light_parameters=(150.0,),
+        extinction=50.0,
+        nitrogen_quota=0.05,
+        dilution_h=0.015,
+        inlet=(0.0, 0.2, 0.008),
+    )
+    fast_values = {0.5: 0.1, 1.0: 0.0, 1.5: 0.0, 2.0: -0.1}
+    monkeypatch.setattr(
+        pbr_unit,
+        "_inhibitory_scan_grid",
+        lambda _x_in, _x_low, _x_max: [0.5, 1.0, 1.5, 2.0],
+    )
+
+    def flat_map(self: pbr_unit._Map, x0: float) -> float:
+        value = fast_values[x0] if self.fast else x_exact_root - x0
+        self.points.append((x0, value))
+        return value
+
+    monkeypatch.setattr(pbr_unit._Map, "__call__", flat_map)
+    sol = solve_periodic(g, _clock())
+    assert sol.branch == "productive"
+    assert sol.x_star == pytest.approx(x_exact_root, abs=1e-9)
+    assert sol.alternative_branches == ()
+
+
+def test_leading_consecutive_near_zero_points_bridge_to_negative_neighbor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Leading consecutive near-zero points (0 -> 0 -> -) bridge into a single bracket."""
+    g = _growth(
+        light_form="light.steele",
+        light_parameters=(150.0,),
+        extinction=50.0,
+        nitrogen_quota=0.05,
+        dilution_h=0.015,
+        inlet=(0.0, 0.2, 0.008),
+    )
+    fast_values = {0.5: 0.0, 1.0: 0.0, 1.5: -0.1}
+    monkeypatch.setattr(
+        pbr_unit,
+        "_inhibitory_scan_grid",
+        lambda _x_in, _x_low, _x_max: [0.5, 1.0, 1.5],
+    )
+
+    def flat_map(self: pbr_unit._Map, x0: float) -> float:
+        value = fast_values[x0] if self.fast else 1.25 - x0
+        self.points.append((x0, value))
+        return value
+
+    monkeypatch.setattr(pbr_unit._Map, "__call__", flat_map)
+    sol = solve_periodic(g, _clock())
+    assert sol.branch == "productive"
+    assert sol.x_star == pytest.approx(1.25, abs=1e-9)
+    assert sol.alternative_branches == ()
