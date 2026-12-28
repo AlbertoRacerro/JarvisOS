@@ -59,7 +59,7 @@ UNRESOLVED = ("orphaned", "unknown")
 TERMINAL = ("succeeded", "failed", "cancelled", "timeout", "interrupted", "lost")
 MAX_WORKERS = 4  # maintainer, 2026-12-23: more in parallel burn a whole quota window in an hour
 MAX_RUNNING = 4
-MAX_CORES = 24
+MAX_CORES = 8  # maintainer, 2026-12-28: calculations share a third of the PC, which stays usable; the unit enforces it
 MAX_GPUS = 1
 MAX_WALL_HOURS = 24.0
 STOP_GRACE = 30.0  # seconds a job gets to exit on SIGTERM before SIGKILL
@@ -446,7 +446,7 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
         raise ValueError("worker jobs cannot reserve compute resources")
     if job_type == "compute":
         if type(cores) is not int or not 1 <= cores <= MAX_CORES or gpus is not None and (type(gpus) is not int or gpus not in (0, 1)):
-            raise ValueError("compute requires 1-24 cores and 0-1 GPUs")
+            raise ValueError(f"compute requires 1-{MAX_CORES} cores and 0-1 GPUs")
     elif worker is None and (gpus is not None and (type(gpus) is not int or gpus not in (0, 1))
                              or cores is not None and (type(cores) is not int or not 1 <= cores <= MAX_CORES)):
         raise ValueError("invalid legacy compute resources")
@@ -538,7 +538,8 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
             requested_cores = cores if cores is not None else MAX_CORES
             requested_gpus = gpus if gpus is not None else (0 if job_type == "compute" else MAX_GPUS)
             if used_cores + requested_cores > MAX_CORES or used_gpus + requested_gpus > MAX_GPUS:
-                raise ValueError("compute resources exhausted")
+                raise ValueError(f"compute resources exhausted: {used_cores} of {MAX_CORES} cores and {used_gpus} of {MAX_GPUS} "
+                                 "GPUs are taken. Go on with work that needs no long calculation; start this one when a job ends")
         # The runner lives in its own service, so a calculation outlives a restart of the supervisor.
         by_runner = spawn is None and worker is None and runner_alive(root)
         job.update(runner=by_runner, handed_at=iso(now_utc()))  # the git checks above may have taken long
@@ -907,7 +908,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--input", type=Path, action="append", default=[], help="input file to digest (repeatable)")
     p.add_argument("--output", action="append", help="expected local document alias/path (repeatable, metadata only)")
     p.add_argument("--retry-reason", help="technical reason for repeating a completed command/commit/input set")
-    p.add_argument("--cores", type=int, help="CPU cores reserved at admission; no OS CPU enforcement")
+    p.add_argument("--cores", type=int, help=f"CPU cores reserved at admission; all calculations together have {MAX_CORES}")
     p.add_argument("--gpus", type=int, help="GPUs reserved at admission (0 for CPU-only); no OS GPU enforcement")
     p.add_argument("--job-type", choices=("compute",),
                    help="compute lane; CPU-only: --job-type compute --cores N --gpus 0; reservations are not OS limits")

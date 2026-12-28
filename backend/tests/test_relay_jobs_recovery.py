@@ -380,7 +380,7 @@ def test_compute_and_workers_have_independent_admission(tmp_path: Path, monkeypa
     for model in models:
         jobs.start(["bash", "-c", routing.bare_command(model)], worker=model.key, inputs=[task], **common)
     for i in range(4):
-        jobs.start([f"compute-{i}"], job_type="compute", cores=6, gpus=int(i == 0), **common)
+        jobs.start([f"compute-{i}"], job_type="compute", cores=2, gpus=int(i == 0), **common)
     with pytest.raises(ValueError, match="compute jobs already running"):
         jobs.start(["compute-extra"], job_type="compute", cores=1, **common)
     # Saturating compute does not consume quota-admitted worker capacity.
@@ -526,14 +526,14 @@ def test_compute_resources_and_bad_worker_evidence_fail_closed(tmp_path: Path,
     monkeypatch.setattr(routing, "read_pools", lambda: {"codex": routing.Pool("codex", {"5h": 0.5}, 0.5)})
     with pytest.raises(ValueError, match="quota admission"):
         jobs.start(["bash", "-c", "true"], worker=model.key, inputs=[task], **common)
-    for kwargs in ({"cores": 0}, {"cores": 25}, {"cores": 1, "gpus": 2}, {}):
+    for kwargs in ({"cores": 0}, {"cores": 9}, {"cores": 1, "gpus": 2}, {}):
         with pytest.raises(ValueError, match="compute requires"):
             jobs.start(["bad-compute"], job_type="compute", **kwargs, **common)
-    jobs.start(["gpu"], job_type="compute", cores=12, gpus=1, **common)
+    jobs.start(["gpu"], job_type="compute", cores=4, gpus=1, **common)
     with pytest.raises(ValueError, match="resources exhausted"):
         jobs.start(["second-gpu"], job_type="compute", cores=1, gpus=1, **common)
     with pytest.raises(ValueError, match="resources exhausted"):
-        jobs.start(["too-many-cores"], job_type="compute", cores=13, **common)
+        jobs.start(["too-many-cores"], job_type="compute", cores=5, **common)
     # A malformed claimed worker record consumes legacy capacity, never a free worker exemption.
     gpu = next(j for j in jobs.all_jobs(root) if j["argv"] == ["gpu"])
     gpu["status"] = "succeeded"
@@ -553,15 +553,15 @@ def test_default_compute_shares_aggregate_limits_and_preserves_old_records(
     common = {"label": "case", "authority": "spec 951 regression", "cwd": tmp_path,
               "wall_hours": 1, "root": root, "spawn": lambda cmd: None, "wait": 0}
     for i in range(3):
-        jobs.start([f"default-{i}"], cores=6, gpus=0, **common)
-    fourth = jobs.start(["explicit"], job_type="compute", cores=6, gpus=1, **common)
+        jobs.start([f"default-{i}"], cores=2, gpus=0, **common)
+    fourth = jobs.start(["explicit"], job_type="compute", cores=2, gpus=1, **common)
     assert fourth["job_type"] == "compute"
     with pytest.raises(ValueError, match="compute jobs already running"):
         jobs.start(["fifth"], cores=1, gpus=0, **common)
     fourth["status"] = "succeeded"
     jobs.write_json_atomic(jobs.job_path(fourth["id"], root), fourth)
     with pytest.raises(ValueError, match="resources exhausted"):
-        jobs.start(["too-many-cores"], cores=7, gpus=0, **common)
+        jobs.start(["too-many-cores"], cores=3, gpus=0, **common)
     unknown = jobs.start(["unknown-gpu"], job_type="compute", cores=1, gpus=0, **common)
     unknown["status"] = "succeeded"
     jobs.write_json_atomic(jobs.job_path(unknown["id"], root), unknown)
@@ -577,14 +577,14 @@ def test_default_compute_shares_aggregate_limits_and_preserves_old_records(
     assert jobs.load(old["id"], root) == old
 
 
-def test_unqualified_default_reserves_full_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unqualified_default_reserves_the_whole_share(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "control"
     monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
     monkeypatch.setattr(jobs, "ledger", lambda *args: None)
     common = {"label": "case", "authority": "spec 951 regression", "cwd": tmp_path,
               "wall_hours": 1, "root": root, "spawn": lambda cmd: None, "wait": 0}
     first = jobs.start(["unknown"], **common)
-    assert (first["job_type"], first["cores"], first["gpus"]) == ("compute", 24, 1)
+    assert (first["job_type"], first["cores"], first["gpus"]) == ("compute", 8, 1)
     with pytest.raises(ValueError, match="resources exhausted"):
         jobs.start(["explicit"], job_type="compute", cores=1, **common)
 
