@@ -1700,6 +1700,87 @@ def test_case_complete_requires_mesh_and_the_whole_averaging_window(tmp_path: Pa
         (case / missing / "d.air").write_text("", encoding="utf-8")
 
 
+def test_case_complete_tolerates_bounded_runtime_write_jitter(tmp_path: Path) -> None:
+    val = _load_iate_val()
+    settings = val._prades_base_settings(40, _args())
+    assert settings["averaging_start_s"] == 20.0
+    assert settings["end_time_s"] == 60.0
+    assert settings["write_interval_s"] == 0.5
+    assert settings["max_delta_t_s"] == 0.02
+
+    def build_case(name: str, times: list[float]) -> Path:
+        case = tmp_path / name
+        (case / "constant/polyMesh").mkdir(parents=True)
+        (case / "constant/polyMesh/points").write_text("", encoding="utf-8")
+        for t in times:
+            directory = case / f"{t:.6f}"
+            directory.mkdir()
+            (directory / "alpha.air").write_text("", encoding="utf-8")
+            (directory / "d.air").write_text("", encoding="utf-8")
+        return case
+
+    base = [20.0 + index * 0.5 for index in range(81)]
+    jittered = [
+        19.997 if idx == 0 else (60.002 if idx == 80 else t + (0.005 if idx % 2 else -0.005))
+        for idx, t in enumerate(base)
+    ]
+    complete = build_case("jittered", jittered)
+    assert val._case_complete(complete, settings) is True
+
+    # Missing a single intermediate write must still fail.
+    missing_mid = build_case("missing_mid", [t for idx, t in enumerate(jittered) if idx != 41])
+    assert val._case_complete(missing_mid, settings) is False
+
+    # Missing alpha.air or polyMesh/points must still fail.
+    missing_alpha = build_case("missing_alpha", jittered)
+    (missing_alpha / f"{jittered[41]:.6f}" / "alpha.air").unlink()
+    assert val._case_complete(missing_alpha, settings) is False
+    (complete / "constant/polyMesh/points").unlink()
+    assert val._case_complete(complete, settings) is False
+
+    # Truncated window (missing start or end) must still fail.
+    assert val._case_complete(build_case("no_start", jittered[1:]), settings) is False
+    assert val._case_complete(build_case("no_end", jittered[:-1]), settings) is False
+
+    # Jitter exceeding max_delta_t_s (and even the 0.25 * interval cap) must fail.
+    excess = list(jittered)
+    excess[41] = base[41] + 0.2
+    excess_case = build_case("excess_jitter", excess)
+    assert val._case_complete(excess_case, settings) is False
+    assert val._case_complete(excess_case, {**settings, "max_delta_t_s": 0.5}) is False
+
+
+def test_plane_d32_includes_jittered_boundary_writes_within_time_tol(tmp_path: Path) -> None:
+    val = _load_iate_val()
+    settings = val._prades_base_settings(40, _args())
+    case = tmp_path / "case"
+    _write_minimal_polymesh(case / "constant/polyMesh", z_edges=[0.0, 0.5, 1.0])
+    # Center the mesh on (0, 0) so cell centers fall inside the central +/-0.10 m box.
+    points_path = case / "constant/polyMesh/points"
+    shifted = points_path.read_text(encoding="utf-8")
+    for old, new in (("(0.0 0.0 ", "(-0.5 -0.5 "), ("(1.0 0.0 ", "(0.5 -0.5 "),
+                     ("(1.0 1.0 ", "(0.5 0.5 "), ("(0.0 1.0 ", "(-0.5 0.5 ")):
+        shifted = shifted.replace(old, new)
+    points_path.write_text(shifted, encoding="utf-8")
+    # Place one write just before start (19.997) and one just after end (60.002).
+    for t_name, d_val in (("19.997", "0.004"), ("60.002", "0.008")):
+        tdir = case / t_name
+        tdir.mkdir()
+        (tdir / "alpha.air").write_text("internalField uniform 0.05;\n", encoding="utf-8")
+        (tdir / "d.air").write_text(f"internalField uniform {d_val};\n", encoding="utf-8")
+
+    tol = val._window_write_tol(settings)
+    strict = val._plane_d32(case, 0.25, 0.1, 20.0, 60.0)
+    assert strict["central_d32_m"] is None
+    assert strict["slab_reason"] == "no_time_samples"
+
+    tolerant = val._plane_d32(case, 0.25, 0.1, 20.0, 60.0, time_tol=tol)
+    assert tolerant["half1_d32_m"] == pytest.approx(0.004)
+    assert tolerant["half2_d32_m"] == pytest.approx(0.008)
+    assert tolerant["central_d32_m"] is not None
+    assert tolerant["slab_reason"] is None
+
+
 @pytest.mark.parametrize(("name", "bad_value"), [("kappai.air", "-1"), ("d.air", "0")])
 def test_resume_rejects_invalid_inlet_field_even_with_matching_digests(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, bad_value: str,

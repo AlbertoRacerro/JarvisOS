@@ -1298,6 +1298,17 @@ def _measure_gas_rise_velocity(
     return float(num / den) if (den > 0.0 and math.isfinite(num / den)) else None
 
 
+def _window_write_tol(settings: Mapping[str, Any]) -> float:
+    """Bounded OpenFOAM runTime write-jitter tolerance derived from max_delta_t_s."""
+    interval = float(settings["write_interval_s"])
+    if not math.isfinite(interval) or interval <= 0.0:
+        return 0.0
+    max_dt = max(0.0, float(settings.get("max_delta_t_s") or 0.0))
+    if not math.isfinite(max_dt):
+        max_dt = 0.0
+    return min(0.25 * interval, max(1e-7, max_dt + 1e-6))
+
+
 def _plane_d32(
     case_dir: Path,
     z_plane_m: float,
@@ -1307,6 +1318,7 @@ def _plane_d32(
     *,
     inlet_patch: str = "inlet",
     gravity: tuple[float, float, float] = (0.0, 0.0, -9.81),
+    time_tol: float = 0.0,
 ) -> dict[str, Any]:
     """Compute Spec 507 Criterion 4 pooled d32 at plane z_plane_m (central +/-0.10 m and full cross-section)."""
     from app.modules.bluecad.cfd_pipe.euler_euler_execution import (
@@ -1355,10 +1367,11 @@ def _plane_d32(
     axis = -g / float(np.linalg.norm(g))
     cell_s = cc @ axis
 
+    tol = max(0.0, float(time_tol)) if math.isfinite(float(time_tol)) else 0.0
     time_samples: list[tuple[float, np.ndarray, np.ndarray]] = []
     for p in sorted(case_dir.iterdir(), key=lambda x: _numeric_dir(x) or -1.0):
         t = _numeric_dir(p)
-        if t is None or not (start <= t <= end) or t <= 0:
+        if t is None or not (start - tol <= t <= end + tol) or t <= 0:
             continue
         if not (p / "alpha.air").is_file() or not (p / "d.air").is_file():
             raise ValueError(f"incomplete C4 write at time {p.name}")
@@ -1403,10 +1416,10 @@ def _plane_d32(
         any_bubbly |= in_center & (a_arr >= BUBBLY_ALPHA_MIN) & (a_arr <= BUBBLY_ALPHA_MAX)
 
     mid = 0.5 * (start + end)
-    c_all = pool(in_center, start, end, include_hi=True)
-    c_h1 = pool(in_center, start, mid, include_hi=False)
-    c_h2 = pool(in_center, mid, end, include_hi=True)
-    f_all = pool(in_z, start, end, include_hi=True)
+    c_all = pool(in_center, start - tol, end + tol, include_hi=True)
+    c_h1 = pool(in_center, start - tol, mid, include_hi=False)
+    c_h2 = pool(in_center, mid, end + tol, include_hi=True)
+    f_all = pool(in_z, start - tol, end + tol, include_hi=True)
     steady_diff = abs(c_h1 - c_h2) / c_all if (c_all and c_h1 and c_h2) else None
     slab_reason: str | None = None
     if not time_samples:
@@ -2024,15 +2037,18 @@ def _case_complete(case_dir: Path, settings: Mapping[str, Any]) -> bool:
         return False
     start, end = float(settings["averaging_start_s"]), float(settings["end_time_s"])
     interval = float(settings["write_interval_s"])
+    if not (math.isfinite(start) and math.isfinite(end) and math.isfinite(interval) and interval > 0.0):
+        return False
     steps = round((end - start) / interval)
     if steps < 1 or not math.isclose(start + steps * interval, end, abs_tol=1e-7):
         return False
+    tol = _window_write_tol(settings)
     written = [
         t for path in case_dir.iterdir()
-        if (t := _numeric_dir(path)) is not None and start <= t <= end
+        if (t := _numeric_dir(path)) is not None and start - tol <= t <= end + tol
         and (path / "alpha.air").is_file() and (path / "d.air").is_file()
     ]
-    return all(any(math.isclose(t, start + index * interval, abs_tol=1e-7) for t in written)
+    return all(any(math.isclose(t, start + index * interval, abs_tol=tol) for t in written)
                for index in range(steps + 1))
 
 
@@ -2156,8 +2172,11 @@ class ResumeSource:
             case_error = _c4_case_error(case, settings)
             if case_error:
                 return None, f"the retained case has an {case_error}" if case_error.startswith("incomplete") else f"the retained case has {case_error}"
-            plane_020 = _plane_d32(case, PRADES_PLANE_020_M, d_slice,
-                                   float(settings["averaging_start_s"]), float(settings["end_time_s"]))
+            plane_020 = _plane_d32(
+                case, PRADES_PLANE_020_M, d_slice,
+                float(settings["averaging_start_s"]), float(settings["end_time_s"]),
+                time_tol=_window_write_tol(settings),
+            )
         except (OSError, ValueError, KeyError, IndexError) as exc:
             return None, f"the retained case cannot be validated: {_sanitize_text(str(exc))}"
         data_root = record.get("data_root") or (str(root) if root else None) or (
@@ -2361,7 +2380,8 @@ def _fit_inlet_diameter(
                 try:
                     case_error = _c4_case_error(case_dir, vals)
                     if case_error is None:
-                        p020 = _plane_d32(case_dir, PRADES_PLANE_020_M, d_slice, start, end)
+                        p020 = _plane_d32(case_dir, PRADES_PLANE_020_M, d_slice, start, end,
+                                          time_tol=_window_write_tol(vals))
                     else:
                         reasons = _sanitize_text_list([*reasons, f"c4_case:{case_error}"])
                 except (OSError, ValueError, KeyError, IndexError) as exc:
@@ -2791,7 +2811,8 @@ def _run_c4(
             p070 = resume.recorded_plane_070(final) if resume is not None else None
         elif detail.get("state") == "finished" and not fit["failure_reasons"] and not fit["observable_errors"]:
             try:
-                p070 = _plane_d32(fit["case_dir"], PRADES_PLANE_070_M, d_slice, 20.0, 60.0)
+                p070 = _plane_d32(fit["case_dir"], PRADES_PLANE_070_M, d_slice, 20.0, 60.0,
+                                  time_tol=_window_write_tol(settings))
             except (OSError, ValueError, KeyError, IndexError) as exc:
                 fit["failure_reasons"] = _sanitize_text_list([*fit["failure_reasons"], f"plane_070:{_sanitize_text(str(exc))}"])
                 final["failure_reasons"] = fit["failure_reasons"]
