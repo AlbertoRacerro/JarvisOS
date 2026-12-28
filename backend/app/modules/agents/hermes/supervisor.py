@@ -1465,6 +1465,11 @@ def own_grant_id(live_grants: dict[str, CapabilityGrantRef], capability_id: str,
     return own[-1] if own else stated
 
 
+# Tools that change or run a CAD or Process draft; a photo or an open paper sketch stops all of them.
+_CAD_PROCESS_ACTS = frozenset({"jarvis.process_act", "jarvis.bluecad_act", "jarvis.freecad_params_act",
+                               "jarvis.generic_cfd_act", "jarvis.freecad_fem_act"})
+
+
 def dispatch_tool(
     call: StructuredToolCall, *, live_grants: dict[str, CapabilityGrantRef],
     tool_name: str = "",
@@ -1523,7 +1528,7 @@ def dispatch_tool(
         from app.modules.consult.frontier import dispatch_frontier_tool
 
         if call.capability_id == "jarvis.take_back":
-            result, error = dispatch_take_back_tool(call, error)
+            result, error = dispatch_take_back_tool(call, error, interaction_id)
         else:
             result, error = dispatch_frontier_tool(call, turn_id=interaction_id, ways=ways, stopped=stopped)
         return StructuredToolResult(
@@ -1568,7 +1573,13 @@ def dispatch_tool(
             if descriptor is not None and (descriptor.action_class in {"READ", "CONTEXT", "PROPOSE"}
                                            or descriptor is _HERMES_BENCH_RUN_CAPABILITY
                                            or descriptor is _HERMES_CALC_RUN_CAPABILITY):
-                if call.capability_id == "jarvis.context_preview":
+                from app.modules.ai.paper_sketch import PHOTO_DRAFT_REFUSAL, blocks_direct_action
+
+                if call.capability_id in _CAD_PROCESS_ACTS and blocks_direct_action(
+                        scope.workspace_id, call.session_ref.jarvis_thread_id, interaction_id, new_draft=False):
+                    note_refusal(call.call_id, PHOTO_DRAFT_REFUSAL)
+                    error = "invalid_or_unavailable_action"
+                elif call.capability_id == "jarvis.context_preview":
                     try:
                         request = JarvisContextRequest.model_validate(call.arguments)
                         allowed_refs = {(item.authority_owner, item.object_type, item.object_id)
@@ -2031,14 +2042,6 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
             read = brief.model_dump(mode="json")
             return {**read, "catalogue": service.flowsheet_catalogue()} if expected_surface == "process" else read, error
         surface = str((constraints or {})["surface"])
-        if surface == "process" and call.arguments.get("base_revision") == "new":
-            from app.modules.ai.paper_sketch import PHOTO_DRAFT_REFUSAL, blocks_direct_action
-
-            ref = call.session_ref
-            thread_id = ref.jarvis_thread_id if ref else "unknown"
-            if blocks_direct_action(workspace_id, thread_id, interaction_id):
-                note_refusal(str(getattr(call, "call_id", "")), PHOTO_DRAFT_REFUSAL)
-                return None, "paper_sketch_process_requires_confirmed_draft_only_handoff"
         # The grant, not the model, names the surface and (for Process) the draft.
         scoped = {**call.arguments, "surface": surface}
         draft_id = (constraints or {}).get("draft_id")
@@ -2091,7 +2094,9 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
                 **({"draft_id": draft_id} if surface == "process" and draft_id else {}),
                 "child_candidate_id": outcome.child_candidate_id,
                 "undo_available": getattr(outcome, "undo_available", False)}, error
-    except (KeyError, TypeError, ValueError, service.ActionError, NotImplementedError):
+    except (KeyError, TypeError, ValueError, service.ActionError, NotImplementedError) as exc:
+        if isinstance(exc, service.ActionError) and exc.code == "paper_sketch_confirmation_required":
+            note_refusal(call.call_id, str(exc))
         return None, "invalid_or_unavailable_action"
 
 
@@ -2132,9 +2137,7 @@ def _cad_draft_tool(call: StructuredToolCall, workspace_id: str, error: str, int
         return None, "capability_denied"
 
     from app.modules.ai.paper_sketch import (
-        PHOTO_DRAFT_REFUSAL,
         PaperSketchInput,
-        blocks_direct_action,
         create_from_image,
         interaction_has_local_image,
     )
@@ -2159,9 +2162,6 @@ def _cad_draft_tool(call: StructuredToolCall, workspace_id: str, error: str, int
                     "missing_cad": stored["missing_cad"], "missing_process": stored["missing_process"],
                     "preview_url": stored["preview_url"],
                     "summary": "The operator must correct required unreadable values, choose CAD or Process, and confirm the displayed revision."}, error
-        if blocks_direct_action(workspace_id, thread_id, interaction_id):
-            note_refusal(str(getattr(call, "call_id", "")), PHOTO_DRAFT_REFUSAL)
-            return None, "paper_sketch_requires_revision_bound_user_confirmation"
         if op not in {"render_sketch", "create_draft"}:
             return None, "invalid_arguments"
         from app.modules.workspace_actions.models import CreateDraftAction, RenderSketchAction
@@ -2734,11 +2734,6 @@ class HermesSupervisor:
                 def record_flow(outcome: AiTaskOutcome) -> None:
                     if stopped():
                         return
-                    if (sees_images and outcome.status == "success" and outcome.response is not None
-                            and self.active_interaction_id):
-                        from app.modules.ai.paper_sketch import mark_image_delivered
-
-                        mark_image_delivered(self.active_interaction_id)
                     step_outcomes.append(outcome)
                     usage = getattr(outcome.response, "usage", None)
                     if (step_size is not None and usage is not None and usage.usage_source == AIUsageSource.actual

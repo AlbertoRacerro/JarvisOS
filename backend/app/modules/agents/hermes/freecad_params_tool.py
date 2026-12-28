@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app.modules.agents.hermes.refusals import note_refusal
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 from app.modules.bluecad import freecad_params
 from app.modules.bluecad.freecad_bridge import FreecadBridgeError
@@ -185,17 +186,21 @@ def dispatch_freecad_params_act_tool(
         }, error
 
     ref = call.session_ref
-    outcome = wa_service.submit(
-        workspace_id,
-        request,
-        ActionOrigin(
-            kind="local",
-            thread_id=ref.jarvis_thread_id if ref else "unknown",
-            interaction_id=effective_interaction_id,
-            model="local-agent",
-            ai_job_id=ai_job_id,
-        ),
-    )
+    try:
+        outcome = wa_service.submit(
+            workspace_id,
+            request,
+            ActionOrigin(
+                kind="local",
+                thread_id=ref.jarvis_thread_id if ref else "unknown",
+                interaction_id=effective_interaction_id,
+                model="local-agent",
+                ai_job_id=ai_job_id,
+            ),
+        )
+    except wa_service.ActionError as exc:
+        note_refusal(call.call_id, str(exc))
+        return None, "invalid_or_unavailable_action"
     if outcome.state == "proposed":
         summary = (
             f"Proposed (NOT applied yet): {outcome.summary} "

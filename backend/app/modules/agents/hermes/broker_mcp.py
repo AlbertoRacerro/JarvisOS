@@ -434,7 +434,9 @@ _CAD_DRAFT_TOOL = {
                 "parts": {"type": "array", "items": {"type": "object", "properties": {
                     "part_id": {"type": "string"}, "kind": {"type": "string"}, "label": {"type": "string"},
                     "dimensions": {"type": "object", "additionalProperties": {"type": "string"}},
-                    "fixed": {"type": "object", "additionalProperties": {"type": "string"}},
+                    "fixed": {"type": "object", "properties": {
+                        "shape": {"enum": ["box", "cylinder", "sphere"]}, "joint_type": {"enum": ["socket"]}},
+                        "additionalProperties": False},
                 }, "required": ["part_id", "kind", "dimensions"], "additionalProperties": False}},
                 "cad_connections": {"type": "array", "items": {"type": "object", "properties": {
                     "from": {"type": "string"}, "to": {"type": "string"}},

@@ -400,7 +400,7 @@ def submit_interaction(
     planned = TurnInputsRead(
         page=None if surface_brief.surface == "none" else surface_brief.summary,
         files=[item.name for item in payload.files], kept=[item.title for item in kept],
-        records=bool(record_sources), images=len(model_images or []), project=bool(sheet))
+        records=bool(record_sources), project=bool(sheet))  # images are counted when the local server accepts them
     if _is_local_route_class(effective_route_class, role_id=payload.role_id):
         from app.modules.ai.paper_sketch import current as current_paper_sketch
 
@@ -453,8 +453,7 @@ def submit_interaction(
         existing_flow_id=flow_id,
         **image_kwargs,
     )
-    if model_images and outcome.status == "success" and outcome.response is not None:
-        mark_image_delivered(interaction_id)
+
     assistant_text = outcome.response.text if outcome.response is not None else None
     technical_details = None
     if assistant_text is not None:
@@ -499,16 +498,12 @@ def submit_interaction(
         workspace_id=workspace_id, thread_id=thread_id, interaction_id=interaction_id))
 
 
-def _route_accepts_images(payload: AIThreadSubmit) -> bool:
-    """Only a local route whose active model reads images can see screenshots.
+def _image_snapshot(payload: AIThreadSubmit) -> tuple[str, str, str] | None:
+    """The local vision binding that may see this turn's screenshots, if any.
 
     The synthetic responder is not a model and screenshots never leave the machine, so every other route,
     a Hermes role that answers from the cloud included, reports them unsupported.
     """
-    return bool(payload.images and _image_snapshot(payload))
-
-
-def _image_snapshot(payload: AIThreadSubmit) -> tuple[str, str, str] | None:
     try:
         from app.modules.ai.image_dispatch import image_dispatch_snapshot
 

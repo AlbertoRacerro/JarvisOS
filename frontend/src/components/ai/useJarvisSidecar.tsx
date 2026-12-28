@@ -527,7 +527,7 @@ export function useJarvisSidecar(
   const [relaySource, setRelaySource] = useState<string | null>(null);
   const [relayDraft, setRelayDraft] = useState<RelayEscalationDraft | null>(null);
   const [relayEditText, setRelayEditText] = useState("");
-  const [relaySendImages, setRelaySendImages] = useState(true);
+  const [relaySendImages, setRelaySendImages] = useState(false);
   const [relayEscalating, setRelayEscalating] = useState(false);
   const [relayStatus, setRelayStatus] = useState<RelayStatus | null>(null);
   const [relayRuns, setRelayRuns] = useState<RelayRunRead[]>([]);
@@ -796,11 +796,12 @@ export function useJarvisSidecar(
     setCloudSource(null);
     setCloudDraft(null);
     setRelaySource(sourceInteraction);
-    if (editedText === undefined) { setRelayDraft(null); setRelaySendImages(true); }
+    if (editedText === undefined) setRelayDraft(null);
     setRelayEscalating(true);
     setError(null);
     try {
       const draft = await draftRelayEscalation(workspaceId, selectedThreadId, sourceInteraction, editedText, pageShared ? surfaceContext : undefined);
+      setRelaySendImages(false);
       setRelayDraft(draft);
       setRelayEditText(draft.text);
     } catch (caught) {
@@ -1341,7 +1342,7 @@ export function useJarvisSidecar(
         {relayDraft.reason ? <p className={relayDraft.status === "ready" ? undefined : "jarvis-bubble__notice"}>{relayDraft.reason}</p> : null}
         {relayDraft.status !== "refused" ? <label className="jarvis-sidecar__field"><span>Exact text to send</span><textarea value={relayEditText} rows={4} onChange={event => { setRelayEditText(event.target.value); setRelayDraft({ ...relayDraft, status: relayDraft.status === "unavailable" ? "unavailable" : "edit_required", text_digest: null }); }} /></label> : null}
         {relayDraft.status !== "refused" && (relayDraft.image_count ?? 0) > 0 ? <>
-          <label className="jarvis-sidecar__toggle"><input type="checkbox" checked={relaySendImages} disabled={relayEscalating} onChange={event => setRelaySendImages(event.target.checked)} />Send {relayDraft.image_count} screenshot{relayDraft.image_count === 1 ? "" : "s"} to Claude</label>
+          <label className="jarvis-sidecar__toggle"><input type="checkbox" checked={relaySendImages} disabled={relayEscalating} onChange={event => setRelaySendImages(event.target.checked)} />Invia {relayDraft.image_count} {relayDraft.image_count === 1 ? "immagine" : "immagini"} a Claude</label>
           <p className="jarvis-escalation-card__note">Screenshots are not screened like text.</p>
         </> : null}
         <div className="jarvis-escalation-card__actions">

@@ -133,17 +133,21 @@ class ConfirmedProcessMutationError(RuntimeError):
     """The Process head may have changed; require inspection before retry."""
 
 
-def submit_confirmed_process(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> dict[str, str]:
+def submit_confirmed_process(workspace_id: str, request: ActionRequest, origin: ActionOrigin,
+                             reservation: str) -> dict[str, str]:
     """Apply a confirmed topology under the Process owner's workspace lock.
 
     The lock spans the first-flowsheet check, operation compilation, creation and
     patch. A competing conversation therefore sees the new head before writing.
     """
-    from app.modules.ai.paper_sketch import is_confirmed_handoff_context
+    from app.modules.ai.paper_sketch import PaperSketchError, confirmed_process_request
 
-    if (request.surface != "process" or origin.model != "paper-sketch-confirmed"
-            or not is_confirmed_handoff_context()):
-        raise ConfirmedProcessPrewriteError("A confirmed Process topology is required")
+    try:
+        confirmed = confirmed_process_request(workspace_id, origin.thread_id, origin.interaction_id, reservation)
+    except PaperSketchError as exc:
+        raise ConfirmedProcessPrewriteError(str(exc)) from exc
+    if origin.model != "paper-sketch-confirmed" or request != confirmed:
+        raise ConfirmedProcessPrewriteError("Process actions differ from the confirmed topology")
     from app.modules.process_stack.editor import _lock
 
     root = draft.drafts_root(workspace_id)
@@ -1820,21 +1824,15 @@ def _submit_environment(
 
 
 def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
-    creates_draft = (request.surface == "process" and request.base_revision == "new") or (
-        request.surface == "bluecad" and any(
-            action.op in {"render_sketch", "create_draft"} for action in request.actions
-        )
-    )
-    if creates_draft:
-        from app.modules.ai.paper_sketch import blocks_direct_action, is_confirmed_handoff_context
+    """Every change a model proposes enters here; the user's screen controls do not."""
+    if request.surface in {"process", "bluecad"}:
+        from app.modules.ai.paper_sketch import PHOTO_DRAFT_REFUSAL, blocks_direct_action
 
-        if not is_confirmed_handoff_context() and blocks_direct_action(
-            workspace_id,
-            origin.thread_id,
-            origin.interaction_id,
-        ):
-            raise ActionError("paper_sketch_confirmation_required",
-                              "Photo-derived drafts require a confirmed stored interpretation", 409)
+        new_draft = request.base_revision == NEW_FLOWSHEET and (
+            request.surface == "process"
+            or any(action.op in {"render_sketch", "create_draft"} for action in request.actions))
+        if blocks_direct_action(workspace_id, origin.thread_id, origin.interaction_id, new_draft=new_draft):
+            raise ActionError("paper_sketch_confirmation_required", PHOTO_DRAFT_REFUSAL, 409)
     request = request.model_copy(update={"actions": _unique_actions(request)})
     digest = _digest(request.model_dump(mode="json"))
     if origin.kind == "relay" and not origin.relay_run_id:
