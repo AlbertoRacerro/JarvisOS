@@ -229,10 +229,11 @@ try {
   await runButton.click();
   const results = inspector.getByRole("region", { name: "Risultati · Jarvis" });
   await results.locator(".pbr-branch--productive").waitFor({ timeout: 180_000 });
-  assert((await results.innerText()).includes("dipendente dall'inoculo"), "productive result omitted inoculum dependence");
+  assert((await results.innerText()).includes("sufficient inoculum is required to avoid washout"),
+    "productive result omitted the visible coexistence explanation");
   await results.locator(".pbr-numerics summary").click();
   const successText = await results.innerText();
-  for (const fact of ["Intervallo scansione rami", "Limite dominio ricerca", "Coesistenza con dilavamento", "PBR_BRANCH_COEXISTENCE"])
+  for (const fact of ["Intervallo scansione rami", "Limite dominio ricerca", "Coesistenza con dilavamento", "dipendente dall'inoculo", "PBR_BRANCH_COEXISTENCE"])
     assert(successText.includes(fact), `productive result omitted ${fact}`);
   await shot("productive-coexistence-results");
   record("productive_coexistence_visible", { branch: "productive", evidence: "productive-coexistence-results" });
@@ -243,6 +244,9 @@ try {
   await setQuantity(page, "Mass flow", feedMassFlow(0.065), "kg/s");
   await patched(() => page.getByRole("button", { name: "Applica condizioni" }).click());
   await selectTag(pbrTag);
+  await inspector.getByRole("tab", { name: "Luce e ambiente", exact: true }).click();
+  await setQuantity(inspector, "Diffuse fraction", "0", "dimensionless");
+  await patched(() => inspector.getByRole("button", { name: "Applica luce e ambiente" }).click());
   await inspector.getByRole("tab", { name: "Risultati", exact: true }).click();
   await toolbar.getByRole("button", { name: "Calcola il regime", exact: true }).click();
   const failure = results.locator(".pbr-failure[role='alert']");
