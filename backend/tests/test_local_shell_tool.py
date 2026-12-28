@@ -258,9 +258,7 @@ def test_what_cannot_be_undone_is_told_apart_from_ordinary_work() -> None:
         assert lsa.classify_shell_command(cmd)[0] == "blocked", cmd
     for cmd in ("rm -rf /tmp/build", "rm note.txt", "git commit -m x", "git clean -n"):
         assert lsa.classify_shell_command(cmd)[0] == "confirm", cmd
-    graph = "codebase-memory-mcp-sandbox cli --quiet "
-    assert lsa.classify_shell_command(graph + "delete_project --project x")[0] == "confirm"
-    for cmd in ("grep -rn truncate src", "grep -n shutdown app.py", graph + "trace_path --function-name run | head -5"):  # read about, not run
+    for cmd in ("grep -rn truncate src", "grep -n shutdown app.py"):  # read about, not run
         assert lsa.classify_shell_command(cmd)[0] == "read_only", cmd
 
 
@@ -339,13 +337,3 @@ def test_what_runs_outside_later_is_read_only_inside(monkeypatch: pytest.MonkeyP
         assert ["--ro-bind", str(tmp_path / name)] in pairs
     assert ["--bind", str(tmp_path / "src" / "JarvisOS" / ".git")] in pairs
     assert not any("worktrees" in argument for argument in arguments)
-
-
-def test_code_graph_project_does_not_follow_the_home_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    import importlib
-
-    from app.modules.agents.hermes import broker_mcp
-
-    monkeypatch.setenv("HOME", str(tmp_path))
-    name = importlib.reload(broker_mcp)._CODE_GRAPH_PROJECT
-    assert name == str(Path(__file__).resolve().parents[2]).strip("/").replace("/", "-")

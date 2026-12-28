@@ -385,3 +385,27 @@ def test_local_worker_auto_resume_after_continuous_gpu_idle(tmp_path: Path, monk
     assert r4["action"] == "resumed"
     assert reloaded["count"] == 1
     assert model_registry.get_local_worker_pause_status()["paused"] is False
+
+
+def test_worker_routing_asks_for_the_first_local_model_that_suits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wr = _load_script("worker_routing")
+    cfg = tmp_path / "local-workers.json"
+    rows = [{"key": key, "model": f"{key}-served", "port": port} for key, port in (("local-nano", 18085), ("local-qwen4", 18084))]
+    cfg.write_text(json.dumps({"workers": rows}), encoding="utf-8")
+    monkeypatch.setenv("JARVISOS_LOCAL_WORKERS_FILE", str(cfg))
+    wanted = tmp_path / "local-worker-wanted.json"
+
+    def nano(reason: str) -> list[dict[str, str]]:
+        return [{"worker": "local-nano", "skipped": reason}]
+
+    wr.ask_for_local_model({"status": "no_worker", "skipped": nano("operator_paused")})
+    wr.ask_for_local_model({"worker": "luna", "alternatives": [{"worker": "haiku"}], "skipped": nano("measured_inadequate")})
+    assert not wanted.exists()
+    for decision in (
+        {"worker": "luna", "skipped": nano("model_not_loaded")},
+        {"worker": "local-qwen4", "skipped": nano("model_mismatch")},  # Nano is still the one to try
+        {"worker": "local-nano", "skipped": [{"worker": "local-qwen4", "skipped": "model_not_loaded"}]},  # and to keep
+    ):
+        wr.ask_for_local_model(decision)
+        assert json.loads(wanted.read_text(encoding="utf-8"))["model"] == "local-nano-served"
+        wanted.unlink()

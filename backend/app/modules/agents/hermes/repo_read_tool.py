@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -21,13 +23,14 @@ from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCal
 from app.modules.coding import relay_monitor
 from app.modules.coding.capability_provenance import trace_capability
 
-_ALLOWED_OPS = frozenset({"list", "search", "read", "provenance"})
+_ALLOWED_OPS = frozenset({"list", "search", "read", "provenance", "calls"})
 
 _OP_ALLOWED_KEYS = {
     "list": {"op", "scope", "pack_id", "path", "limit"},
     "search": {"op", "scope", "pack_id", "path", "query", "limit"},
     "read": {"op", "scope", "pack_id", "path", "start_line", "max_lines"},
     "provenance": {"op", "query", "limit"},
+    "calls": {"op", "scope", "query", "limit"},
 }
 
 _SKIP_DIR_NAMES = frozenset({
@@ -141,6 +144,22 @@ def _resolve_relative_path(
     if rel_posix == ".":
         rel_posix = ""
     return resolved, rel_posix
+
+
+def _trace_calls(scope_root: Path, name: str) -> dict[str, Any]:
+    """Who calls a function and what it calls, one step each way, from the graph of the installed code."""
+    if not re.fullmatch(r"[A-Za-z_][\w.]{1,160}", name):
+        raise ValueError("not a function name")
+    project = str(scope_root).strip("/").replace("/", "-")  # the graph names a project after its folder
+    try:
+        out = subprocess.run(
+            [str(Path.home() / ".local/bin/codebase-memory-mcp-sandbox"), "cli", "--quiet", "trace_path", "--project", project,
+             "--function-name", name, "--depth", "1", "--include-tests", "true"],
+            capture_output=True, text=True, timeout=20, check=False)
+        text = (out.stdout if out.returncode == 0 else "").replace(f"{project}.", "").strip()
+    except (OSError, subprocess.TimeoutExpired):
+        text = ""
+    return {"query": name, "calls": text[:12_000]} if text else {"query": name, "error": "Not in the graph: use op=search."}
 
 
 def _handle_list(
@@ -633,7 +652,7 @@ def dispatch_repo_read_tool(
         res, err = _handle_read(scope_root, target_path, clean_rel, start_line, max_lines, scope, pack_id, confidentiality)
         return (res, default_error) if res is not None else (None, err)
 
-    if op == "provenance":
+    if op in {"provenance", "calls"}:
         raw_query = raw_args.get("query")
         if not isinstance(raw_query, str):
             return None, "invalid_arguments"
@@ -641,11 +660,16 @@ def dispatch_repo_read_tool(
         if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 30):
             return None, "invalid_arguments"
         try:
-            trace = trace_capability(scope_root, raw_query, limit=limit)
+            if op == "calls":
+                if scope != "public":
+                    return None, "invalid_arguments"
+                trace = _trace_calls(scope_root, raw_query.strip().removesuffix("()"))
+            else:
+                trace = trace_capability(scope_root, raw_query, limit=limit)
         except ValueError:
             return None, "invalid_arguments"
         res_prov: dict[str, Any] = {
-            "op": "provenance",
+            "op": op,
             "scope": "public",
             "confidentiality": confidentiality,
             **trace,
@@ -655,7 +679,7 @@ def dispatch_repo_read_tool(
             if not allowed:
                 log_cloud_boundary_event(
                     tool_name="jarvis_repo_read",
-                    op="provenance",
+                    op=op,
                     egress_mode=egress_mode,
                     withheld_count=1,
                     reason_code=reason_code or "egress_sanitization_required",
