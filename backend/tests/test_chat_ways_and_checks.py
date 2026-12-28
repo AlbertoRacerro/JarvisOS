@@ -26,6 +26,7 @@ from app.modules.agents.hermes.ways import (
     interaction_ways,
     previous_ways,
     recognise_ways,
+    thread_needs,
 )
 from app.modules.ai import thread_service
 from app.modules.ai.kept_answers import NOTE_PREFIX
@@ -437,3 +438,63 @@ def test_an_answer_is_written_twice_only_for_a_requested_calculation(conversatio
     assert worker.asks_again_for_numbers() is again
     worker.turn_number_repair_used = True
     assert not worker.asks_again_for_numbers()
+
+
+def test_what_stays_the_same_opens_the_request_and_is_not_said_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = hermes.HermesSupervisor("python", route_for_role=lambda _role: "local:fake")
+    worker.session = SimpleNamespace(jarvis_thread_id="t", hermes_session_id="h", profile_id="isaac",  # type: ignore[assignment]
+                                     workspace_id="loop")
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr("app.modules.local_ai.runtime.model_registry.get_active_model_entry", lambda: None)
+    monkeypatch.setattr(worker, "_alive", lambda: True)
+    monkeypatch.setattr(worker, "_send", sent.append)
+    known: list[float] = []
+
+    def answer(_request: str, **_: Any) -> dict[str, Any]:
+        known.extend(item.value for item in worker.turn_evidence_ledger)
+        return {"status": "failed"}
+
+    monkeypatch.setattr(worker, "_await", answer)
+
+    def ask(ways: list[str], page: str) -> str:
+        worker.turn("How long is it?", effort="low", ways=ways, context_blocks=[
+            {"source": "jarvis:project-sheet", "content": "Project sheet: tube 5.7 m"},
+            {"source": "jarvis:living-memory", "content": "Living memory: prefers tables"},
+            {"source": "jarvis:visible-page", "content": page}])
+        return worker.compact_system_prompt
+
+    first, second = ask([], "Page one"), ask(["explore"], "Page two")
+    assert first == second and "Project sheet: tube 5.7 m" in first and "Living memory: prefers tables" in first
+    assert WAYS["explore"].guide not in sent[0]["prompt"] and WAYS["explore"].guide in sent[1]["prompt"]
+    assert all("Project sheet" not in frame["prompt"] and "Living memory" not in frame["prompt"] for frame in sent)
+    assert "Page one" in sent[0]["prompt"] and "Page two" in sent[1]["prompt"]
+    assert known.count(5.7) == 2  # its numbers still have a source
+
+
+def test_the_tools_a_conversation_needed_stay_for_a_short_follow_up() -> None:
+    thread, other = _thread(), _thread()
+    for owner, ways in [(thread, ["memory", "explore"]), (other, ["costs"]), (thread, ["code", "memory"]), (thread, [])]:
+        asked = _ask("q", owner)
+        with open_sqlite_connection() as connection:
+            log_event(connection, event_type=WAYS_EVENT, actor="jarvis", target_type="ai_thread_interaction",
+                      target_id=asked.id, workspace_id="loop", payload={"ways": ways})
+            connection.commit()
+    with open_sqlite_connection() as connection:
+        assert thread_needs(connection, thread) == ["memory", "code"]  # a way of working is asked for each time
+    assert "mcp__jarvis__jarvis_dev_read" in _turn_tools("none", "e gli altri?", ["memory", "code"])
+
+
+def test_one_question_reads_the_ways_and_the_reasoning_and_its_instructions_are_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, Any]] = []
+    worker = hermes.HermesSupervisor("python", route_for_role=lambda _role: "local:fake",
+                                     runner=_model(['{"ways": [], "needs": ["costs"], "effort": "high"}',
+                                                    '{"ways": [], "needs": [], "effort": "low"}'], seen))
+    thread = _thread()
+    worker.session = SimpleNamespace(jarvis_thread_id=thread, hermes_session_id="h", profile_id="isaac",  # type: ignore[assignment]
+                                     workspace_id="loop")
+    assert worker.read_ways("Which one costs less?", _ask("one", thread).id) == ["costs"]
+    assert worker._choose_effort("Which one costs less?", None, "local:fake") == "high"
+    worker.read_ways("thanks", _ask("two", thread).id)
+    assert worker._choose_effort("thanks", None, "local:fake") == "medium" and len(seen) == 2
+    starts = [request["user_prompt"].partition(request["metadata"]["read_once_until"])[0] for request in seen]
+    assert starts[0] == starts[1] and "Which one" not in starts[0]

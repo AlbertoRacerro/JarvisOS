@@ -26,7 +26,7 @@ from app.modules.agents.hermes.number_check import schedule as schedule_number_c
 from app.modules.agents.hermes.private_reads import has_private_reads
 from app.modules.agents.hermes.short_summary import compact_focus
 from app.modules.agents.hermes.take_back_tool import changes_to_take_back
-from app.modules.agents.hermes.ways import NEEDS, WAYS, interaction_follow, interaction_ways
+from app.modules.agents.hermes.ways import NEEDS, WAYS, interaction_follow, interaction_ways, thread_needs
 from app.modules.ai.agent_contracts import MAX_USER_PROMPT_CHARS
 from app.modules.ai.context_builder import (
     ContextSelectionSpec,
@@ -944,7 +944,11 @@ def _run_work_turn(
                 blocks.append({"source": "jarvis:independent-criticism", "content": (
                     "Objections by a reader who saw the user's words but none of your answers. Weigh each one: use what "
                     f"holds, drop what does not.\n{objections}")})
-    tools = _turn_tools(surface_brief.surface, prompt, ways or ())
+    at_hand = list(ways or ())
+    if ways is not None:
+        with open_sqlite_connection(read_only=True) as connection:
+            at_hand = list(dict.fromkeys([*thread_needs(connection, thread_id), *ways]))
+    tools = _turn_tools(surface_brief.surface, prompt, at_hand)
     if ways is not None and changes_to_take_back(workspace_id, thread_id):
         tools.append("mcp__jarvis__jarvis_take_back")
     workspace = get_workspace(workspace_id)
@@ -961,7 +965,7 @@ def _run_work_turn(
                                                  compact=True) or ""
     surface_text = _install_surface_grants(worker, workspace_id, thread_id,
                                            payload.surface_context, surface_brief, compact=True, question=prompt,
-                                           needs=ways or (), bypass_file_confirm=bool(payload.bypass_file_confirm))
+                                           needs=at_hand, bypass_file_confirm=bool(payload.bypass_file_confirm))
     grant_text = "\n".join(part for part in (grant_text, surface_text) if part)
     # Spec 344 review: jarvis:agent-grant first, then jarvis:system-envelope, then the rest
     # so HermesSupervisor.turn's 16-block slicing and 12,000 char prompt cap never drop grant IDs.
@@ -986,7 +990,7 @@ def _run_work_turn(
     if ways is not None:
         attached["ways"] = ways
     if record_sent is not None:
-        record_sent(agent_blocks, prompt)
+        record_sent(agent_blocks, prompt, conversation=ways is not None)
     return worker.turn(prompt, interaction_id=interaction_id, context_blocks=agent_blocks,
                        allowed_tools=tools, sheldon_mode=payload.sheldon_mode, **attached)
 
@@ -998,14 +1002,15 @@ def _is_conversation(worker: Any) -> bool:
 
 
 def _record_sent(workspace_id: str, interaction_id: str, planned: TurnInputsRead, record_sources: set[str],
-                 blocks: list[dict[str, Any]], agent_prompt: str | None = None) -> None:
+                 blocks: list[dict[str, Any]], agent_prompt: str | None = None, *, conversation: bool = False) -> None:
     """Remember what really goes to the model: a light turn or a very long message leaves blocks behind."""
     sent = {str(block.get("source")) for block in blocks}
     if agent_prompt is not None:
-        from app.modules.agents.hermes.supervisor import _assemble_turn_prompt
+        from app.modules.agents.hermes.supervisor import _assemble_turn_prompt, moving_blocks
 
-        text = _assemble_turn_prompt(agent_prompt, blocks, include_rules=False)
-        sent = {str(block.get("source")) for block in blocks if str(block.get("content")) in text}
+        moving = moving_blocks(blocks) if conversation else blocks  # the others go whole, before the conversation
+        text = _assemble_turn_prompt(agent_prompt, moving, include_rules=False)
+        sent = {str(block.get("source")) for block in blocks if block not in moving or str(block.get("content")) in text}
     record_turn_inputs(workspace_id, interaction_id, planned.model_copy(update={
         "page": (planned.page if "jarvis:surface-brief" in sent
                  else "buttons of the open page" if VISIBLE_PAGE_SOURCE in sent else None),
