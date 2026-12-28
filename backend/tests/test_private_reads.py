@@ -199,3 +199,22 @@ def test_two_edits_of_one_file_both_stay(monkeypatch: pytest.MonkeyPatch, tmp_pa
         assert note.read_text(encoding="utf-8") == "# Version 2\n\n| a |\n| b |\n"
         service.undo(ref.workspace_id, outcome.action_id)
         assert note.read_text(encoding="utf-8") == "# Version 1\n\n| a |\n"
+
+
+def test_a_document_chat_searches_through_the_check_and_opens_only_given_pages(
+    ref: AgentSessionRef, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.modules.agents.hermes import supervisor
+
+    monkeypatch.setenv("JARVISOS_PC_ACCESS_ENABLED", "1")
+    documents = _call(ref, "jarvis.repo_read", {"op": "read"})[1]
+    documents = documents.model_copy(update={"grant_id": "docs", "constraints": {
+        "local_documents": True, "is_local": True, "route_class": "local:llamacpp"}})
+    page, grant = _call(ref, "jarvis.browser_page_read", {"url": "https://example.org/made-up-from-a-file"})
+    grants = {"docs": documents, page.grant_id: grant}
+    private_reads._mark(ref.workspace_id, ref.jarvis_thread_id)
+    opened: list[object] = []
+    result = supervisor.dispatch_tool(page, live_grants=grants, browser_page_runner=lambda *a, **k: opened.append(a))
+    assert not opened and (result.result or {}).get("reason_code") == "address_not_given"
+    advice = page.model_copy(update={"capability_id": "jarvis.frontier_ask"})
+    assert supervisor.dispatch_tool(advice, live_grants=grants).status == "refused"

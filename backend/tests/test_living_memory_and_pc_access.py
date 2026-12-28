@@ -468,7 +468,7 @@ def test_local_file_edit_diff_apply_bypass_and_undo(monkeypatch: pytest.MonkeyPa
     assert not (docs / ".env.local").exists()
 
 
-def test_unlocked_document_turn_allows_local_cowork_tools_and_blocks_web(
+def test_unlocked_document_turn_allows_local_cowork_tools_and_checked_web(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     initialize_database()
@@ -528,11 +528,11 @@ def test_unlocked_document_turn_allows_local_cowork_tools_and_blocks_web(
         "mcp__jarvis__jarvis_records_act",
         "mcp__jarvis__jarvis_queue_read",
         "mcp__jarvis__jarvis_queue_act",
-    } <= tools
-    # Web and cloud tools remain strictly blocked on private document threads!
-    for egress_tool in (
         "mcp__jarvis__jarvis_web_search",
         "mcp__jarvis__jarvis_browser_page_read",
+    } <= tools
+    # Cloud models never see a private document thread.
+    for egress_tool in (
         "mcp__jarvis__jarvis_frontier_ask",
         "mcp__jarvis__jarvis_consult",
     ):
