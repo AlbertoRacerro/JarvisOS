@@ -59,7 +59,7 @@ try {
     JARVISOS_AGENT_RELAY_BIN: "/nonexistent/agent-relay", LANG: "C.UTF-8", LC_ALL: "C.UTF-8",
   };
   delete env.GH_TOKEN; delete env.GITHUB_TOKEN; delete env.JARVISOS_GITHUB_READ_TOKEN;
-  const init = spawnSync(python, ["-c", "from app.core.bootstrap import initialize_storage; initialize_storage(seed_default=True)"],
+  const init = spawnSync(python, ["-c", "from app.core.database import initialize_database; initialize_database()"],
     { cwd: backend, env, encoding: "utf8" });
   assert(init.status === 0, `storage initialization failed: ${init.stderr}`);
   const log = openSync(join(evidence, "backend.log"), "w");
@@ -121,6 +121,7 @@ try {
   if (!(await tools.getByRole("link", { name: "Process editor", exact: true }).isVisible())) await tools.getByText("More Design tools").click();
   await tools.getByRole("link", { name: "Process editor", exact: true }).click();
   await page.getByRole("heading", { name: "Process workspace" }).waitFor();
+  await page.getByText("Advanced · Native DWSIM cases", { exact: true }).click();
   await page.getByRole("tab", { name: "Flowsheet draft" }).click();
   await page.getByRole("button", { name: "Crea bozza di processo" }).click();
   const toolbar = page.getByRole("toolbar", { name: "Azioni processo" });
