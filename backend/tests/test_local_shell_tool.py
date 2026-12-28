@@ -1,6 +1,7 @@
 """Tests for guarded local shell coworking tool (jarvis_shell / surface=local_shell)."""
 from __future__ import annotations
 
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -18,6 +19,20 @@ from app.modules.workspace_actions import local_shell_actions as lsa
 from app.modules.workspace_actions import service as wa_service
 from app.modules.workspaces.models import WorkspaceCreate
 from app.modules.workspaces.service import create_workspace
+
+
+def _sandbox_works() -> bool:
+    try:
+        return subprocess.run(lsa.sandbox_argv("true"), capture_output=True, timeout=20, check=False).returncode == 0
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        return False
+
+
+@pytest.fixture(autouse=True)
+def _plain_shell_without_bubblewrap(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    """Hosts that cannot build the sandbox still test everything but the barrier itself."""
+    if "real_sandbox" not in request.keywords and not _sandbox_works():
+        monkeypatch.setattr(lsa, "sandbox_argv", lambda command: ["bash", "-c", command])
 
 
 def _make_grant(
@@ -234,3 +249,91 @@ def test_dispatch_shell_readonly_confirm_apply_bypass_and_gates(
     assert res_blk.status == "succeeded" and res_blk.result is not None
     assert res_blk.result["state"] == "refused"
     assert res_blk.result["reason_code"] == "shell_command_refused"
+
+
+def test_what_cannot_be_undone_is_told_apart_from_ordinary_work() -> None:
+    for cmd in ("rm -r old", "rm -rf ~/src/old", "git reset --hard HEAD~1", "git clean -fd", "find . -name '*.log' -delete"):
+        assert lsa.classify_shell_command(cmd)[0] == "irreversible", cmd
+    for cmd in ("rm -rf ~", "rm -rf ~/", "rm -rf /", "rm -rf /*", "rm -rf $HOME", "rm -rf /home/someone/", "rm -rf /mnt/c"):
+        assert lsa.classify_shell_command(cmd)[0] == "blocked", cmd
+    for cmd in ("rm -rf /tmp/build", "rm note.txt", "git commit -m x", "git clean -n"):
+        assert lsa.classify_shell_command(cmd)[0] == "confirm", cmd
+    for cmd in ("grep -rn truncate src", "grep -n shutdown app.py"):  # read about, not run
+        assert lsa.classify_shell_command(cmd)[0] == "read_only", cmd
+
+
+def test_only_plain_commands_on_installed_services_leave_the_sandbox(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    units = tmp_path / ".config" / "systemd" / "user"
+    units.mkdir(parents=True)
+    (units / "worker.service").write_text("[Service]\n", encoding="utf-8")
+    for cmd in ("systemctl --user status worker", "systemctl --user restart worker.service",
+                "systemctl --user list-units --no-pager 2>&1 | head -n 20", "systemctl --user --failed",
+                "systemctl --user status worker -n 50", "systemctl --user show worker -p ActiveState",
+                "systemctl --user status worker | grep Active"):
+        assert lsa.service_argv(cmd), cmd
+    for cmd in ("systemctl --user start other", "systemctl --user status x; curl https://example.org",
+                "systemctl --user status $(cat secret)", "systemctl --user link /tmp/x.service", "systemctl start worker",
+                "systemctl --user -H host status worker", "systemd-run --user curl https://example.org",
+                "systemctl --user start ../worker", "systemctl --user status worker -n '1 x'",
+                "systemctl --user status worker | grep $(id)"):
+        assert lsa.service_argv(cmd) is None, cmd
+
+
+def test_internet_and_irreversible_commands_wait_even_when_the_chat_is_free(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("JARVISOS_DATA_ROOT", str(tmp_path / "data"))
+    monkeypatch.setenv("JARVISOS_PC_ACCESS_ENABLED", "1")
+    initialize_database()
+    ws = create_workspace(WorkspaceCreate(name="Free", slug="free"))
+    ref = AgentSessionRef(workspace_id=ws.id, jarvis_thread_id="t", hermes_session_id="h", profile_id="default",
+                          generation=1, upstream_revision="r")
+    grant = _make_grant(ws.id, "t", is_local=True, bypass=True, isolate_network=True)
+
+    def run(call_id: str, **arguments: object) -> dict[str, object]:
+        outcome = dispatch_tool(_make_call(call_id, grant.grant_id, {"cwd": str(tmp_path), **arguments}, ref),
+                                live_grants={grant.grant_id: grant}, interaction_id="i")
+        assert outcome.result is not None
+        return outcome.result
+
+    assert run("a", command="touch done")["state"] == "applied"
+    (tmp_path / "old").mkdir()
+    removal = run("b", command="rm -r old")
+    assert removal["state"] == "proposed" and (tmp_path / "old").is_dir()
+    online = run("c", command="echo hello", network=True)
+    assert online["state"] == "proposed" and online["network_isolated"] is False and "usa internet" in str(online["summary"])
+
+
+@pytest.mark.real_sandbox
+def test_nothing_leaves_the_sandbox(tmp_path: Path) -> None:
+    if not _sandbox_works():
+        pytest.skip("bubblewrap cannot build a sandbox on this host")
+
+    def out(command: str) -> str:
+        done = lsa.execute_shell_command(command, cwd=tmp_path, timeout_s=20)
+        return str(done["stdout"]) + str(done["stderr"])
+
+    assert "OPEN" not in out("(exec 3<>/dev/tcp/1.1.1.1/443) 2>/dev/null && echo OPEN")
+    for bus in ("", "DBUS_SESSION_BUS_ADDRESS=unix:path=/mnt/wslg/run/user/$(id -u)/bus XDG_RUNTIME_DIR=/mnt/wslg/run/user/$(id -u) "):
+        assert "OPEN" not in out(f"{bus}systemd-run --user --wait -q true && echo OPEN")
+    assert "OPEN" not in out("timeout 5 resolvectl query example.com >/dev/null 2>&1 && echo OPEN")
+    assert out("find /run /mnt/wslg /tmp/.X11-unix -type s 2>/dev/null") == ""
+    assert "written" in out("echo written > file && cat file")
+    if Path("/mnt/c/Windows/System32/cmd.exe").exists():
+        assert "OPEN" not in out("/mnt/c/Windows/System32/cmd.exe /c echo OPEN")
+
+
+def test_what_runs_outside_later_is_read_only_inside(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".bashrc").write_text("", encoding="utf-8")
+    (tmp_path / "src" / "JarvisOS" / ".git" / "hooks").mkdir(parents=True)
+    (tmp_path / "src" / "worktrees").mkdir()
+    arguments = lsa.sandbox_argv("true") if lsa.shutil.which("bwrap") else lsa._private_places()
+    pairs = [arguments[index:index + 2] for index in range(len(arguments) - 1)]
+    for name in (".bashrc", "src/JarvisOS", "src/JarvisOS/.git/hooks"):
+        assert ["--ro-bind", str(tmp_path / name)] in pairs
+    assert ["--bind", str(tmp_path / "src" / "JarvisOS" / ".git")] in pairs
+    assert not any("worktrees" in argument for argument in arguments)

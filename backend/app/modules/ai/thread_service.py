@@ -22,6 +22,7 @@ from app.modules.agents.hermes.document_chat import (
 )
 from app.modules.agents.hermes.number_check import checked_block, data_of_answer, number_check, user_turn
 from app.modules.agents.hermes.number_check import schedule as schedule_number_check
+from app.modules.agents.hermes.private_reads import has_private_reads
 from app.modules.agents.hermes.take_back_tool import changes_to_take_back
 from app.modules.agents.hermes.ways import NEEDS, WAYS, interaction_follow, interaction_ways
 from app.modules.ai.agent_contracts import MAX_USER_PROMPT_CHARS
@@ -625,6 +626,8 @@ def _submit_hermes_interaction(
                     prompt, interaction_id=interaction_id, sheldon_mode=payload.sheldon_mode, light=True,
                     context_blocks=page_blocks,
                     allowed_tools=[])
+            if not private and has_private_reads(thread_id) and not _is_local_turn(worker):
+                raise AIThreadError("Questa chat ha letto file del PC: continua con un modello locale o aprine una nuova.")
             if not private and not _has_final_answer(result):
                 result = _run_work_turn(
                     worker, prompt=prompt, payload=payload, interaction_id=interaction_id, blocks=blocks,
@@ -799,7 +802,6 @@ def _run_document_turn(
                 {
                     **local_route_constraints,
                     "bypass_file_confirm": bool(payload.bypass_file_confirm),
-                    "isolate_network": True,
                 },
             ),
             ("jarvis.calc_run", "mcp__jarvis__jarvis_python", local_route_constraints),
@@ -820,9 +822,9 @@ def _run_document_turn(
             allowed_tools.append(tool_name)
             grant_parts.append(f"{tool_name} grant_id={gid}")
         bypass_note = (
-            "Session bypass is ON: jarvis_file_edit and mutating jarvis_shell commands apply immediately."
+            "The user lets you act: file edits and shell commands run at once, so do the work instead of proposing it."
             if payload.bypass_file_confirm
-            else "jarvis_file_edit and mutating jarvis_shell commands propose a 1-click Apply card; read-only jarvis_shell commands (systemctl --user status, journalctl --user, git log/status, pytest, nvidia-smi, scripts/commitments.py) run immediately."
+            else "The user wants to be asked first: file edits and commands that change something wait for a click, reading runs at once."
         )
         from zoneinfo import ZoneInfo
 
@@ -1555,7 +1557,6 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
             constraints={
                 **_turn_route(worker),
                 "bypass_file_confirm": bool(bypass_file_confirm),
-                "isolate_network": False,
             },
             issued_at=now, expires_at=now + lifetime,
         )
@@ -2278,7 +2279,8 @@ def _reserve_interaction(
             # Mark before the first question becomes visible to retrieval. The worker rechecks
             # after taking the thread lock, including queued turns and sessions restored from disk.
             private = is_document_thread(thread_id)
-            if private or document_request(prompt):
+            if private or document_request(prompt) or (
+                    payload.route_class != "hermes:agent" and has_private_reads(thread_id)):
                 if payload.route_class != "hermes:agent":
                     raise AIThreadError("Per i file locali usa la chat Jarvis. Per altre modalità apri una nuova chat.")
                 if not private:

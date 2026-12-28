@@ -19,7 +19,7 @@ def dispatch_shell_tool(
     interaction_id: str | None = None,
     ai_job_id: str | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Run a local read-only command immediately or propose/run a mutating command via workspace_actions."""
+    """Run a local command with the network closed; ask the user when it needs the internet or cannot be undone."""
     if not is_pc_access_enabled():
         return None, "capability_denied"
     if grant is None and (call.session_ref is None or not workspace_id):
@@ -48,8 +48,11 @@ def dispatch_shell_tool(
 
     # Security boundaries stamped solely by the server policy grant:
     bypass_from_grant = bool(grant is not None and grant.constraints.get("bypass_file_confirm") is True)
-    # Private local threads enforce kernel-level network isolation (unshare --net).
-    isolate_network = bool(grant is None or grant.constraints.get("isolate_network", True))
+    # The network is closed for every command; one that needs it says so and always waits for the user's click.
+    network = args.get("network", False)
+    if not isinstance(network, bool):
+        return None, "invalid_arguments"
+    isolate_network = not network
 
     scoped: dict[str, Any] = {
         "surface": "local_shell",
