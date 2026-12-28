@@ -129,8 +129,8 @@ def _run(read, seq: _Sequence, run_id: str | None) -> dict[str, Any] | None:
 
 
 def _reason(record: dict[str, Any]) -> str:
-    mesh = record.get("mesh") if isinstance(record.get("mesh"), dict) else {}
-    reasons = record.get("reasons") or mesh.get("reasons") or []
+    mesh = record.get("mesh")
+    reasons = record.get("reasons") or (mesh.get("reasons") if isinstance(mesh, dict) else None) or []
     return str(record.get("message") or "; ".join(map(str, reasons)) or f"the run is {record['state']}")
 
 
@@ -155,8 +155,8 @@ def _state(seq: _Sequence) -> dict[str, Any]:
     flow_state = flow["state"] if flow else None
     if flow is not None:
         active = flow_state in case_runs.ACTIVE_STATES
-    else:  # a mesh interrupted after it could not be closed never reaches the step to the flow
-        active = mesh_state in case_runs.ACTIVE_STATES or (seq.pending and mesh_state != "interrupted")
+    else:
+        active = mesh_state in case_runs.ACTIVE_STATES or seq.pending
     step = "flow" if flow is not None else seq.step
     failed_step = code = reason = None
     if seq.error is not None:
@@ -222,11 +222,13 @@ def _after_mesh(seq: _Sequence) -> None:
         try:
             mesh = _run(case_runs.read_mesh_run, seq, seq.mesh_run_id)
             if mesh is not None and _meshed(mesh) and not seq.stop_requested:
-                _start_flow(seq)
+                with case_runs.holding_slot(seq):
+                    _start_flow(seq)
         except Exception as error:  # noqa: BLE001 - the worker has no caller: the sequence reports it
             seq.error = _failure(error)
         finally:
             seq.pending = False
+            case_runs.release_slot(seq)
 
 
 def _launch(seq: _Sequence, mesh_setup: design_mesh.MeshSetupSet) -> None:
@@ -279,14 +281,22 @@ def start_component_fluid(project_id: str, version_id: str, component_id: str,
         mesh_setup = design_mesh.MeshSetupSet(
             **settings["mesh_setup"], expected_revision=payload.expected_revision,
             expected_active_version_id=payload.expected_active_version_id)
+        try:  # before any save: a start that cannot get a run changes nothing
+            case_runs.reserve_slot(workspace_id, component_id, seq)
+        except case_runs.CaseRunError as error:
+            raise _refused(error) from error
         _sequences[(component_id, payload.request_id)] = _latest[component_id] = seq
         try:
-            _launch(seq, mesh_setup)
+            with case_runs.holding_slot(seq):
+                _launch(seq, mesh_setup)
         except (HTTPException, case_runs.CaseRunError) as error:
             seq.error, seq.pending = _failure(error), False
         except Exception as error:
             seq.error, seq.pending = _failure(error), False
             raise
+        finally:
+            if not seq.pending:  # a pending mesh keeps the slot until its worker steps to the flow
+                case_runs.release_slot(seq)
         return _state(seq)
 
 

@@ -1,7 +1,8 @@
 """Spec 518: real harmless tools for the CFD run store, and a second backend process that uses them.
 
 Run as ``python -m tests.cfd_backend_518 <mode> <workdir>`` it is another backend on the data root of the
-environment: it starts a run, prints one JSON line and then waits to be killed.
+environment: it starts a run, prints one JSON line and then waits to be killed. In mode ``contend`` it instead
+sends one start when told to, over its standard input, and ends.
 """
 
 from __future__ import annotations
@@ -119,6 +120,11 @@ def _tool_backend(workdir: Path) -> dict:
 
 if __name__ == "__main__":
     mode, work = sys.argv[1], Path(sys.argv[2])
+    if mode == "contend":
+        from tests.test_518_fluid_start import fluid_contender
+
+        fluid_contender()
+        sys.exit(0)
     if mode == "tool":
         print(json.dumps(_tool_backend(work)), flush=True)
     else:

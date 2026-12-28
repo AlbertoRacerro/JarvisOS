@@ -31,8 +31,10 @@ import os
 import re
 import shutil
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -113,6 +115,8 @@ _run_fds: dict[str, int] = {}  # run_id -> the run's lock descriptor, inherited 
 _held: dict[str, Path] = {}  # run directories whose lock a process that could not be stopped still holds
 _recovered_root: Path | None = None  # the data root recovered since this process took its ownership
 _refused_roots: set[Path] = set()
+_reserved: dict[tuple[str, str], object] = {}  # (workspace_id, component_id) -> holder of the slot between runs
+_holder: ContextVar[object | None] = ContextVar("cfd_slot_holder", default=None)
 
 
 class CaseRunError(Exception):
@@ -479,6 +483,8 @@ def _admit_start(workspace_id: str, component_id: str) -> None:
     """One active run of any kind per component, and the global capacity; call under ``_lock``."""
     require_owner()
     _retest_held()
+    holder = _holder.get()
+    others = [key for key, owner in _reserved.items() if owner is not holder]
     for record in _records(workspace_id, component_id):
         if record["state"] in ACTIVE_STATES:
             kind = record.get("kind")
@@ -494,8 +500,34 @@ def _admit_start(workspace_id: str, component_id: str) -> None:
             alive = f"; {record['message']}" if "holder_pids" in record else ""
             raise CaseRunError("cfd_run_active", f"A {what} of this component is already running "
                                f"({record['run_id']}); stop it or wait for it to end{alive}", 409)
-    if len(_active) + len(_held) >= MAX_ACTIVE_GLOBAL:
+    if (workspace_id, component_id) in others:
+        raise CaseRunError("cfd_run_active", "A Fluid start of this component is in progress; "
+                           "stop it or wait for it to end", 409)
+    if len(_active) + len(_held) + len(others) >= MAX_ACTIVE_GLOBAL:
         raise CaseRunError("cfd_run_capacity", "Too many CFD cases are running; try again shortly", 429)
+
+
+def reserve_slot(workspace_id: str, component_id: str, holder: object) -> None:
+    """Admit ``holder`` and keep the run slot for it, so that nothing it writes before a run can be refused one."""
+    with _lock:
+        _admit_start(workspace_id, component_id)
+        _reserved[(workspace_id, component_id)] = holder
+
+
+def release_slot(holder: object) -> None:
+    with _lock:
+        for key in [key for key, owner in _reserved.items() if owner is holder]:
+            del _reserved[key]
+
+
+@contextmanager
+def holding_slot(holder: object) -> Iterator[None]:
+    """Starts made inside are admitted into the slot ``holder`` reserved."""
+    token = _holder.set(holder)
+    try:
+        yield
+    finally:
+        _holder.reset(token)
 
 
 def _perform_mesh(path: Path, run_id: str, setup: dict[str, Any], geometry_spec: dict[str, Any],
@@ -527,17 +559,19 @@ def _perform_mesh(path: Path, run_id: str, setup: dict[str, Any], geometry_spec:
     except Exception as exc:  # noqa: BLE001 - an unexpected failure ends the run truthfully, without a traceback
         final = {"state": "stopped" if stop.is_set() else "failed",
                  "message": _plain(str(exc)) or type(exc).__name__}
-    if not _close_run(path, run_id):
-        return
-    with _lock:
-        record = _read(path)
-        if stop.is_set():  # a stop accepted after the tools ended is not lost
-            final["state"] = "stopped"
-        _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
-                                   "events_truncated": events.truncated})
-        _active.pop(run_id, None)
-    if then is not None:
-        then()
+    try:
+        if not _close_run(path, run_id):
+            return
+        with _lock:
+            record = _read(path)
+            if stop.is_set():  # a stop accepted after the tools ended is not lost
+                final["state"] = "stopped"
+            _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
+                                       "events_truncated": events.truncated})
+            _active.pop(run_id, None)
+    finally:
+        if then is not None:
+            then()
 
 
 def start_mesh_run(workspace_id: str, component_id: str, setup: dict[str, Any], setup_digest: str,
@@ -546,7 +580,8 @@ def start_mesh_run(workspace_id: str, component_id: str, setup: dict[str, Any], 
                    then: Callable[[], None] | None = None) -> dict[str, Any]:
     """Queue one mesh run of a saved setup; the caller has checked the setup against the current attachment.
 
-    ``extra`` is stored on the run record; ``then`` is called by the worker once the final state is written.
+    ``extra`` is stored on the run record; ``then`` is called once by the worker when it is done with the run,
+    normally after writing the final state.
     """
     with _lock:
         _admit_start(workspace_id, component_id)

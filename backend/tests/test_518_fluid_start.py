@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import threading
 import time
 
@@ -11,12 +14,12 @@ from fastapi.testclient import TestClient
 
 from app.core.database import initialize_database
 from app.main import app
-from app.modules.bluecad.cfd_pipe import case_runs
+from app.modules.bluecad.cfd_pipe import case_runs, run_ownership
 from app.modules.bluecad.cfd_pipe.generic_flow_execution import GenericFlowExecution
 from app.modules.bluecad.cfd_pipe.mesh_limits import GIB, HostReadings
 from app.modules.bluecad.cfd_pipe.snappy_execution import SnappyMeshExecution
 from app.modules.workspaces import design_fluid_start, design_generic_cfd, design_mesh
-from tests.cfd_backend_518 import kill, meshed, spawn, wait_for
+from tests.cfd_backend_518 import BACKEND, kill, meshed, spawn, wait_for
 from tests.test_216_component_reduced_models import _add_candidate, _attach, _project
 from tests.test_478_mesh_setup import SPEC, _changed, _mapping
 
@@ -116,7 +119,7 @@ def tools(monkeypatch) -> Tools:
     yield fake
     fake.mesh_gate.set()
     fake.flow_gate.set()
-    wait_for(lambda: not case_runs._active, 15)
+    wait_for(lambda: not case_runs._active and not case_runs._reserved, 15)
 
 
 def _forget() -> None:
@@ -342,3 +345,182 @@ def test_a_backend_killed_during_meshing_keeps_the_values_for_continue(monkeypat
         assert response.status_code == 202, response.text
         done = wait_for(lambda: not (now := client.get(f"{url}/latest").json())["active"] and now, 15)
         assert done["flow_state"] == "finished" and tools.flows == [350]
+
+
+def _saved(part: Part) -> tuple:
+    """Everything a start can write: the component revision, the three saved setups and the run files."""
+    revision = next(c for c in part.client.get(part.base).json() if c["id"] == part.component_id)["revision"]
+    setups = [part.client.get(f"{part.url}/{name}").json()
+              for name in ("cfd-mesh/setup", "generic-cfd-setup", "generic-cfd-postprocess-setup")]
+    root = case_runs._component_dir(part.project_id, part.component_id)
+    files = {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    return revision, setups, files
+
+
+def _edited(part: Part, request_id: str) -> dict:
+    """A start that would change the mesh, flow and post-process setups if it were admitted."""
+    body = part.body(request_id, end_time=777,
+                     postprocess={"values": {"surfaces_enabled": False}, "sources": {"surfaces_enabled": "user"}})
+    body["mesh_setup"]["settings"]["values"]["surfaceLevel"] = [3, 4]
+    return body
+
+
+def _refused(part: Part, body: dict, status: int, code: str) -> None:
+    before = _saved(part)
+    response = part.client.post(f"{part.url}/fluid-starts", json=body)
+    assert (response.status_code, response.json()["detail"]["code"]) == (status, code), response.text
+    assert _saved(part) == before
+
+
+@pytest.mark.parametrize("kind", ["mesh", "flow"])
+def test_a_start_over_a_run_of_the_separate_routes_changes_nothing(tools: Tools, kind: str) -> None:
+    with TestClient(app) as client:
+        part, other = Part(client, f"fluid-over-{kind}"), Part(client, f"fluid-beside-{kind}")
+        part.ended(part.start(part.body("request-1"))["request_id"])
+        gate = tools.mesh_gate if kind == "mesh" else tools.flow_gate
+        gate.clear()
+        path = "cfd-mesh-runs" if kind == "mesh" else "generic-cfd-runs"
+        running = client.post(f"{part.url}/{path}")
+        assert running.status_code == 202, running.text
+        wait_for(lambda: part.runs(kind)[0]["state"] == "running")
+        _refused(part, _edited(part, "request-2"), 409, "cfd_run_active")
+        _refused(other, _edited(other, "request-3"), 429, "cfd_run_capacity")
+        assert part.state()["request_id"] == "request-1" and part.state("request-2") is None
+        gate.set()
+        wait_for(lambda: not case_runs._active)
+        assert next(r for r in part.runs(kind) if r["run_id"] == running.json()["run_id"])["state"] == "finished"
+        # the refused identity was not used up
+        assert part.ended(part.start(_edited(part, "request-2"))["request_id"])["flow_state"] == "finished"
+
+
+@pytest.mark.parametrize("mesh_first", [True, False])
+def test_the_slot_is_kept_while_a_start_saves_and_steps_to_the_flow(
+    tools: Tools, monkeypatch, mesh_first: bool
+) -> None:
+    with TestClient(app) as client:
+        part = Part(client, f"fluid-slot-{int(mesh_first)}")
+        part.ended(part.start(part.body("request-1"))["request_id"])
+        other_route: list = []
+        original = design_generic_cfd.record_generic_cfd_setup
+
+        def intrude(*args, **kwargs):  # the mesh is there and finished, the flow not yet started
+            thread = threading.Thread(target=lambda: other_route.extend(
+                client.post(f"{part.url}/{path}") for path in ("cfd-mesh-runs", "generic-cfd-runs")))
+            thread.start()
+            thread.join(10)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(design_generic_cfd, "record_generic_cfd_setup", intrude)
+        # a changed mesh steps to the flow on the worker; an unchanged one inside the request
+        body = _edited(part, "request-2") if mesh_first else part.body("request-2", end_time=400)
+        state = part.ended(part.start(body)["request_id"])
+        assert state["failed_step"] is None and state["flow_state"] == "finished"
+        # with a changed mesh the flow route already finds its saved setup stale; neither route gets a run
+        refusals = ["cfd_run_active", "generic_cfd_setup_stale" if mesh_first else "cfd_run_active"]
+        assert [(r.status_code, r.json()["detail"]["code"]) for r in other_route] == [(409, c) for c in refusals]
+        assert (len(part.runs("mesh")), len(part.runs("flow"))) == (2 if mesh_first else 1, 2)
+
+
+def test_a_route_start_while_the_mesh_setup_is_saved_is_refused(tools: Tools, monkeypatch) -> None:
+    with TestClient(app) as client:
+        part = Part(client, "fluid-saving")
+        part.ended(part.start(part.body("request-1"))["request_id"])
+        original = design_mesh.record_mesh_setup
+        other_route: list = []
+
+        def intrude(*args, **kwargs):
+            thread = threading.Thread(target=lambda: other_route.append(client.post(f"{part.url}/cfd-mesh-runs")))
+            thread.start()
+            thread.join(10)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(design_mesh, "record_mesh_setup", intrude)
+        assert part.ended(part.start(_edited(part, "request-2"))["request_id"])["flow_state"] == "finished"
+        assert [r.status_code for r in other_route] == [409]
+
+
+def test_a_mesh_that_cannot_be_closed_does_not_keep_the_reservation(tools: Tools, monkeypatch) -> None:
+    with TestClient(app) as client:
+        part = Part(client, "fluid-survivor")
+        monkeypatch.setattr(case_runs.run_ownership, "stop", lambda _path: False)
+        monkeypatch.setattr(case_runs.run_ownership, "is_held", lambda _path: True)
+        monkeypatch.setattr(case_runs.run_ownership, "holders", lambda _path: [4242])
+        part.start(part.body("request-1"))
+        wait_for(lambda: not case_runs._active and not case_runs._reserved)
+        state = part.state("request-1")
+        assert state["active"] and state["holder_pids"] == [4242] and tools.flows == []
+        other = Part(client, "fluid-survivor-beside")
+        before = _saved(part)  # the sequence is still the active one; another component finds the slot taken
+        assert part.start(_edited(part, "request-2"))["request_id"] == "request-1" and _saved(part) == before
+        _refused(other, _edited(other, "request-3"), 429, "cfd_run_capacity")
+        monkeypatch.setattr(case_runs.run_ownership, "is_held", lambda _path: False)
+        state = part.ended("request-1")
+        assert state["mesh_state"] == "interrupted" and state["failed_step"] == "mesh"
+
+
+def fluid_contender() -> None:
+    """One of several backends that send the same kind of start at once; holds its mesh until told to end."""
+    initialize_database()
+    tools = _patch(setattr)
+    tools.mesh_gate.clear()
+    target = json.loads(sys.stdin.readline())
+    with TestClient(app) as client:
+        print("ready", flush=True)
+        sys.stdin.readline()
+        response = client.post(f"{target['url']}/fluid-starts", json=target["body"])
+        detail = response.json().get("detail") or {}
+        print(json.dumps({"status": response.status_code, "code": detail.get("code")}), flush=True)
+        sys.stdin.readline()
+        tools.mesh_gate.set()
+        wait_for(lambda: not case_runs._active and not case_runs._reserved, 120)
+
+
+def _contender(tmp_path, target: dict) -> subprocess.Popen:
+    process = subprocess.Popen([sys.executable, "-m", "tests.cfd_backend_518", "contend", str(tmp_path)], cwd=BACKEND,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                               env=os.environ.copy())
+    _tell(process, json.dumps(target))
+    return process
+
+
+def _tell(process: subprocess.Popen, line: str = "") -> None:
+    process.stdin.write(line + "\n")
+    process.stdin.flush()
+
+
+@pytest.mark.parametrize("owner", ["another_backend", "nobody_yet"])
+def test_backends_that_start_at_once_admit_one_and_the_others_change_nothing(
+    tools: Tools, tmp_path, owner: str
+) -> None:
+    with TestClient(app) as client:
+        part = Part(client, f"fluid-contended-{owner.replace('_', '-')}")
+        body = _edited(part, "request-1")
+        before = _saved(part)
+        if owner == "another_backend":  # this process holds the runs: every other backend is refused
+            case_runs.require_owner()
+        else:  # this process lets go of the runs, so that the contenders race for them
+            os.close(run_ownership._owner[1])
+            run_ownership._owner, case_runs._recovered_root = None, None
+        others: list[subprocess.Popen] = []
+        try:
+            for index in range(3):  # one startup at a time: only the starts race, not the schema initialisation
+                others.append(_contender(tmp_path, {"url": part.url, "body": {**body, "request_id": f"request-{index}"}}))
+                assert others[-1].stdout.readline() == "ready\n"
+            for process in others:
+                _tell(process)
+            answers = [json.loads(process.stdout.readline()) for process in others]
+            admitted = [answer for answer in answers if answer["status"] == 202]
+            assert len(admitted) == (1 if owner == "nobody_yet" else 0), answers
+            assert all(a == {"status": 409, "code": "cfd_runs_owned_elsewhere"} for a in answers if a not in admitted)
+            after = _saved(part)
+            if admitted:  # one mesh setup save and one mesh run, from the admitted backend alone
+                assert after[0] == before[0] + 1 and len(part.runs("mesh")) == 1
+            else:
+                assert after == before
+            for process in others:
+                _tell(process)
+                assert process.wait(180) == 0  # the admitted one still runs its mesh and flow
+        finally:
+            for process in others:
+                if process.poll() is None:
+                    kill(process)
