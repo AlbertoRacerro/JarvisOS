@@ -2606,17 +2606,18 @@ def _json_safe(value: Any) -> Any:
 
 
 def ask_for_local_model(decision: dict[str, Any]) -> None:
-    """Leave word that a local model that is not loaded would have taken this task. JarvisOS loads it when the user is
-    away; nobody waits for it."""
+    """Leave word that this task suits the first local model of the list. If it is not loaded, JarvisOS loads it when the
+    user is away; nobody waits for it."""
     target = local_workers_file()
-    missing = [e for e in decision.get("skipped") or []
-               if e.get("kind") == "local" and e.get("skipped") in ("model_not_loaded", "model_mismatch")]
-    if target is None or not missing:
+    suited = {e.get("worker") for e in [decision, *(decision.get("alternatives") or []), *(decision.get("skipped") or [])]
+              if e.get("skipped") in (None, "model_not_loaded", "model_mismatch") or e is decision}
+    first = next((w for w in load_local_workers(target) if w["key"] in suited), None)
+    if target is None or first is None:
         return
     path = target.with_name("local-worker-wanted.json")
     try:
         part = path.with_suffix(".tmp")
-        part.write_text(json.dumps({"worker": missing[0]["worker"], "model": missing[0]["model"],
+        part.write_text(json.dumps({"worker": first["key"], "model": first["model"],
                                     "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}) + "\n", encoding="utf-8")
         part.replace(path)
     except OSError:

@@ -172,9 +172,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await asyncio.to_thread(recover_research_jobs)
         await asyncio.to_thread(recover_consults)
         await asyncio.to_thread(_warm_pbr_imports)
+        from app.modules.local_ai.runtime import away_worker
         from app.modules.local_ai.runtime.model_registry import start_configured_model
 
-        await asyncio.to_thread(start_configured_model, respect_pause=True)
+        if not await asyncio.to_thread(away_worker.recover):
+            await asyncio.to_thread(start_configured_model, respect_pause=True)
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             auto_resume_task = asyncio.create_task(_gpu_auto_resume_loop())
         live_working_dirs = live_stranded_runner_working_dirs()

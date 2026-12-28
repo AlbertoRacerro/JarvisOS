@@ -957,6 +957,12 @@ def unload_active_model() -> dict[str, Any]:
                         entry.served_model or "",
                     )
                     stopped_ids.append(entry.id)
+            # What starts next is the user's choice, not a model that had the card for a while.
+            chosen = _configured_model_entry(entries)
+            if chosen is not None and chosen.runtime == "strata" and getattr(owner, "active_model_id", None) in {
+                e.id for e in entries if e.runtime == "strata"
+            }:
+                owner.active_model_id = chosen.id
     return {"unloaded": True, "stopped_models": stopped_ids}
 
 
