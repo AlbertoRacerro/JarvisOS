@@ -67,14 +67,14 @@ export default function PbrResults({ result, results, failure }: {
       <Section title="Regime stazionario">
         {result.branch === "washout" || result.branch === "productive" ? <>
           <p><strong className={`pbr-branch pbr-branch--${result.branch}`}>{result.branch === "washout" ? "Dilavamento (washout)" : "Produttivo"}</strong></p>
-          <p>{branchExplanation(result.branch)}</p>
+          <p>{branchExplanation(result.branch, result.numerics?.coexistence_with_washout, result.numerics?.inhibitory_self_shading)}</p>
         </> : <dl className="pbr-rows"><div><dt>Ramo</dt><dd><Empty /></dd></div></dl>}
         {typeof lambda === "number" && typeof dilution === "number" && <>
           <dl className="pbr-rows">
             <div><dt>{reported.lambda_h.label ?? "Tasso di crescita coltura sottile Λ"}</dt><dd>{formatSig(lambda)} {prettyUnits(reported.lambda_h.units ?? "1/h")}</dd></div>
             <div><dt>{LABEL_OVERRIDES.dilution_h}</dt><dd>{formatSig(dilution)} {prettyUnits(reported.dilution_h?.units ?? "1/h")}</dd></div>
           </dl>
-          <p>{growthVersusDilution(lambda, dilution)}</p></>}
+          <p>{growthVersusDilution(lambda, dilution, result.numerics?.inhibitory_self_shading, result.branch)}</p></>}
       </Section>
       {GROUPS.map((group) => {
         const keys = group.keys.filter((key) => key !== "dilution_h" || typeof lambda !== "number");
@@ -107,6 +107,10 @@ export default function PbrResults({ result, results, failure }: {
           {Object.entries(result.numerics.periodicity ?? {}).map(([name, row]) => <div key={name}><dt>Residuo periodicità · {name}</dt>
             <dd>{formatSig(row.residual)} (tolleranza {formatSig(row.tolerance)}) {prettyUnits(row.units)}</dd></div>)}
           {result.numerics.z_identity_max && <div><dt>Errore massimo identità stato conservato</dt><dd>{formatSig(result.numerics.z_identity_max.value)} {prettyUnits(result.numerics.z_identity_max.units)}</dd></div>}
+          {result.numerics.scan_interval && <div><dt>Intervallo scansione rami</dt><dd>{formatSig(result.numerics.scan_interval.value[0])}–{formatSig(result.numerics.scan_interval.value[1])} {prettyUnits(result.numerics.scan_interval.units)} ({result.numerics.scan_points ?? "—"} punti)</dd></div>}
+          {result.numerics.domain_limit?.kind && <div><dt>Limite dominio ricerca</dt><dd>{result.numerics.domain_limit.kind} ({formatSig(result.numerics.domain_limit.upper_bound_kg_m3)} kg m⁻³)</dd></div>}
+          {result.numerics.coexistence_with_washout && <div><dt>Coesistenza con dilavamento</dt><dd>Sì (dipendente dall'inoculo)</dd></div>}
+          {(result.numerics.alternative_branches?.length ?? 0) > 0 && <div><dt>Rami stabili alternativi</dt><dd>{result.numerics.alternative_branches!.length}</dd></div>}
           {result.numerics.wall_time_s !== undefined && <div><dt>Tempo di calcolo</dt><dd>{formatSig(result.numerics.wall_time_s)} s</dd></div>}
         </dl></details>}
       {(result.findings?.length ?? 0) > 0 && <Section title="Segnalazioni">

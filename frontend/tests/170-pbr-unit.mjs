@@ -155,7 +155,12 @@ const card = (over = {}) => ({ id: "c1", name: "Card", revision: "r-aaaaaaaaaaaa
   factors: { light: "light.monod", optics: "optics.slab_response_average", temperature: "temperature.ctmi", nutrients: ["nutrient.monod"], combination: "combine.liebig", loss: "loss.first_order", stoichiometry: "stoich.photoautotrophic" }, ...over });
 const set = (over = {}) => ({ id: "s1", name: "Set one", revision: "r-1111111111111111", digest: "sd1", history: [{ revision: "r-1111111111111111", created_at: "2026-10-02T08:00:00Z" }], values: {}, ...over });
 assert.equal(pbrCardRefusal(card()), null);
-assert.match(pbrCardRefusal(card({ factors: { ...card().factors, light: "light.haldane" } }), (id) => id), /only Monod light response/);
+for (const lightForm of ["light.monod", "light.hill", "light.haldane", "light.steele", "light.eilers_peeters_steady"]) {
+  assert.equal(pbrCardRefusal(card({ factors: { ...card().factors, light: lightForm } })), null, `${lightForm} should be accepted`);
+}
+assert.match(pbrCardRefusal(card({ factors: { ...card().factors, light: "light.unknown" } }), (id) => id), /light\.unknown/);
+assert.match(pbrCardRefusal(card({ factors: { ...card().factors, light: ["light.steele"] } }), (id) => id), /invalid light response/);
+assert.match(pbrCardRefusal(card({ factors: { ...card().factors, light: ["light.monod", "light.steele"] } }), (id) => id), /multiple light response/);
 assert.match(pbrCardRefusal(card({ factors: { ...card().factors, nutrients: ["nutrient.monod", "nutrient.droop"] } })), /Droop/);
 assert.match(pbrCardRefusal(card({ factors: { ...card().factors, nutrients: ["nutrient.monod", "nutrient.monod"] } })), /exactly one Monod/);
 assert.match(pbrCardRefusal(card({ factors: { ...card().factors, light: undefined } })), /no light response factor/);
@@ -214,3 +219,18 @@ assert.ok(T2_OPTICS_KEYS.has("centre_height_above_surface"));
 assert.ok(T2_OPTICS_KEYS.has("surface_albedo"));
 assert.ok(inspector.includes("albedo della superficie sottostante (terreno o acqua)"));
 assert.match(pbrFieldError("surface_albedo", { text: "1.1", unit: "dimensionless" }, () => null), /0–1/);
+
+// ---- spec 517: inhibitory self-shading coexistence & unresolved branch wording
+assert.match(branchExplanation("productive", true, true), /coexisting with washout/i);
+assert.match(branchExplanation("productive", true, true), /inoculum/i);
+assert.match(branchExplanation("washout", false, true), /peak self-shaded growth/i);
+assert.match(growthVersusDilution(0.05, 0.1, true, "productive"), /self-shading sustains/i);
+assert.doesNotMatch(growthVersusDilution(0.05, 0.1, true, "productive"), /low inoculum washes out/i);
+assert.match(growthVersusDilution(0.05, 0.1, true, "productive"), /biomass feed and inoculum/i);
+assert.doesNotMatch(branchExplanation("productive", false, true), /washout|sufficient inoculum/i);
+assert.match(growthVersusDilution(0.05, 0.1, true, "washout"), /peak self-shaded growth/i);
+assert.doesNotMatch(growthVersusDilution(0.05, 0.1), /the culture is washed out faster than it can grow/i);
+assert.match(resultsView, /coexistence_with_washout/);
+assert.match(resultsView, /scan_interval/);
+assert.match(resultsView, /firstSentence\(failure\.message\)/);
+assert.equal(pbrFailureHeading("PBR_BRANCH_UNRESOLVED"), "Branch could not be resolved");
