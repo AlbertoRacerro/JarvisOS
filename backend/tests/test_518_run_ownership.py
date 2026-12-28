@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -14,7 +15,10 @@ import pytest
 
 from app.core.paths import build_paths
 from app.modules.bluecad.cfd_pipe import case_runs, run_ownership
-from app.modules.bluecad.cfd_pipe.generic_flow_settings import admit_generic_flow_postprocess_settings
+from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
+    admit_generic_flow_postprocess_settings,
+    admit_generic_flow_settings,
+)
 from tests.cfd_backend_518 import (
     alive,
     fake_mesh,
@@ -217,3 +221,115 @@ def test_resampling_tools_inherit_the_run_lock_and_leftovers_of_it_are_recovered
         assert case_runs.read_generic_flow_run("ws-518", "part-a", path.name)["state"] == "finished"
     finally:
         kill(holder)
+
+
+def _finished_flow(run_id: str, component_id: str = "part-a") -> Path:
+    path = case_runs._component_dir("ws-518", component_id) / run_id
+    path.mkdir(parents=True, exist_ok=True)
+    case_runs._write(path / "run.json", {
+        "run_id": run_id,
+        "component_id": component_id,
+        "kind": "generic_flow",
+        "state": "finished",
+        "solver_mode": "simpleFoam",
+        "patches": {},
+        "settings": {"values": {}, "sources": {}},
+        "final_time": "1",
+        "queued_at": "2026-12-28T00:00:00Z",
+    })
+    return path
+
+
+def _flow_admission():
+    return admit_generic_flow_settings(None, None)
+
+
+def test_resampling_occupies_the_global_run_slot(monkeypatch) -> None:
+    r1 = _finished_flow("a" * 32, "part-a")
+    r2 = _finished_flow("b" * 32, "part-a")
+    r3 = _finished_flow("c" * 32, "part-b")
+    pp = admit_generic_flow_postprocess_settings(None, None)
+
+    entered, release = threading.Event(), threading.Event()
+    mesh_gate = threading.Event()
+    mesh_gate.set()
+
+    def _blocked_resample(_admission, _postprocess, **_kwargs):
+        entered.set()
+        assert release.wait(5)
+        return {
+            "status": "finished",
+            "postprocess_settings": {"values": {}, "sources": {}},
+            "postprocess_setup_digest": "sha256:pp",
+        }
+
+    fake_mesh(monkeypatch.setattr, lambda *_a: mesh_gate.wait(5))
+    monkeypatch.setattr(case_runs, "repostprocess_generic_flow", _blocked_resample)
+
+    errors: list[Exception] = []
+    worker = threading.Thread(
+        target=lambda: _call(errors, case_runs.repostprocess_generic_flow_run, "ws-518", "part-a", r1.name, pp)
+    )
+    worker.start()
+    assert entered.wait(5)
+    try:
+        # While resampling r1 on part-a, mesh, flow, and other resamples are all refused.
+        for fn, code in (
+            (lambda: start("part-a"), "cfd_run_active"),
+            (lambda: start("part-b"), "cfd_run_capacity"),
+            (lambda: case_runs.start_generic_flow_run(
+                "ws-518", "part-a", _flow_admission(), mesh_run_id="0" * 32,
+                mesh_run_record={}, mesh_setup={}, candidate_digest="d", mesh_setup_digest="m",
+            ), "cfd_run_active"),
+            (lambda: case_runs.start_generic_flow_run(
+                "ws-518", "part-b", _flow_admission(), mesh_run_id="0" * 32,
+                mesh_run_record={}, mesh_setup={}, candidate_digest="d", mesh_setup_digest="m",
+            ), "cfd_run_capacity"),
+            (lambda: case_runs.repostprocess_generic_flow_run("ws-518", "part-a", r2.name, pp), "cfd_run_active"),
+            (lambda: case_runs.repostprocess_generic_flow_run("ws-518", "part-b", r3.name, pp), "cfd_run_capacity"),
+        ):
+            with pytest.raises(case_runs.CaseRunError) as refused:
+                fn()
+            assert refused.value.code == code
+    finally:
+        release.set()
+        worker.join(5)
+    assert not errors
+    assert not case_runs._reserved
+
+    # Once finished, the slot is released and a mesh run on another component proceeds.
+    assert _finished(start("part-b")["run_id"], "part-b")["state"] == "finished"
+
+    # Error path also releases the slot cleanly.
+    def _failing_resample(*_args, **_kwargs):
+        raise ValueError("bad patches")
+
+    monkeypatch.setattr(case_runs, "repostprocess_generic_flow", _failing_resample)
+    with pytest.raises(case_runs.CaseRunError) as failed:
+        case_runs.repostprocess_generic_flow_run("ws-518", "part-a", r1.name, pp)
+    assert failed.value.code == "cfd_postprocess_invalid_patches"
+    assert not case_runs._reserved
+
+    # Reverse direction: an active mesh run blocks resampling on both the same and another component.
+    mesh_gate.clear()
+    monkeypatch.setattr(case_runs, "repostprocess_generic_flow", lambda *_a, **_kw: {
+        "status": "finished",
+        "postprocess_settings": {"values": {}, "sources": {}},
+        "postprocess_setup_digest": "sha256:pp",
+    })
+    mesh_run = start("part-a")
+    try:
+        for comp, run_name, code in (("part-a", r1.name, "cfd_run_active"), ("part-b", r3.name, "cfd_run_capacity")):
+            with pytest.raises(case_runs.CaseRunError) as refused:
+                case_runs.repostprocess_generic_flow_run("ws-518", comp, run_name, pp)
+            assert refused.value.code == code
+    finally:
+        mesh_gate.set()
+        _finished(mesh_run["run_id"], "part-a")
+
+
+def _call(errors: list[Exception], fn, *args, **kwargs) -> None:
+    try:
+        fn(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        errors.append(exc)

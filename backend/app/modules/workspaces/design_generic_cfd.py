@@ -1028,9 +1028,12 @@ def record_generic_cfd_postprocess_setup(
                 (component_id,),
             ).fetchone()
             if saved is not None and saved["settings_json"] == settings_json:
-                return _postprocess_setup_view(
-                    connection, component_id, saved, component_revision=payload.expected_revision
-                )
+                return {
+                    **_postprocess_setup_view(
+                        connection, component_id, saved, component_revision=payload.expected_revision
+                    ),
+                    "revision": payload.expected_revision,
+                }
         now = utc_now()
         if create_undo:
             existing = connection.execute(

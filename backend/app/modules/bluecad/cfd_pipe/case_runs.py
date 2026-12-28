@@ -501,7 +501,7 @@ def _admit_start(workspace_id: str, component_id: str) -> None:
             raise CaseRunError("cfd_run_active", f"A {what} of this component is already running "
                                f"({record['run_id']}); stop it or wait for it to end{alive}", 409)
     if (workspace_id, component_id) in others:
-        raise CaseRunError("cfd_run_active", "A Fluid start of this component is in progress; "
+        raise CaseRunError("cfd_run_active", "A CFD operation or Fluid start of this component is in progress; "
                            "stop it or wait for it to end", 409)
     if len(_active) + len(_held) + len(others) >= MAX_ACTIVE_GLOBAL:
         raise CaseRunError("cfd_run_capacity", "Too many CFD cases are running; try again shortly", 429)
@@ -999,62 +999,67 @@ def repostprocess_generic_flow_run(
                 _write(path / "run.json", {**record, "postprocess_export_valid": False})
             invalidated = True
 
-        fd = run_ownership.lock_run(path)
-        token = TOOL_FD.set(fd)
+        slot_holder = object()
+        reserve_slot(workspace_id, component_id, slot_holder)
         try:
-            res = repostprocess_generic_flow(
-                admission,
-                postprocess,
-                patches=patches,
-                case_dir=path / "case",
-                final_time=record.get("final_time"),
-                before_run=_invalidate_export,
-            )
-        except ValueError as exc:
-            raise CaseRunError("cfd_postprocess_invalid_patches", _plain(str(exc)), 409) from exc
-        finally:
-            TOOL_FD.reset(token)
-            if fd is not None:
-                os.close(fd)
-            freed = run_ownership.stop(path)
-            if not freed:
-                with _lock:
-                    _held[str(path)] = path
-        if not freed:  # nothing a live tool may still be writing counts as an export
-            res = {**res, "status": "refused", "reason": _still_alive(path, {})["message"]}
+            fd = run_ownership.lock_run(path)
+            token = TOOL_FD.set(fd)
+            try:
+                res = repostprocess_generic_flow(
+                    admission,
+                    postprocess,
+                    patches=patches,
+                    case_dir=path / "case",
+                    final_time=record.get("final_time"),
+                    before_run=_invalidate_export,
+                )
+            except ValueError as exc:
+                raise CaseRunError("cfd_postprocess_invalid_patches", _plain(str(exc)), 409) from exc
+            finally:
+                TOOL_FD.reset(token)
+                if fd is not None:
+                    os.close(fd)
+                freed = run_ownership.stop(path)
+                if not freed:
+                    with _lock:
+                        _held[str(path)] = path
+            if not freed:  # nothing a live tool may still be writing counts as an export
+                res = {**res, "status": "refused", "reason": _still_alive(path, {})["message"]}
 
-        if res.get("status") != "finished":
-            reason = _plain(str(res.get("reason") or "3D post-process re-sampling failed"))
-            precondition_failed = bool(res.get("precondition_failed")) and not invalidated
-            if not precondition_failed or res.get("tool_runs") or res.get("tool_versions"):
-                with _lock:
-                    fresh = _read(path)
-                    merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
-                    merged_tool_runs = [*(fresh.get("tool_runs") or []), *(res.get("tool_runs") or [])]
-                    update: dict[str, Any] = {
-                        **fresh,
-                        "tool_versions": merged_versions,
-                        "tool_runs": merged_tool_runs,
-                    }
-                    if not precondition_failed:
-                        update["postprocess_export_valid"] = False
-                        update["postprocess_export_error"] = reason
-                    _write(path / "run.json", update)
-            raise CaseRunError("cfd_postprocess_failed", reason, 409)
-        with _lock:
-            fresh = _read(path)
-            merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
-            merged_tool_runs = [*(fresh.get("tool_runs") or []), *(res.get("tool_runs") or [])]
-            updated = {
-                **fresh,
-                "postprocess_settings": _finite(res["postprocess_settings"]),
-                "postprocess_setup_digest": res["postprocess_setup_digest"],
-                "postprocess_export_valid": True,
-                "postprocess_export_error": None,
-                "tool_versions": merged_versions,
-                "tool_runs": merged_tool_runs,
-            }
-            _write(path / "run.json", updated)
+            if res.get("status") != "finished":
+                reason = _plain(str(res.get("reason") or "3D post-process re-sampling failed"))
+                precondition_failed = bool(res.get("precondition_failed")) and not invalidated
+                if not precondition_failed or res.get("tool_runs") or res.get("tool_versions"):
+                    with _lock:
+                        fresh = _read(path)
+                        merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
+                        merged_tool_runs = [*(fresh.get("tool_runs") or []), *(res.get("tool_runs") or [])]
+                        update: dict[str, Any] = {
+                            **fresh,
+                            "tool_versions": merged_versions,
+                            "tool_runs": merged_tool_runs,
+                        }
+                        if not precondition_failed:
+                            update["postprocess_export_valid"] = False
+                            update["postprocess_export_error"] = reason
+                        _write(path / "run.json", update)
+                raise CaseRunError("cfd_postprocess_failed", reason, 409)
+            with _lock:
+                fresh = _read(path)
+                merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
+                merged_tool_runs = [*(fresh.get("tool_runs") or []), *(res.get("tool_runs") or [])]
+                updated = {
+                    **fresh,
+                    "postprocess_settings": _finite(res["postprocess_settings"]),
+                    "postprocess_setup_digest": res["postprocess_setup_digest"],
+                    "postprocess_export_valid": True,
+                    "postprocess_export_error": None,
+                    "tool_versions": merged_versions,
+                    "tool_runs": merged_tool_runs,
+                }
+                _write(path / "run.json", updated)
+        finally:
+            release_slot(slot_holder)
     return {**updated, "live": False}
 
 

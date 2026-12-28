@@ -59,6 +59,7 @@ class _Sequence:
     pending: bool = False  # the flow is still to be started by this process
     stop_requested: bool = False
     error: tuple[str, str] | None = None  # (code, message) of the refusal at ``step``
+    expected_revision: int | None = None  # tracked across the sequence's own saves to catch concurrent edits
 
 
 # Held while a sequence is started, stepped from mesh to flow, or stopped: that serialises Stop with the step.
@@ -71,11 +72,6 @@ def _workspace(project_id: str, version_id: str, component_id: str) -> str:
     with open_sqlite_connection() as connection:
         _component(connection, project_id, version_id, component_id)
         return _data_workspace_id(connection, project_id, version_id)
-
-
-def _revision(seq: _Sequence) -> int:
-    with open_sqlite_connection() as connection:
-        return int(_component(connection, seq.project_id, seq.version_id, seq.component_id)["revision"])
 
 
 def _refused(error: case_runs.CaseRunError) -> HTTPException:
@@ -194,20 +190,23 @@ def _start_flow(seq: _Sequence) -> None:
     """Save the flow and post-process settings against the finished mesh and start one flow; holds ``_lock``."""
     seq.step = "flow_setup"
     assert seq.mesh_run_id is not None
-    design_generic_cfd.record_generic_cfd_setup(
+    assert seq.expected_revision is not None
+    saved_flow = design_generic_cfd.record_generic_cfd_setup(
         seq.project_id, seq.version_id, seq.component_id,
         design_generic_cfd.GenericCfdSetupSet(
             mesh_run_id=seq.mesh_run_id, settings=seq.entry["flow"],
-            expected_revision=_revision(seq), expected_active_version_id=seq.version_id),
+            expected_revision=seq.expected_revision, expected_active_version_id=seq.version_id),
         actor=seq.actor)
+    seq.expected_revision = int(saved_flow["revision"])
     if seq.entry["postprocess"] is not None:
         seq.step = "postprocess"
-        design_generic_cfd.record_generic_cfd_postprocess_setup(
+        saved_post = design_generic_cfd.record_generic_cfd_postprocess_setup(
             seq.project_id, seq.version_id, seq.component_id,
             design_generic_cfd.GenericCfdPostprocessSetupSet(
-                settings=seq.entry["postprocess"], expected_revision=_revision(seq),
+                settings=seq.entry["postprocess"], expected_revision=seq.expected_revision,
                 expected_active_version_id=seq.version_id),
             actor=seq.actor, only_if_changed=True)
+        seq.expected_revision = int(saved_post["revision"])
     seq.step = "flow"
     record = design_generic_cfd.start_saved_generic_cfd_run(
         seq.project_id, seq.version_id, seq.component_id,
@@ -232,11 +231,11 @@ def _after_mesh(seq: _Sequence) -> None:
 
 
 def _launch(seq: _Sequence, mesh_setup: design_mesh.MeshSetupSet) -> None:
-    design_mesh.record_mesh_setup(seq.project_id, seq.version_id, seq.component_id, mesh_setup,
-                                  actor=seq.actor, only_if_changed=True)
+    saved_mesh = design_mesh.record_mesh_setup(seq.project_id, seq.version_id, seq.component_id, mesh_setup,
+                                               actor=seq.actor, only_if_changed=True)
+    seq.expected_revision = int(saved_mesh["revision"])
     seq.step = "mesh"
-    runs = design_mesh.list_component_mesh_runs(seq.project_id, seq.version_id, seq.component_id)
-    current = next((run for run in runs if _meshed(run) and not run["stale"]), None)
+    current = design_mesh.find_current_checked_mesh_run(seq.project_id, seq.version_id, seq.component_id)
     if current is not None:
         case_runs.add_start_request(seq.workspace_id, seq.component_id, current["run_id"], seq.entry)
         seq.mesh_run_id = current["run_id"]
@@ -277,7 +276,8 @@ def start_component_fluid(project_id: str, version_id: str, component_id: str,
         entry = {"request_id": payload.request_id, "request_digest": digest, "at": utc_now(),
                  "source_run_id": payload.source_run_id, "flow": settings["flow"],
                  "postprocess": settings["postprocess"]}
-        seq = _Sequence(project_id, version_id, component_id, workspace_id, "local-user", entry)
+        seq = _Sequence(project_id, version_id, component_id, workspace_id, "local-user", entry,
+                        expected_revision=payload.expected_revision)
         mesh_setup = design_mesh.MeshSetupSet(
             **settings["mesh_setup"], expected_revision=payload.expected_revision,
             expected_active_version_id=payload.expected_active_version_id)

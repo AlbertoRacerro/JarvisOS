@@ -206,7 +206,8 @@ def record_mesh_setup(project_id: str, version_id: str, component_id: str, paylo
             saved = connection.execute(
                 "SELECT * FROM design_component_mesh_setups WHERE component_id = ?", (component_id,)).fetchone()
             if saved is not None and saved["setup_digest"] == digest:
-                return _setup_read(saved, payload.mapping.candidate_digest, None)
+                return {**_setup_read(saved, payload.mapping.candidate_digest, None),
+                        "revision": payload.expected_revision}
         now = utc_now()
         connection.execute(
             "INSERT INTO design_component_mesh_setups (component_id, mapping_json, settings_json, limits_json, "
@@ -229,6 +230,7 @@ def record_mesh_setup(project_id: str, version_id: str, component_id: str, paylo
             "SELECT * FROM design_component_mesh_setups WHERE component_id = ?", (component_id,)).fetchone()
         connection.commit()
     result = _setup_read(row, payload.mapping.candidate_digest, None)
+    result["revision"] = payload.expected_revision + 1
     # clearance_m is null without an internal body (spec 506): no containment check applies.
     result["region"] = {"fluid_volume_m3": region.fluid_volume_m3, "clearance_m": region.clearance_m,
                         "tolerance_m": region.tolerance_m, "kernel_version": region.kernel_version}
@@ -304,6 +306,16 @@ def _with_staleness(record: dict, current: dict) -> dict:
     if current["candidate_digest"] != record.get("candidate_digest"):
         reasons.append("geometry_changed" if current["candidate_digest"] else "geometry_unreadable")
     return {**record, "stale": bool(reasons), "stale_reasons": reasons}
+
+
+def find_current_checked_mesh_run(project_id: str, version_id: str, component_id: str) -> dict | None:
+    """Return the newest finished, meshed, non-stale mesh run without the UI list cap."""
+    workspace_id, current = _mesh_run_context(project_id, version_id, component_id)
+    for record in case_runs.list_mesh_runs(workspace_id, component_id, limit=None):
+        run = _with_staleness(record, current)
+        if run["state"] == "finished" and (run.get("mesh") or {}).get("status") == "meshed" and not run["stale"]:
+            return run
+    return None
 
 
 @router.get("/{component_id}/cfd-mesh-runs")

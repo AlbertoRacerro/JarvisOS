@@ -235,6 +235,131 @@ def test_a_geometry_change_during_meshing_refuses_the_flow(tools: Tools) -> None
         assert tools.flows == [] and not state["mesh_reusable"]
 
 
+def test_user_edits_during_meshing_are_not_silently_overwritten(tools: Tools, monkeypatch) -> None:
+    with TestClient(app) as client:
+        # 1. Intervening post-process edit during meshing fails flow transition cleanly.
+        part_pp = Part(client, "fluid-edit-pp")
+        tools.mesh_gate.clear()
+        part_pp.start(part_pp.body(
+            "request-pp", end_time=300,
+            postprocess={"values": {"surfaces_enabled": False}, "sources": {"surfaces_enabled": "user"}},
+        ))
+        wait_for(lambda: tools.meshes)
+        rev = next(c for c in client.get(part_pp.base).json() if c["id"] == part_pp.component_id)["revision"]
+        saved_pp = client.put(f"{part_pp.url}/generic-cfd-postprocess-setup", json={
+            "settings": {"values": {"surfaces_enabled": True}, "sources": {"surfaces_enabled": "user"}},
+            "expected_revision": rev,
+            "expected_active_version_id": part_pp.project_id,
+        })
+        assert saved_pp.status_code == 200, saved_pp.text
+        tools.mesh_gate.set()
+        state_pp = part_pp.ended("request-pp")
+        assert state_pp["failed_step"] == "flow_setup" and state_pp["code"] == "revision_changed"
+        assert tools.flows == []
+        current_pp = client.get(f"{part_pp.url}/generic-cfd-postprocess-setup").json()
+        assert current_pp["settings"]["values"]["surfaces_enabled"] is True
+
+        # 2. Intervening flow edit right after mesh completes (before flow transition writes) is preserved.
+        part_flow = Part(client, "fluid-edit-flow")
+        original_read = case_runs.read_mesh_run
+        edit_done = False
+
+        def _edit_before_transition(ws_id: str, comp_id: str, run_id: str) -> dict:
+            nonlocal edit_done
+            rec = original_read(ws_id, comp_id, run_id)
+            if not edit_done and rec["state"] == "finished" and comp_id == part_flow.component_id:
+                edit_done = True
+                cur_rev = next(c for c in client.get(part_flow.base).json() if c["id"] == comp_id)["revision"]
+                res = client.put(f"{part_flow.url}/generic-cfd-setup", json={
+                    "mesh_run_id": run_id,
+                    "settings": {"values": {"endTime": 555}, "sources": {"endTime": "user"}},
+                    "expected_revision": cur_rev,
+                    "expected_active_version_id": part_flow.project_id,
+                })
+                assert res.status_code == 200, res.text
+            return rec
+
+        monkeypatch.setattr(case_runs, "read_mesh_run", _edit_before_transition)
+        state_flow = part_flow.ended(part_flow.start(part_flow.body("request-flow", end_time=300))["request_id"])
+        assert edit_done
+        assert state_flow["failed_step"] == "flow_setup" and state_flow["code"] == "revision_changed"
+        assert tools.flows == []
+        assert client.get(f"{part_flow.url}/generic-cfd-setup").json()["settings"]["values"]["endTime"] == 555
+
+        # 3. Intervening post-process edit between flow save and post-process save is preserved.
+        monkeypatch.setattr(case_runs, "read_mesh_run", original_read)
+        part_mid = Part(client, "fluid-edit-mid")
+        original_flow_save = design_generic_cfd.record_generic_cfd_setup
+        mid_edit_done = False
+
+        def _edit_after_flow_save(*args, **kwargs):
+            nonlocal mid_edit_done
+            res = original_flow_save(*args, **kwargs)
+            if not mid_edit_done:
+                mid_edit_done = True
+                cur_rev = next(c for c in client.get(part_mid.base).json() if c["id"] == part_mid.component_id)["revision"]
+                put_pp = client.put(f"{part_mid.url}/generic-cfd-postprocess-setup", json={
+                    "settings": {"values": {"surfaces_enabled": True}, "sources": {"surfaces_enabled": "user"}},
+                    "expected_revision": cur_rev,
+                    "expected_active_version_id": part_mid.project_id,
+                })
+                assert put_pp.status_code == 200, put_pp.text
+            return res
+
+        monkeypatch.setattr(design_generic_cfd, "record_generic_cfd_setup", _edit_after_flow_save)
+        state_mid = part_mid.ended(part_mid.start(part_mid.body(
+            "request-mid", end_time=300,
+            postprocess={"values": {"surfaces_enabled": False}, "sources": {"surfaces_enabled": "user"}},
+        ))["request_id"])
+        assert mid_edit_done
+        assert state_mid["failed_step"] == "postprocess" and state_mid["code"] == "stale_component_revision"
+        assert tools.flows == []
+        assert client.get(f"{part_mid.url}/generic-cfd-postprocess-setup").json()["settings"]["values"]["surfaces_enabled"] is True
+
+
+def test_older_current_checked_mesh_is_reused_after_twenty_newer_records(tools: Tools) -> None:
+    with TestClient(app) as client:
+        part = Part(client, "fluid-reuse-old")
+        first = part.ended(part.start(part.body("request-1", end_time=300))["request_id"])
+        good_mesh_id = first["mesh_run_id"]
+        good_record = case_runs.read_mesh_run(part.project_id, part.component_id, good_mesh_id)
+        assert len(tools.meshes) == 1
+
+        # Add 25 newer failed, stopped, and stale mesh records so good_mesh_id falls past the UI cap of 20.
+        comp_dir = case_runs._component_dir(part.project_id, part.component_id)
+        for idx in range(25):
+            run_id = f"{idx + 1:032x}"
+            run_dir = comp_dir / run_id
+            run_dir.mkdir(parents=True)
+            queued_at = f"2099-01-{idx + 1:02d}T00:00:00Z"
+            if idx % 3 == 0:
+                rec = {"state": "failed", "mesh": {"status": "refused", "reasons": ["failed"]},
+                       "setup_digest": good_record["setup_digest"], "candidate_digest": good_record["candidate_digest"]}
+            elif idx % 3 == 1:
+                rec = {"state": "stopped",
+                       "setup_digest": good_record["setup_digest"], "candidate_digest": good_record["candidate_digest"]}
+            else:
+                rec = {"state": "finished", "mesh": {"status": "meshed"},
+                       "setup_digest": "sha256:old", "candidate_digest": good_record["candidate_digest"]}
+            case_runs._write(run_dir / "run.json", {
+                "run_id": run_id, "component_id": part.component_id, "kind": "mesh",
+                "queued_at": queued_at, **rec,
+            })
+
+        ui_runs = part.runs("mesh")
+        assert len(ui_runs) == 20
+        assert good_mesh_id not in {run["run_id"] for run in ui_runs}
+
+        found = design_mesh.find_current_checked_mesh_run(part.project_id, part.project_id, part.component_id)
+        assert found is not None and found["run_id"] == good_mesh_id
+
+        second = part.ended(part.start(part.body("request-2", end_time=450))["request_id"])
+        assert second["flow_state"] == "finished"
+        assert second["mesh_run_id"] == good_mesh_id
+        assert len(tools.meshes) == 1
+        assert tools.flows == [300, 450]
+
+
 @pytest.mark.parametrize("keep_last", [False, True])
 def test_a_stop_during_meshing_prevents_the_flow(tools: Tools, keep_last: bool) -> None:
     with TestClient(app) as client:
