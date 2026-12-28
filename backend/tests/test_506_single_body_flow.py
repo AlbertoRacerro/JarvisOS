@@ -74,6 +74,12 @@ def _admissions() -> dict[str, Any]:
 def _without_solid(text: str) -> str:
     """The four-patch text with every solid-wall entry removed, as the three-patch writer must produce it."""
     text = re.sub(rf"^    {SOLID_NAME}\n    {{\n(?:        .*\n)*?    }}\n", "", text, flags=re.MULTILINE)
+    text = re.sub(
+        rf"^            {SOLID_NAME}\n            {{\n(?:                .*\n)*?            }}\n",
+        "",
+        text,
+        flags=re.MULTILINE,
+    )
     text = re.sub(r"^    solid_forces\n    \{\n(?:        .*\n)*?    \}\n", "", text, flags=re.MULTILINE)
     return text.replace(f" {SOLID_NAME})", ")")
 
@@ -87,7 +93,7 @@ def test_three_patch_dictionaries_have_no_solid_entries_and_no_solid_forces(case
     joined = "".join(three.values())
     assert SOLID_NAME not in joined and "solid_forces" not in joined and "libforces.so" not in joined
     control = three["system/controlDict"]
-    assert control.count(f"patches ({THREE['enclosure_wall']});") == 2  # wall shear stress and y+
+    assert control.count(f"patches ({THREE['enclosure_wall']});") == 4  # wallShearStress, yPlus, generic_fields_3d_flow, generic_fields_3d_wall
     for path, text in three.items():
         # Everything else is exactly the two-solid case: no solid entry is replaced by another value.
         assert text == _without_solid(four[path]), path

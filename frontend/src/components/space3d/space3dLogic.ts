@@ -1,5 +1,19 @@
-import type { CfdField3d, CfdField3dSurface } from "../../api/designProject";
-import { reflectedSample, transforms } from "../../pages/cfdField3d";
+import { ShapeUtils, Vector2 } from "three";
+import type {
+  CfdField3d,
+  CfdField3dSurface,
+  GenericCfdField3d,
+  GenericCfdField3dSurface,
+} from "../../api/designProject";
+import {
+  cadToGltf,
+  convertGenericFieldValue,
+  genericFieldRhoAttribution,
+  genericFieldUnit,
+  reflectedSample,
+  transforms,
+  type GenericFieldKey,
+} from "../../pages/cfdField3d";
 
 // One 3D space for every physics of a part: the geometry stays, and each lens paints its own computed result on it.
 export type Lens = "geometry" | "materials" | "fluid" | "structure" | "light" | "reduced";
@@ -162,3 +176,195 @@ const CHECK_WORDS: Readonly<Record<string, string>> = {
   run_state: "Calcolo", mesh_check: "Mesh", residual_convergence: "Convergenza", measurement: "Misura", mesh_independence: "Indipendenza dalla mesh", coverage: "Fisica coperta"
 };
 export const checkWord = (id: string) => CHECK_WORDS[id] ?? id.replace(/_/g, " ");
+
+// --- Spec 509: Generic CFD 3D surface rendering (exact CAD Z-up <-> glTF Y-up, no pipe symmetry/scaling) ---
+
+export type AvailableGenericField = Extract<GenericCfdField3d, { status: "available" }>;
+
+export const GENERIC_FIELD_ORDER: readonly GenericFieldKey[] = [
+  "U",
+  "p",
+  "p_rgh",
+  "T",
+  "wallShearStress",
+  "yPlus",
+];
+
+export const GENERIC_FIELD_LABELS: Readonly<Record<GenericFieldKey, string>> = {
+  U: "Velocità |U|",
+  p: "Pressione p",
+  p_rgh: "Pressione piezometrica p_rgh",
+  T: "Temperatura T",
+  wallShearStress: "Sforzo alla parete |τ_w|",
+  yPlus: "y+",
+};
+
+export function genericAvailableFields(field: AvailableGenericField): GenericFieldKey[] {
+  const present = new Set<string>(field.exported_fields ?? []);
+  if (!present.size) {
+    for (const surface of field.surfaces) {
+      for (const key of Object.keys(surface.fields)) {
+        if (!key.startsWith("|")) present.add(key);
+      }
+    }
+  }
+  return GENERIC_FIELD_ORDER.filter((key) => present.has(key));
+}
+
+function surfaceHasField(surface: GenericCfdField3dSurface, fieldName: string): boolean {
+  return Boolean((surface.fields as Record<string, unknown>)[fieldName]);
+}
+
+function genericRawScalarAt(surface: GenericCfdField3dSurface, fieldName: string, index: number): number | null {
+  const fields = surface.fields as Record<string, { values: unknown[] } | undefined>;
+  if (fieldName === "U" || fieldName === "wallShearStress") {
+    const magField = fields[`|${fieldName}|`];
+    if (magField && typeof magField.values[index] === "number") {
+      return magField.values[index] as number;
+    }
+    const vecField = fields[fieldName];
+    const vec = vecField?.values[index];
+    if (Array.isArray(vec) && vec.length === 3) {
+      return Math.hypot(Number(vec[0]), Number(vec[1]), Number(vec[2]));
+    }
+    return null;
+  }
+  const scalarField = fields[fieldName];
+  const val = scalarField?.values[index];
+  return typeof val === "number" ? val : null;
+}
+
+export function genericFieldRange(
+  field: AvailableGenericField,
+  fieldName: string,
+  rhoRefKgM3: number | null | undefined,
+  visibleSurfaces?: ReadonlySet<string>,
+): { min: number; max: number } | null {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const surface of field.surfaces) {
+    if (visibleSurfaces && !visibleSurfaces.has(surface.name)) continue;
+    if (!surfaceHasField(surface, fieldName)) continue;
+    const fields = surface.fields as Record<
+      string,
+      { min?: number; max?: number; magnitude_min?: number; magnitude_max?: number } | undefined
+    >;
+    const fobj = fields[fieldName];
+    if (!fobj) continue;
+    const rawMin = typeof fobj.min === "number" ? fobj.min : fobj.magnitude_min;
+    const rawMax = typeof fobj.max === "number" ? fobj.max : fobj.magnitude_max;
+    if (typeof rawMin !== "number" || typeof rawMax !== "number") continue;
+    const convMin = convertGenericFieldValue(fieldName, rawMin, rhoRefKgM3).value;
+    const convMax = convertGenericFieldValue(fieldName, rawMax, rhoRefKgM3).value;
+    min = Math.min(min, convMin, convMax);
+    max = Math.max(max, convMin, convMax);
+  }
+  return Number.isFinite(min) && Number.isFinite(max) ? { min, max } : null;
+}
+
+export type GenericSurfacePatch = Readonly<{
+  name: string;
+  kind: "wall" | "boundary" | "section";
+  positions: Float32Array;
+  values: Float64Array;
+  cadPositions: Float64Array;
+}>;
+
+export function genericProbeValue(patch: GenericSurfacePatch, indices: readonly number[], weights: readonly number[]): number {
+  return indices.reduce((sum, index, i) => sum + patch.values[index]! * weights[i]!, 0);
+}
+
+export function genericProbeCoordinates(patch: GenericSurfacePatch, indices: readonly number[], weights: readonly number[]): [number, number, number] {
+  return [0, 1, 2].map((axis) => indices.reduce(
+    (sum, index, i) => sum + patch.cadPositions[index * 3 + axis]! * weights[i]!, 0,
+  )) as [number, number, number];
+}
+
+// Project onto the plane with the largest normal component before triangulating.
+function genericPolygonTriangles(points: readonly Vec3[], polygon: readonly number[]): number[] {
+  if (polygon.length < 3) return [];
+  if (polygon.length === 3) return [...polygon];
+  const normal = [0, 0, 0];
+  for (let i = 0; i < polygon.length; i++) {
+    const a = points[polygon[i]!]!, b = points[polygon[(i + 1) % polygon.length]!]!;
+    normal[0]! += (a[1] - b[1]) * (a[2] + b[2]);
+    normal[1]! += (a[2] - b[2]) * (a[0] + b[0]);
+    normal[2]! += (a[0] - b[0]) * (a[1] + b[1]);
+  }
+  const axis = longestAxis({ min: [0, 0, 0], max: normal.map(Math.abs) as unknown as Vec3 });
+  const axes = [0, 1, 2].filter((i) => i !== axis);
+  const contour = polygon.map((index) => new Vector2(points[index]![axes[0]!]!, points[index]![axes[1]!]!));
+  return ShapeUtils.triangulateShape(contour, []).flatMap((triangle) => triangle.map((i) => polygon[i]!));
+}
+
+export function genericSurfaceMeshes(
+  field: AvailableGenericField,
+  fieldName: string,
+  rhoRefKgM3: number | null | undefined,
+  visibleSurfaces?: ReadonlySet<string>,
+): GenericSurfacePatch[] {
+  const out: GenericSurfacePatch[] = [];
+  for (const surface of field.surfaces) {
+    if (visibleSurfaces && !visibleSurfaces.has(surface.name)) continue;
+    if (!surfaceHasField(surface, fieldName)) continue;
+    const indices = surface.polygons.flatMap((polygon) => genericPolygonTriangles(surface.points, polygon));
+    if (!indices.length) continue;
+    const triCount = indices.length / 3;
+    const positions = new Float32Array(triCount * 9);
+    const values = new Float64Array(triCount * 3);
+    const cadPositions = new Float64Array(triCount * 9);
+    let pOff = 0;
+    let vOff = 0;
+    for (const index of indices) {
+      const cadPt = surface.points[index]!;
+      cadPositions.set(cadPt, pOff);
+      const gltfPt = cadToGltf(cadPt);
+      positions[pOff++] = gltfPt[0];
+      positions[pOff++] = gltfPt[1];
+      positions[pOff++] = gltfPt[2];
+      const raw = genericRawScalarAt(surface, fieldName, index) ?? NaN;
+      values[vOff++] = convertGenericFieldValue(fieldName, raw, rhoRefKgM3).value;
+    }
+    out.push({ name: surface.name, kind: surface.kind, positions, values, cadPositions });
+  }
+  return out;
+}
+
+export function buildGenericUvArray(values: ArrayLike<number>, min: number, max: number): Float32Array {
+  const uvs = new Float32Array(values.length * 2);
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i]!;
+    uvs[i * 2] = Number.isFinite(value) && max > min ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0.5;
+    uvs[i * 2 + 1] = 0.5;
+  }
+  return uvs;
+}
+
+export function buildColormapRampData(size = 256): Uint8Array {
+  const data = new Uint8Array(size * 4);
+  for (let i = 0; i < size; i++) {
+    const color = flowColor(i / (size - 1), 0, 1);
+    for (let channel = 0; channel < 3; channel++) data[i * 4 + channel] = Math.round(color[channel]! * 255);
+    data[i * 4 + 3] = 255;
+  }
+  return data;
+}
+
+export function formatGenericProbeNumber(value: number): string {
+  return Number(value.toPrecision(6)).toString();
+}
+
+export function genericFieldBoundsGltf(field: AvailableGenericField): Bounds {
+  const min: [number, number, number] = [Infinity, Infinity, Infinity];
+  const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+  for (const surface of field.surfaces) {
+    for (const pt of surface.points) {
+      const [gx, gy, gz] = cadToGltf(pt);
+      min[0] = Math.min(min[0], gx); min[1] = Math.min(min[1], gy); min[2] = Math.min(min[2], gz);
+      max[0] = Math.max(max[0], gx); max[1] = Math.max(max[1], gy); max[2] = Math.max(max[2], gz);
+    }
+  }
+  return Number.isFinite(min[0]) ? { min, max } : { min: [0, 0, 0], max: [1, 1, 1] };
+}
+
+export { genericFieldRhoAttribution, genericFieldUnit };

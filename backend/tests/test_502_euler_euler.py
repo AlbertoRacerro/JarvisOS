@@ -644,6 +644,7 @@ def test_hermes_forwards_euler_values_with_chat_source_and_undo(monkeypatch) -> 
     assert not error and switched is not None
     assert "inlet_velocity_m_s" not in captured["payload"].settings.values
     monkeypatch.setattr(generic_cfd_tool, "get_component_generic_cfd_setup", lambda *_a: created)
+    monkeypatch.setattr(generic_cfd_tool, "get_component_generic_cfd_postprocess_setup", lambda *_a: None)
     monkeypatch.setattr(generic_cfd_tool, "get_component_mesh_setup", lambda *_a: None)
     read, error = dispatch_generic_cfd_read_tool(call({"op": "get_setup", "component_id": "component"}), "project", "")
     assert not error and read is not None
