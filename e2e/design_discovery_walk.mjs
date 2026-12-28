@@ -314,7 +314,7 @@ try {
         await page.getByRole("combobox", { name: "Project", exact: true }).waitFor();
       };
       const viaTools = async (label) => {
-        if (!await tools.getByRole("link", { name: label, exact: true }).isVisible()) await tools.getByText("More Design tools").click();
+        if (!await tools.getByRole("link", { name: label, exact: true }).isVisible()) await tools.getByText("Altri strumenti").click();
         await tools.getByRole("link", { name: label, exact: true }).click();
       };
       const parity = [

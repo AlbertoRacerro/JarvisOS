@@ -11,8 +11,8 @@ import "./RunResults.css";
 export type RunState = "blocked" | "ready" | "running" | "validated" | "converged" | "non_converged" | "failed" | "cancelled";
 
 const RUN_STATE_TEXT: Record<RunState, string> = {
-  blocked: "Blocked", ready: "Ready to run", running: "Running…", validated: "Validated (not solved)",
-  converged: "Converged", non_converged: "Not converged", failed: "Failed", cancelled: "Cancelled",
+  blocked: "Bloccato", ready: "Pronto", running: "In calcolo…", validated: "Controllato, non calcolato",
+  converged: "A convergenza", non_converged: "Non a convergenza", failed: "Fallito", cancelled: "Annullato",
 };
 
 export function runState(busy: "validate" | "run" | null, blockerCount: number, outcome: RunOutcome | null | undefined,

@@ -1799,7 +1799,7 @@ export function useJarvisSidecar(
             onChange={e => setSheldonMode(e.target.checked)}
             disabled={submitting}
           />
-          Sheldon mode (devil&apos;s advocate / rigor review)
+          Sheldon: cerca i punti deboli
         </label> : null}
         <label className="jarvis-sidecar__toggle jarvis-bypass-toggle" title="Spento: Jarvis modifica file e lancia comandi da solo, con Annulla per i file. Chiede sempre prima di usare internet da un comando e di cancellare senza ritorno.">
           <input

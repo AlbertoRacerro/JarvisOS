@@ -561,7 +561,7 @@ try {
     const tools = page.getByRole("navigation", { name: "Design tools" });
     await need("navigation 'Design tools'", tools);
     if (!(await tools.getByRole("link", { name: "Process editor", exact: true }).isVisible())) {
-      await tools.getByText("More Design tools").click();
+      await tools.getByText("Altri strumenti").click();
     }
     await need("link 'Process editor'", tools.getByRole("link", { name: "Process editor", exact: true }));
     await tools.getByRole("link", { name: "Process editor", exact: true }).click();
@@ -786,7 +786,7 @@ try {
     if (!run?.card_title) throw new Error(`walk input has no [run] card_title (${walkFile})`);
     const tools = page.getByRole("navigation", { name: "Design tools" });
     await need("navigation 'Design tools'", tools);
-    if (!(await tools.getByRole("link", { name: "Runs", exact: true }).isVisible())) await tools.getByText("More Design tools").click();
+    if (!(await tools.getByRole("link", { name: "Runs", exact: true }).isVisible())) await tools.getByText("Altri strumenti").click();
     await need("link 'Runs'", tools.getByRole("link", { name: "Runs", exact: true }));
     await tools.getByRole("link", { name: "Runs", exact: true }).click();
     const section = page.getByRole("region", { name: "Banco di prova" });
