@@ -171,6 +171,9 @@ def get_thread(
     )
     if interaction_offset < 0:
         raise AIThreadError("interaction_offset must be non-negative")
+    from app.modules.ai.paper_sketch import recover_interrupted as recover_paper_sketches
+
+    recover_paper_sketches(workspace_id, thread_id)
     with open_sqlite_connection() as connection:
         thread = _require_thread(connection, workspace_id, thread_id)
         rows = connection.execute(

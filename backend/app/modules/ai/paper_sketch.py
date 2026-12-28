@@ -263,6 +263,21 @@ def current(workspace_id: str, thread_id: str) -> dict | None:
 
 def for_interaction(conn, workspace_id: str, thread_id: str, interaction_id: str) -> dict | None:
     try:
+        row = conn.execute(
+            "SELECT handoff_state FROM paper_sketch_threads WHERE workspace_id=? AND thread_id=?",
+            (workspace_id, thread_id),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if row is not None and row["handoff_state"] == "reserved":
+        recover_interrupted(workspace_id, thread_id)
+        with open_sqlite_connection() as fresh:
+            try:
+                view = _view(fresh, workspace_id, thread_id)
+                return view if view["source_interaction_id"] == interaction_id else None
+            except PaperSketchError:
+                return None
+    try:
         view = _view(conn, workspace_id, thread_id)
         return view if view["source_interaction_id"] == interaction_id else None
     except PaperSketchError:
@@ -388,6 +403,7 @@ def _render_revision(workspace_id: str, thread_id: str, revision: str, payload: 
 def create_from_image(workspace_id: str, thread_id: str, interaction_id: str, proposal: PaperSketchInput) -> dict:
     from app.modules.bluecad.sketch_render import MAX_SKETCHES_PER_WORKSPACE, _prune_old_sketches
 
+    recover_interrupted(workspace_id, thread_id)
     with open_sqlite_connection() as conn:
         row = conn.execute(
             "SELECT e.image_count, e.images_unsupported FROM ai_thread_turn_extras e "
@@ -533,6 +549,7 @@ def _validate_process_base(workspace_id: str, base_revision: str | None, draft_i
 
 
 def dismiss(workspace_id: str, thread_id: str, choice: SketchDismiss) -> dict:
+    recover_interrupted(workspace_id, thread_id)
     with open_sqlite_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         head = _head(conn, workspace_id, thread_id)

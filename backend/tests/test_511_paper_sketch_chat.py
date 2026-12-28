@@ -1585,8 +1585,91 @@ def test_startup_sweep_leaves_a_handoff_owned_by_a_live_process() -> None:
         owner.kill()
         owner.wait(timeout=10)
     # Startup already skipped the live owner; a later read must recover its death.
+    from app.modules.ai import thread_service
+
+    detail = thread_service.get_thread(workspace_id=ws, thread_id=thread)
+    sketch = next(item.paper_sketch for item in detail.interactions if item.id == interaction)
+    assert sketch is not None and sketch["handoff_state"] == "failed"
     assert paper_sketch.current(ws, thread)["handoff_state"] == "failed"
     assert not path.exists()
+
+
+def test_dead_owner_reservation_is_recovered_on_dismiss_and_new_sketch() -> None:
+    ws, thread, interaction = _session()
+    shown = create_from_image(ws, thread, interaction, _cad_input())
+    with open_sqlite_connection() as conn:
+        conn.execute("UPDATE paper_sketch_threads SET handoff_state='reserved', handoff_result=? "
+                     "WHERE workspace_id=? AND thread_id=?", ('{"reserve_token":"dead-dismiss"}', ws, thread))
+        conn.commit()
+    assert dismiss(ws, thread, SketchDismiss(revision=shown["revision"]))["handoff_state"] == "dismissed"
+
+    ws2, thread2, interaction2 = _session()
+    create_from_image(ws2, thread2, interaction2, _cad_input())
+    later = _add_interaction(ws2, thread2, 1)
+    with open_sqlite_connection() as conn:
+        conn.execute("INSERT INTO ai_thread_turn_extras(interaction_id, image_count, images_unsupported) VALUES(?, 1, 0)",
+                     (later,))
+        conn.execute("UPDATE paper_sketch_threads SET handoff_state='reserved', handoff_result=? "
+                     "WHERE workspace_id=? AND thread_id=?", ('{"reserve_token":"dead-replace"}', ws2, thread2))
+        conn.commit()
+    replaced = create_from_image(ws2, thread2, later, _cad_input())
+    assert replaced["source_interaction_id"] == later
+    assert replaced["handoff_state"] == "idle"
+
+
+def test_llamacpp_adapter_uses_validated_active_entry_for_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from app.modules.ai.contracts import AIRequest
+    from app.modules.ai.providers.local_llamacpp_adapter import LocalLlamaCppAdapter
+    from app.modules.local_ai.runtime import model_registry
+    from app.modules.local_ai.runtime.model_registry import ModelEntry
+
+    validated_entry = ModelEntry(
+        id="local-vl", label="Local VL", runtime="strata", qualification="qualified",
+        host="127.0.0.1", port=18082, served_model="local-vl", vision=True,
+    )
+    switched_entry = ModelEntry(
+        id="other-model", label="Other", runtime="strata", qualification="qualified",
+        host="127.0.0.1", port=19999, served_model="other-model", vision=True,
+    )
+    calls = 0
+
+    def get_active():
+        nonlocal calls
+        calls += 1
+        return validated_entry if calls == 1 else switched_entry
+
+    monkeypatch.setattr(image_dispatch, "image_dispatch_allowed", lambda *_args: True)
+    monkeypatch.setattr(model_registry, "get_active_model_entry", get_active)
+    from app.modules.local_ai.runtime import host_start
+
+    monkeypatch.setattr(
+        host_start, "get_strata_controller",
+        lambda: SimpleNamespace(get_state=lambda *_a: SimpleNamespace(state="ready")),
+    )
+    seen_urls: list[str] = []
+
+    class Client:
+        def post(self, url, *, json, **_kwargs):
+            seen_urls.append(url)
+            return httpx.Response(200, json={
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            }, request=httpx.Request("POST", url))
+
+        def close(self):
+            pass
+
+    response = LocalLlamaCppAdapter(client_factory=Client).complete(AIRequest(
+        task_type="synthesis", prompt="Read this image", model_preference="local-vl",
+        images=["data:image/png;base64,AAAA"],
+        metadata={"selected_route_class": "local:llamacpp",
+                  "image_dispatch_expected": ("local:llamacpp", "local-vl", "local-vl")},
+    ))
+    assert response.error is None
+    assert calls == 1
+    assert seen_urls == ["http://127.0.0.1:18082/v1/chat/completions"]
 
 
 @pytest.mark.parametrize("fixed", [{"outer_d": "30"}, {"shape": "30 mm"}, {"joint_type": "flange"}])

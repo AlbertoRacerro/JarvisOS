@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 LOCAL_LLAMACPP_PROVIDER_ID = "local_llamacpp"
 _THINK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
+_UNSET: Any = object()
 
 
 def _loopback_url(value: str) -> bool:
@@ -42,10 +43,11 @@ class LocalLlamaCppAdapter:
     def __init__(self, *, client_factory: Any = httpx.Client) -> None:
         self._client_factory = client_factory
 
-    def _base_url(self) -> str:
-        from app.modules.local_ai.runtime.model_registry import get_active_model_entry
+    def _base_url(self, active: Any = _UNSET) -> str:
+        if active is _UNSET:
+            from app.modules.local_ai.runtime.model_registry import get_active_model_entry
 
-        active = get_active_model_entry()
+            active = get_active_model_entry()
         if active and active.runtime == "strata":
             host = active.host or "127.0.0.1"
             port = active.port or 8080
@@ -74,7 +76,9 @@ class LocalLlamaCppAdapter:
                 return AIProviderHealth.healthy if st.state == "ready" else AIProviderHealth.unavailable
 
         try:
-            response = self._client_factory().get(f"{self._base_url().removesuffix('/v1')}/health", timeout=1.5)
+            response = self._client_factory().get(
+                f"{self._base_url(active=active).removesuffix('/v1')}/health", timeout=1.5
+            )
             return AIProviderHealth.healthy if response.is_success else AIProviderHealth.unavailable
         except Exception:
             return AIProviderHealth.unavailable
@@ -153,7 +157,7 @@ class LocalLlamaCppAdapter:
                                       message="Local model is still loading.", retryable=True),
             )
 
-        base_url = self._base_url()
+        base_url = self._base_url(active=active_entry)
         session = request.metadata.get("session") if request.metadata else None
         if active_entry and active_entry.runtime == "strata":
             model_id = active_entry.served_model or active_entry.id
