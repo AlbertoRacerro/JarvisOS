@@ -20,6 +20,8 @@ function load(rel, imports = {}) {
 
 const mesh = load("src/pages/cfdMeshSetup.ts");
 const {
+  draftAfterSave,
+  draftDiffers,
   draftFrom,
   editSetting,
   isIateObservables,
@@ -93,12 +95,28 @@ draft = editSetting(schema, draft, "diameter_model", "IATE");
 draft = editSetting(schema, draft, "iate_cwe", "0.005");
 assert.equal(setupPayload(draft, schema).settings.values.iate_cwe, 0.005);
 
+draft = editSetting(schema, draft, "iate_source_wake_entrainment", "no");
 const toggledOff = editSetting(schema, draft, "diameter_model", "constant");
 assert.equal("iate_cwe" in setupPayload(toggledOff, schema).settings.values, false);
 assert.equal(toggledOff.settings.iate_cwe.text, "0.005");
 
 const toggledBack = editSetting(schema, toggledOff, "diameter_model", "IATE");
 assert.equal(setupPayload(toggledBack, schema).settings.values.iate_cwe, 0.005);
+
+// Save replaces visible fields with the server response but keeps hidden drafts in memory.
+const saved = setupPayload(toggledOff, schema);
+const baseline = draftFrom(schema, saved, []);
+const afterSave = draftAfterSave(schema, saved, [], toggledOff);
+assert.equal(draftDiffers(afterSave, baseline, schema), false);
+assert.deepEqual(setupPayload(afterSave, schema), saved);
+assert.equal("iate_source_wake_entrainment" in saved.settings.sources, false);
+const restored = editSetting(schema, afterSave, "diameter_model", "IATE");
+assert.equal(draftDiffers(restored, baseline, schema), true);
+const active = setupPayload(restored, schema);
+assert.equal(active.settings.values.iate_cwe, 0.005);
+assert.equal(active.settings.values.iate_source_wake_entrainment, "no");
+active.settings.values.iate_cwe = 0.006;
+assert.deepEqual(draftAfterSave(schema, active, [], restored), draftFrom(schema, active, []));
 
 // Observable rows for IATE diameter fields.
 const obs = {
@@ -158,6 +176,7 @@ assert.equal(noFsRows.find((r) => r.key === "comparison_slab_d32_m")?.value, "no
 
 // Panel static checks for required notes and labels.
 const panel = fs.readFileSync(resolve(root, "src/pages/CfdGenericFlowPanel.tsx"), "utf8");
+assert.ok(panel.includes("setDraft(draftAfterSave(schema, result, meshRuns, draft))"));
 assert.ok(panel.includes("effective.diameter_model"));
 assert.ok(panel.includes("Inert in laminar mode"));
 assert.ok(panel.includes("kEpsilonSato"));

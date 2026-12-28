@@ -86,6 +86,23 @@ export function draftFrom(
   };
 }
 
+/** Keep inactive IATE edits local to this editor until reload or discard. */
+export function draftAfterSave(
+  schema: GenericCfdSchema,
+  saved: GenericCfdSetup,
+  meshRuns: readonly MeshRun[],
+  previous: GenericFlowDraft,
+): GenericFlowDraft {
+  const next = draftFrom(schema, saved, meshRuns);
+  const { solver_mode, diameter_model } = effectiveValues(schema, next);
+  for (const [name, field] of Object.entries(schema.settings)) {
+    if (name.startsWith("iate_") && previous.settings[name] && !visibleForSolver(name, field, solver_mode, diameter_model)) {
+      next.settings[name] = previous.settings[name];
+    }
+  }
+  return next;
+}
+
 function sourcedDraft(fields: Record<string, GenericCfdFieldSchema>, part: Sourced | undefined): Record<string, DraftValue> {
   return Object.fromEntries(
     Object.keys(fields).map((name) => {

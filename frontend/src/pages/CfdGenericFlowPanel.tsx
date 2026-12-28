@@ -36,6 +36,7 @@ import { readableProse } from "../components/design/designText";
 import {
   appliesWhenMet,
   draftDiffers,
+  draftAfterSave,
   draftFrom,
   draftFromRun,
   draftProblems,
@@ -859,7 +860,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
     }
     if (!alive.current) return;
     setSaved(result);
-    setDraft(draftFrom(schema, result, meshRuns));
+    setDraft(draftAfterSave(schema, result, meshRuns, draft));
     setBusy(false);
     void loadRuns();
     try {
