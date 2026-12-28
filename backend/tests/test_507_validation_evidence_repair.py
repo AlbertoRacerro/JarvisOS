@@ -8,6 +8,7 @@ import shutil
 import sys
 import types
 from argparse import Namespace
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -298,6 +299,7 @@ def test_c4_atomic_checkpoint_per_iteration_trial_and_retain_on_interruption(
     monkeypatch.setattr(val, "_setup_and_mesh", fake_setup_and_mesh)
     monkeypatch.setattr(val, "_run_cfd", fake_run_cfd)
     monkeypatch.setattr(val, "_plane_d32", lambda *_a, **_kw: next(plane_seq))
+    monkeypatch.setattr(val, "_c4_case_error", lambda *_a: None)
 
     with pytest.raises(KeyboardInterrupt):
         val._run_c4("proj", "ver", "ws", _args(), checkpoint_path=checkpoint_path)
@@ -395,6 +397,7 @@ def test_suite_budget_per_call_ceiling_honest_partial_stop_and_never_partial_pas
 
     monkeypatch.setattr(val, "_run_cfd", fake_run_cfd_budget)
     monkeypatch.setattr(val, "_plane_d32", fake_plane_d32)
+    monkeypatch.setattr(val, "_c4_case_error", lambda *_a: None)
 
     res = val._run_c4(
         "proj",
@@ -823,6 +826,7 @@ def test_c4_partial_during_other_flows_never_counts_as_pass(
 
     monkeypatch.setattr(val, "_run_cfd", fake_run_cfd)
     monkeypatch.setattr(val, "_plane_d32", fake_plane)
+    monkeypatch.setattr(val, "_c4_case_error", lambda *_a: None)
 
     res = val._run_c4(
         "proj",
@@ -875,6 +879,7 @@ def test_fit_inlet_diameter_exhausted_nonconvergent_changing_guess_returns_execu
 
     monkeypatch.setattr(val, "_run_cfd", fake_run_cfd)
     monkeypatch.setattr(val, "_plane_d32", fake_plane_d32)
+    monkeypatch.setattr(val, "_c4_case_error", lambda *_a: None)
 
     base_settings = val._prades_base_settings(40, _args())
     fit = val._fit_inlet_diameter(
@@ -1520,6 +1525,82 @@ def test_c4_resume_reuses_matching_runs_without_writing_to_the_source(
     assert control["reused_iterations"] == 1
     assert "reused_from" not in control
     assert control["fit_iterations"][1]["head"] == "head-second"
+
+
+@pytest.mark.parametrize("diagnostic", ["reasons", "observable_errors"])
+def test_c4_finished_run_with_diagnostics_cannot_decide(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, diagnostic: str,
+) -> None:
+    val = _load_iate_val()
+    fake = _FakeC4(val, monkeypatch, tmp_path)
+    original = fake.run_cfd
+
+    def diagnosed(**kwargs: Any) -> tuple[dict[str, Any], Path]:
+        detail, case = original(**kwargs)
+        if fake.calls == 1:
+            detail[diagnostic] = ["invalid early write"]
+        return detail, case
+
+    monkeypatch.setattr(val, "_run_cfd", diagnosed)
+    result = fake.run("diagnosed")
+    base = result["completed_trials"][0]
+    assert base["fit_converged"] is False
+    assert base["fit_iterations"][0]["state"] == "finished"
+    assert base["fit_iterations"][0]["d32_020_m"] is None
+    assert base["fit_iterations"][0]["failure_reasons" if diagnostic == "reasons" else diagnostic]
+    assert result["flows"][40]["verdict"] == "does not decide"
+
+
+@pytest.mark.parametrize("case_error", ["incomplete averaging window", "invalid IATE fields: d.air malformed"])
+def test_c4_fresh_bad_writes_cannot_decide(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case_error: str,
+) -> None:
+    val = _load_iate_val()
+    fake = _FakeC4(val, monkeypatch, tmp_path)
+    original = val._c4_case_error
+
+    def incomplete(case: Path, settings: Mapping[str, Any]) -> str | None:
+        return case_error if "run-1" in str(case) else original(case, settings)
+
+    monkeypatch.setattr(val, "_c4_case_error", incomplete)
+    result = fake.run("incomplete")
+    first = result["completed_trials"][0]["fit_iterations"][0]
+    assert first["failure_reasons"] == [f"c4_case:{case_error}"]
+    assert result["flows"][40]["verdict"] == "does not decide"
+
+
+def test_c4_resume_rejects_finished_run_with_recorded_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    val = _load_iate_val()
+    fake = _FakeC4(val, monkeypatch, tmp_path)
+    earlier = fake.interrupted("first", run=5)
+    path = earlier / "c4_checkpoint.json"
+    checkpoint = json.loads(path.read_text(encoding="utf-8"))
+    checkpoint["completed_trials"][0]["fit_iterations"][0]["observable_errors"] = ["invalid early write"]
+    path.write_text(json.dumps(checkpoint), encoding="utf-8")
+
+    resumed = fake.run("second", resume=val.ResumeSource(earlier))
+    assert resumed["resume"]["rerun"][0] == {
+        "trial_id": "flow_40_base", "iter": 0,
+        "reason": "the recorded run has failure reasons or observable errors",
+    }
+    assert resumed["completed_trials"][0]["fit_iterations"][0].get("reused_from") is None
+
+
+def test_c4_nominal_run_digest_ignores_elapsed_budget_but_keeps_settings_identity() -> None:
+    val = _load_iate_val()
+    now = [0.0]
+    budget = val.SuiteBudget(overall_budget_s=90.0, per_call_ceiling_s=120.0, clock=lambda: now[0])
+    values = val._prades_base_settings(40, _args(timeout_s=120.0))
+    first = val._nominal_run_values(values, timeout_s=120.0, budget=budget)
+    first_digest = val._expected_setup_digest(values, timeout_s=120.0, budget=budget)
+    now[0] = 50.0
+    assert budget.next_call_timeout_s(120.0) == pytest.approx(40.0)
+    assert val._nominal_run_values(values, timeout_s=120.0, budget=budget) == first
+    assert val._expected_setup_digest(values, timeout_s=120.0, budget=budget) == first_digest
+    changed = {**values, "processors": 2}
+    assert val._expected_setup_digest(changed, timeout_s=120.0, budget=budget) != first_digest
 
 
 def test_c4_resume_runs_again_whatever_does_not_match_by_digest(

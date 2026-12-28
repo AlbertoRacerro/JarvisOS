@@ -550,7 +550,14 @@ def _setup_and_mesh(
     wall_field = LIMIT_FIELDS["wall_seconds"]
     wall_min = float(wall_field.minimum)
     wall_max = float(wall_field.maximum) if wall_field.maximum is not None else float(mesh_timeout_s)
-    admitted_wall_s = min(max(float(mesh_timeout_s), wall_min), wall_max)
+    # Keep the native setup stable across resumes; the poll deadline still enforces
+    # the remaining suite budget and requests a stop when it expires.
+    nominal_mesh_wall_s = min(
+        1800.0,
+        active_budget.per_call_ceiling_s if active_budget is not None else 1800.0,
+        active_budget.overall_budget_s if active_budget is not None and active_budget.overall_budget_s is not None else 1800.0,
+    )
+    admitted_wall_s = min(max(nominal_mesh_wall_s, wall_min), wall_max)
     wall_bound_clamped = float(mesh_timeout_s) < wall_min
     limits_values: dict[str, Any] = {
         "memory_bytes": MEMORY_LIMIT_MB * MIB,
@@ -794,10 +801,7 @@ def _run_cfd(
             raise SuiteBudgetExhausted(str(exc), active_context=pre_ctx) from exc
     else:
         effective_timeout = float(timeout_s)
-    run_values = dict(values)
-    if "wall_seconds" in run_values:
-        capped_wall = min(float(run_values["wall_seconds"]), float(effective_timeout))
-        run_values["wall_seconds"] = max(int(MIN_SOLVER_WALL_SECONDS), int(capped_wall))
+    run_values = _nominal_run_values(values, timeout_s=timeout_s, budget=active_budget)
 
     set_component_generic_cfd_setup(
         project_id,
@@ -1352,11 +1356,13 @@ def _plane_d32(
         if t is None or not (start <= t <= end) or t <= 0:
             continue
         if not (p / "alpha.air").is_file() or not (p / "d.air").is_file():
-            continue
+            raise ValueError(f"incomplete C4 write at time {p.name}")
         a_p = parse_foam_field((p / "alpha.air").read_text(encoding="utf-8"))["internalField"]
         d_p = parse_foam_field((p / "d.air").read_text(encoding="utf-8"))["internalField"]
         a_arr = np.full(len(vols), float(a_p[1])) if a_p[0] == "uniform" else np.asarray(a_p[1], dtype=float)
         d_arr = np.full(len(vols), float(d_p[1])) if d_p[0] == "uniform" else np.asarray(d_p[1], dtype=float)
+        if a_arr.shape != (len(vols),) or d_arr.shape != (len(vols),) or not np.isfinite(a_arr).all():
+            raise ValueError(f"invalid C4 field at time {p.name}")
         time_samples.append((t, a_arr, d_arr))
 
     z_fs: float | None = None
@@ -1959,13 +1965,29 @@ def _current_mesh(project_id: str, version_id: str, component: Mapping[str, Any]
     }
 
 
-def _expected_setup_digest(values: Mapping[str, Any]) -> str:
+def _nominal_run_values(
+    values: Mapping[str, Any], *, timeout_s: float, budget: SuiteBudget | None,
+) -> dict[str, Any]:
+    """Use stable native limits; remaining time is enforced by the poll deadline."""
+    result = dict(values)
+    if "wall_seconds" in result:
+        ceiling = budget.per_call_ceiling_s if budget is not None else timeout_s
+        if budget is not None and budget.overall_budget_s is not None:
+            ceiling = min(ceiling, budget.overall_budget_s)
+        result["wall_seconds"] = max(int(MIN_SOLVER_WALL_SECONDS), int(min(float(result["wall_seconds"]), ceiling)))
+    return result
+
+
+def _expected_setup_digest(
+    values: Mapping[str, Any], *, timeout_s: float | None = None, budget: SuiteBudget | None = None,
+) -> str:
     """The run setup digest the current code gives the settings ``_run_cfd`` would save."""
     from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
         admit_generic_flow_settings,
     )
 
-    return admit_generic_flow_settings(values, {key: "user" for key in values}).setup_digest
+    native = _nominal_run_values(values, timeout_s=timeout_s, budget=budget) if timeout_s is not None else values
+    return admit_generic_flow_settings(native, {key: "user" for key in native}).setup_digest
 
 
 def _complete_plane(plane: Any) -> bool:
@@ -1990,6 +2012,26 @@ def _case_complete(case_dir: Path, settings: Mapping[str, Any]) -> bool:
     ]
     return all(any(math.isclose(t, start + index * interval, abs_tol=1e-7) for t in written)
                for index in range(steps + 1))
+
+
+def _c4_case_error(case: Path, settings: Mapping[str, Any]) -> str | None:
+    """Report missing writes and invalid native IATE fields before using a plane."""
+    if not _case_complete(case, settings):
+        return "incomplete averaging window"
+    from app.modules.bluecad.cfd_pipe.euler_euler_execution import (
+        validate_iate_written_fields,
+    )
+    from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
+        admit_generic_flow_settings,
+    )
+    from app.modules.bluecad.cfd_pipe.mesh_reading import read_polymesh
+
+    mesh = read_polymesh(case / "constant" / "polyMesh")
+    admitted = admit_generic_flow_settings(settings, {key: "user" for key in settings}).values
+    errors = validate_iate_written_fields(
+        case, mesh, "inlet", (float(admitted["iate_d_min_m"]), float(admitted["iate_d_max_m"]))
+    )
+    return f"invalid IATE fields: {_sanitize_text(errors[0])}" if errors else None
 
 
 class ResumeSource:
@@ -2081,27 +2123,15 @@ class ResumeSource:
         record = entry["record"]
         if record.get("state") != "finished":
             return None, f"the recorded run did not finish (state {record.get('state')})"
+        if record.get("failure_reasons") or record.get("observable_errors"):
+            return None, "the recorded run has failure reasons or observable errors"
         case, root = self._find_case(record)
         if case is None:
             return None, "the case is not retained; written fields cannot be validated"
         try:
-            if not _case_complete(case, settings):
-                return None, "the retained case has an incomplete averaging window"
-            from app.modules.bluecad.cfd_pipe.euler_euler_execution import (
-                validate_iate_written_fields,
-            )
-            from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
-                admit_generic_flow_settings,
-            )
-            from app.modules.bluecad.cfd_pipe.mesh_reading import read_polymesh
-
-            mesh = read_polymesh(case / "constant" / "polyMesh")
-            admitted = admit_generic_flow_settings(settings, {key: "user" for key in settings}).values
-            field_errors = validate_iate_written_fields(
-                case, mesh, "inlet", (float(admitted["iate_d_min_m"]), float(admitted["iate_d_max_m"]))
-            )
-            if field_errors:
-                return None, f"the retained case has invalid IATE fields: {_sanitize_text(field_errors[0])}"
+            case_error = _c4_case_error(case, settings)
+            if case_error:
+                return None, f"the retained case has an {case_error}" if case_error.startswith("incomplete") else f"the retained case has {case_error}"
             plane_020 = _plane_d32(case, PRADES_PLANE_020_M, d_slice,
                                    float(settings["averaging_start_s"]), float(settings["end_time_s"]))
         except (OSError, ValueError, KeyError, IndexError) as exc:
@@ -2301,8 +2331,17 @@ def _fit_inlet_diameter(
                 mesh_id=mesh_id,
             )
             finished = detail.get("state") == "finished"
-            p020 = _plane_d32(case_dir, PRADES_PLANE_020_M, d_slice, start, end) if finished else None
             reasons = list(diag["failure_reasons"])
+            p020 = None
+            if finished and not reasons and not diag["observable_errors"]:
+                try:
+                    case_error = _c4_case_error(case_dir, vals)
+                    if case_error is None:
+                        p020 = _plane_d32(case_dir, PRADES_PLANE_020_M, d_slice, start, end)
+                    else:
+                        reasons = _sanitize_text_list([*reasons, f"c4_case:{case_error}"])
+                except (OSError, ValueError, KeyError, IndexError) as exc:
+                    reasons = _sanitize_text_list([*reasons, f"c4_case:{_sanitize_text(str(exc))}"])
             if p020 is not None and p020["central_d32_m"] is None and p020.get("slab_reason"):
                 reasons = _sanitize_text_list([*reasons, f"plane_020:{p020['slab_reason']}"])
             iter_record = {
@@ -2331,7 +2370,7 @@ def _fit_inlet_diameter(
         history.append(iter_record)
         if on_iteration is not None:
             on_iteration(iter_record)
-        if d_020 is None or rel_err is None:
+        if d_020 is None or rel_err is None or reasons or iter_record.get("observable_errors"):
             return result(False)
         if rel_err <= 0.01:
             return result(True)
@@ -2694,7 +2733,8 @@ def _run_c4(
                 return resume.reuse(
                     trial_id=trial_id,
                     iteration=iteration,
-                    digests=(mesh_now["candidate_digest"], mesh_now["mesh_setup_digest"], _expected_setup_digest(vals)),
+                    digests=(mesh_now["candidate_digest"], mesh_now["mesh_setup_digest"],
+                             _expected_setup_digest(vals, timeout_s=args.timeout_s, budget=active_budget)),
                     settings=vals,
                     d_slice=d_slice,
                     cells=mesh_now["cells"],
@@ -2719,8 +2759,14 @@ def _run_c4(
         final = fit["history"][-1]
         if final.get("fields_from") == "recorded_numbers":
             p070 = resume.recorded_plane_070(final) if resume is not None else None
-        elif detail.get("state") == "finished":
-            p070 = _plane_d32(fit["case_dir"], PRADES_PLANE_070_M, d_slice, 20.0, 60.0)
+        elif detail.get("state") == "finished" and not fit["failure_reasons"] and not fit["observable_errors"]:
+            try:
+                p070 = _plane_d32(fit["case_dir"], PRADES_PLANE_070_M, d_slice, 20.0, 60.0)
+            except (OSError, ValueError, KeyError, IndexError) as exc:
+                fit["failure_reasons"] = _sanitize_text_list([*fit["failure_reasons"], f"plane_070:{_sanitize_text(str(exc))}"])
+                final["failure_reasons"] = fit["failure_reasons"]
+                active_trial["failure_reasons"] = fit["failure_reasons"]
+                p070 = None
         else:
             p070 = None
         d_070 = p070["central_d32_m"] if p070 else None
