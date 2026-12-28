@@ -209,6 +209,7 @@ Description=JarvisOS job service (long calculations)
 [Service]
 WorkingDirectory=%h/src/JarvisOS
 ExecStart=%h/.local/bin/jarvis-sandbox --cwd %h/src/JarvisOS -- python3 scripts/relay_jobs.py serve
+CPUQuota=800%
 Restart=on-failure
 RestartPreventExitStatus=2 3
 RestartSec=30
