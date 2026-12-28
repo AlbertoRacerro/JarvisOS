@@ -781,11 +781,13 @@ def _solve_inhibitory(growth: Growth, clock: _Clock, lambda_h: float) -> _Soluti
         try:
             rf_a = refine_func(x_a)
             rf_b = refine_func(x_b)
-            if abs(rf_a) <= _residual_tolerance(x_a):
+            tol_a = _residual_tolerance(x_a)
+            tol_b = _residual_tolerance(x_b)
+            if abs(rf_a) <= tol_a and rf_b < -tol_b:
                 cand = _Root(x_a, (x_a, x_b), rf_a, 0)
-            elif abs(rf_b) <= _residual_tolerance(x_b):
+            elif abs(rf_b) <= tol_b and rf_a > tol_a:
                 cand = _Root(x_b, (x_a, x_b), rf_b, 0)
-            elif rf_a > _residual_tolerance(x_a) and rf_b <= _residual_tolerance(x_b):
+            elif rf_a > tol_a and rf_b < -tol_b:
                 cand = _brent(refine_func, x_a, rf_a, x_b, rf_b)
             else:
                 continue
@@ -796,13 +798,14 @@ def _solve_inhibitory(growth: Growth, clock: _Clock, lambda_h: float) -> _Soluti
             continue
         alternatives = tuple((b[0], b[2]) for b in stable_brackets[:idx])
         coexistence = x_in == 0.0 and lambda_h <= dilution
+        below_unstable = [b for b in unstable_brackets if b[1] <= cand.x + 1e-12]
         return _Solution(
             "productive", lambda_h, cand.x, cand.bracket, len(func.points) + len(refine_func.points), cand.residual,
             inhibitory_self_shading=True, scan_interval=(grid[0], grid[-1]),
             scan_points=len(grid), domain_limit=domain_limit, domain_cap_kg_m3=x_domain_max,
             lambda_upper_h=lambda_upper, alternative_branches=alternatives,
             coexistence_with_washout=coexistence,
-            unstable_threshold_bracket=unstable_brackets[-1] if unstable_brackets else None,
+            unstable_threshold_bracket=below_unstable[-1] if below_unstable else None,
             failed_scan_trials=len(failed_codes),
         )
 

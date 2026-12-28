@@ -717,12 +717,16 @@ def test_leading_consecutive_near_zero_points_bridge_to_negative_neighbor(
 
 
 @pytest.mark.parametrize(
-    ("grid", "fast_values", "exact_values", "failed_x"),
+    ("grid", "fast_values", "exact_values", "failed_x", "fail_exact_only"),
     [
-        ([0.5, 1.0], {0.5: 0.1, 1.0: 0.0}, {1.0: 0.0}, None),
-        ([0.5, 1.0, 1.5], {0.5: 0.1, 1.0: 0.0, 1.5: 0.1}, {1.0: 0.0}, None),
-        ([0.5, 1.0], {0.5: 0.0, 1.0: -0.1}, {0.5: 0.0}, None),
-        ([0.5, 1.0, 1.5], {0.5: 0.1, 1.0: 0.0, 1.5: -0.1}, {}, 1.0),
+        ([0.5, 1.0], {0.5: 0.1, 1.0: 0.0}, {1.0: 0.0}, None, False),
+        ([0.5, 1.0, 1.5], {0.5: 0.1, 1.0: 0.0, 1.5: 0.1}, {1.0: 0.0}, None, False),
+        ([0.5, 1.0], {0.5: 0.0, 1.0: -0.1}, {0.5: 0.0}, None, False),
+        ([0.5, 1.0, 1.5], {0.5: 0.1, 1.0: 0.0, 1.5: -0.1}, {}, 1.0, False),
+        ([0.5, 1.0, 1.5], {0.5: 0.1, 1.0: 0.0, 1.5: -0.1}, {}, 1.0, True),
+        ([0.5, 1.0], {0.5: 0.1, 1.0: -0.1}, {0.5: 0.0, 1.0: 0.05}, None, False),
+        ([0.5, 1.0], {0.5: 0.1, 1.0: -0.1}, {0.5: -0.05, 1.0: 0.0}, None, False),
+        ([0.5, 1.0], {0.5: 0.1, 1.0: -0.1}, {0.5: 0.0, 1.0: 0.0}, None, False),
     ],
 )
 def test_near_zero_or_failed_trial_cannot_certify_stable_crossing(
@@ -731,13 +735,14 @@ def test_near_zero_or_failed_trial_cannot_certify_stable_crossing(
     fast_values: dict[float, float],
     exact_values: dict[float, float],
     failed_x: float | None,
+    fail_exact_only: bool,
 ) -> None:
     """A scan needs resolved positive and negative samples in one valid segment."""
     g = _growth()
     monkeypatch.setattr(pbr_unit, "_inhibitory_scan_grid", lambda *_args: grid)
 
     def synthetic_map(self: pbr_unit._Map, x0: float) -> float:
-        if x0 == failed_x:
+        if x0 == failed_x and (not fail_exact_only or not self.fast):
             raise PbrFailure("PBR_PERIODIC_STEADY_FAILED", "synthetic gap")
         value = fast_values[x0] if self.fast else exact_values.get(x0, fast_values[x0])
         self.points.append((x0, value))
