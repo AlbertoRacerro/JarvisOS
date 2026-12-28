@@ -319,3 +319,32 @@ def test_indexed_nutrients_eilers_droop_light_dark_arrhenius_and_optics_evaluate
         {"value": 0.08, "unit": "1/hour"})
     droop_result = service.evaluate_card(workspace.id, droop_card["id"], {**operating, "Q_0": {"value": 0.2, "unit": "kg/kg"}})
     assert droop_result["breakdown"]["nutrients"]["value"] == pytest.approx(0.5)
+
+
+def test_resolve_growth_model_rejects_singleton_light_array(workspace, monkeypatch) -> None:
+    card = {
+        "name": "Bad light array card",
+        "factors": {
+            "light": ["light.steele"],
+            "optics": "optics.slab_response_average",
+            "temperature": "temperature.isothermal",
+            "nutrients": ["nutrient.monod"],
+            "combination": "combine.multiplicative",
+            "loss": "loss.first_order",
+            "stoichiometry": "stoich.photoautotrophic",
+        },
+        "form_versions": {},
+        "parameter_set_id": "set-1",
+        "parameter_set_revision": "r-1",
+        "parameter_set_digest": "d-1",
+        "mu_max": {"value": 0.08, "unit": "1/hour"},
+    }
+    monkeypatch.setattr(
+        service,
+        "_resolve_pinned_card_and_set",
+        lambda _ws, _cid, _rev, _dig: (card, {"digest": "d-1", "values": {}}),
+    )
+    with pytest.raises(BioModelError) as exc:
+        service.resolve_growth_model(workspace.id, "card-1", "r-1", "d-1")
+    assert exc.value.code == "PBR_MODEL_CARD_FORM_UNSUPPORTED"
+    assert exc.value.status == 422
