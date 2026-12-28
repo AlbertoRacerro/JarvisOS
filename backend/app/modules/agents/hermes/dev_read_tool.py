@@ -532,6 +532,9 @@ def dispatch_dev_read_tool(
     if not isinstance(op, str) or op not in _ALLOWED_OPS:
         return None, "invalid_arguments"
 
+    if op == "recent_work" and "days" in raw_args:
+        op = "supervisor"  # work over some days is told there, day by day: asked here, the days were lost without a word
+
     # Nothing here can change anything: what a view does not take is left out, and too large a number becomes the largest.
     raw_args = {name: value for name, value in raw_args.items() if name in _OP_ALLOWED_KEYS[op]}
 
@@ -567,8 +570,10 @@ def dispatch_dev_read_tool(
 
     if op == "supervisor":
         days = raw_args.get("days", 1)
-        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 14:
+        if isinstance(days, bool) or not isinstance(days, int):
             return None, "invalid_arguments"
+        if "days" in raw_args:
+            raw_args["days"] = min(max(days, 1), 14)
         return _handle_supervisor(raw_args, repo_root), default_error
 
     if op == "directives":

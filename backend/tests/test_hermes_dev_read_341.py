@@ -422,7 +422,12 @@ def test_op_supervisor_tells_the_last_days_in_one_call(tmp_path: Path, monkeypat
     assert today["asked"][0].endswith("procedo?")
     told = json.dumps(res)
     assert "vecchia" not in told and "rumore" not in told and "j-2026" not in told and str(Path.home()) not in told
-    for days in (0, 15, True, "3"):
+    same, _ = dispatch_dev_read_tool(_make_call({"op": "recent_work", "days": 3, "limit": 50}), "workspace-test", "err")
+    assert same == res  # the days asked of the other view are not lost
+    for days, given in ((0, 1), (15, 14)):
+        near, _ = dispatch_dev_read_tool(_make_call({"op": "supervisor", "days": days}), "workspace-test", "err")
+        assert near is not None and len(near["days"]) == given
+    for days in (True, "3"):
         assert dispatch_dev_read_tool(_make_call({"op": "supervisor", "days": days}), "workspace-test", "err")[0] is None
 
 
@@ -589,7 +594,7 @@ def test_argument_validation_and_refusals() -> None:
 
     # 4-5. A limit out of range becomes the nearest one allowed
     for op, asked, given in (("specs", 0, 1), ("specs", 51, 50), ("recent_work", 35, 30)):
-        res, _ = dispatch_dev_read_tool(_make_call({"op": op, "limit": asked, "days": 3}), "workspace-test", "err")
+        res, _ = dispatch_dev_read_tool(_make_call({"op": op, "limit": asked, "query": "x"}), "workspace-test", "err")
         assert res is not None and len(res[{"specs": "specs"}.get(op, "items")]) <= given
 
     # 6. Non-int limit (bool is rejected)

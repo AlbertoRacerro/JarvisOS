@@ -139,6 +139,8 @@ def test_clean_shell_env_strips_secrets_and_redacts_output() -> None:
 
     fake_tok = "ghp_" + "a" * 32
     fake_bearer = "Bearer " + "b" * 24
+    long, cut = lsa.redact_shell_output("inizio " + "x" * 5000 + " errore finale", 200)
+    assert cut and long.startswith("inizio ") and long.endswith(" errore finale") and "4821 caratteri tolti" in long
     scrubbed, truncated = lsa.redact_shell_output(f"tok={fake_tok} bearer={fake_bearer}", 500)
     assert not truncated
     assert "ghp_" not in scrubbed

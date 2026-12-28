@@ -35,7 +35,7 @@ from app.modules.workspace_actions.models import (
     ShellExecAction,
 )
 
-MAX_STDOUT_CHARS = 16_000
+MAX_STDOUT_CHARS = 10_000
 MAX_STDERR_CHARS = 8_000
 DEFAULT_TIMEOUT_S = 30
 MAX_TIMEOUT_S = 120
@@ -188,8 +188,10 @@ def redact_shell_output(text: str, limit: int) -> tuple[str, bool]:
     for pat in _SECRET_OUTPUT_PATTERNS:
         cleaned = pat.sub("[redacted]", cleaned)
     truncated = len(cleaned) > limit
-    if truncated:
-        cleaned = cleaned[:limit] + f"\n… [output troncato a {limit} caratteri su {len(text)}]"
+    if truncated:  # the end is where a command says how it went
+        left_out = len(cleaned) - limit
+        cleaned = (f"{cleaned[:limit // 2]}\n… [{left_out} caratteri tolti qui in mezzo: per leggerli filtra o chiedi "
+                   f"meno righe con grep, sed -n o tail]\n{cleaned[-(limit - limit // 2):]}")
     return cleaned, truncated
 
 
