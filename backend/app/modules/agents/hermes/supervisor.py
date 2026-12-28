@@ -94,6 +94,7 @@ from app.modules.agents.hermes.worker_shim import (
     FINAL_TOOL_RESULT_RULES,
     HERMES_MIN_WINDOW,
     LOCAL_STEP_SECONDS,
+    PC_WRITE_AUTHORITY,
     PRESENTATION_INSTRUCTIONS,
     RESEARCH_BUDGET_NOTICE,
     STEP_CAP_MESSAGE,
@@ -3490,7 +3491,9 @@ class HermesSupervisor:
         if self.bench_intermediate_prose:
             self.compact_system_prompt += "\n\n" + INTERMEDIATE_PROSE_INSTRUCTIONS
         if not self.turn_light:
-            self.compact_system_prompt += "\n\n" + CHAT_WRITE_AUTHORITY + "\n\n" + FINAL_TOOL_RESULT_RULES
+            may_edit = "mcp__jarvis__jarvis_shell" in (allowed_tools or [])
+            self.compact_system_prompt += "\n\n".join(
+                ("", PC_WRITE_AUTHORITY if may_edit else CHAT_WRITE_AUTHORITY, FINAL_TOOL_RESULT_RULES))
             window = self._window()
             if window is not None and window >= HERMES_MIN_WINDOW:
                 self.compact_system_prompt += "\n\n" + EARLIER_RESULTS_RULE

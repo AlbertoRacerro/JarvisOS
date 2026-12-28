@@ -168,6 +168,8 @@ class LocalLlamaCppAdapter:
                 if active_entry.native_tools:
                     own_tools = native_tools(request.prompt, request.structured_output_schema)
                 messages = conversation_turns(request.prompt, parts, bool(own_tools)) or messages
+                if active_entry.note and messages[0].get("role") == "system":
+                    messages[0] = {**messages[0], "content": f"{messages[0]['content']}\n\n{active_entry.note}"}
         else:
             messages = [message.model_dump() for message in request.messages]
         if request.temperature is not None:

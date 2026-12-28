@@ -53,6 +53,8 @@ class ModelEntry:
     vision: bool | None = None
     # The server reads the request's `tools` and reports the calls the model makes in the format it was trained on.
     native_tools: bool | None = None
+    # What this model needs to hear and others do not, such as how to keep its reasoning short. Read with the rules.
+    note: str | None = None
     binary_path: str | None = None
     library_dirs: tuple[str, ...] | None = None
     pinned_build_id: str | None = None
@@ -294,6 +296,10 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
                     raise ValueError("invalid temperature")
                 temperature = float(temperature_raw)
 
+            note = row.get("note")
+            if note is not None and (not isinstance(note, str) or not note.strip() or len(note) > 1000):
+                raise ValueError("invalid note")
+
             top_p_raw = row.get("top_p")
             top_p: float | None = None
             if top_p_raw is not None:
@@ -434,6 +440,7 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
                 effort_words=effort_words,
                 vision=vision,
                 native_tools=native_tools,
+                note=note,
                 binary_path=binary_path,
                 library_dirs=library_dirs,
                 pinned_build_id=pinned_build_id,

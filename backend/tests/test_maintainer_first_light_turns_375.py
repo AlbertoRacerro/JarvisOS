@@ -343,6 +343,15 @@ def test_the_final_step_offers_no_tools_to_a_model_with_its_own_format(monkeypat
         ("calc", None, False), ("calc", "none", False)]
 
 
+def test_what_one_model_needs_to_hear_is_read_with_the_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    payloads: list[dict[str, Any]] = []
+    prompt = json.dumps({"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}], "tools": []})
+    for note in ("Short notes only.", None):
+        monkeypatch.setattr(model_registry, "get_active_model_entry", lambda note=note: _entry(native_tools=True, note=note))
+        _adapter(payloads).complete(AIRequest(task_type=AITaskType.synthesis, prompt=prompt, metadata={"agent_step": "true"}))
+    assert [p["messages"][0]["content"] for p in payloads] == ["s\n\nShort notes only.", "s"]
+
+
 def _ui() -> dict:
     return {"route": "/design/project?stage=plant", "title": "Design",
             "targets": [{"id": "design.stage.plant", "role": "button", "name": "Plant"},

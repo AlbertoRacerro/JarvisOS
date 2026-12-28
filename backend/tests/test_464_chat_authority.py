@@ -21,6 +21,7 @@ from app.modules.agents.hermes.supervisor import LIGHT_ROLE_LINE, HermesSupervis
 from app.modules.agents.hermes.worker_shim import (
     CHAT_WRITE_AUTHORITY,
     FINAL_TOOL_RESULT_RULES,
+    PC_WRITE_AUTHORITY,
     PRESENTATION_INSTRUCTIONS,
     Worker,
 )
@@ -171,6 +172,11 @@ def test_a1_authority_constant_word_caps_and_all_prompt_routes(monkeypatch: pyte
             "allowed_tools": [],
         }
         assert len(infer_envelope(frame, route_class="local:llamacpp").prompt) < 6500
+
+        # With the shell on offer, the rule that forbids writing files is not said beside it
+        sup.turn("Fix the script", allowed_tools=["mcp__jarvis__jarvis_shell"])
+        assert sup.compact_system_prompt.endswith(f"{PC_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}")
+        assert CHAT_WRITE_AUTHORITY not in sup.compact_system_prompt
 
         # Light turn remains byte-identical to LIGHT_ROLE_LINE and omits CHAT_WRITE_AUTHORITY
         sup.turn("Hi", light=True)

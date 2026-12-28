@@ -842,7 +842,7 @@ def _run_document_turn(
             f" Local time (Italy): {local_now_str} (always report times to the user in Italian local time, converting any UTC timestamps). "
             "Local coworking tools are unlocked in this private local thread (no cloud model sees it): "
             + "; ".join(grant_parts)
-            + ". Use op=find in jarvis_repo_read for fast cross-PC filename search. "
+            + ". Use op=find in jarvis_repo_read for fast cross-PC filename search. Search for the lines you need before reading a whole file, and stop reading once you can answer. "
             + "For supervisor status/activity, use jarvis_dev_read(op='supervisor', days=N): that one call holds what it did in the last N days (without days: what runs now). Answer from it, by theme, in plain Italian what it is actually doing rather than listing opaque job/directive IDs unless asked. "
             + bypass_note
             + " Search the web when public facts help: write generic queries without names, figures or details from the files; "
