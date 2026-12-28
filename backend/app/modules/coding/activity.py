@@ -21,6 +21,7 @@ from app.core.database import open_sqlite_connection
 from app.modules.coding import commitments_view, control_room, provider_quota, relay_monitor
 from app.modules.coding.control_room import RegistryRow, parse_registry, short_title
 from app.modules.coding.runtime_truth import CANONICAL_RUNTIME_REPOSITORY
+from app.modules.coding.shared_reading import SharedReading
 from app.modules.coding.waits import ActivityWait, read_waits
 from app.modules.process_stack import dynamic_jobs
 
@@ -228,7 +229,7 @@ def _supervisor_rows(now: datetime, registry: dict[str, RegistryRow],
     root = relay_monitor.control_root()
     if not root.is_dir():
         raise OSError("owner_state_missing")
-    snap = snapshot() if snapshot else relay_monitor.snapshot(now)
+    snap = snapshot() if snapshot else relay_monitor.recent_snapshot(now)
     if snap.get("state") == "refused":
         raise OSError("snapshot_refused")
     mission = snap.get("mission")
@@ -589,6 +590,9 @@ def _work_items(rows: list[ActivityRow], workspace_id: str) -> list[dict[str, An
     return items
 
 
+_OFFLINE = SharedReading()
+
+
 def local_evidence(workspace_id: str | None = None) -> dict[str, Any]:
     """Offline Adesso aggregates for private chat. Exclude titles, logs, quota and wait refreshes."""
     now = datetime.now(UTC)
@@ -600,7 +604,10 @@ def local_evidence(workspace_id: str | None = None) -> dict[str, Any]:
         if not any((root / name).exists() for name in ("serve.lock", "missions", "STOP", "roadmap.json")):
             raise OSError("owner_state_missing")
         # The panel's full monitor resolves the checkout and enriches the ledger via Git.
-        snap = relay_monitor.observe().snapshot(root, relay_monitor.REPO_ROOT, now, ledger=lambda _: [])
+        snap = _OFFLINE.get(str(root), lambda: relay_monitor.observe().snapshot(
+            root, relay_monitor.REPO_ROOT, now, ledger=lambda _: []))
+        if snap is None:
+            raise OSError("owner_state_slow")
         state = snap.get("state")
         if state in MISSION_WORDS or state in ("idle", "verified_complete"):
             supervisor = state
@@ -643,7 +650,7 @@ def local_evidence(workspace_id: str | None = None) -> dict[str, Any]:
 
 def read(now: datetime | None = None) -> ActivityRead:
     now = now or datetime.now(UTC)
-    snapshot = functools.cache(lambda: relay_monitor.snapshot(now))  # read once for the rows and for the waits
+    snapshot = functools.cache(lambda: relay_monitor.recent_snapshot(now))  # read once for the rows and for the waits
     rows, groups = _panel_rows(now, snapshot)
     downloads: list[ActivityRow] = []
     try:
