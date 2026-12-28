@@ -15,6 +15,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal
 
+from app.modules.coding.shared_reading import SharedReading
 from app.modules.local_ai.runtime.host_start import check_receipt, write_service_control_request
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -215,6 +216,15 @@ def snapshot(now: datetime | None = None) -> dict[str, Any]:
     )
 
 
+_SHARED = SharedReading()
+
+
+def recent_snapshot(now: datetime | None = None) -> dict[str, Any]:
+    """The same state for whoever only shows it: one reading serves every page that asks meanwhile."""
+    return _SHARED.get(str(control_root()), lambda: snapshot(now) if now else snapshot()) or {
+        "state": "unknown", "reason": "owner_state_slow"}
+
+
 def timeline(cursor: str | None, *, start: str = "turn", limit: int = 200) -> dict[str, Any]:
     """The next bounded page of the live turn's timeline after an opaque cursor. Raises ValueError on a cursor
     that is not one this endpoint issued."""
@@ -335,6 +345,7 @@ def control_supervisor(action: Literal["pause", "resume", "graceful_restart", "s
                 lock.release()
     finally:
         control_lock.release()
+        _SHARED.forget()  # what the pages show next must already tell this
     return {"state": "ok", "action": action, "snapshot": snapshot(now=now)}
 
 
@@ -365,4 +376,5 @@ def answer_question(question_id: str, option_index: int | None = None, custom_te
     now = datetime.now(UTC)
     result = ro.record_answer(root, repo, question_id, answer[len(prefix):], source="Jarvis UI",
                               author="maintainer (jarvis-ui)")
+    _SHARED.forget()
     return {**result, "snapshot": snapshot(now=now)} if result["state"] == "ok" else result

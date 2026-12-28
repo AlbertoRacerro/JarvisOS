@@ -387,7 +387,7 @@ def _require_runtime_repository(repository: str) -> None:
 def relay_monitor_snapshot(repository: str) -> dict[str, object]:
     """Read-only spec 205 owner snapshot: mission, task, state and reason. Never locks or writes."""
     _require_runtime_repository(repository)
-    return relay_monitor.snapshot()
+    return relay_monitor.recent_snapshot()
 
 
 @router.get("/commitments")

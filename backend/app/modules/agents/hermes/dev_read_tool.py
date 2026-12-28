@@ -309,7 +309,7 @@ def _supervisor_days(days: int, repo_root: Path) -> list[dict[str, Any]]:
 def _handle_supervisor(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
     home_str = str(Path.home())
     try:
-        snap = relay_monitor.snapshot()
+        snap = relay_monitor.recent_snapshot()
     except Exception as exc:
         snap = {"state": "unknown", "reason": f"snapshot_error:{type(exc).__name__}"}
     scrubbed = _scrub_value(snap, home_str)
