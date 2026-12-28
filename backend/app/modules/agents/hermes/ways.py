@@ -14,6 +14,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from app.modules.agents.hermes.effort_choice import LEVELS, level
+
 logger = logging.getLogger(__name__)
 
 WAYS_EVENT = "chat.ways"
@@ -246,8 +248,9 @@ MAX_NEEDS = 3
 _SCHEMA: dict[str, object] = {
     "type": "object", "properties": {"ways": {
         "type": "array", "items": {"type": "string", "enum": list(WAYS)}, "maxItems": MAX_WAYS}, "needs": {
-        "type": "array", "items": {"type": "string", "enum": list(NEEDS)}, "maxItems": MAX_NEEDS}},
-    "required": ["ways", "needs"], "additionalProperties": False,
+        "type": "array", "items": {"type": "string", "enum": list(NEEDS)}, "maxItems": MAX_NEEDS},
+        "effort": {"type": "string", "enum": ["low", "medium", "high"]}},
+    "required": ["ways", "needs", "effort"], "additionalProperties": False,
 }
 _REQUEST = (
     "Say which ways of working the user's message asks for. Do not answer the message. Usually none. Choose one only if "
@@ -258,21 +261,32 @@ _REQUEST = (
     + "\n\nApart from that, say what the message needs at hand. An order to note, draw, start, change or undo something, "
     "and a choice already made, are only needs: for them the ways of working stay an empty list. Nothing of these: empty list.\n"
     + "\n".join(f"{name}: {when}." for name, (when, _tools) in NEEDS.items())
+    + f"\n\nLast, say how much reasoning the answer needs.\n{LEVELS}\n\n"
+    # A small model asked for a form may copy the form itself: it is shown one filled in.
+    'Reply with one line of JSON filled in for this message and nothing else, like {"ways": [], "needs": ["costs"], "effort": "medium"} '
+    'or {"ways": ["explore"], "needs": [], "effort": "high"}.'
 )
+_READ_ONCE = "\n\n-- end of the instructions --\n\n"  # what stands before it is the same for every message
 
 
 def recognise_ways(question: str, previous: Sequence[str], *, closing: str = "", runner: Callable[..., Any], route_class: str | None,
-                   workspace_id: str | None, session: str) -> list[str]:
-    """The ways this message asks for, at most two, then what it needs. Reading fails: an ordinary answer, never a lost one."""
+                   workspace_id: str | None, session: str, on_effort: Callable[[str], None] | None = None) -> list[str]:
+    """The ways this message asks for, at most two, then what it needs; `on_effort` hears how much reasoning it needs.
+
+    One question for all three: each one keeps the user waiting. Reading fails: an ordinary answer, never a lost one.
+    """
     before = (f"The previous message asked for: {', '.join(previous)}. Asking for more of the same means it again.\n\n"
               if previous else "")
     if closing.strip():  # "yes, do it" says nothing without what was offered
         before += f"Jarvis's previous answer ended with:\n{closing.strip()[-400:]}\n(\"Thanks\" is not a yes.)\n\n"
     try:
-        outcome = runner(user_prompt=f"{_REQUEST}\n\n{before}Message:\n{question}", task_kind="general",
-                         route_class=route_class, workspace_id=workspace_id, max_output_tokens=90, temperature=0.0,
-                         structured_output_schema=_SCHEMA, metadata={"reasoning_effort": "none", "session": session})
+        outcome = runner(user_prompt=f"{_REQUEST}{_READ_ONCE}{before}Message:\n{question}", task_kind="general",
+                         route_class=route_class, workspace_id=workspace_id, max_output_tokens=110, temperature=0.0,
+                         structured_output_schema=_SCHEMA,
+                         metadata={"reasoning_effort": "none", "session": session, "read_once_until": _READ_ONCE})
         found = json.loads(outcome.response.text)
+        if on_effort is not None and "effort" in found:
+            on_effort(level(found["effort"]))
         return [*[name for name in dict.fromkeys(found["ways"]) if name in WAYS][:MAX_WAYS],
                 *[name for name in dict.fromkeys(found.get("needs", [])) if name in NEEDS][:MAX_NEEDS]]
     except Exception as exc:  # noqa: BLE001 - the answer matters more than its form
@@ -332,6 +346,21 @@ def interaction_follow(connection: sqlite3.Connection, interaction_id: str) -> l
         return [name for name in found if name in NEEDS] if "show" in found else None
     except (sqlite3.OperationalError, ValueError):
         return None
+
+
+def thread_needs(connection: sqlite3.Connection, thread_id: str) -> list[str]:
+    """What the conversation has needed at hand so far, in the order it was first needed.
+
+    Its tools stay: "and the others?" still has them. A flowsheet is asked for each time: it also changes which page counts.
+    """
+    try:
+        rows = connection.execute(
+            "SELECT payload FROM events WHERE event_type = ? AND target_id IN "
+            "(SELECT id FROM ai_thread_interactions WHERE thread_id = ?) ORDER BY rowid", (WAYS_EVENT, thread_id)).fetchall()
+        return list(dict.fromkeys(name for row in rows for name in json.loads(row["payload"]).get("ways", [])
+                                  if name in NEEDS and name != "flowsheet"))
+    except (sqlite3.OperationalError, ValueError):
+        return []
 
 
 def previous_ways(connection: sqlite3.Connection, thread_id: str, interaction_id: str | None) -> list[str]:
