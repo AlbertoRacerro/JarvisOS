@@ -127,3 +127,20 @@ def _ws(client, url):
     from tests.test_216_case_runs import _ws as existing_ws
 
     return existing_ws(client, url)
+
+
+def test_smooth_pipe_readers_allow_combined_bytes_over_per_file_cap(tmp_path, monkeypatch):
+    _all(tmp_path)
+    directory = tmp_path / "postProcessing" / casegen.FIELD_3D_FUNCTION / "100"
+    cap = max(path.stat().st_size for path in directory.glob("*.vtk")) + 1
+    monkeypatch.setattr(field_export, "MAX_FILE_BYTES", cap)
+    assert sum(path.stat().st_size for path in directory.glob("*.vtk")) > cap
+    assert field_export.read_field_surfaces_3d(tmp_path)["status"] == "available"
+
+    slice_dir = tmp_path / "postProcessing/pipe_fields/100"
+    slice_dir.mkdir(parents=True)
+    (slice_dir / "p.vtk").write_text(GEOM + "POINT_DATA 4\nSCALARS p float\nLOOKUP_TABLE default\n1 2 3 4\n")
+    (slice_dir / "U.vtk").write_text(GEOM + "POINT_DATA 4\nVECTORS U float\n1 0 0 2 0 0 3 4 0 0 0 0\n")
+    files = list(slice_dir.glob("*.vtk"))
+    assert max(path.stat().st_size for path in files) <= cap < sum(path.stat().st_size for path in files)
+    assert field_export.read_field_slice(tmp_path)["status"] == "available"

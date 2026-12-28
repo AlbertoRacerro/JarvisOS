@@ -18,6 +18,8 @@ import json
 import math
 import os
 import re
+import shutil
+import stat
 import tempfile
 import time
 from collections import deque
@@ -31,9 +33,14 @@ from pydantic import BaseModel, ConfigDict
 
 from app.modules.bluecad.cfd_pipe.foam_dict import fmt_scalar, render
 from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
+    GENERIC_FIELDS_3D_FLOW_FUNCTION,
+    GENERIC_FIELDS_3D_WALL_FUNCTION,
+    GenericFlowPostprocessAdmission,
     GenericFlowSettingsAdmission,
+    admit_generic_flow_postprocess_settings,
     generic_flow_run_limits,
 )
+from app.modules.bluecad.cfd_pipe.mesh_limits import LIMIT_FIELDS
 from app.modules.bluecad.cfd_pipe.mesh_reading import (
     MeshReadingError,
     cell_geometry,
@@ -104,6 +111,10 @@ class GenericFlowExecution(BaseModel):
     solver_mode: str
     settings: dict[str, Any] = {}
     setup_digest: str
+    postprocess_settings: dict[str, Any] = {}
+    postprocess_setup_digest: str | None = None
+    postprocess_export_valid: bool | None = None
+    postprocess_export_error: str | None = None
     mesh_run_id: str
     candidate_digest: str
     mesh_setup_digest: str
@@ -300,12 +311,84 @@ def _wall_alphat_bc(simulation_type: str, thermal_mode: str, prt: float) -> dict
     return {"type": "fixedValue", "value": "uniform 0"}
 
 
+def _generic_3d_surface_functions(
+    solver_mode: str,
+    sim_type: str,
+    patches: Mapping[str, str],
+    resolved_post: GenericFlowPostprocessAdmission,
+) -> dict[str, Any]:
+    """Build OpenFOAM v2412 ``generic_fields_3d_flow`` and ``generic_fields_3d_wall`` function objects."""
+    if not isinstance(patches, Mapping) or set(patches) not in (set(PATCH_ROLES), set(ENCLOSURE_ONLY_ROLES)):
+        raise ValueError(f"patches must map exactly {PATCH_ROLES} or {ENCLOSURE_ONLY_ROLES}")
+    for role, patch_name in patches.items():
+        if not isinstance(patch_name, str) or not _WORD.fullmatch(patch_name) or patch_name == "background":
+            raise ValueError(f"invalid patch name {patch_name!r} for role {role!r}")
+    if solver_mode not in {"simpleFoam", "buoyantBoussinesqSimpleFoam"} or not resolved_post.values["surfaces_enabled"]:
+        return {}
+
+    inlet_p = patches["inlet"]
+    outlet_p = patches["outlet"]
+    enc_p = patches["enclosure_wall"]
+    solid_p = patches.get("solid_wall")
+    wall_patches = (enc_p,) if solid_p is None else (enc_p, solid_p)
+    flow_patches = (enc_p, inlet_p, outlet_p) if solid_p is None else (enc_p, solid_p, inlet_p, outlet_p)
+    thermal = solver_mode == "buoyantBoussinesqSimpleFoam"
+    flow_fields = ("p_rgh", "U", "T") if thermal else ("p", "U")
+    flow_surfaces: list[dict[str, Any]] = [
+        {patch_name: {"type": "patch", "patches": (patch_name,), "interpolate": "true"}}
+        for patch_name in flow_patches
+    ]
+    for plane in resolved_post.values["cutting_planes"]:
+        plane_name = f"plane_{plane['name']}"
+        flow_surfaces.append({
+            plane_name: {
+                "type": "cuttingPlane",
+                "planeType": "pointAndNormal",
+                "interpolate": "true",
+                "pointAndNormalDict": {
+                    "basePoint": tuple(plane["point_m"]),
+                    "normalVector": tuple(plane["normal"]),
+                },
+            }
+        })
+    wall_fields = ("wallShearStress", "yPlus") if sim_type == "RAS" else ("wallShearStress",)
+    wall_surfaces: list[dict[str, Any]] = [
+        {patch_name: {"type": "patch", "patches": (patch_name,), "interpolate": "true"}}
+        for patch_name in wall_patches
+    ]
+    return {
+        GENERIC_FIELDS_3D_FLOW_FUNCTION: {
+            "type": "surfaces",
+            "libs": ('"libsampling.so"',),
+            "surfaceFormat": "vtk",
+            "formatOptions": {"vtk": {"legacy": "true", "format": "ascii"}},
+            "interpolationScheme": "cellPoint",
+            "interpolate": "true",
+            "writeControl": "writeTime",
+            "fields": flow_fields,
+            "surfaces": flow_surfaces,
+        },
+        GENERIC_FIELDS_3D_WALL_FUNCTION: {
+            "type": "surfaces",
+            "libs": ('"libsampling.so"',),
+            "surfaceFormat": "vtk",
+            "formatOptions": {"vtk": {"legacy": "true", "format": "ascii"}},
+            "interpolationScheme": "cellPoint",
+            "interpolate": "true",
+            "writeControl": "writeTime",
+            "fields": wall_fields,
+            "surfaces": wall_surfaces,
+        },
+    }
+
+
 def generic_flow_dictionaries(
     admission: GenericFlowSettingsAdmission,
     patches: Mapping[str, str],
     inlet_area_m2: float,
     *,
     stop_now: bool = False,
+    postprocess: GenericFlowPostprocessAdmission | None = None,
 ) -> dict[str, str]:
     """Render all ``0/*``, ``constant/*``, and ``system/*`` OpenFOAM v2412 dictionaries.
 
@@ -639,6 +722,13 @@ def generic_flow_dictionaries(
             "writeControl": "writeTime",
             "log": "false",
         }
+
+    resolved_post = (
+        admit_generic_flow_postprocess_settings(None, None, reserved_patch_names=patches.values())
+        if postprocess is None
+        else postprocess
+    )
+    functions.update(_generic_3d_surface_functions(solver_mode, sim_type, patches, resolved_post))
 
     control = {
         "application": solver_mode,
@@ -1402,6 +1492,7 @@ def _ask_safe_stop(
     patches: Mapping[str, str],
     inlet_area_m2: float,
     case_dir: Path,
+    postprocess: GenericFlowPostprocessAdmission | None = None,
 ) -> bool:
     """Ask OpenFOAM to write fields and stop cleanly between iterations.
 
@@ -1412,7 +1503,9 @@ def _ask_safe_stop(
     path = case_dir / "system" / "controlDict"
     rewrite = path.with_suffix(".stop")
     try:
-        stop_dict = generic_flow_dictionaries(admission, patches, inlet_area_m2, stop_now=True)["system/controlDict"]
+        stop_dict = generic_flow_dictionaries(
+            admission, patches, inlet_area_m2, stop_now=True, postprocess=postprocess
+        )["system/controlDict"]
         rewrite.write_text(stop_dict, encoding="utf-8")
         later = path.stat().st_mtime + 3600
         os.utime(rewrite, (later, later))
@@ -1421,6 +1514,28 @@ def _ask_safe_stop(
     except OSError:
         rewrite.unlink(missing_ok=True)
         return False
+
+
+def _clean_generic_3d_surface_outputs(case_dir: Path) -> None:
+    """Remove only the two managed exports, refusing links and failed cleanup."""
+    post_root = case_dir / "postProcessing"
+    if post_root.is_symlink():
+        raise OSError("postProcessing is a symlink")
+    try:
+        post_fd = os.open(post_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
+    try:
+        for func_name in (GENERIC_FIELDS_3D_FLOW_FUNCTION, GENERIC_FIELDS_3D_WALL_FUNCTION):
+            try:
+                mode = os.stat(func_name, dir_fd=post_fd, follow_symlinks=False).st_mode
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISDIR(mode):
+                raise OSError(f"postProcessing/{func_name} is not a real directory")
+            shutil.rmtree(func_name, dir_fd=post_fd)
+    finally:
+        os.close(post_fd)
 
 
 def execute_generic_flow(
@@ -1434,6 +1549,7 @@ def execute_generic_flow(
     current_candidate_digest: str,
     current_mesh_setup_digest: str,
     expected_setup_digest: str | None = None,
+    postprocess: GenericFlowPostprocessAdmission | None = None,
     registry_path: Path | None = None,
     cancel: Event | None = None,
     keep_last: Event | None = None,
@@ -1499,6 +1615,19 @@ def execute_generic_flow(
     except ValueError as exc:
         return refused(str(exc))
 
+    try:
+        resolved_postprocess = admit_generic_flow_postprocess_settings(
+            None if postprocess is None else postprocess.values,
+            None if postprocess is None else postprocess.sources,
+            reserved_patch_names=patches.values(),
+        )
+    except ValueError as exc:
+        return refused(str(exc), patches=patches)
+    postprocess_payload = {
+        "values": dict(resolved_postprocess.values),
+        "sources": dict(resolved_postprocess.sources),
+    }
+
     coverage = generic_flow_coverage(
         mesh_run_id=mesh_run_id,
         mesh_run_record=mesh_run_record,
@@ -1508,7 +1637,11 @@ def execute_generic_flow(
     )
 
     solver_tool_id = _solver_tool_id(solver_mode)
-    needed_tools = (solver_tool_id, *PARALLEL_TOOLS) if processors > 1 else (solver_tool_id,)
+    needed_tools: tuple[str, ...] = (solver_tool_id,)
+    if processors > 1:
+        needed_tools += PARALLEL_TOOLS
+        if resolved_postprocess.values["surfaces_enabled"]:
+            needed_tools += ("openfoam_postprocess",)
     try:
         resolved_tools = {tid: resolve_tool(tid, registry_path) for tid in needed_tools}
     except ToolRegistryError as exc:
@@ -1539,7 +1672,7 @@ def execute_generic_flow(
         if _sha(dst_file.read_bytes()) != recorded_sha[filename]:
             return refused(f"constant/polyMesh/{filename} digest mismatch after copy")
 
-    dictionaries = generic_flow_dictionaries(admission, patches, inlet_area_m2)
+    dictionaries = generic_flow_dictionaries(admission, patches, inlet_area_m2, postprocess=resolved_postprocess)
     for relative, text in dictionaries.items():
         path = case_dir / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1595,7 +1728,7 @@ def execute_generic_flow(
                 ):
                     return
                 user_stop_attempted = True
-                if _ask_safe_stop(admission, patches, inlet_area_m2, case_dir):
+                if _ask_safe_stop(admission, patches, inlet_area_m2, case_dir, resolved_postprocess):
                     stop_rewritten = True
                     user_stopped_kept = True
                 elif on_log is not None:
@@ -1607,7 +1740,7 @@ def execute_generic_flow(
                 if step_exited or (stream is not None and stream.solver_reported_end) or stop_rewritten or auto_stop_attempted:
                     return
                 auto_stop_attempted = True
-                if _ask_safe_stop(admission, patches, inlet_area_m2, case_dir):
+                if _ask_safe_stop(admission, patches, inlet_area_m2, case_dir, resolved_postprocess):
                     stop_rewritten = True
 
         def handle_stdout(chunk: str) -> None:
@@ -1742,6 +1875,8 @@ def execute_generic_flow(
             tool_runs=tuple(tool_runs), files=files, iterations=rows, coverage=coverage,
         )
 
+    postprocess_export_valid: bool | None = None
+    postprocess_export_error: str | None = None
     if processors > 1:
         res_rec, _, err_rec, _ = run_step(
             "openfoam_reconstructpar", ["-latestTime", "-case", str(case_dir)],
@@ -1766,6 +1901,51 @@ def execute_generic_flow(
                 files=files, iterations=rows, coverage=coverage,
             )
 
+        if resolved_postprocess.values["surfaces_enabled"] and _latest_time_dir(case_dir, allow_zero=False) is not None:
+            sim_type_str = str(v.get("simulationType", "RAS"))
+            functions = _generic_3d_surface_functions(
+                solver_mode, sim_type_str, patches, resolved_postprocess,
+            )
+            post_fields = (
+                *functions[GENERIC_FIELDS_3D_FLOW_FUNCTION]["fields"],
+                *functions[GENERIC_FIELDS_3D_WALL_FUNCTION]["fields"],
+            )
+            dict_path = case_dir / "system" / "postProcess3dDict"
+            dict_path.write_text(
+                render("dictionary", "system", "postProcess3dDict", {"functions": functions}),
+                encoding="utf-8",
+            )
+            try:
+                _clean_generic_3d_surface_outputs(case_dir)
+            except OSError:
+                postprocess_export_error = "openfoam_postprocess: unsafe output path or cleanup failed"
+            if postprocess_export_error is None:
+                res_post, _, err_post, _ = run_step(
+                    "openfoam_postprocess",
+                    [
+                        "-case", str(case_dir),
+                        "-dict", "system/postProcess3dDict",
+                        "-latestTime",
+                        "-fields", f"({' '.join(post_fields)})",
+                    ],
+                    "postProcess3d.log", parse_residuals=False,
+                )
+                if res_post is not None and res_post.survivors:
+                    return refused(
+                        f"openfoam_postprocess: processes {', '.join(map(str, res_post.survivors))} were left in its session",
+                        patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
+                        files=files, iterations=rows, limit=res_post.limit, coverage=coverage,
+                    )
+                if err_post is not None:
+                    postprocess_export_error = f"openfoam_postprocess: {err_post}"
+                elif res_post.limit is not None or res_post.code is not None or res_post.returncode != 0:
+                    post_error = (
+                        res_post.code
+                        or (str(res_post.limit.get("name", "limit")) if res_post.limit else f"exit_{res_post.returncode}")
+                    )
+                    postprocess_export_error = f"openfoam_postprocess: {post_error}"
+            postprocess_export_valid = postprocess_export_error is None
+
     kept_stop = solver_user_stopped_kept and max(row.iteration for row in rows) < int(v["endTime"])
     passed = False if kept_stop else converged(rows, req_fields, residual_target)
     final_time, observables, obs_errors = parse_generic_flow_observables(
@@ -1787,6 +1967,10 @@ def execute_generic_flow(
         solver_mode=solver_mode,
         settings=settings_payload,
         setup_digest=admission.setup_digest,
+        postprocess_settings=postprocess_payload,
+        postprocess_setup_digest=resolved_postprocess.postprocess_setup_digest,
+        postprocess_export_valid=postprocess_export_valid,
+        postprocess_export_error=postprocess_export_error,
         mesh_run_id=mesh_run_id,
         candidate_digest=current_candidate_digest,
         mesh_setup_digest=current_mesh_setup_digest,
@@ -1803,3 +1987,154 @@ def execute_generic_flow(
         observable_errors=obs_errors,
         coverage=coverage,
     )
+
+
+def repostprocess_generic_flow(
+    admission: GenericFlowSettingsAdmission,
+    postprocess: GenericFlowPostprocessAdmission,
+    *,
+    patches: Mapping[str, str],
+    case_dir: Path,
+    final_time: str | None,
+    registry_path: Path | None = None,
+    before_run: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Re-sample 3D surfaces on a finished, reconstructed steady generic CFD case via ``openfoam_postprocess``."""
+    solver_mode = str(admission.values.get("solver_mode", ""))
+    if solver_mode not in {"simpleFoam", "buoyantBoussinesqSimpleFoam"}:
+        return {
+            "status": "refused",
+            "precondition_failed": True,
+            "reason": f"3D surface post-process re-sampling is not supported for {solver_mode}.",
+        }
+    case_dir = Path(case_dir).resolve()
+    if not (case_dir / "constant" / "polyMesh").is_dir():
+        return {
+            "status": "refused",
+            "precondition_failed": True,
+            "reason": "Case directory has no constant/polyMesh.",
+        }
+    if not final_time or not (case_dir / str(final_time)).is_dir():
+        return {
+            "status": "refused",
+            "precondition_failed": True,
+            "reason": "Case has no reconstructed final_time directory for post-process re-sampling.",
+        }
+
+    if not isinstance(patches, Mapping):
+        return {
+            "status": "refused",
+            "precondition_failed": True,
+            "reason": "Run record patches must be a mapping.",
+        }
+    try:
+        resolved_post = admit_generic_flow_postprocess_settings(
+            postprocess.values,
+            postprocess.sources,
+            reserved_patch_names=patches.values(),
+        )
+        sim_type = str(admission.values.get("simulationType", "RAS"))
+        surface_functions = _generic_3d_surface_functions(solver_mode, sim_type, patches, resolved_post)
+        postprocess_dict_text = (
+            render("dictionary", "system", "postProcess3dDict", {"functions": surface_functions})
+            if surface_functions
+            else None
+        )
+    except ValueError as exc:
+        return {
+            "status": "refused",
+            "precondition_failed": True,
+            "reason": f"Invalid patches or post-process settings: {exc}",
+        }
+
+    postprocess_payload = {
+        "values": dict(resolved_post.values),
+        "sources": dict(resolved_post.sources),
+    }
+
+    try:
+        tool_info = resolve_tool("openfoam_postprocess", registry_path)
+    except ToolRegistryError as exc:
+        safe_msg = re.sub(r"(?:[A-Za-z]:[\\/][^\s'\"]+|/[^\s'\"]+)", "<path>", exc.message)
+        return {
+            "status": "refused",
+            "precondition_failed": True,
+            "reason": f"{exc.code}: {safe_msg}",
+        }
+
+    tool_versions = {"openfoam_postprocess": tool_info["version_pin"]}
+    if postprocess_dict_text is not None:
+        dict_path = case_dir / "system" / "postProcess3dDict"
+        dict_path.parent.mkdir(parents=True, exist_ok=True)
+        dict_path.write_text(postprocess_dict_text, encoding="utf-8")
+
+    # Preconditions passed: notify caller right before touching existing 3D surface exports.
+    if before_run is not None:
+        before_run()
+
+    try:
+        _clean_generic_3d_surface_outputs(case_dir)
+    except OSError:
+        return {"status": "refused", "reason": "openfoam_postprocess: unsafe output path or cleanup failed"}
+
+    tool_runs: list[dict[str, Any]] = []
+    if resolved_post.values["surfaces_enabled"]:
+        wall_seconds = float(
+            admission.values.get("wall_seconds", LIMIT_FIELDS["wall_seconds"].default)
+        )
+        post_fields = (
+            *surface_functions[GENERIC_FIELDS_3D_FLOW_FUNCTION]["fields"],
+            *surface_functions[GENERIC_FIELDS_3D_WALL_FUNCTION]["fields"],
+        )
+        args = [
+            "-case", str(case_dir),
+            "-dict", "system/postProcess3dDict",
+            "-time", str(final_time),
+            "-fields", f"({' '.join(post_fields)})",
+        ]
+        result = run_tool(
+            "openfoam_postprocess",
+            args,
+            case_dir,
+            wall_seconds,
+            registry_path,
+            limits=generic_flow_run_limits(admission, case_dir, wall_seconds),
+        )
+        output = result.stdout + result.stderr
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", prefix="postProcess3d-", suffix=".log",
+            dir=case_dir, delete=False,
+        ) as log_file:
+            log_file.write(output)
+            log_name = Path(log_file.name).name
+        tool_runs.append({
+            "tool": "openfoam_postprocess",
+            "log": log_name,
+            "log_sha256": _sha(output.encode("utf-8")),
+            "returncode": result.returncode,
+            "code": result.code,
+            "usage": result.usage,
+            "survivors": list(result.survivors),
+        })
+        if result.limit is not None or result.code is not None or result.returncode != 0:
+            return {
+                "status": "refused",
+                "reason": f"openfoam_postprocess: {result.code or f'exit_{result.returncode}'}",
+                "tool_versions": tool_versions,
+                "tool_runs": tool_runs,
+            }
+        if result.survivors:
+            return {
+                "status": "refused",
+                "reason": f"openfoam_postprocess: processes {', '.join(map(str, result.survivors))} were left in its session",
+                "tool_versions": tool_versions,
+                "tool_runs": tool_runs,
+            }
+
+    return {
+        "status": "finished",
+        "postprocess_settings": postprocess_payload,
+        "postprocess_setup_digest": resolved_post.postprocess_setup_digest,
+        "tool_versions": tool_versions,
+        "tool_runs": tool_runs,
+    }

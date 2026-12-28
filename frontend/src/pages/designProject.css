@@ -335,14 +335,16 @@
 .design-project__viewport { grid-template-rows: auto minmax(0, 1fr); align-content: stretch; }
 /* The assistant floats over this corner: the last control can be scrolled clear of it. */
 .design-project__body--components > .design-project__inspector { padding-bottom: 9rem; }
-.space3d-part { position: relative; display: grid; grid-template-rows: minmax(12rem, 1fr) auto; gap: .8rem; min-width: 0; min-height: 0; }
-.space3d-part__message { position: absolute; inset: 3.2rem auto auto 1rem; margin: 0; color: var(--color-text-secondary); }
+.space3d-part { position: relative; display: grid; grid-template-rows: minmax(12rem, 1fr) auto auto; gap: .8rem; min-width: 0; min-height: 0; }
+.space3d-part__messages { display: grid; gap: .35rem; min-width: 0; }
+.space3d-part__message { margin: 0; color: var(--color-text-secondary); }
+.space3d-part__message.design-project__error { color: var(--color-status-danger-text); }
 @media (max-width: 1100px) {
   .design-project__header { grid-template-columns: minmax(0, 1fr) auto; }
   .design-project__version { grid-column: 2; }
   .design-project__stages { grid-row: 2; grid-column: 1 / -1; }
 }
-@media (max-width: 850px) { .design-project { height: auto; overflow: visible; } .design-project > .design-project__body { flex: none; } .design-project__version { max-width: 100%; margin-inline-end: 0; } .space3d-part { grid-template-rows: 22rem auto; } }
+@media (max-width: 850px) { .design-project { height: auto; overflow: visible; } .design-project > .design-project__body { flex: none; } .design-project__version { max-width: 100%; margin-inline-end: 0; } .space3d-part { grid-template-rows: 22rem auto auto; } }
 
 /* Physics panels live in the inspector column: no box in a box, one column, long lists scroll inside. */
 .design-project__inspector { container: design-inspector / inline-size; }

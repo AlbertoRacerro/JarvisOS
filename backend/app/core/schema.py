@@ -60,8 +60,12 @@ SCHEMA_RESULT_REQUIREMENTS_MIGRATION_ID = "0049_requirements_on_results"
 SCHEMA_RESULT_REQUIREMENTS_MIGRATION_NAME = "Requirement margin and the calculated result it was set on"
 SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_ID = "0050_design_component_light_setups"
 SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_NAME = "Design component light history setups and undo snapshots"
-CURRENT_SCHEMA_MIGRATION_ID = SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_ID
-CURRENT_SCHEMA_MIGRATION_NAME = SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_NAME
+SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_SETUPS_MIGRATION_ID = "0051_design_component_generic_cfd_postprocess_setups"
+SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_SETUPS_MIGRATION_NAME = "Design component generic CFD 3D post-process setups"
+SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_UNDO_MIGRATION_ID = "0052_design_component_generic_cfd_postprocess_undo"
+SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_UNDO_MIGRATION_NAME = "Design component generic CFD 3D post-process undo snapshots"
+CURRENT_SCHEMA_MIGRATION_ID = SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_UNDO_MIGRATION_ID
+CURRENT_SCHEMA_MIGRATION_NAME = SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_UNDO_MIGRATION_NAME
 
 SCHEMA_MIGRATION_RECORDS = [
     {
@@ -197,6 +201,16 @@ SCHEMA_MIGRATION_RECORDS = [
     {
         "migration_id": SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_ID,
         "name": SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_NAME,
+        "checksum": None,
+    },
+    {
+        "migration_id": SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_SETUPS_MIGRATION_ID,
+        "name": SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_SETUPS_MIGRATION_NAME,
+        "checksum": None,
+    },
+    {
+        "migration_id": SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_UNDO_MIGRATION_ID,
+        "name": SCHEMA_DESIGN_GENERIC_CFD_POSTPROCESS_UNDO_MIGRATION_NAME,
         "checksum": None,
     },
 ]
@@ -341,6 +355,28 @@ SCHEMA_STATEMENTS = [
     """,
     """
     CREATE TABLE IF NOT EXISTS design_component_generic_cfd_undo (
+        undo_token TEXT PRIMARY KEY,
+        component_id TEXT NOT NULL,
+        previous_row_json TEXT,
+        created_revision INTEGER NOT NULL,
+        created_setup_digest TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        consumed_at TEXT,
+        FOREIGN KEY (component_id) REFERENCES design_components(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS design_component_generic_cfd_postprocess_setups (
+        component_id TEXT PRIMARY KEY,
+        settings_json TEXT NOT NULL,
+        postprocess_setup_digest TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        updated_by TEXT NOT NULL,
+        FOREIGN KEY (component_id) REFERENCES design_components(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS design_component_generic_cfd_postprocess_undo (
         undo_token TEXT PRIMARY KEY,
         component_id TEXT NOT NULL,
         previous_row_json TEXT,
@@ -1000,6 +1036,8 @@ SCHEMA_INDEX_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_case_verdicts_workspace ON case_verdicts(workspace_id)",
     "CREATE INDEX IF NOT EXISTS idx_design_component_generic_cfd_undo_component "
     "ON design_component_generic_cfd_undo(component_id, consumed_at)",
+    "CREATE INDEX IF NOT EXISTS idx_design_component_generic_cfd_postprocess_undo_component "
+    "ON design_component_generic_cfd_postprocess_undo(component_id, consumed_at)",
     "CREATE INDEX IF NOT EXISTS idx_design_component_light_undo_component "
     "ON design_component_light_undo(component_id, consumed_at)",
 ]
