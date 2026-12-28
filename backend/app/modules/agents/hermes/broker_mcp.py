@@ -46,7 +46,7 @@ _DECISION_TOOL = {
 _DEV_READ_TOOL = {
     "name": "jarvis_dev_read",
     "description": ("Read JarvisOS development, supervisor, quota, or runtime-health state. op=supervisor with days=N "
-                    "tells in one call what the supervisor did day by day."),
+                    "tells in one call what the supervisor and its agents did day by day: enough for a summary."),
     "inputSchema": {
         "type": "object",
         "properties": {
