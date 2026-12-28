@@ -75,7 +75,8 @@ _REPO_READ_TOOL = {
     "name": "jarvis_repo_read",
     "description": (
         "Read, search, list, or check provenance in the public repo or a loaded pack. "
-        "op=calls with query=<function name>: who calls it and what it calls, in one step."
+        "op=calls with query=<function name>: its direct callers and callees; "
+        "op=search also finds where it is passed on by name."
     ),
     "inputSchema": {
         "type": "object",
