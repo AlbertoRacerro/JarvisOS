@@ -265,6 +265,14 @@ CHAT_WRITE_AUTHORITY = (
     "Never write files or databases otherwise; jarvis_python is for calculations. "
     "Solvers run only through act tools."
 )
+# The same for a conversation that may also use the shell and edit files: told both, a literal model weighs one against
+# the other instead of working.
+PC_WRITE_AUTHORITY = (
+    "Change things with your tools: files with the shell and file edits, project records and screens with their act "
+    "tools; jarvis_python is for calculations and solvers run only through act tools. "
+    "The result says applied, proposed (the user applies it, not you), refused or stale, and if undoable; "
+    "report that state and never claim a change not reported as applied."
+)
 FINAL_TOOL_RESULT_RULES = (
     "Copy every number exactly from tool results. Fix and retry refused or failed calls; neither means data is missing. "
     "If data is missing but a reasonable engineering default fits, use it, say why, estimate with its reliability, "

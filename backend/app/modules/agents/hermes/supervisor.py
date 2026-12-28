@@ -94,6 +94,7 @@ from app.modules.agents.hermes.worker_shim import (
     FINAL_TOOL_RESULT_RULES,
     HERMES_MIN_WINDOW,
     LOCAL_STEP_SECONDS,
+    PC_WRITE_AUTHORITY,
     PRESENTATION_INSTRUCTIONS,
     RESEARCH_BUDGET_NOTICE,
     STEP_CAP_MESSAGE,
@@ -1478,8 +1479,8 @@ def own_grant_id(live_grants: dict[str, CapabilityGrantRef], capability_id: str,
     """The permission this conversation already has for this tool, when the model miscopied its id. It never grants one:
     a tool without a live permission stays refused."""
     stated = str(given or "none")
-    if documents_only(live_grants) and not is_pc_access_enabled():
-        return stated
+    if documents_only(live_grants) and not is_pc_access_enabled() and (given or capability_id != "jarvis.repo_read"):
+        return stated  # reading the documents is all it may do; a call that states no permission means that one
     if documents_only(live_grants) and capability_id not in _LOCAL_PRIVATE_CAPABILITIES:
         return stated
     held = live_grants.get(stated)
@@ -1898,7 +1899,7 @@ def refusal_message(
     if error_code == "grant_expired":
         return "grant expired: answer with what you have"
     if error_code == "capability_denied":
-        return "unknown grant_id or grant of another capability: use the grant_id given in the system message"
+        return "this conversation has no permission for that tool, or the grant_id is another one's: use a tool you have"
     if error_code == "surface_revision_denied":
         return "the flowsheet changed meanwhile: read it again and use its new base_revision"
     if error_code == "invalid_arguments" and call.capability_id == "jarvis.calc_run":
@@ -3062,7 +3063,7 @@ class HermesSupervisor:
                 call_id=call_id, capability_id=capability_id,
                 status="refused", error_code="capability_denied", completed_at=now,
             )
-            refusal_note = "the call could not be processed: check the tool arguments and grant_id"
+            refusal_note = "the call could not be processed: check the tool arguments"
         except Exception as exc:  # noqa: BLE001 - the model always gets an answer: a lost one would hold the turn
             logger.exception("Jarvis tool failed")
             result = StructuredToolResult(
@@ -3490,7 +3491,12 @@ class HermesSupervisor:
         if self.bench_intermediate_prose:
             self.compact_system_prompt += "\n\n" + INTERMEDIATE_PROSE_INSTRUCTIONS
         if not self.turn_light:
-            self.compact_system_prompt += "\n\n" + CHAT_WRITE_AUTHORITY + "\n\n" + FINAL_TOOL_RESULT_RULES
+            may_edit = any(
+                grant.capability_id == capability and f"mcp__jarvis__{tool}" in (allowed_tools or [])
+                for grant in self.live_grants.values()
+                for capability, tool in (("jarvis.shell_exec", "jarvis_shell"), ("jarvis.file_edit", "jarvis_file_edit")))
+            self.compact_system_prompt += "\n\n".join(
+                ("", PC_WRITE_AUTHORITY if may_edit else CHAT_WRITE_AUTHORITY, FINAL_TOOL_RESULT_RULES))
             window = self._window()
             if window is not None and window >= HERMES_MIN_WINDOW:
                 self.compact_system_prompt += "\n\n" + EARLIER_RESULTS_RULE
