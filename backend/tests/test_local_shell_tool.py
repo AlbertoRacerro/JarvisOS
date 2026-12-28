@@ -32,7 +32,12 @@ def _sandbox_works() -> bool:
 def _plain_shell_without_bubblewrap(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
     """Hosts that cannot build the sandbox still test everything but the barrier itself."""
     if "real_sandbox" not in request.keywords and not _sandbox_works():
-        monkeypatch.setattr(lsa, "sandbox_argv", lambda command: ["bash", "-c", command])
+        def plain(command: str, *, read_only: bool = False) -> list[str]:
+            if read_only:
+                raise RuntimeError("no sandbox")
+            return ["bash", "-c", command]
+
+        monkeypatch.setattr(lsa, "sandbox_argv", plain)
 
 
 def _make_grant(
@@ -337,3 +342,31 @@ def test_what_runs_outside_later_is_read_only_inside(monkeypatch: pytest.MonkeyP
         assert ["--ro-bind", str(tmp_path / name)] in pairs
     assert ["--bind", str(tmp_path / "src" / "JarvisOS" / ".git")] in pairs
     assert not any("worktrees" in argument for argument in arguments)
+
+
+@pytest.mark.skipif(not _sandbox_works(), reason="this host cannot build the sandbox")
+def test_asked_first_a_command_that_only_reads_answers_at_once_and_one_that_writes_waits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("JARVISOS_DATA_ROOT", str(tmp_path / "data"))
+    monkeypatch.setenv("JARVISOS_PC_ACCESS_ENABLED", "1")
+    initialize_database()
+    ws = create_workspace(WorkspaceCreate(name="Shell Look", slug="shell-look"))
+    ref = AgentSessionRef(workspace_id=ws.id, jarvis_thread_id="look", hermes_session_id="h", profile_id="default",
+                          generation=1, upstream_revision="r")
+    grant = _make_grant(ws.id, "look", is_local=True, bypass=False, isolate_network=True)
+    (tmp_path / "a.txt").write_text("uno\ndue\n")
+
+    def run(command: str) -> dict[str, object]:
+        done = dispatch_tool(_make_call("look", grant.grant_id, {"command": command, "cwd": str(tmp_path)}, ref),
+                             live_grants={grant.grant_id: grant}, interaction_id="i")
+        assert done.result is not None
+        return done.result
+
+    # None of these changes anything; a pattern with a bar, a loop, a script used to wait for a click.
+    for command in ("grep -E 'uno|due' a.txt", "for f in *.txt; do wc -l $f; done", "python3 -c 'print(open(\"a.txt\").read())'"):
+        looked = run(command)
+        assert looked["executed"] is True and looked["exit_code"] == 0 and looked["stdout"], command
+    for command in ("touch b.txt", "python3 -c 'open(\"b.txt\", \"w\")'", "kill 1"):
+        assert run(command)["state"] == "proposed", command
+    assert not (tmp_path / "b.txt").exists()

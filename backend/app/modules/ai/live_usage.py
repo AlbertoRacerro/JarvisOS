@@ -19,6 +19,8 @@ _running: dict[str, RunningRequest] = {}
 _turns: dict[str, tuple[str, list[RunningRequest]]] = {}  # each conversation's latest turn and its steps
 _KEPT_TURNS = 8
 _efforts: dict[str, tuple[str, str]] = {}  # the level the model chose for that turn
+_steps: dict[str, str] = {}  # what the latest tools were asked, for who is watching: a private chat never stores it
+_KEPT_STEPS = 400
 _guard = threading.Lock()
 
 
@@ -161,6 +163,20 @@ def begin_turn(session: str, turn_id: str) -> None:
             oldest = next(iter(_turns))
             del _turns[oldest]
             _efforts.pop(oldest, None)
+
+
+def note_step(call_id: str, arguments: dict[str, Any]) -> None:
+    told = next((str(arguments[key]) for key in ("command", "path", "query", "url", "question", "code", "op")
+                 if arguments.get(key)), "")
+    with _guard:
+        _steps[call_id] = " ".join(told.split())[:200]
+        while len(_steps) > _KEPT_STEPS:
+            del _steps[next(iter(_steps))]
+
+
+def step_detail(call_id: str) -> str | None:
+    with _guard:
+        return _steps.get(call_id) or None
 
 
 def note_effort(session: str, turn_id: str, effort: str) -> None:

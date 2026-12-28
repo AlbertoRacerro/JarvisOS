@@ -2,8 +2,9 @@
 
 - ``read_only`` commands (git status/log/diff, systemctl --user status/is-active, journalctl --user,
   ls, rg, grep, ps, nvidia-smi, pytest, ruff, commitments.py read subcommands, etc.) run immediately.
-- ``confirm`` commands (service start/stop/restart, git mutations, builds, arbitrary scripts) run at once too, unless
-  the user asked the chat to ask first.
+- ``confirm`` commands (service start/stop/restart, git mutations, builds, arbitrary scripts) run at once too. When
+  the user asked the chat to ask first, they run with the whole disk read only: what only reads just answers, and what
+  tries to write changes nothing and then waits for the click.
 - ``irreversible`` commands (recursive removal, git reset --hard, ...) and commands that need the internet always wait
   for the user's click.
 - ``blocked`` commands (credential paths, secret env dumps, catastrophic destructive ops, curl|sh)
@@ -353,7 +354,7 @@ def places_run_outside() -> list[Path]:
     return [place for place in places if place.exists()]
 
 
-def _private_places() -> list[str]:
+def _private_places(*, read_only: bool = False) -> list[str]:
     """bwrap arguments that hide the ways out and the credentials, and protect what would run outside later."""
     home = Path.home()
     args: list[str] = []
@@ -369,6 +370,8 @@ def _private_places() -> list[str]:
     for name in _HIDDEN_FILES:
         if (home / name).is_file():
             args += ["--ro-bind", "/dev/null", str((home / name).resolve())]
+    if read_only:
+        return args
     for place in places_run_outside():
         args += ["--ro-bind", str(place.resolve()), str(place.resolve())]
     repository = home / "src" / "JarvisOS" / ".git"
@@ -379,13 +382,30 @@ def _private_places() -> list[str]:
     return args
 
 
-def sandbox_argv(command: str) -> list[str]:
-    """The command with the whole computer at hand and no way out."""
+def sandbox_argv(command: str, *, read_only: bool = False) -> list[str]:
+    """The command with the whole computer at hand and no way out; ``read_only`` lets it look at everything and change nothing."""
     bwrap = shutil.which("bwrap")
     if not bwrap:
         raise RuntimeError("Isolamento di rete (bubblewrap) non disponibile su questo host.")
+    if read_only:
+        # Temporary files go to memory.
+        return [bwrap, "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/dev/shm", "--unshare-net",
+                "--unshare-ipc", "--die-with-parent", *_private_places(read_only=True),
+                "--setenv", "TMPDIR", "/dev/shm", "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
+                "--setenv", "GIT_OPTIONAL_LOCKS", "0", "--", "bash", "-lc", command]
     return [bwrap, "--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", *_private_places(),
             "--", "bash", "-lc", command]
+
+
+_TRIED_TO_WRITE_RE = re.compile(
+    r"read-only file system|file system in sola lettura|errno 30|erofs|readonly database|unable to open database file",
+    re.I)
+_STOPS_A_PROCESS_RE = re.compile(_START + r"(?:kill|pkill|killall|renice|skill)\b")
+
+
+def tried_to_change(result: dict[str, Any]) -> bool:
+    """A command run with the disk read only that met it: what it wanted to do needs the user's click."""
+    return _TRIED_TO_WRITE_RE.search(f"{result['stderr']}\n{result['stdout']}") is not None
 
 
 def service_argv(command: str) -> list[str] | None:
@@ -433,13 +453,17 @@ def execute_shell_command(
     cwd: Path,
     timeout_s: int = DEFAULT_TIMEOUT_S,
     isolate_network: bool = True,
+    read_only: bool = False,
 ) -> dict[str, Any]:
     """Execute a validated command with scrubbed env, optional network namespace isolation, and capped output."""
     env = clean_shell_env()
     clamped_timeout = max(1, min(int(timeout_s), MAX_TIMEOUT_S))
     argv: list[str]
     net_isolated = False
-    if isolate_network:
+    if read_only:
+        argv = sandbox_argv(command, read_only=True)
+        net_isolated = True
+    elif isolate_network:
         argv = service_argv(command) or sandbox_argv(command)
         net_isolated = True
     else:
@@ -560,24 +584,32 @@ def submit_local_shell(workspace_id: str, request: ActionRequest, origin: Action
 
     # What leaves the computer and what cannot be undone wait for the user; the rest is as free as the user set it.
     immediate = action.isolate_network and (kind == "read_only" or (kind == "confirm" and action.bypass_confirm))
-    if immediate:
+    looks_first = (action.isolate_network and kind == "confirm" and not action.bypass_confirm
+                   and service_argv(action.command) is None and not _STOPS_A_PROCESS_RE.search(action.command))
+    exec_result: dict[str, Any] | None = None
+    if immediate or looks_first:
         try:
             exec_result = execute_shell_command(
                 action.command,
                 cwd=cwd,
                 timeout_s=action.timeout_s,
                 isolate_network=action.isolate_network,
+                read_only=looks_first,
             )
         except RuntimeError as exc:
-            return _store(
-                _outcome(
-                    workspace_id, request, origin, "refused", "none",
-                    "Esecuzione shell non disponibile.",
-                    reason=str(exc),
-                    reason_code="shell_isolation_unavailable",
-                ),
-                request, origin,
-            )
+            if not looks_first:
+                return _store(
+                    _outcome(
+                        workspace_id, request, origin, "refused", "none",
+                        "Esecuzione shell non disponibile.",
+                        reason=str(exc),
+                        reason_code="shell_isolation_unavailable",
+                    ),
+                    request, origin,
+                )
+    if exec_result is not None and not (looks_first and tried_to_change(exec_result)):
+        if looks_first:
+            exec_result["disk"] = "read only: this command changed nothing"
         summary = (
             f"Comando eseguito (exit {exec_result['exit_code']}): {action.command[:100]}"
             if not exec_result["timed_out"]

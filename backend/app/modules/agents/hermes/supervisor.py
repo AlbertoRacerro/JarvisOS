@@ -34,6 +34,7 @@ from app.modules.agents.hermes.document_chat import (
 )
 from app.modules.agents.hermes.document_counts import DocumentCounts, comparison_check
 from app.modules.agents.hermes.effort_choice import choose_effort
+from app.modules.agents.hermes.interrupted_turn import unfinished_turn
 from app.modules.agents.hermes.message_budget import (
     DEFAULT_STEP_OVERHEAD,
     carry_reasoning,
@@ -45,6 +46,15 @@ from app.modules.agents.hermes.message_budget import (
 )
 from app.modules.agents.hermes.private_reads import address_refusal, note_result
 from app.modules.agents.hermes.refusals import take_refusal
+from app.modules.agents.hermes.short_summary import (
+    CARRIED,
+    SUMMARISING,
+    SUMMARY_TOKENS,
+    compact_focus,
+    short_request,
+    summarise,
+    whole_lines,
+)
 from app.modules.agents.hermes.test_time_compute import (
     AttemptCandidate,
     resolve_test_time_attempts,
@@ -121,6 +131,7 @@ from app.modules.ai.live_usage import (
     begin_turn,
     chat_session,
     note_effort,
+    note_step,
     requests_made,
     side_session,
     thinking_since,
@@ -575,20 +586,25 @@ def project_event(connection: sqlite3.Connection, event: AgentEvent) -> bool:
     return True
 
 
-def durable_history(connection: sqlite3.Connection, thread_id: str) -> list[dict[str, str]]:
-    """Bounded user/assistant history Jarvis durably captured for a thread (recovery seed)."""
+def durable_history(connection: sqlite3.Connection, thread_id: str, *, interactions: int = _SEED_INTERACTIONS,
+                    chars: int = _SEED_CHARS) -> list[dict[str, str]]:
+    """Bounded user/assistant history Jarvis durably captured for a thread (recovery seed), from the last /compact on."""
     rows = connection.execute(
         "SELECT user_text, assistant_text FROM ai_thread_interactions WHERE thread_id = ? "
         "AND persistence_state = 'captured' ORDER BY interaction_index DESC LIMIT ?",
-        (thread_id, _SEED_INTERACTIONS),
+        (thread_id, interactions),
     ).fetchall()
     history: list[dict[str, str]] = []
     used = 0
     for row in rows:
-        pair = [{"role": "user", "content": row["user_text"] or ""},
+        summary = compact_focus(row["user_text"] or "") is not None
+        pair = [{"role": "user", "content": CARRIED if summary else row["user_text"] or ""},
                 {"role": "assistant", "content": row["assistant_text"] or ""}]
         used += sum(len(item["content"]) for item in pair)
-        if used > _SEED_CHARS and history:  # the latest exchange is never forgotten
+        if summary:
+            history[:0] = pair
+            break
+        if used > chars and history:  # the latest exchange is never forgotten
             break
         history[:0] = pair
     return history
@@ -1197,6 +1213,7 @@ def run_governed_inference(
     room_tokens: int = 0,
     new_notes: Callable[[], list[str]] | None = None,
     conversation: bool = False,
+    keeps_limit: bool = False,
 ) -> dict[str, Any]:
     if envelope.agent_session is None:
         return {"status": "refused"}
@@ -1249,6 +1266,8 @@ def run_governed_inference(
             metadata["session"] = session
         if local:
             metadata["agent_step"] = "true"
+        if keeps_limit:
+            metadata["keeps_limit"] = "true"
         runner_kwargs["metadata"] = metadata
         outcome = runner(**runner_kwargs)
         if session is not None:
@@ -1275,7 +1294,7 @@ def run_governed_inference(
             break
         response_text = outcome.response.text
         finish = getattr(outcome.response, "finish_reason", None)
-        if pre_answer_repair_requested:
+        if pre_answer_repair_requested or (keeps_limit and response_text):
             break
         if finalization_pass:
             if finish == "length" or not isinstance(response_text, str) or _tool_call_syntax(
@@ -2674,8 +2693,14 @@ class HermesSupervisor:
                 if capacity is not None and step_size is not None:
                     # Half of what is free, so there is room to go on thinking.
                     room_tokens = max(0, capacity - step_size["estimated_tokens"] - self.step_overhead) // 2
+            short_summary = frame.get("task_kind") == "compression" and is_local_route(selected_route)
             if frame.get("task_kind") == "compression":
-                frame["messages"] = _with_compression_pointer_rule(frame.get("messages"))
+                self._show_activity(SUMMARISING)
+                if short_summary:
+                    frame["messages"] = short_request(frame.get("messages"))
+                    frame["max_output_tokens"] = SUMMARY_TOKENS
+                else:
+                    frame["messages"] = _with_compression_pointer_rule(frame.get("messages"))
             envelope = infer_envelope(frame, deadline_seconds=self.step_deadline_seconds,
                                       route_class=selected_route,
                                       tool_protocol_suffix=tool_protocol_suffix)
@@ -2794,7 +2819,10 @@ class HermesSupervisor:
                     new_notes=(functools.partial(self._take_notes, conversation_length)
                                if envelope.task_kind == "general" else None),
                     conversation=self.turn_conversation,
+                    keeps_limit=short_summary,
                 )
+                if short_summary and result.get("finish_reason") == "length":
+                    result.update(text=whole_lines(str(result["text"])), finish_reason="stop")
                 if stopped():
                     return
                 if result.pop("_tool_call_finalization_used", False):
@@ -2816,6 +2844,7 @@ class HermesSupervisor:
                                        "total_tokens": usage.input_tokens + usage.output_tokens}
                 if not answering:
                     record_event("hermes.context_summary" if envelope.task_kind == "compression" else "hermes.side_step", {
+                        "interaction_id": self.active_interaction_id,
                         "kind": envelope.task_kind, "status": str(result.get("status")),
                         "input_tokens": usage.input_tokens if usage is not None else None,
                         "output_tokens": usage.output_tokens if usage is not None else None})
@@ -2888,6 +2917,7 @@ class HermesSupervisor:
                     return
                 self.turn_research_count += 1
 
+            note_step(call_id, arguments)
             with open_sqlite_connection() as connection:
                 log_event(connection, event_type="hermes.tool_started", actor="jarvis",
                           target_type="agent_tool_call", target_id=call_id,
@@ -3165,7 +3195,8 @@ class HermesSupervisor:
         assert self.session is not None
         request_id = str(uuid4())
         with open_sqlite_connection() as connection:
-            history = durable_history(connection, old.jarvis_thread_id)
+            history = [*durable_history(connection, old.jarvis_thread_id),
+                       *unfinished_turn(connection, old.jarvis_thread_id, self.home, old.hermes_session_id)]
         self._send({"type": "bind", "id": request_id, "session_ref": self.session.model_dump(mode="json"),
                     "history": history})
         if self._await(request_id, timeout=30).get("type") != "ack":
@@ -3303,6 +3334,36 @@ class HermesSupervisor:
         return criticism(prompt, [item["content"] for item in earlier if item["role"] == "user"][-4:], sheet,
                          runner=self.runner, route_class=self.selected_turn_route(),
                          workspace_id=self.session.workspace_id, session=chat_session(self.session.jarvis_thread_id))
+
+    def _show_activity(self, text: str) -> None:
+        """What the person waiting reads while no tool runs."""
+        self._record_turn_event(self.active_interaction_id, "hermes.status",
+                                {"interaction_id": self.active_interaction_id, "status": text})
+
+    def compact(self, focus: str, *, interaction_id: str | None = None) -> dict[str, Any]:
+        """`/compact`: the conversation so far becomes one short summary, and the next message starts from it."""
+        if self.session is None:
+            raise RuntimeError("Hermes session is not bound")
+        route = self.selected_turn_route()
+        window = self._window() or HERMES_MIN_WINDOW
+        with open_sqlite_connection(read_only=True) as connection:
+            history = durable_history(connection, self.session.jarvis_thread_id, interactions=400, chars=window * 2)
+        if not history:
+            return {"status": "failed", "error": "nothing_to_compact"}
+        self.active_interaction_id = interaction_id  # Stop works from here on
+        self._show_activity(SUMMARISING)
+        session = side_session(chat_session(self.session.jarvis_thread_id))
+        begin_turn(session, uuid4().hex)
+        outcome = summarise(history, focus, runner=self.runner, route_class=route,
+                            workspace_id=self.session.workspace_id, session=session)
+        text = getattr(outcome.response, "text", None) if outcome.status == "success" else None
+        if not text or not outcome.flow_id:
+            return {"status": "failed", "error": "summary_failed"}
+        if getattr(outcome.response, "finish_reason", None) == "length":
+            text = whole_lines(text)
+        self.session = None  # the next message binds a new Hermes session to the short history
+        return {"status": "success", "completed": True, "final_response": text, "flow_id": outcome.flow_id,
+                "relay_flow_ids": [outcome.flow_id]}
 
     def _choose_effort(self, prompt: str, interaction_id: str | None, route: str | None) -> str:
         assert self.session is not None

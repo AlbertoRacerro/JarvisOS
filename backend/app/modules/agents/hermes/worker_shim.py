@@ -794,6 +794,8 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
                       for name in AUXILIARY_TASKS},
         # A summary that fails must not cost the oldest part of the conversation: Jarvis then shortens the request.
         "compression": {
+            # The model on this computer does one thing at a time: a summary written ahead makes the answer wait.
+            "prepare_ahead": False,
             "threshold": 0.70,
             "protect_first_n": 2,
             "protect_last_n": 8,
