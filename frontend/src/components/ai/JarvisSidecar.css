@@ -1168,8 +1168,9 @@ button.jarvis-way:hover { color: var(--color-text-primary); border-color: curren
   .jarvis-turn--user .jarvis-bubble__actions .jarvis-icon-button { opacity: 0; transition: opacity .15s; }
   .jarvis-turn--user:is(:hover, :focus-within) .jarvis-bubble__actions .jarvis-icon-button { opacity: 1; }
 }
-.jarvis-sidecar__composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
-.jarvis-sidecar__composer-bar .jarvis-hud { min-width: 0; font-size: 11px; }
+.jarvis-sidecar__composer-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; min-width: 0; }
+/* A narrow chat puts what does not fit on a second row: nothing leaves the edge. */
+.jarvis-sidecar__composer-bar .jarvis-hud { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; gap: 6px 12px; font-size: 11px; }
 
 /* The pages no longer hold a chat of their own: their columns are only theirs. */
 @media (min-width: 761px) {
@@ -1204,7 +1205,8 @@ button.jarvis-way:hover { color: var(--color-text-primary); border-color: curren
 .jarvis-sidecar__shelf > .jarvis-sidecar__history { flex: 1 1 0; min-width: 0; }
 .jarvis-sidecar__shelf > :is(details[open], :has(details[open])) { flex-basis: 100%; }
 .jarvis-turn--user { flex-flow: row-reverse nowrap; align-items: center; justify-content: flex-start; }
-.jarvis-sidecar__input .jarvis-sidecar__tools { flex-wrap: nowrap; }
+.jarvis-sidecar__input .jarvis-sidecar__tools { flex-wrap: wrap; }
+.jarvis-sidecar__tools .jarvis-send { margin-left: auto; }
 .jarvis-effort > span:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .jarvis-sidecar__transcript { scrollbar-color: color-mix(in srgb, currentColor 35%, transparent) transparent; }
 .jarvis-tool-steps-box .jarvis-live-steps { max-height: 11rem; overflow: auto; }

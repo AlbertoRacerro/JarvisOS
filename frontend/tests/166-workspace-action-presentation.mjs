@@ -44,12 +44,12 @@ for (const text of [
 for (const text of ["The selected stream is feed.", "{\"answer\":\"done\"}", null, ""]) assert.equal(isToolCallShaped(text), false, String(text));
 for (const text of ["The JSON field `grant_id` identifies a grant.", "Use the jarvis_process_act tool to change pressure.", "JSON can describe a tool call.", "The JSON contains an `operation` property.", "The letters op appear in prose."]) assert.equal(isToolCallShaped(text), false, text);
 
-assert.deepEqual(actionStatePresentation("applied"), { label: "Applied", tone: "success" });
-assert.deepEqual(actionStatePresentation("proposed"), { label: "Proposed", tone: "pending" });
-assert.deepEqual(actionStatePresentation("refused"), { label: "Refused", tone: "plain" });
-assert.deepEqual(actionStatePresentation("stale"), { label: "Stale", tone: "plain" });
-assert.deepEqual(actionStatePresentation("dismissed"), { label: "Dismissed", tone: "muted" });
-assert.deepEqual(actionStatePresentation("undone"), { label: "Undone", tone: "muted" });
+assert.deepEqual(actionStatePresentation("applied"), { label: "Fatto", tone: "success" });
+assert.deepEqual(actionStatePresentation("proposed"), { label: "Da confermare", tone: "pending" });
+assert.deepEqual(actionStatePresentation("refused"), { label: "Rifiutata", tone: "plain" });
+assert.deepEqual(actionStatePresentation("stale"), { label: "Superata", tone: "plain" });
+assert.deepEqual(actionStatePresentation("dismissed"), { label: "Scartata", tone: "muted" });
+assert.deepEqual(actionStatePresentation("undone"), { label: "Annullata", tone: "muted" });
 assert.equal(
   relayFailureMessage("relay_agent_error", "You've hit your session limit · resets 4:50am (Europe/San_Marino)"),
   "Relay agent unavailable: session limit reached (resets 4:50am)"
@@ -73,7 +73,7 @@ assert.match(sidecar, /caught\.status === 409[\s\S]*getWorkspaceAction\(workspac
 assert.match(cards, /cardErrors/);
 assert.match(cards, /role="alert"/);
 assert.match(cards, /change\.before \? `\$\{change\.before\} → ` : ""/);
-assert.match(cards, /Revision \{action\.result_revision\.split\(":", 1\)\[0\]\}/);
+assert.match(cards, /Revisione \{action\.result_revision\.split\(":", 1\)\[0\]\}/);
 assert.match(cards, /result_revision \}\) => \(\{ request, request_digest, origin, result_revision \}\)/);
 const processEditor = fs.readFileSync(new URL("../src/stages/ProcessDraftEditor.tsx", import.meta.url), "utf8");
 assert.match(processEditor, /aggiornata alla revisione \$\{next\.revision\.split\(":", 1\)\[0\]\}/);
