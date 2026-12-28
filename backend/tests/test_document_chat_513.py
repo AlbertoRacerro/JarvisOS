@@ -80,9 +80,11 @@ def test_document_thread_and_follow_up_are_read_only(monkeypatch, tmp_path: Path
         correlation_id="read", session_ref=worker.session, arguments={"op": "read", "path": "reports/source.md"},
         requested_at=now, deadline_at=now + timedelta(seconds=30),
     )
-    for given in (None, "other"):
+    # A model that calls tools in its own format states no permission: only reading the documents is meant by that.
+    for given, status in ((None, "succeeded"), ("other", "refused")):
         actual = own_grant_id(worker.live_grants, call.capability_id, given, worker.session, now=now)
-        assert dispatch_tool(call.model_copy(update={"grant_id": actual}), live_grants=worker.live_grants).status == "refused"
+        assert dispatch_tool(call.model_copy(update={"grant_id": actual}), live_grants=worker.live_grants).status == status
+    assert own_grant_id(worker.live_grants, "jarvis.shell_exec", None, worker.session, now=now) == "none"
     read = dispatch_tool(call, live_grants=worker.live_grants)
     assert read.result and read.result["content"] == "Local result 127"
     for other in ("jarvis.consult", "jarvis.frontier_ask", "jarvis.take_back", "jarvis.web_search",

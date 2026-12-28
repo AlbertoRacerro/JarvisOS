@@ -62,7 +62,7 @@ def plain_result(content: str) -> str:
             value = next(iter(value.values()))
         elif isinstance(value, dict) and "capability_id" in value and "status" in value:
             if value["status"] != "succeeded":
-                value = {name: value[name] for name in ("status", "error_code", "result") if value.get(name)}
+                value = {name: value[name] for name in ("status", "error_code", "message", "result") if value.get(name)}
                 break
             value = value.get("result")
         else:

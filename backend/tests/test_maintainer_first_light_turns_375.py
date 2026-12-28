@@ -343,6 +343,18 @@ def test_the_final_step_offers_no_tools_to_a_model_with_its_own_format(monkeypat
         ("calc", None, False), ("calc", "none", False)]
 
 
+def test_the_answer_written_without_tools_still_reads_the_conversation_the_same_way(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(model_registry, "get_active_model_entry", lambda: _entry(native_tools=True))
+    payloads: list[dict[str, Any]] = []
+    call = {"id": "c", "type": "function", "function": {"name": "calc", "arguments": "{}"}}
+    messages = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "", "tool_calls": [call]},
+                {"role": "tool", "tool_call_id": "c", "content": '{"result": "4"}'}]
+    offered = [{"name": "calc", "description": "d", "parameters": {}, "required": []}]
+    for prompt in (json.dumps({"messages": messages, "tools": offered}), json.dumps(messages)):
+        _adapter(payloads).complete(AIRequest(task_type=AITaskType.synthesis, prompt=prompt, metadata={"agent_step": "true"}))
+    assert payloads[0]["messages"] == payloads[1]["messages"]
+
+
 def test_what_one_model_needs_to_hear_is_read_with_the_rules(monkeypatch: pytest.MonkeyPatch) -> None:
     payloads: list[dict[str, Any]] = []
     prompt = json.dumps({"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}], "tools": []})

@@ -174,9 +174,15 @@ def test_a1_authority_constant_word_caps_and_all_prompt_routes(monkeypatch: pyte
         assert len(infer_envelope(frame, route_class="local:llamacpp").prompt) < 6500
 
         # With the shell on offer, the rule that forbids writing files is not said beside it
-        sup.turn("Fix the script", allowed_tools=["mcp__jarvis__jarvis_shell"])
+        shell = ["mcp__jarvis__jarvis_shell"]
+        sup.turn("Fix the script", allowed_tools=shell)  # named, but without permission
+        assert CHAT_WRITE_AUTHORITY in sup.compact_system_prompt
+        monkeypatch.setattr(sup, "live_grants", {"g": SimpleNamespace(
+            capability_id="jarvis.shell_exec", revoked_at=None, expires_at=datetime.now(UTC) + timedelta(hours=1), model_copy=lambda update: sup.live_grants["g"])})
+        sup.turn("Fix the script", allowed_tools=shell)
         assert sup.compact_system_prompt.endswith(f"{PC_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}")
         assert CHAT_WRITE_AUTHORITY not in sup.compact_system_prompt
+        sup.live_grants.clear()
 
         # Light turn remains byte-identical to LIGHT_ROLE_LINE and omits CHAT_WRITE_AUTHORITY
         sup.turn("Hi", light=True)
