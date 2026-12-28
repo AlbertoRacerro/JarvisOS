@@ -168,13 +168,15 @@ def _release_owner(handle, path: Path) -> None:
     path.unlink(missing_ok=True)
 
 
-def recover_interrupted() -> None:
+def recover_interrupted(workspace_id: str | None = None, thread_id: str | None = None) -> None:
     """Fail reservations whose owning process is gone; another worker's live handoff is left alone."""
     try:
         with open_sqlite_connection() as conn:
             rows = conn.execute(
                 "SELECT workspace_id, thread_id, handoff_result FROM paper_sketch_threads "
-                "WHERE handoff_state='reserved'"
+                "WHERE handoff_state='reserved' AND (? IS NULL OR workspace_id=?) "
+                "AND (? IS NULL OR thread_id=?)",
+                (workspace_id, workspace_id, thread_id, thread_id),
             ).fetchall()
     except sqlite3.OperationalError:  # a new installation has no sketches yet
         return
@@ -251,6 +253,7 @@ def _view(conn, workspace_id: str, thread_id: str) -> dict:
 
 
 def current(workspace_id: str, thread_id: str) -> dict | None:
+    recover_interrupted(workspace_id, thread_id)
     try:
         with open_sqlite_connection() as conn:
             return _view(conn, workspace_id, thread_id)

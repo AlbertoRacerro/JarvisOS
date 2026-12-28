@@ -1253,7 +1253,8 @@ def test_startup_sweep_fails_an_interrupted_handoff_and_keeps_it_open() -> None:
         conn.execute("UPDATE paper_sketch_threads SET handoff_state='reserved', handoff_result=? "
                      "WHERE workspace_id=? AND thread_id=?", ('{"reserve_token":"lost"}', ws, thread))
         conn.commit()
-    assert paper_sketch.current(ws, thread)["handoff_state"] == "reserved"
+    # Access after the owner dies recovers the reservation without replaying its mutation.
+    assert paper_sketch.current(ws, thread)["handoff_state"] == "failed"
 
     paper_sketch.recover_interrupted()
 
@@ -1546,7 +1547,7 @@ def test_startup_sweep_leaves_a_handoff_owned_by_a_live_process() -> None:
     finally:
         owner.kill()
         owner.wait(timeout=10)
-    paper_sketch.recover_interrupted()
+    # Startup already skipped the live owner; a later read must recover its death.
     assert paper_sketch.current(ws, thread)["handoff_state"] == "failed"
     assert not path.exists()
 
