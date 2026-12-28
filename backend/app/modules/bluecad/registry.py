@@ -13,6 +13,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
@@ -49,6 +50,16 @@ _MINIMAL_ENV = {
     "PYTHONIOENCODING": "utf-8",
     "OMP_NUM_THREADS": "1",
 }
+
+
+# A descriptor every tool launched in this context inherits: the lock of the CFD run in progress (spec 518).
+# A context variable, so the launch sites between a run and its tools need not pass it on and cannot forget it.
+TOOL_FD: ContextVar[int | None] = ContextVar("bluecad_tool_fd", default=None)
+
+
+def _inherited() -> dict[str, Any]:
+    fd = TOOL_FD.get()
+    return {} if fd is None else {"pass_fds": (fd,)}
 
 
 @dataclass(frozen=True)
@@ -367,7 +378,7 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
     started = time.monotonic()
     process = subprocess.Popen(  # noqa: S603 - registry-pinned and hash-verified.
         command, cwd=Path(cwd), env=env, shell=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        stdin=subprocess.PIPE if lifeline else None, start_new_session=True,
+        stdin=subprocess.PIPE if lifeline else None, start_new_session=True, **_inherited(),
     )
     # Set from outside rather than with preexec_fn, which can deadlock in a threaded server;
     # the polled directory size stays the primary disk check.
@@ -499,7 +510,7 @@ def run_tool(tool_id: str, args: list[str], cwd: str | Path, timeout: float, reg
     if on_stdout is not None:
         process = subprocess.Popen(  # noqa: S603 - registry-pinned and hash-verified.
             command, cwd=Path(cwd), env=env, shell=False, text=True,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1, start_new_session=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1, start_new_session=True, **_inherited(),
         )
         output: list[str] = []
         errors: list[str] = []
@@ -553,7 +564,7 @@ def run_tool(tool_id: str, args: list[str], cwd: str | Path, timeout: float, reg
     if cancel is not None:
         process = subprocess.Popen(  # noqa: S603 - registry-pinned and hash-verified.
             command, cwd=Path(cwd), env=env, shell=False, text=True,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, **_inherited(),
         )
         deadline = time.monotonic() + timeout
         while True:
@@ -577,6 +588,7 @@ def run_tool(tool_id: str, args: list[str], cwd: str | Path, timeout: float, reg
             capture_output=True,
             timeout=timeout,
             check=False,
+            **_inherited(),
         )
     except subprocess.TimeoutExpired as exc:
         return ToolRunResult(

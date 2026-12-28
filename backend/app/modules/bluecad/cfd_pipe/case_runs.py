@@ -4,8 +4,12 @@ A run executes one bounded pipe case (``execute_pipe_case``) off the request thr
 residual rows are appended to ``events.jsonl`` at the moment they are produced, stamped with their emission time;
 readers follow it by cursor. ``run.json`` holds the state. A stop is cooperative: the pinned tools see the
 cancel event and end their process safely, and a stopped run is never reported as finished. ``live`` is true only
-while this process runs the case; a record that claims to run but is not owned by this process was cut off by a
-restart and is reported ``interrupted``. A retry is a new versioned run linked by ``retry_of``.
+while this process runs the case. A retry is a new versioned run linked by ``retry_of``.
+
+One backend per data root owns the runs and writes their directories; the others only read. Every tool of a run
+inherits the run's lock (``run_ownership``, spec 518), so an unfinished run of an ended backend is recovered by
+stopping whatever still holds that lock and then marking it ``interrupted``; while a holder cannot be stopped the
+run stays active and keeps the run slot.
 
 A mesh run (``kind`` "mesh", spec 478) shares this store, lock, events, stop and restart handling: it runs
 ``run_snappy_mesh`` from a saved Design mesh setup pinned into the run directory as ``setup.json`` with the
@@ -37,7 +41,7 @@ from uuid import uuid4
 import numpy as np
 
 from app.core.paths import build_paths
-from app.modules.bluecad.cfd_pipe import light_execution, light_settings
+from app.modules.bluecad.cfd_pipe import light_execution, light_settings, run_ownership
 from app.modules.bluecad.cfd_pipe.case_execution import execute_pipe_case
 from app.modules.bluecad.cfd_pipe.casegen import MAX_PROCESSORS, SYMMETRY, manifest_digest
 from app.modules.bluecad.cfd_pipe.contract import PipeStudyContract, contract_digest
@@ -67,6 +71,7 @@ from app.modules.bluecad.cfd_pipe.run_quality import run_quality
 from app.modules.bluecad.cfd_pipe.snappy_execution import run_snappy_mesh
 from app.modules.bluecad.cfd_pipe.snappy_settings import MeshSettingError
 from app.modules.bluecad.cfd_pipe.streamline_case import VelocityError, read_source_velocity
+from app.modules.bluecad.registry import TOOL_FD
 
 MAX_ACTIVE_GLOBAL = 1
 MAX_EVENTS = 20000
@@ -76,6 +81,8 @@ MAX_LINE_CHARS = 1000
 RUN_RE = re.compile(r"[a-f0-9]{32}")
 ACTIVE_STATES = {"queued", "running", "stopping"}
 _INTERRUPTED = "The backend stopped while this case was running; no result was recorded."
+OWNED_ELSEWHERE = ("Another Jarvis is running the calculations of this data: they can be read here, "
+                   "not started, stopped or re-sampled.")
 _PATH_TEXT = re.compile(
     r"(?:[A-Za-z]:[\\/][^\s'\"]+|\\\\[^\s'\"]+|"
     r"(?<![A-Za-z0-9._-])/(?:[^\s'\"/]+/)+[^\s'\"]*|"
@@ -102,6 +109,10 @@ def _run_postprocess_lock(run_dir: Path) -> threading.Lock:
         return lock
 _active: dict[str, threading.Event] = {}  # run_id -> stop request, only for runs this process is running
 _keep_last: dict[str, threading.Event] = {}  # run_id -> cooperative stop-and-keep-last-state request
+_run_fds: dict[str, int] = {}  # run_id -> the run's lock descriptor, inherited by every tool of the run
+_held: dict[str, Path] = {}  # run directories whose lock a process that could not be stopped still holds
+_recovered_root: Path | None = None  # the data root recovered since this process took its ownership
+_refused_roots: set[Path] = set()
 
 
 class CaseRunError(Exception):
@@ -166,29 +177,139 @@ def _interrupt(path: Path, record: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
-def _settled(path: Path, record: dict[str, Any]) -> dict[str, Any]:
-    """A record claiming to run that this process does not run was cut off by a restart: say so, invent nothing."""
+def _recover() -> int:
+    """Stop what outlived the backend that ran it, then mark unfinished runs interrupted; call under ``_lock``."""
+    recovered = 0
+    for found in build_paths().workspaces_dir.glob("*/design_cfd_runs/*/*/run.json"):
+        path = found.parent
+        if path.name in _active:
+            continue
+        if not run_ownership.stop(path):  # also a finished run whose re-sampling tool is still alive
+            _held[str(path)] = path
+            continue
+        try:
+            record = _read(path)
+        except CaseRunError:
+            continue
+        if record.get("state") in ACTIVE_STATES:
+            _interrupt(path, record)
+            recovered += 1
+    return recovered
+
+
+def recover_interrupted() -> int:
+    """At backend start: take the runs of the data root when free and recover them, without creating a result."""
+    global _recovered_root
     with _lock:
-        if record.get("state") in ACTIVE_STATES and record["run_id"] not in _active:
+        root = build_paths().data_root.resolve()
+        if not run_ownership.acquire_owner(root):
+            _refused_roots.add(root)
+            return 0
+        _refused_roots.discard(root)
+        recovered = _recover()
+        _recovered_root = root
+    return recovered
+
+
+def _owns(*, retry: bool = True) -> bool:
+    """Whether this process may write under the run directories, taking the ownership when it is free.
+
+    Every acquisition recovers before anything else is admitted. A read (``retry=False``) does not ask again
+    once refused; a start, a stop and a re-sampling do.
+    """
+    with _lock:
+        root = build_paths().data_root.resolve()
+        if not retry and root in _refused_roots:
+            return False
+        if root != _recovered_root:
+            recover_interrupted()
+        return root == _recovered_root
+
+
+def require_owner() -> None:
+    if not _owns():
+        raise CaseRunError("cfd_runs_owned_elsewhere", OWNED_ELSEWHERE, 409)
+
+
+def owned_elsewhere() -> str | None:
+    """The message for readers while another backend owns the runs."""
+    return OWNED_ELSEWHERE if run_ownership.owned_elsewhere(build_paths().data_root) else None
+
+
+def _still_alive(path: Path, record: dict[str, Any]) -> dict[str, Any]:
+    pids = run_ownership.holders(path)
+    numbers = ", ".join(map(str, pids)) or "unknown"
+    return {**record, "holder_pids": pids, "message": (
+        f"Processes of this run are still alive (process numbers: {numbers}) and could not be stopped; "
+        "it keeps the run slot until they end.")}
+
+
+def _settled(path: Path, record: dict[str, Any]) -> dict[str, Any]:
+    """A record claiming to run that this process does not run was cut off: say so, invent nothing."""
+    with _lock:
+        if record.get("state") in ACTIVE_STATES and record["run_id"] not in _active and _owns(retry=False):
             record = _read(path)  # the worker may have finished between the caller's read and this lock
             if record.get("state") in ACTIVE_STATES and record["run_id"] not in _active:
+                if run_ownership.is_held(path):
+                    _held[str(path)] = path
+                    return _still_alive(path, record)
+                _held.pop(str(path), None)
                 record = _interrupt(path, record)
     return record
 
 
-def recover_interrupted() -> int:
-    """Mark unfinished runs interrupted when the backend starts, without creating a result."""
-    recovered = 0
+def _retest_held() -> None:
+    """Release the slot of every run whose processes have ended; call under ``_lock`` as the owner."""
+    for key, path in list(_held.items()):
+        if run_ownership.is_held(path):
+            continue
+        del _held[key]
+        try:
+            record = _read(path)
+        except CaseRunError:
+            continue
+        if record["state"] in ACTIVE_STATES:
+            _interrupt(path, record)
+
+
+def _with_run_lock(run_id: str, perform: Callable[..., None], *args: Any, **kwargs: Any) -> None:
+    token = TOOL_FD.set(_run_fds.get(run_id))
+    try:
+        perform(*args, **kwargs)
+    finally:
+        TOOL_FD.reset(token)
+        if (fd := _run_fds.pop(run_id, None)) is not None:
+            os.close(fd)
+
+
+def _submit(path: Path, run_id: str, perform: Callable[..., None], *args: Any, **kwargs: Any) -> None:
+    """Queue one run worker holding the run's lock."""
+    fd = run_ownership.lock_run(path)
+    if fd is not None:
+        _run_fds[run_id] = fd
+    try:
+        _executor.submit(_with_run_lock, run_id, perform, *args, **kwargs)
+    except RuntimeError:
+        if (fd := _run_fds.pop(run_id, None)) is not None:
+            os.close(fd)
+        raise
+
+
+def _close_run(path: Path, run_id: str) -> bool:
+    """Before a final state: let go of the run lock and stop any descendant still holding it.
+
+    False when one survives: the worker then writes no final state and the run keeps the slot.
+    """
+    TOOL_FD.set(None)  # the number may be reused once closed
+    if (fd := _run_fds.pop(run_id, None)) is not None:
+        os.close(fd)  # never LOCK_UN, which would free the lock for the descendants too
+    if run_ownership.stop(path):
+        return True
     with _lock:
-        for path in build_paths().workspaces_dir.glob("*/design_cfd_runs/*/*/run.json"):
-            try:
-                record = _read(path.parent)
-            except CaseRunError:
-                continue
-            if record.get("state") in ACTIVE_STATES:
-                _interrupt(path.parent, record)
-                recovered += 1
-    return recovered
+        _held[str(path)] = path
+        _active.pop(run_id, None)
+        _keep_last.pop(run_id, None)
+    return False
 
 
 class _Events:
@@ -308,6 +429,8 @@ def _perform(path: Path, run_id: str, contract: PipeStudyContract, stop: threadi
         measurement = None
         pre_stopped = False
         final = {"message": _plain(str(exc)) or type(exc).__name__}
+    if not _close_run(path, run_id):
+        return
     with _lock:
         if not pre_stopped:
             if execution is not None:
@@ -354,6 +477,8 @@ def _perform(path: Path, run_id: str, contract: PipeStudyContract, stop: threadi
 
 def _admit_start(workspace_id: str, component_id: str) -> None:
     """One active run of any kind per component, and the global capacity; call under ``_lock``."""
+    require_owner()
+    _retest_held()
     for record in _records(workspace_id, component_id):
         if record["state"] in ACTIVE_STATES:
             kind = record.get("kind")
@@ -366,14 +491,15 @@ def _admit_start(workspace_id: str, component_id: str) -> None:
                 if kind == "light_history"
                 else "CFD case"
             )
+            alive = f"; {record['message']}" if "holder_pids" in record else ""
             raise CaseRunError("cfd_run_active", f"A {what} of this component is already running "
-                               f"({record['run_id']}); stop it or wait for it to end", 409)
-    if len(_active) >= MAX_ACTIVE_GLOBAL:
+                               f"({record['run_id']}); stop it or wait for it to end{alive}", 409)
+    if len(_active) + len(_held) >= MAX_ACTIVE_GLOBAL:
         raise CaseRunError("cfd_run_capacity", "Too many CFD cases are running; try again shortly", 429)
 
 
 def _perform_mesh(path: Path, run_id: str, setup: dict[str, Any], geometry_spec: dict[str, Any],
-                  stop: threading.Event) -> None:
+                  stop: threading.Event, then: Callable[[], None] | None = None) -> None:
     events = _Events(path)
     try:
         with _lock:
@@ -401,16 +527,27 @@ def _perform_mesh(path: Path, run_id: str, setup: dict[str, Any], geometry_spec:
     except Exception as exc:  # noqa: BLE001 - an unexpected failure ends the run truthfully, without a traceback
         final = {"state": "stopped" if stop.is_set() else "failed",
                  "message": _plain(str(exc)) or type(exc).__name__}
+    if not _close_run(path, run_id):
+        return
     with _lock:
         record = _read(path)
+        if stop.is_set():  # a stop accepted after the tools ended is not lost
+            final["state"] = "stopped"
         _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
                                    "events_truncated": events.truncated})
         _active.pop(run_id, None)
+    if then is not None:
+        then()
 
 
 def start_mesh_run(workspace_id: str, component_id: str, setup: dict[str, Any], setup_digest: str,
-                   candidate_digest: str, geometry_spec: dict[str, Any], source: str = "unknown") -> dict[str, Any]:
-    """Queue one mesh run of a saved setup; the caller has checked the setup against the current attachment."""
+                   candidate_digest: str, geometry_spec: dict[str, Any], source: str = "unknown",
+                   *, extra: dict[str, Any] | None = None,
+                   then: Callable[[], None] | None = None) -> dict[str, Any]:
+    """Queue one mesh run of a saved setup; the caller has checked the setup against the current attachment.
+
+    ``extra`` is stored on the run record; ``then`` is called by the worker once the final state is written.
+    """
     with _lock:
         _admit_start(workspace_id, component_id)
         run_id = uuid4().hex
@@ -420,7 +557,8 @@ def start_mesh_run(workspace_id: str, component_id: str, setup: dict[str, Any], 
                   "setup_digest": setup_digest, "candidate_digest": candidate_digest,
                   "setup_file_digest": _json_digest(setup),
                   "source": source if source in {"user", "agent"} else "unknown", "queued_at": _now(),
-                  "authority": "mesh evidence only; not a validated flow result and no Process field"}
+                  "authority": "mesh evidence only; not a validated flow result and no Process field",
+                  **(extra or {})}
         _write(path / "setup.json", setup)
         _write(path / "geometry_spec.json", geometry_spec)
         _write(path / "run.json", record)
@@ -428,11 +566,20 @@ def start_mesh_run(workspace_id: str, component_id: str, setup: dict[str, Any], 
         stop = threading.Event()
         _active[run_id] = stop
         try:
-            _executor.submit(_perform_mesh, path, run_id, setup, geometry_spec, stop)
+            _submit(path, run_id, _perform_mesh, path, run_id, setup, geometry_spec, stop, then)
         except RuntimeError:
             _active.pop(run_id, None)
             raise
     return {**record, "live": True}
+
+
+def add_start_request(workspace_id: str, component_id: str, run_id: str, entry: dict[str, Any]) -> None:
+    """Record on a reused mesh run the start request that continues from it (spec 518)."""
+    path = _run_dir(workspace_id, component_id, run_id)
+    with _lock:
+        require_owner()
+        record = _read(path)
+        _write(path / "run.json", {**record, "start_requests": [*(record.get("start_requests") or []), entry]})
 
 
 def _json_digest(value: Any) -> str:
@@ -511,6 +658,8 @@ def _perform_generic_flow(
         execution = None
         pre_stopped = False
         final = {"message": _plain(str(exc)) or type(exc).__name__}
+    if not _close_run(path, run_id):
+        return
     with _lock:
         if not pre_stopped:
             if execution is not None:
@@ -554,6 +703,7 @@ def start_generic_flow_run(
     source: str = "unknown",
     pre_execute_check: Callable[[], str | None] | None = None,
     postprocess: GenericFlowPostprocessAdmission | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Queue one Spec 491 generic flow/heat run on a verified Spec 478 mesh."""
     resolved_mesh_case_dir = (
@@ -584,6 +734,7 @@ def start_generic_flow_run(
             "queued_at": _now(),
             "qualifies_publication": False,
             "authority": "generic CFD flow/heat evidence only; grants no reduced-model publication",
+            **(extra or {}),
         }
         _write(
             path / "setup.json",
@@ -614,7 +765,9 @@ def start_generic_flow_run(
         if keep_last is not None:
             _keep_last[run_id] = keep_last
         try:
-            _executor.submit(
+            _submit(
+                path,
+                run_id,
                 _perform_generic_flow,
                 path,
                 run_id,
@@ -769,7 +922,10 @@ def repostprocess_generic_flow_run(
 ) -> dict[str, Any]:
     """Re-sample 3D surfaces on a finished steady generic CFD run without re-running the solver."""
     path = _run_dir(workspace_id, component_id, run_id)
+    require_owner()
     with _run_postprocess_lock(path):
+        if run_ownership.is_held(path):
+            raise CaseRunError("cfd_run_processes_alive", _still_alive(path, {})["message"], 409)
         record = _settled(path, _read(path))
         if record.get("kind") != "generic_flow":
             raise CaseRunError("cfd_run_not_found", "Generic CFD run was not found", 404)
@@ -808,6 +964,8 @@ def repostprocess_generic_flow_run(
                 _write(path / "run.json", {**record, "postprocess_export_valid": False})
             invalidated = True
 
+        fd = run_ownership.lock_run(path)
+        token = TOOL_FD.set(fd)
         try:
             res = repostprocess_generic_flow(
                 admission,
@@ -819,6 +977,16 @@ def repostprocess_generic_flow_run(
             )
         except ValueError as exc:
             raise CaseRunError("cfd_postprocess_invalid_patches", _plain(str(exc)), 409) from exc
+        finally:
+            TOOL_FD.reset(token)
+            if fd is not None:
+                os.close(fd)
+            freed = run_ownership.stop(path)
+            if not freed:
+                with _lock:
+                    _held[str(path)] = path
+        if not freed:  # nothing a live tool may still be writing counts as an export
+            res = {**res, "status": "refused", "reason": _still_alive(path, {})["message"]}
 
         if res.get("status") != "finished":
             reason = _plain(str(res.get("reason") or "3D post-process re-sampling failed"))
@@ -1255,6 +1423,8 @@ def _perform_light_history(
             "reasons": [str(exc) or type(exc).__name__],
             "message": _plain(str(exc)) or type(exc).__name__,
         }
+    if not _close_run(path, run_id):
+        return
     with _lock:
         record = _read(path)
         _write(path / "run.json", {
@@ -1337,7 +1507,9 @@ def start_light_history_run(
         stop = threading.Event()
         _active[run_id] = stop
         try:
-            _executor.submit(
+            _submit(
+                path,
+                run_id,
                 _perform_light_history,
                 path,
                 run_id,
@@ -1407,6 +1579,7 @@ def rerun_light_history_threshold(
     source: str = "user",
 ) -> dict[str, Any]:
     """Recompute only exposure & dark-spell metrics for a new threshold, keeping tracks and G untouched."""
+    require_owner()
     parent_path = _run_dir(workspace_id, component_id, parent_run_id)
     parent = _settled(parent_path, _read(parent_path))
     if parent.get("kind") != "light_history":
@@ -1571,7 +1744,7 @@ def start_run(workspace_id: str, component_id: str, regime: str, contract: PipeS
         _active[run_id] = stop
         _keep_last[run_id] = keep_last
         try:
-            _executor.submit(_perform, path, run_id, contract, stop, processors, keep_last)
+            _submit(path, run_id, _perform, path, run_id, contract, stop, processors, keep_last)
         except RuntimeError:
             _active.pop(run_id, None)
             _keep_last.pop(run_id, None)
@@ -1671,7 +1844,12 @@ def request_stop(
     keep_last_state: bool = False,
 ) -> dict[str, Any]:
     path = _run_dir(workspace_id, component_id, run_id)
+    require_owner()
+    left_over = str(path) in _held
+    if left_over:
+        run_ownership.stop(path)  # repeat the signals
     with _lock:
+        _retest_held()
         record = _settled(path, _read(path))
         if keep_last_state and record.get("kind") == "generic_flow" and record.get("solver_mode") == "twoPhaseEulerFoam":
             raise CaseRunError(
@@ -1698,7 +1876,7 @@ def request_stop(
             record = {**record, "state": "stopping", "stop_requested_at": _now(), "stop_mode": "discard"}
             _write(path / "run.json", record)
             return {**record, "live": True, "stop": "requested"}
-    return {**record, "live": record["state"] in ACTIVE_STATES, "stop": "noop"}
+    return {**record, "live": record["state"] in ACTIVE_STATES, "stop": "requested" if left_over else "noop"}
 
 
 def _records(workspace_id: str, component_id: str, *, settle: bool = True) -> list[dict[str, Any]]:
@@ -1721,7 +1899,7 @@ def list_runs(workspace_id: str, component_id: str, limit: int | None = 20, *, s
             for row in rows]
 
 
-def list_mesh_runs(workspace_id: str, component_id: str, limit: int = 20) -> list[dict[str, Any]]:
+def list_mesh_runs(workspace_id: str, component_id: str, limit: int | None = 20) -> list[dict[str, Any]]:
     rows = [row for row in _records(workspace_id, component_id) if row.get("kind") == "mesh"][:limit]
     return [{**row, "live": row["state"] in ACTIVE_STATES} for row in rows]
 

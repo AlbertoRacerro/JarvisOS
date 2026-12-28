@@ -595,6 +595,13 @@ def undo_component_generic_cfd_setup(
 @router.post("/{component_id}/generic-cfd-runs", status_code=202)
 def start_component_generic_cfd_run(project_id: str, version_id: str, component_id: str) -> dict[str, Any]:
     """Start a background generic flow/heat solver run from the saved setup; fail-closed if missing or stale."""
+    return start_saved_generic_cfd_run(project_id, version_id, component_id)
+
+
+def start_saved_generic_cfd_run(
+    project_id: str, version_id: str, component_id: str, *, extra: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """The one start of a generic flow run from the saved setup; ``extra`` is stored on the run record."""
     with open_sqlite_connection() as connection:
         _component(connection, project_id, version_id, component_id)
         workspace_id = _data_workspace_id(connection, project_id, version_id)
@@ -727,6 +734,7 @@ def start_component_generic_cfd_run(project_id: str, version_id: str, component_
             source=_template_source(saved_updated_by),
             pre_execute_check=_pre_execute_check,
             postprocess=postprocess_admission,
+            extra=extra,
         )
     except case_runs.CaseRunError as error:
         raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
@@ -984,6 +992,7 @@ def record_generic_cfd_postprocess_setup(
     *,
     actor: str,
     create_undo: bool = False,
+    only_if_changed: bool = False,
 ) -> dict[str, Any]:
     """Validate and persist 3D post-process settings independently of solver setup_digest."""
     undo_token: str | None = None
@@ -1013,6 +1022,15 @@ def record_generic_cfd_postprocess_setup(
             {"values": admission.values, "sources": admission.sources},
             sort_keys=True,
         )
+        if only_if_changed:
+            saved = connection.execute(
+                "SELECT * FROM design_component_generic_cfd_postprocess_setups WHERE component_id = ?",
+                (component_id,),
+            ).fetchone()
+            if saved is not None and saved["settings_json"] == settings_json:
+                return _postprocess_setup_view(
+                    connection, component_id, saved, component_revision=payload.expected_revision
+                )
         now = utc_now()
         if create_undo:
             existing = connection.execute(

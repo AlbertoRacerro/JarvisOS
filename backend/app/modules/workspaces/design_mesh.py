@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -52,13 +53,16 @@ class SourcedValues(BaseModel):
     sources: dict[str, str] = Field(default_factory=dict)
 
 
-class MeshSetupSet(BaseModel):
+class MeshSetupValues(BaseModel):
     model_config = {"extra": "forbid"}
     mapping: RegionMapping
     settings: SourcedValues = Field(default_factory=SourcedValues)
     limits: SourcedValues = Field(default_factory=SourcedValues)
     bands: SourcedValues = Field(default_factory=SourcedValues)
     location: dict[str, Any] = Field(default_factory=dict)  # {"point": [x, y, z] in m, "source": ...}; empty = automatic
+
+
+class MeshSetupSet(MeshSetupValues):
     expected_revision: int
     expected_active_version_id: str
 
@@ -164,7 +168,7 @@ def get_component_mesh_setup(project_id: str, version_id: str, component_id: str
 
 
 def record_mesh_setup(project_id: str, version_id: str, component_id: str, payload: MeshSetupSet, *,
-                      actor: str) -> dict:
+                      actor: str, only_if_changed: bool = False) -> dict:
     """The one typed write of a component mesh setup; refuses what the mesh run would refuse before launch."""
     with open_sqlite_connection() as connection:
         _component(connection, project_id, version_id, component_id)
@@ -198,6 +202,11 @@ def record_mesh_setup(project_id: str, version_id: str, component_id: str, paylo
         if _current_spec(connection, project_id, version_id, component_id) != raw:
             raise HTTPException(409, detail={"code": "source_mismatch", "message":
                                              "Attached geometry changed while the mapping was checked; reload."})
+        if only_if_changed:
+            saved = connection.execute(
+                "SELECT * FROM design_component_mesh_setups WHERE component_id = ?", (component_id,)).fetchone()
+            if saved is not None and saved["setup_digest"] == digest:
+                return _setup_read(saved, payload.mapping.candidate_digest, None)
         now = utc_now()
         connection.execute(
             "INSERT INTO design_component_mesh_setups (component_id, mapping_json, settings_json, limits_json, "
@@ -237,6 +246,12 @@ def set_component_mesh_setup(project_id: str, version_id: str, component_id: str
 @router.post("/{component_id}/cfd-mesh-runs", status_code=202)
 def start_component_mesh_run(project_id: str, version_id: str, component_id: str) -> dict:
     """Start a background mesh run of the saved setup; refused while the setup is stale or the geometry unreadable."""
+    return start_saved_mesh_run(project_id, version_id, component_id)
+
+
+def start_saved_mesh_run(project_id: str, version_id: str, component_id: str, *, extra: dict | None = None,
+                         then: Callable[[], None] | None = None) -> dict:
+    """The one start of a mesh run from the saved setup; ``extra`` and ``then`` as in ``case_runs``."""
     with open_sqlite_connection() as connection:
         _component(connection, project_id, version_id, component_id)
         workspace_id = _data_workspace_id(connection, project_id, version_id)
@@ -258,7 +273,8 @@ def start_component_mesh_run(project_id: str, version_id: str, component_id: str
     setup = {key: saved[key] for key in ("mapping", "settings", "limits", "bands", "location")}
     try:
         return case_runs.start_mesh_run(workspace_id, component_id, setup, row["setup_digest"],
-                                        row["candidate_digest"], raw, source=_template_source(row["updated_by"]))
+                                        row["candidate_digest"], raw, source=_template_source(row["updated_by"]),
+                                        extra=extra, then=then)
     except case_runs.CaseRunError as error:
         raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
 
