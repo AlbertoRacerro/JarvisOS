@@ -146,7 +146,8 @@ def submit_confirmed_process(workspace_id: str, request: ActionRequest, origin: 
         raise ConfirmedProcessPrewriteError("A confirmed Process topology is required")
     from app.modules.process_stack.editor import _lock
 
-    with _lock(draft.drafts_root(workspace_id)):
+    root = draft.drafts_root(workspace_id)
+    with _lock(root, lock_file=root.parent / ".drafts.writer.lock"):
         first = request.base_revision == NEW_FLOWSHEET
         found = _first_flowsheet(workspace_id) if first else _find_draft(
             workspace_id, revision=request.base_revision, draft_id=request.draft_id)

@@ -149,6 +149,22 @@ def test_dimension_contract_and_nonmetric_unreadable_render(monkeypatch: pytest.
     assert "None mm" not in svg
 
 
+def test_cad_promotion_rejects_process_before_handoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    ws, thread, interaction = _session()
+    shown = create_from_image(ws, thread, interaction, _process_input())
+    confirm(ws, thread, SketchConfirmation(revision=shown["revision"], destination="process", base_revision="new"))
+
+    def unexpected_handoff(*args: object, **kwargs: object) -> None:
+        pytest.fail("Process handoff must not run through CAD promotion")
+
+    monkeypatch.setattr(paper_sketch, "handoff", unexpected_handoff)
+    with pytest.raises(ValueError, match="CAD destination"):
+        bluecad_actions.create_draft_from_sketch(
+            ws, shown["sketch_id"],
+            SketchHandoff(revision=shown["revision"], destination="process", base_revision="new"),
+        )
+
+
 def test_corrections_invalidate_confirmation_and_cad_direct_promotion(monkeypatch: pytest.MonkeyPatch) -> None:
     ws, thread, interaction = _session()
     first = create_from_image(ws, thread, interaction, _cad_input())

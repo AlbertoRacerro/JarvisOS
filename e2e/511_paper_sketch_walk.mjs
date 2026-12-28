@@ -27,6 +27,7 @@
 //
 // Options:
 //   --image <path>              External invented public sketch photo (PNG/JPEG/WEBP; env: JARVISOS_511_SKETCH_IMAGE)
+//   --local-models <path>       Local model registry copied into the isolated data root
 //   --destination cad|process   Target draft destination (default: cad)
 //   --dimension-label <text>    Specific unreadable dimension label to correct (default: first unreadable row)
 //   --correction-value <num>    Numeric value entered for the unreadable dimension (default: 25)
@@ -40,7 +41,7 @@
 //      PLAYWRIGHT_MODULE (default "playwright"), JARVISOS_511_SKETCH_IMAGE, JARVISOS_LLAMACPP_*.
 import { createHash } from "node:crypto";
 import { openSync, readFileSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -51,6 +52,7 @@ const HELP = `Usage: node e2e/511_paper_sketch_walk.mjs <evidence-dir> [options]
 
 Options:
   --image <path>              External invented public sketch photo (PNG/JPEG/WEBP)
+  --local-models <path>       Copy a local model registry into the isolated data root
   --destination cad|process   Draft destination to confirm and hand off (default: cad)
   --dimension-label <text>    Label of the unreadable dimension to correct (default: first unreadable row)
   --correction-value <num>    Corrected numeric value (default: 25)
@@ -65,6 +67,7 @@ Environment:
   JARVISOS_PROOF_PYTHON       Backend virtualenv python (default: backend/.venv/bin/python)
   PLAYWRIGHT_MODULE           Playwright module path or package name (default: playwright)
   JARVISOS_511_SKETCH_IMAGE   Default path for --image
+  JARVISOS_511_LOCAL_MODELS   Default path for --local-models
   JARVISOS_LLAMACPP_*         Optional local llama.cpp configuration for real local vision
 
 Exit codes:
@@ -88,6 +91,7 @@ function parseArgs(argv) {
   const opts = {
     evidenceDir: null,
     imagePath: process.env.JARVISOS_511_SKETCH_IMAGE || null,
+    localModelsPath: process.env.JARVISOS_511_LOCAL_MODELS || null,
     destination: "cad",
     dimensionLabel: null,
     correctionValue: "25",
@@ -107,6 +111,9 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--image") {
       opts.imagePath = takeValue(arg, i);
+      i += 1;
+    } else if (arg === "--local-models") {
+      opts.localModelsPath = takeValue(arg, i);
       i += 1;
     } else if (arg === "--destination") {
       opts.destination = takeValue(arg, i).toLowerCase();
@@ -301,6 +308,10 @@ const summary = {
 
 const dataRoot = await mkdtemp(join(tmpdir(), "jarvisos-511-data-"));
 await mkdir(join(dataRoot, "host"), { recursive: true, mode: 0o700 });
+if (opts.localModelsPath) {
+  await mkdir(join(dataRoot, "settings"), { recursive: true, mode: 0o700 });
+  await copyFile(resolve(opts.localModelsPath), join(dataRoot, "settings", "local_models.json"));
+}
 
 // Keep local llama.cpp configuration if explicitly provided by the operator, but never enable
 // cloud providers, paid AI, or external agent CLIs.
@@ -709,6 +720,8 @@ try {
       await card.getByRole("button", { name: new RegExp(`Crea bozza ${destText}`, "i") }).waitFor();
       assert(await destSelect.isDisabled(), "destination selector should lock after confirmation");
       const handoffBtn = card.getByRole("button", { name: new RegExp(`Crea bozza ${destText}`, "i") });
+      const deadline = Date.now() + opts.timeoutMs;
+      while (!(await handoffBtn.isEnabled()) && Date.now() < deadline) await delay(100);
       assert(await handoffBtn.isEnabled(), "handoff button should be enabled after confirmation");
       await shot("sketch-confirmed", card);
       return { confirmed_revision: revisedRevision, destination: opts.destination };

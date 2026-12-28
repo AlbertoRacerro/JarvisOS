@@ -115,13 +115,14 @@ def _directory(workspace_id: str, case_id: str | None = None) -> Path:
 
 
 @contextmanager
-def _lock(directory: Path) -> Iterator[None]:
-    key = str(directory.resolve())
+def _lock(directory: Path, *, lock_file: Path | None = None) -> Iterator[None]:
+    lock_file = lock_file or directory / ".writer.lock"
+    key = str(lock_file.resolve())
     with _guard:
         lock = _locks.setdefault(key, threading.RLock())
     with lock:
-        directory.mkdir(parents=True, exist_ok=True)
-        handle = (directory / ".writer.lock").open("a+b")
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+        handle = lock_file.open("a+b")
         try:
             handle.seek(0, os.SEEK_END)
             if handle.tell() == 0:

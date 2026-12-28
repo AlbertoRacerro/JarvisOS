@@ -1404,7 +1404,8 @@ def load_revision(directory: Path, revision: str) -> dict[str, Any]:
 
 
 def create_draft(workspace_id: str, name: str) -> dict[str, Any]:
-    with _lock(drafts_root(workspace_id)):
+    root = drafts_root(workspace_id)
+    with _lock(root, lock_file=root.parent / ".drafts.writer.lock"):
         return _create_draft_locked(workspace_id, name, str(uuid4()))
 
 

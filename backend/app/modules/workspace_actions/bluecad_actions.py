@@ -430,6 +430,8 @@ def create_draft_from_sketch(workspace_id: str, sketch_id: str,
         if confirmation is None:
             raise ValueError("Paper sketch promotion requires a confirmed revision-bound handoff")
         request = SketchHandoff.model_validate(confirmation)
+        if request.destination != "cad":
+            raise ValueError("Sketch promotion requires a CAD destination")
         result = handoff(workspace_id, metadata["paper_thread_id"], request, sketch_id=sketch_id)
         candidate = get_candidate(workspace_id, result["candidate_id"])
         if candidate is None:
