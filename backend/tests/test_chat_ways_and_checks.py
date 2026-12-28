@@ -427,3 +427,13 @@ def test_reasoning_that_only_repeats_itself_ends_and_keeps_what_came_before() ->
     assert "".join(thought) in "".join(running.thinking) and len(running.thinking[0]) < len("".join(thought)) + 600
     whole = RunningRequest("s2").read(_written(thought * 2 + ["| --- | --- |\n"] * 900))["choices"][0]
     assert whole["finish_reason"] == "stop" and whole["message"]["content"] == "Yes."
+
+
+@pytest.mark.parametrize(("conversation", "ways", "again"), [
+    (True, [], False), (True, ["memory"], False), (True, ["explore"], False), (True, ["calculate"], True), (False, [], True)])
+def test_an_answer_is_written_twice_only_for_a_requested_calculation(conversation: bool, ways: list[str], again: bool) -> None:
+    worker = hermes.HermesSupervisor("python")
+    worker.turn_conversation, worker.turn_ways = conversation, ways
+    assert worker.asks_again_for_numbers() is again
+    worker.turn_number_repair_used = True
+    assert not worker.asks_again_for_numbers()

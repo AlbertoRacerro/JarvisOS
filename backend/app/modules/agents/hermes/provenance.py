@@ -85,10 +85,18 @@ _ISO_DATE_PATTERN = re.compile(
     r"\b\d{4}[-/]\d{2}(?:[-/]\d{2})?(?:[T\s]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?\b"
 )
 
+_MONTH = (r"(?:[Gg]ennaio|[Ff]ebbraio|[Mm]arzo|[Aa]prile|[Mm]aggio|[Gg]iugno|[Ll]uglio|[Aa]gosto|[Ss]ettembre|[Oo]ttobre|"
+          r"[Nn]ovembre|[Dd]icembre|January|February|March|April|May|June|July|August|September|October|November|December)")
+
 _YEAR_CITATION_PATTERN = re.compile(
     r"(?:\((?:[A-Za-z\s.,]+)?(?:19|20)\d{2}\)|\b(?:in|year|since|dated|published)\s+(?:19|20)\d{2}\b)",
     re.IGNORECASE,
 )
+
+_DAY = r"\d{1,2}(?:st|nd|rd|th)?"
+_DAY_AND_MONTH_PATTERN = re.compile(  # "26–28 dicembre", "dal 3 al 5 maggio 2026", "December 28"
+    rf"\b{_DAY}(?:\s*(?:[-–—/,]|al|e|to|and)\s*{_DAY})*\s+(?:di\s+|of\s+)?{_MONTH}(?:\s+(?:19|20)\d{{2}})?\b"
+    rf"|\b{_MONTH}\s+{_DAY}(?:\s*[-–—]\s*{_DAY})?(?:,?\s+(?:19|20)\d{{2}})?\b(?![.,]\d)")
 
 _CODE_PATTERN = re.compile(  # a revision or a hash, and the number of a standard
     r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{8,}\b|\b(?:ISO|EN|UNI|DIN|ASTM|ASME|IEC|NFPA|API)(?:[ -]+[A-Z]{1,4})*[ -]*\d[\d.:-]*")
@@ -663,7 +671,7 @@ def extract_assistant_numbers(text: str) -> list[tuple[str, float]]:
         skip_spans.append((match.start(), match.end()))
 
     # 4. Citations and standalone years in date context
-    for match in _YEAR_CITATION_PATTERN.finditer(text):
+    for match in (*_YEAR_CITATION_PATTERN.finditer(text), *_DAY_AND_MONTH_PATTERN.finditer(text)):
         skip_spans.append((match.start(), match.end()))
 
     # 5. Codes, and the powers of a unit or of a variable

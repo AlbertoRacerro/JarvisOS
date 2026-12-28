@@ -317,3 +317,14 @@ def test_a_correction_changes_the_draft_and_an_ok_keeps_it() -> None:
             pre_answer_check=lambda _: "Check 999",
         )
         assert result["text"] == expected
+
+
+@pytest.mark.parametrize("words", [
+    "Nel periodo 26–28 dicembre il lavoro", "dal 3 al 5 maggio 2026", "il 14 Dicembre", "on December 28, 2026", "the 28th of March"])
+def test_a_date_in_words_is_not_a_measure(words: str) -> None:
+    assert pre_answer_findings(words, [], []) == []
+
+
+@pytest.mark.parametrize("words", ["it may 37 m be", "a dicembre 37,5 m", "37 m di marzo", "37 marzapani"])
+def test_a_number_near_a_month_is_still_checked(words: str) -> None:
+    assert [item["raw"][:2] for item in pre_answer_findings(words, [], [])] == ["37"]
