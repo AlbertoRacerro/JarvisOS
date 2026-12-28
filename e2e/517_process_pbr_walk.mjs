@@ -114,11 +114,9 @@ try {
 
   await page.goto(`${base}/`, { waitUntil: "networkidle" });
   await shot("root-clean-profile");
+  await page.getByLabel("Workspace name").fill("Spec 517 PBR branch walk");
+  await page.getByRole("button", { name: "Create workspace", exact: true }).click();
   await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Design", exact: true }).click();
-  await page.locator(".guided-flow-bar__new-btn").click();
-  await page.locator('.guided-flow-bar__create-form input[type="text"]').first().fill("Spec 517 PBR branch walk");
-  await page.getByRole("button", { name: "Crea domanda" }).click();
-  await page.locator(".guided-flow-bar__question-card", { hasText: "Spec 517 PBR branch walk" }).click();
   const tools = page.getByRole("navigation", { name: "Design tools" });
   if (!(await tools.getByRole("link", { name: "Process editor", exact: true }).isVisible())) await tools.getByText("More Design tools").click();
   await tools.getByRole("link", { name: "Process editor", exact: true }).click();
