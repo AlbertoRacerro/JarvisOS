@@ -151,6 +151,16 @@ def test_a_rank_in_a_session_of_its_own_is_measured_and_stopped(tmp_path: Path) 
     assert result.survivors == () and result.usage["output_open"] is False and not _alive(_wait_pid(pidfile))
 
 
+def test_memory_shared_between_ranks_counts_once(tmp_path: Path) -> None:
+    # Four forked children read the same 100 MiB: about 500 MiB by resident size, about 100 MiB in fact.
+    body = ("b = b'x' * (100 * 1024 * 1024)\nfor _ in range(4):\n    if os.fork() == 0:\n"
+            "        b.count(b'y')\n        time.sleep(2)\n        os._exit(0)\ntime.sleep(2.5)")
+    registry = _tool(tmp_path, body)
+    result = run_tool("fake", [], tmp_path, 30, registry, limits=_limits(tmp_path, memory_bytes=250 * MIB))
+    assert (result.returncode, result.code) == (0, None)
+    assert 100 * MIB < result.usage["peak_memory_bytes"] <= 250 * MIB
+
+
 def test_disk_limit_on_case_directory_growth(tmp_path: Path) -> None:
     case = tmp_path / "case"
     case.mkdir()
