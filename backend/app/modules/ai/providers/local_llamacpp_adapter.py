@@ -104,6 +104,7 @@ class LocalLlamaCppAdapter:
     def complete(self, request: AIRequest) -> AIResponse:
         from app.modules.local_ai.runtime import model_registry
 
+        served = None
         if request.images:
             from app.modules.ai.image_dispatch import active_vision_identity, image_dispatch_allowed
 
@@ -116,14 +117,14 @@ class LocalLlamaCppAdapter:
             guard: tuple[str, str, str] = (expected[0], expected[1], expected[2])
             if not image_dispatch_allowed(route, guard):
                 raise ValueError("Attached image was withheld: the local vision binding or model changed")
-            active = model_registry.get_active_model_entry()
-            served = active_vision_identity(active)
-            if served is None or (
-                request.model_preference is not None and request.model_preference not in {guard[1], served}
-            ):
+            active_entry = model_registry.get_active_model_entry()
+            served = active_vision_identity(active_entry)
+            if served is None or served != guard[2]:
+                raise ValueError("Attached image was withheld: the active vision model changed")
+            if request.model_preference != guard[1]:
                 raise ValueError("Attached image was withheld: the bound model differs from the active vision model")
-
-        active_entry = model_registry.get_active_model_entry()
+        else:
+            active_entry = model_registry.get_active_model_entry()
 
         if active_entry and active_entry.qualification == "under_qualification":
             model_id = active_entry.served_model or active_entry.id
@@ -159,7 +160,7 @@ class LocalLlamaCppAdapter:
             # Lets "answer now" and "stop" reach this conversation's request while it runs.
             headers: dict[str, str] = {"X-Session-Id": session} if session else {}
         else:
-            model_id = request.model_preference or (
+            model_id = served or request.model_preference or (
                 active_entry.id
                 if (active_entry and active_entry.qualification != "default")
                 else llama_cpp_runtime_config().model_id

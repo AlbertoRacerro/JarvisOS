@@ -288,20 +288,20 @@ def blocks_direct_action(workspace_id: str, thread_id: str, interaction_id: str 
     """The one rule for CAD and Process changes and runs a model asks for."""
     if has_active(workspace_id, thread_id):
         return True
-    # Code cannot tell what an attached photo shows, so the turn whose model saw one changes and runs nothing.
-    # A page screenshot (it comes with the page description) only cannot start a new draft.
+    # A caller-controlled page description cannot establish that an image is a screenshot.
+    # A turn whose local model saw an image changes or runs nothing.
     return (interaction_has_local_image(workspace_id, thread_id, interaction_id)
             and (new_draft or has_attached_photo(workspace_id, thread_id, interaction_id)))
 
 
 def has_attached_photo(workspace_id: str, thread_id: str, interaction_id: str | None) -> bool:
-    """A picture the user attached, seen by a model or not: it comes without a page description."""
+    """Treat an image as a photo unless its screenshot origin can be proven independently."""
     with open_sqlite_connection() as conn:
         return conn.execute(
             "SELECT 1 FROM ai_thread_turn_extras e "
             "JOIN ai_thread_interactions i ON i.id=e.interaction_id "
             "JOIN ai_threads t ON t.id=i.thread_id "
-            "WHERE i.id=? AND t.id=? AND t.workspace_id=? AND e.image_count>0 AND e.ui_context_json IS NULL",
+            "WHERE i.id=? AND t.id=? AND t.workspace_id=? AND e.image_count>0",
             (interaction_id, thread_id, workspace_id),
         ).fetchone() is not None
 
@@ -694,6 +694,7 @@ def _clear_confirmation(conn, workspace_id: str, thread_id: str, revision: str) 
 def handoff(workspace_id: str, thread_id: str, request: SketchHandoff) -> dict:
     if request.run:
         raise PaperSketchError("Paper-sketch handoff is draft-only; run=true is forbidden")
+    recover_interrupted(workspace_id, thread_id)
     token = uuid4().hex
     lock_path = _owner_lock(token)
     owner = _lock_file(lock_path)

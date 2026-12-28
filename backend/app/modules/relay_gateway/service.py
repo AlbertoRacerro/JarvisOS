@@ -624,7 +624,7 @@ def escalate_with_relay(workspace_id: str, thread_id: str, interaction_id: str,
 
 
 def _relayable_screenshots(workspace_id: str, thread_id: str, interaction_id: str) -> list[RetainedScreenshot]:
-    """An attached photo or a paper sketch source stays on this PC (spec 511): it is not even offered."""
+    """Only independently verified screenshots may leave this PC; page context alone is untrusted."""
     if (has_attached_photo(workspace_id, thread_id, interaction_id)
             or turn_became_sketch(workspace_id, thread_id, interaction_id)):
         return []

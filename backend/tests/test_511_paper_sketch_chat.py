@@ -1084,6 +1084,11 @@ def test_qualified_and_strata_vision_models_preserve_fail_closed_on_switch(monke
         id="qwen-vl", label="Qwen VL", runtime="llama_cpp", qualification="qualified",
         model_path="/tmp/qwen-vl.gguf", model_sha256="a" * 64, vision=True,
     )
+    aliased_entry = ModelEntry(
+        id="aliased-vl", label="Aliased VL", runtime="llama_cpp", qualification="qualified",
+        model_path="/tmp/aliased-vl.gguf", model_sha256="c" * 64,
+        served_model="served-vl-alias", vision=True,
+    )
     other_entry = ModelEntry(
         id="other-vl", label="Other VL", runtime="strata", qualification="qualified",
         unit="other.service", port=8081, served_model="other-vl-served", vision=True,
@@ -1096,7 +1101,7 @@ def test_qualified_and_strata_vision_models_preserve_fail_closed_on_switch(monke
     state = {"entry": strata_entry}
     monkeypatch.setattr(model_registry, "get_active_model_entry", lambda: state["entry"])
 
-    for active in (strata_entry, qualified_entry):
+    for active in (strata_entry, qualified_entry, aliased_entry):
         state["entry"] = active
         snapshot = image_dispatch.image_dispatch_snapshot("local:llamacpp")
         expected_identity = active.served_model or active.id
@@ -1118,8 +1123,34 @@ def test_qualified_and_strata_vision_models_preserve_fail_closed_on_switch(monke
         ))
         assert res.text == "ok"
         assert len(sent_models) == 1
-        if active.runtime == "strata":
-            assert sent_models[0] == "strata-vl-served"
+        assert sent_models[0] == expected_identity
+
+        with pytest.raises(ValueError, match="bound model differs"):
+            adapter.complete(AIRequest(
+                task_type=AITaskType.synthesis, prompt="read sketch", model_preference=expected_identity,
+                images=["data:image/png;base64,AAAA"],
+                metadata={"selected_route_class": "local:llamacpp", "image_dispatch_expected": snapshot},
+            ))
+        assert len(sent_models) == 1
+
+        # After revalidation, B is briefly active before A returns. Never send B's alias.
+        with monkeypatch.context() as patch:
+            allowed = image_dispatch.image_dispatch_allowed
+
+            def switch_after_check(route, guard, original=active):
+                result = allowed(route, guard)
+                entries = iter((aliased_entry if original != aliased_entry else qualified_entry, original))
+                patch.setattr(model_registry, "get_active_model_entry", lambda: next(entries))
+                return result
+
+            patch.setattr(image_dispatch, "image_dispatch_allowed", switch_after_check)
+            with pytest.raises(ValueError, match="active vision model changed"):
+                adapter.complete(AIRequest(
+                    task_type=AITaskType.synthesis, prompt="read sketch", model_preference="default-text",
+                    images=["data:image/png;base64,AAAA"],
+                    metadata={"selected_route_class": "local:llamacpp", "image_dispatch_expected": snapshot},
+                ))
+            assert sent_models == [expected_identity]
 
         # Switching active model after snapshot must fail closed without opening HTTP client
         state["entry"] = other_entry
@@ -1474,7 +1505,7 @@ def test_attached_photo_turn_neither_edits_nor_runs_an_existing_draft(
     assert allowed.status == "succeeded" and bool(solves) == (change != "edit")
 
 
-def test_page_screenshot_turn_edits_but_starts_no_draft() -> None:
+def test_caller_page_context_cannot_authorize_existing_process_edit() -> None:
     from app.modules.process_stack import draft
 
     ws, thread, interaction = _session()
@@ -1483,7 +1514,8 @@ def test_page_screenshot_turn_edits_but_starts_no_draft() -> None:
     assert blocks_direct_action(ws, thread, interaction)
     _call, result = _process_act(ws, thread, interaction, existing["draft_id"], {
         "base_revision": existing["revision"], "actions": [{"op": "add_unit", "tag": "P1", "type": "Pump"}]})
-    assert result.status == "succeeded" and result.result["state"] == "applied"
+    assert result.status == "refused" and take_refusal(_call.call_id) == paper_sketch.PHOTO_DRAFT_REFUSAL
+    assert draft.projection(ws, existing["draft_id"])["revision"] == existing["revision"]
 
 
 @pytest.mark.parametrize("capability", ["bluecad_act", "freecad_params_act", "generic_cfd_act", "freecad_fem_act"])
@@ -1868,7 +1900,7 @@ def test_relay_never_offers_an_attached_photo(seen: bool, monkeypatch: pytest.Mo
         relay._approved_images(ws, thread, interaction, [shot.digest])
 
 
-def test_relay_offers_a_page_screenshot_until_it_becomes_a_sketch(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_caller_page_context_cannot_offer_a_photo_to_relay(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.modules.ai.thread_images import RetainedScreenshot
     from app.modules.relay_gateway import service as relay
 
@@ -1876,7 +1908,8 @@ def test_relay_offers_a_page_screenshot_until_it_becomes_a_sketch(monkeypatch: p
     _as_page_screenshot(interaction)
     shot = RetainedScreenshot(digest="sha256:" + "a" * 64, extension="png", data=b"png")
     monkeypatch.setattr(relay, "retained_screenshots", lambda *_args: [shot])
-    assert relay._approved_images(ws, thread, interaction, [shot.digest]) == (shot,)
+    with pytest.raises(relay.RelayGatewayError, match="image_not_in_source_turn"):
+        relay._approved_images(ws, thread, interaction, [shot.digest])
     create_from_image(ws, thread, interaction, _cad_input())
     with pytest.raises(relay.RelayGatewayError, match="image_not_in_source_turn"):
         relay._approved_images(ws, thread, interaction, [shot.digest])
