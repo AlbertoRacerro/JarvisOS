@@ -1144,12 +1144,12 @@ def _roache_gci(
     return float(safety_factor * abs(fine_val - coarse_val) / denom)
 
 
-def _mesh_cell_count(detail: Mapping[str, Any], fallback_blocks: Sequence[int]) -> int:
-    """Extract checked mesh cell count from run detail coverage, falling back to block count."""
+def _mesh_cell_count(detail: Mapping[str, Any]) -> int | None:
+    """Extract a checked mesh cell count; requested blocks are not mesh evidence."""
     cells = ((detail.get("coverage") or {}).get("scope") or {}).get("domain", {}).get("cells")
     if isinstance(cells, int) and cells > 0:
         return cells
-    return int(fallback_blocks[0]) * int(fallback_blocks[1]) * int(fallback_blocks[2])
+    return None
 
 
 def _run_wall_time_s(detail: Mapping[str, Any]) -> float | None:
@@ -1504,7 +1504,7 @@ def _run_preflight(
             sources_off_ok = c2_eval["passed"]
             empty_sources_accepted = sources_off_ok and obs.get("iate_sources_encoding") != "zero_coefficients"
 
-            base_cells = _mesh_cell_count(c2_detail, C2_BASE_BLOCKS)
+            base_cells = _mesh_cell_count(c2_detail) or math.prod(C2_BASE_BLOCKS)
             # Upper estimate: every cell scales with the block ratio in three directions.
             fine_est_cells = math.ceil(base_cells * math.prod(C2_FINE_BLOCKS) / math.prod(C2_BASE_BLOCKS))
             cell_budget_ok = base_cells <= cell_budget and fine_est_cells <= cell_budget
@@ -1721,7 +1721,7 @@ def _run_c2(
                 active_interrupted_ctx = exc.active_context
                 break
 
-            mesh_cells[label] = _mesh_cell_count(detail, blocks)
+            mesh_cells[label] = _mesh_cell_count(detail)
             run_eval = _check_euler_run(detail, case_dir, end_time_s=40.0, check_deen_bands=False)
             obs = detail.get("observables") or {}
             clean_obs = _sanitize_json_value(obs)
@@ -1779,7 +1779,7 @@ def _run_c2(
     if len(results) == 2 and results[0]["verdict"].get("observed_ratio") and results[1]["verdict"].get("observed_ratio"):
         r0 = results[0]["verdict"]["observed_ratio"]
         r1 = results[1]["verdict"]["observed_ratio"]
-        if mesh_cells.get("fine", 0) > mesh_cells.get("base", 0) > 0:
+        if mesh_cells.get("fine") and mesh_cells.get("base") and mesh_cells["fine"] > mesh_cells["base"]:
             ref_ratio = (mesh_cells["fine"] / mesh_cells["base"]) ** (1.0 / 3.0)
             gci = _roache_gci(r0, r1, ref_ratio, p=p_order, safety_factor=1.25)
     passed = (
@@ -2973,9 +2973,10 @@ def _run_c4(
 
                 d_b = p070_base["central_d32_m"] if p070_base else None
                 d_f = p070_fine["central_d32_m"] if p070_fine else None
-                cells_base = _mesh_cell_count(base_detail, PRADES_BASE_BLOCKS)
-                cells_fine = _mesh_cell_count(fine_detail, PRADES_FINE_BLOCKS)
-                ref_ratio = (cells_fine / cells_base) ** (1.0 / 3.0) if (cells_fine > cells_base > 0) else None
+                cells_base = _mesh_cell_count(base_detail)
+                cells_fine = _mesh_cell_count(fine_detail)
+                ref_ratio = ((cells_fine / cells_base) ** (1.0 / 3.0)
+                             if cells_base and cells_fine and cells_fine > cells_base else None)
                 gci = _roache_gci(d_b, d_f, ref_ratio, p=1.0, safety_factor=1.25)
 
                 # Sensitivity set: always at 40 L/min; at 100 L/min only if base run lies within 1 band (6%) of an edge.
@@ -3093,6 +3094,7 @@ def _run_c4(
                         "observable_errors": fit["observable_errors"],
                         "termination": fit["termination"],
                         "fit_converged": fit["converged"],
+                        "comparison_status": "fitted" if fit["converged"] else "unfitted",
                         "bubble_diameter_m": fit["bubble_diameter_m"],
                         "rel_err_020": fit["rel_err_020"],
                         "plane_020": fit["plane_020"],
@@ -3159,20 +3161,27 @@ def _run_c4(
                 flow for flow in PRADES_SUPPORTING_FLOWS
                 if other_flows.get(flow, {}).get("rel_deviation") is None
             ]
+            unfitted = [
+                flow for flow in PRADES_SUPPORTING_FLOWS
+                if flow not in missing and not other_flows.get(flow, {}).get("fit_converged")
+            ]
+            incomplete_flows = missing + unfitted
             passed = (
-                not missing
+                not incomplete_flows
                 and set(verdicts.keys()) == {40, 100}
                 and all(v["verdict"] == "pass" for v in verdicts.values())
             )
             incomplete = (
-                {"stopped_reason": "supporting_flows_not_shown", "supporting_flows_not_shown": missing}
-                if missing else {}
+                {"stopped_reason": "supporting_flows_incomplete",
+                 "supporting_flows_not_shown": missing, "supporting_flows_unfitted": unfitted}
+                if unfitted else ({"stopped_reason": "supporting_flows_not_shown",
+                                   "supporting_flows_not_shown": missing} if missing else {})
             )
             checkpoint_state.update(incomplete)
-            checkpoint_state["status"] = "partial_supporting_flows" if missing else "completed"
-            checkpoint_state["partial"] = bool(missing)
+            checkpoint_state["status"] = "partial_supporting_flows" if incomplete_flows else "completed"
+            checkpoint_state["partial"] = bool(incomplete_flows)
             checkpoint_state["passed"] = passed
-            outcome = "incomplete" if missing else _suite_outcome(
+            outcome = "incomplete" if incomplete_flows else _suite_outcome(
                 {"criterion_4": {"passed": passed, "flows": verdicts}})
             checkpoint_state["outcome"] = outcome
             flush_checkpoint()
@@ -3183,7 +3192,7 @@ def _run_c4(
                 "other_flows": other_flows,
                 "scheme_comparison": comparison,
                 "completed_trials": completed_trials,
-                "partial": bool(missing),
+                "partial": bool(incomplete_flows),
                 "passed": passed,
                 **incomplete,
             }

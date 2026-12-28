@@ -2010,6 +2010,75 @@ def test_c4_supporting_flow_without_a_value_leaves_the_criterion_incomplete(
     assert [item["verdict"] for item in result["flows"].values()] == ["pass", "pass"]
 
 
+def test_c4_supporting_flow_with_upper_value_but_unfitted_lower_plane_is_incomplete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    val = _load_iate_val()
+    fake = _FakeC4(val, monkeypatch, tmp_path)
+    original_run, original_plane = fake.run_cfd, fake.plane
+    velocity_60 = val._prades_base_settings(60, _args())["inlet_gas_velocity_m_s"]
+
+    def run_cfd(**kwargs: Any) -> tuple[dict[str, Any], Path]:
+        detail, case = original_run(**kwargs)
+        if kwargs["values"]["inlet_gas_velocity_m_s"] == velocity_60:
+            meta = json.loads((case / "meta.json").read_text(encoding="utf-8"))
+            meta["flow_60"] = True
+            (case / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        return detail, case
+
+    def plane(case: Path, z: float, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        meta = json.loads((case / "meta.json").read_text(encoding="utf-8"))
+        if meta.get("flow_60") and z == val.PRADES_PLANE_020_M:
+            return {"central_d32_m": val.PRADES_DATA[60]["d32_020_mm"] / 1000 * 1.02,
+                    "half_window_rel_diff": 0.01}
+        return original_plane(case, z, *args, **kwargs)
+
+    monkeypatch.setattr(val, "_run_cfd", run_cfd)
+    monkeypatch.setattr(val, "_plane_d32", plane)
+    result = fake.run("unfitted")
+    supporting = result["other_flows"][60]
+    assert supporting["fit_converged"] is False
+    assert supporting["comparison_status"] == "unfitted"
+    assert supporting["rel_deviation"] is not None
+    assert supporting["verdict"] == "does not decide"
+    assert result["supporting_flows_not_shown"] == []
+    assert result["supporting_flows_unfitted"] == [60]
+    assert result["stopped_reason"] == "supporting_flows_incomplete"
+    assert result["partial"] is True and result["passed"] is False and result["outcome"] == "incomplete"
+    assert [item["verdict"] for item in result["flows"].values()] == ["pass", "pass"]
+
+
+def test_c2_gci_requires_checked_mesh_cell_counts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    val = _load_iate_val()
+    monkeypatch.setattr(val, "_setup_and_mesh", lambda **kw: ({"id": "comp", "revision": 1}, "mesh"))
+    counts: list[int | None] = [1000, None]
+
+    def run_cfd(**_kwargs: Any) -> tuple[dict[str, Any], Path]:
+        detail = _fake_detail(run_id="c2", observables={
+            "inlet_sauter_diameter_m": 0.004, "comparison_slab_d32_m": 0.0041,
+            "free_surface_height_m": 1.8, "slice_thickness_d_m": 0.1,
+        })
+        cells = counts.pop(0)
+        if cells is not None:
+            detail["coverage"] = {"scope": {"domain": {"cells": cells}}}
+        return detail, tmp_path
+
+    monkeypatch.setattr(val, "_run_cfd", run_cfd)
+    monkeypatch.setattr(val, "_check_euler_run", lambda *_a, **_kw: {
+        "passed": True, "run_identifiers": {}, "failure_reasons": [], "observable_errors": [], "termination": {},
+    })
+    monkeypatch.setattr(val, "_measure_rho_in_out", lambda *_a: (1.1, 1.0, 0.0))
+    from app.modules.bluecad.cfd_pipe import euler_euler_execution
+    monkeypatch.setattr(euler_euler_execution, "criterion2_verdict", lambda *_a, **_kw: {
+        "passed": True, "observed_ratio": 1.02,
+    })
+    result = val._run_c2("proj", "ver", "ws", _args())
+    assert [run["verdict"]["passed"] for run in result["runs"]] == [True, True]
+    assert result["gci"] is None and result["gci_details"]["ref_ratio"] is None
+    assert result["gci_details"]["cells_fine"] is None
+    assert result["passed"] is False
+
+
 def test_c2_fine_mesh_refines_every_direction(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     val = _load_iate_val()
     blocks: dict[str, list[int]] = {}
