@@ -11,6 +11,7 @@ Stdlib only.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import fnmatch
 import hashlib
 import json
@@ -668,6 +669,14 @@ def run_worker(
         "updated_at": iso(started_at),
         "evidence_dir": str(ev_dir),
     }
+    lock_path = active_worker_file().with_suffix(".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    running = lock_path.open("wb")  # held while working: JarvisOS sees it from outside the sandbox too
+    try:
+        fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        running.close()
+        raise Refused("worker_active", "another local worker is using the card") from None
     _write_active_state(active_payload)
 
     try:
@@ -713,8 +722,10 @@ def run_worker(
                 try:
                     resp = http_fn(f"{origin}/v1/chat/completions", payload=payload, timeout=remaining)
                 except Exception as exc:  # noqa: BLE001
-                    status_code = "failed"
-                    failure_reason = f"http_error:{type(exc).__name__}"
+                    if is_operator_paused():  # the user came back and took the card: the work so far stays
+                        status_code, failure_reason = "paused_checkpoint", "operator_paused"
+                    else:
+                        status_code, failure_reason = "failed", f"http_error:{type(exc).__name__}"
                     tlog.write(json.dumps({"step": step, "error": str(exc)}) + "\n")
                     break
 
@@ -763,6 +774,7 @@ def run_worker(
                 failure_reason = "max_steps_reached"
     finally:
         _clear_active_state()
+        running.close()
 
     elapsed_s = round(time.monotonic() - t0, 2)
     diff_text = _git_diff(worktree)
