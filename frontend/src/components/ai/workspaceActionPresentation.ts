@@ -102,12 +102,12 @@ export function isToolCallShaped(text: string | null | undefined): boolean {
 
 export function actionStatePresentation(state: ActionOutcome["state"]): { label: string; tone: "success" | "pending" | "plain" | "muted" } {
   switch (state) {
-    case "applied": return { label: "Applied", tone: "success" };
-    case "proposed": return { label: "Proposed", tone: "pending" };
-    case "refused": return { label: "Refused", tone: "plain" };
-    case "stale": return { label: "Stale", tone: "plain" };
-    case "dismissed": return { label: "Dismissed", tone: "muted" };
-    case "undone": return { label: "Undone", tone: "muted" };
+    case "applied": return { label: "Fatto", tone: "success" };
+    case "proposed": return { label: "Da confermare", tone: "pending" };
+    case "refused": return { label: "Rifiutata", tone: "plain" };
+    case "stale": return { label: "Superata", tone: "plain" };
+    case "dismissed": return { label: "Scartata", tone: "muted" };
+    case "undone": return { label: "Annullata", tone: "muted" };
   }
 }
 
@@ -145,7 +145,7 @@ export function actionSummaryText(action: Pick<ActionOutcome, "summary" | "reque
 }
 
 export function actionOriginLabel(origin: ActionOutcome["origin"]): string {
-  return origin.kind === "local" ? "Jarvis local" : `Relay${origin.model ? ` · ${origin.model}` : ""}`;
+  return origin.kind === "local" ? "Jarvis locale" : `Relay${origin.model ? ` · ${origin.model}` : ""}`;
 }
 
 const RELAY_FAILURES: Record<string, string> = {
