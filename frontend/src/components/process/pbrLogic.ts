@@ -156,13 +156,27 @@ export type Pin = { card_id: string; card_revision: string; card_digest: string 
 export const PBR_SET_SYMBOLS = ["k_X", "a", "b", "c", "d", "w_ash"] as const;
 
 const asList = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : value ? [String(value)] : []);
+const SUPPORTED_LIGHT_FORMS = new Set([
+  "light.monod",
+  "light.hill",
+  "light.haldane",
+  "light.steele",
+  "light.eilers_peeters_steady",
+]);
 
 /** Why the PBR cannot use this card, or null when its factor forms are supported. */
 export function pbrCardRefusal(card: CardLike, formLabel: (id: string) => string = (id) => id): string | null {
-  const light = asList(card.factors.light);
-  if (light.length !== 1 || light[0] !== "light.monod") return light.length
-    ? `Uses ${formLabel(light.find((id) => id !== "light.monod") ?? light[0])}; the photobioreactor supports only Monod light response`
-    : "Has no light response factor; the photobioreactor needs Monod light response";
+  const rawLight = card.factors.light;
+  if (Array.isArray(rawLight)) {
+    if (rawLight.length === 0) return "Has no light response factor; the photobioreactor needs one supported light response";
+    if (rawLight.length > 1) return `Has multiple light response factors (${rawLight.map((id) => formLabel(String(id))).join(", ")}); the photobioreactor supports only one`;
+    return "Has an invalid light response factor format; select a single light response";
+  }
+  const light = typeof rawLight === "string" && rawLight ? rawLight : "";
+  if (!light) return "Has no light response factor; the photobioreactor needs one supported light response";
+  if (!SUPPORTED_LIGHT_FORMS.has(light)) {
+    return `Uses ${formLabel(light)}; the photobioreactor supports Monod, Hill, Haldane, Steele, or Eilers–Peeters steady-state light response`;
+  }
   const temperature = asList(card.factors.temperature);
   if (temperature.length !== 1 || !["temperature.isothermal", "temperature.ctmi", "temperature.arrhenius_ref"].includes(temperature[0]))
     return "Has an unsupported temperature factor";
@@ -307,18 +321,29 @@ export function severityWord(severity: string): { text: string; tone: "danger" |
 }
 
 // ------------------------------------------------------------------ result wording
-export function branchExplanation(branch: string | undefined): string {
-  if (branch === "washout") return "Washout: dilution outpaces growth, so no steady culture is sustained in the reactor and only biomass arriving in the feed leaves.";
-  if (branch === "productive") return "Productive: growth balances dilution at a positive steady culture, so the reactor holds a living culture and delivers biomass.";
+export function branchExplanation(branch: string | undefined, coexistenceWithWashout?: boolean, inhibitorySelfShading?: boolean): string {
+  if (branch === "washout") {
+    if (inhibitorySelfShading) return "Washout: no steady culture is sustained in the reactor because peak self-shaded growth is also below dilution, so only feed biomass leaves.";
+    return "Washout: dilution outpaces growth, so no steady culture is sustained in the reactor and only biomass arriving in the feed leaves.";
+  }
+  if (branch === "productive") {
+    if (coexistenceWithWashout) return "Productive: growth balances dilution at the highest resolved self-shaded steady culture, coexisting with washout (sufficient inoculum is required to avoid washout).";
+    if (inhibitorySelfShading) return "Productive: growth balances dilution at the highest resolved positive steady culture (under photoinhibition, reachability can depend on inoculum).";
+    return "Productive: growth balances dilution at a positive steady culture, so the reactor holds a living culture and delivers biomass.";
+  }
   return "Branch not reported.";
 }
 
-export function growthVersusDilution(lambdaH: unknown, dilutionH: unknown): string {
+export function growthVersusDilution(lambdaH: unknown, dilutionH: unknown, inhibitorySelfShading?: boolean, branch?: string): string {
   if (typeof lambdaH !== "number" || typeof dilutionH !== "number") return "Growth rate and dilution rate were not reported.";
   const text = `Thin-culture growth Λ = ${formatSig(lambdaH)} h⁻¹ and dilution D = ${formatSig(dilutionH)} h⁻¹`;
-  if (lambdaH > dilutionH) return `${text}: Λ is greater than D, so growth can outrun washout.`;
-  if (lambdaH < dilutionH) return `${text}: Λ is smaller than D, so the culture is washed out faster than it can grow.`;
-  return `${text}: Λ equals D, which is the washout threshold.`;
+  if (lambdaH > dilutionH) return `${text}: Λ is greater than D, so thin-culture growth can outrun washout.`;
+  if (lambdaH < dilutionH) {
+    if (inhibitorySelfShading && branch === "productive") return `${text}: Λ is smaller than D in the thin-culture limit, while self-shading sustains the resolved productive branch; startup depends on the biomass feed and inoculum.`;
+    if (inhibitorySelfShading && branch === "washout") return `${text}: Λ is smaller than D and peak self-shaded growth is also below D, so no productive branch can persist.`;
+    return `${text}: Λ is smaller than D in the thin-culture limit; monotone cultures wash out, whereas photoinhibitory self-shading can still sustain a productive branch at higher biomass.`;
+  }
+  return `${text}: Λ equals D, which is the thin-culture washout threshold.`;
 }
 
 export function gasTransferWords(kgPerDay: unknown): string {

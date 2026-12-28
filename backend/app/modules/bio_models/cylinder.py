@@ -74,19 +74,39 @@ def ki2_scaled_exact(argument: np.ndarray | float) -> np.ndarray:
 
 _KI2_T_MAX = math.log1p(KI2_ARGUMENT_MAX)
 _KI2_STEP = _KI2_T_MAX / KI2_TABLE_INTERVALS
+_KI2_STEP_INV = 1.0 / _KI2_STEP
 _KI2_KNOTS = np.linspace(0.0, _KI2_T_MAX, KI2_TABLE_INTERVALS + 1)
 _KI2_COEFFICIENTS = CubicSpline(_KI2_KNOTS, np.log(ki2_scaled_exact(np.expm1(_KI2_KNOTS)))).c
+_KI2_C0 = np.ascontiguousarray(_KI2_COEFFICIENTS[0])
+_KI2_C1 = np.ascontiguousarray(_KI2_COEFFICIENTS[1])
+_KI2_C2 = np.ascontiguousarray(_KI2_COEFFICIENTS[2])
+_KI2_C3 = np.ascontiguousarray(_KI2_COEFFICIENTS[3])
+_KI2_INDEX_MAX = KI2_TABLE_INTERVALS - 1
 
 
 def ki2(argument: np.ndarray | float) -> np.ndarray:
     """Production Bickley–Naylor Ki₂(a), a ≥ 0, from the fixed C² table."""
     a = np.asarray(argument, dtype=float)
     t = np.log1p(np.minimum(a, KI2_ARGUMENT_MAX))
-    index = np.minimum((t / _KI2_STEP).astype(np.intp), KI2_TABLE_INTERVALS - 1)
+    index = np.minimum((t * _KI2_STEP_INV).astype(np.intp), _KI2_INDEX_MAX)
     dt = t - _KI2_KNOTS[index]
-    c = _KI2_COEFFICIENTS
-    log_scaled = ((c[0, index] * dt + c[1, index]) * dt + c[2, index]) * dt + c[3, index]
-    return np.where(a < KI2_ARGUMENT_MAX, np.exp(log_scaled - a), 0.0)
+    log_scaled = _KI2_C0[index]
+    if not isinstance(log_scaled, np.ndarray):
+        if a >= KI2_ARGUMENT_MAX:
+            return np.array(0.0, dtype=float)
+        val = ((float(log_scaled) * float(dt) + float(_KI2_C1[index])) * float(dt)
+               + float(_KI2_C2[index])) * float(dt) + float(_KI2_C3[index])
+        return np.array(math.exp(val - float(a)), dtype=float)
+    log_scaled *= dt
+    log_scaled += _KI2_C1[index]
+    log_scaled *= dt
+    log_scaled += _KI2_C2[index]
+    log_scaled *= dt
+    log_scaled += _KI2_C3[index]
+    log_scaled -= a
+    out = np.exp(log_scaled, out=log_scaled)
+    out[a >= KI2_ARGUMENT_MAX] = 0.0
+    return out
 
 
 def _graded_half_angles(epsilon: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
@@ -143,7 +163,8 @@ def relative_field(tau: float, diffuse_fraction: float) -> tuple[np.ndarray, np.
     field = np.exp(-kappa_r * beam_path)
     field *= 1.0 - diffuse_fraction
     if diffuse_fraction > 0.0:
-        field += diffuse_fraction * np.sum(ki2(kappa_r * diffuse_path) * diffuse_weight, axis=1)[:, None]
+        diffuse = np.einsum("ij,ij->i", ki2(kappa_r * diffuse_path), diffuse_weight)
+        field += diffuse_fraction * diffuse[:, None]
     return area_weight, field
 
 
