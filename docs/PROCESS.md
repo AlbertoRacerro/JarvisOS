@@ -165,7 +165,8 @@ are away. Operations manual: `docs/implementation/relay-continuity-runbook.md`.
   (`question`, `blocker`) and `devctx.py directive`, not chat handoffs; directives and holds bind you.
 - **Commitment register.** Once migrated, `scripts/commitments.py` drives the queue.
 - **Long work** (solvers, studies, benchmarks) runs as a registered durable job: `python3 scripts/relay_jobs.py start ...`.
-  It blocks only the work that depends on it.
+  It blocks only the work that depends on it. All calculations together get 8 cores, so the PC stays usable: with those
+  taken, go on with work that needs no long calculation.
 - **Pauses.** In a cycle only `NOTHING-ELSE: <why>` pauses; the supervisor enforces the fixed limits.
 - **Ending a supervised turn.** End with `RELAY_STATUS propose_done` when the work is merged or checkpointed,
   `RELAY_STATUS continue` after a durable checkpoint, or `RELAY_STATUS blocked` after recording a `question` or `blocker`
