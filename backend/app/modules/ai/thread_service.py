@@ -437,7 +437,10 @@ def submit_interaction(
         })
 
     # Old requests keep an identical call: no images keyword unless screenshots reach this route.
-    image_kwargs: dict[str, Any] = ({"images": model_images, "expected_image_dispatch": image_snapshot}
+    from app.modules.ai.paper_sketch import mark_image_delivered
+
+    image_kwargs: dict[str, Any] = ({"images": model_images, "expected_image_dispatch": image_snapshot,
+                                    "on_image_delivered": lambda: mark_image_delivered(interaction_id)}
                                     if model_images else {})
     _record_sent(workspace_id, interaction_id, planned, record_sources, context_blocks)
     outcome = run_ai_task(
@@ -451,10 +454,7 @@ def submit_interaction(
         **image_kwargs,
     )
     if model_images and outcome.status == "success" and outcome.response is not None:
-        from app.modules.ai.paper_sketch import mark_image_delivered
-
         mark_image_delivered(interaction_id)
-
     assistant_text = outcome.response.text if outcome.response is not None else None
     technical_details = None
     if assistant_text is not None:
@@ -530,7 +530,7 @@ def _record_turn_extras(
     images = list(payload.images or [])
     if payload.ui_context is None and not images:
         return []
-    # This remains unsupported until a successful image-bearing inference returns.
+    # This remains unsupported until the local adapter receives a response to an image-bearing request.
     unsupported = bool(images)
     artifact_ids = _retain_images(workspace_id, interaction_id, images) if images else []
     with open_sqlite_connection() as connection:

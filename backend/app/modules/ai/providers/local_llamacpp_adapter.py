@@ -264,10 +264,17 @@ class LocalLlamaCppAdapter:
             if isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait > 0:
                 timeout = min(timeout, wait)  # whoever asks has another way when the model is busy with an answer
 
+            def image_accepted() -> None:
+                # An error status can mean the server refused the photo, so only a success counts as delivery.
+                delivered = (request.metadata or {}).get("on_image_delivered") if request.images else None
+                if callable(delivered):
+                    delivered()
+
             def ask(content: dict[str, Any]) -> Any:
                 if running is None:
                     response = client.post(request_url, json=content, headers=headers, timeout=timeout)
                     response.raise_for_status()
+                    image_accepted()
                     return response.json()
                 # A conversation is read as it is written, so its reasoning can be shown meanwhile.
                 streamed = {**content, "stream": True, "stream_options": {"include_usage": True}}
@@ -278,6 +285,7 @@ class LocalLlamaCppAdapter:
                     if response.is_error:
                         response.read()
                     response.raise_for_status()
+                    image_accepted()
                     return running.read(response.iter_bytes())
 
             try:

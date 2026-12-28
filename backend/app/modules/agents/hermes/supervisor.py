@@ -2824,6 +2824,7 @@ class HermesSupervisor:
                 sees_images = bool(self.active_turn_images and envelope.task_kind == "general")
                 if sees_images:
                     from app.modules.ai.image_dispatch import image_dispatch_allowed
+                    from app.modules.ai.paper_sketch import mark_image_delivered
 
                     if (self.selected_turn_route() != selected_route
                             or not image_dispatch_allowed(selected_route, getattr(self, "image_submission_guard", None))):
@@ -2832,6 +2833,8 @@ class HermesSupervisor:
                     if envelope.route_class != selected_route:
                         raise RuntimeError("Attached image was withheld: Hermes inference route changed.")
                 image_args = ({"images": list(self.active_turn_images),
+                               "on_image_delivered": functools.partial(
+                                   mark_image_delivered, self.active_interaction_id),
                                **({"expected_image_dispatch": self.image_submission_guard}
                                   if getattr(self, "image_submission_guard", None) else {})}
                               if sees_images else {})

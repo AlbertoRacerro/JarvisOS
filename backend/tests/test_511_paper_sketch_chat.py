@@ -1279,6 +1279,7 @@ def test_other_worker_cannot_recover_live_handoff_or_replace_revision(monkeypatc
         return SimpleNamespace(id="candidate-live")
 
     monkeypatch.setattr(bluecad_actions, "create_draft_from_confirmed_paper", create)
+    monkeypatch.setattr(paper_sketch, "_process_start", lambda _pid: None)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(handoff, ws, thread, SketchHandoff(revision=revised["revision"], destination="cad"))
         assert entered.wait(5)
@@ -1292,6 +1293,65 @@ def test_other_worker_cannot_recover_live_handoff_or_replace_revision(monkeypatc
         assert future.result(timeout=5)["candidate_id"] == "candidate-live"
     assert calls == [1]
     assert paper_sketch.current(ws, thread)["handoff_state"] == "done"
+
+
+def test_unreadable_proc_still_recovers_a_definitely_dead_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    import errno
+
+    monkeypatch.setattr(paper_sketch, "_process_start", lambda _pid: None)
+    monkeypatch.setattr(paper_sketch.os, "kill", lambda _pid, _signal: (_ for _ in ()).throw(
+        ProcessLookupError(errno.ESRCH, "No such process")))
+    reservation = json.dumps({"boot_id": "other-worker", "pid": 999999, "process_start": None,
+                              "reserve_token": "lost"})
+    assert not paper_sketch._is_active_reservation("ws", "thread", reservation)
+
+
+def test_missing_recorded_process_start_does_not_discard_live_reservation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(paper_sketch, "_process_start", lambda _pid: "12345")
+    monkeypatch.setattr(paper_sketch.os, "kill", lambda _pid, _signal: None)
+    reservation = {"boot_id": "other-worker", "pid": 999999, "process_start": None,
+                   "reserve_token": "live"}
+    assert paper_sketch._is_active_reservation("ws", "thread", json.dumps(reservation))
+    reservation["process_start"] = "different-start"
+    assert not paper_sketch._is_active_reservation("ws", "thread", json.dumps(reservation))
+
+
+def test_handoff_reports_lost_reservation_after_draft_creation(monkeypatch: pytest.MonkeyPatch) -> None:
+    ws, thread, interaction = _session()
+    shown = create_from_image(ws, thread, interaction, _cad_input())
+    revised = correct(ws, thread, SketchCorrection(revision=shown["revision"], key="diameter", value=30, unit="mm"))
+    confirm(ws, thread, SketchConfirmation(revision=revised["revision"], destination="cad"))
+
+    def create(_ws, _sketch, _payload):
+        with open_sqlite_connection() as conn:
+            conn.execute("UPDATE paper_sketch_threads SET handoff_state='failed', handoff_result='{}' "
+                         "WHERE workspace_id=? AND thread_id=?", (ws, thread))
+            conn.commit()
+        return SimpleNamespace(id="orphan-candidate")
+
+    monkeypatch.setattr(bluecad_actions, "create_draft_from_confirmed_paper", create)
+    with pytest.raises(PaperSketchError, match="reservation changed"):
+        handoff(ws, thread, SketchHandoff(revision=revised["revision"], destination="cad"))
+    assert paper_sketch.current(ws, thread)["handoff_state"] == "failed"
+
+
+def test_relay_photo_action_uses_source_turn_gate() -> None:
+    from app.modules.relay_gateway import service as relay
+
+    ws, thread, interaction = _session()
+    actions = compile_process(_process_input())
+    request = {"surface": "process", "base_revision": "new", "actions": actions}
+    prose, technical = relay._ingest_relay_actions(
+        "Proposed.\n\n```jarvis-actions\n" + json.dumps(request) + "\n```",
+        workspace_id=ws, thread_id=thread, run_id="run-photo", model="test",
+        action_context={"surface": "process", "base_revision": "new"},
+        source_interaction_id=interaction,
+    )
+    assert relay._ACTION_FAILURE_TEXT in prose and technical
+    with open_sqlite_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM workspace_actions WHERE workspace_id=?", (ws,)).fetchone()[0] == 0
 
 
 def test_admitted_photo_is_not_delivery_and_ordinary_edits_remain_available() -> None:
@@ -1332,6 +1392,49 @@ def test_image_admission_only_marks_delivery_after_inference(monkeypatch: pytest
     assert admitted and not paper_sketch.interaction_has_local_image(ws, thread, interaction)
     paper_sketch.mark_image_delivered(interaction)
     assert paper_sketch.interaction_has_local_image(ws, thread, interaction)
+
+
+@pytest.mark.parametrize(("status", "delivered"), [(200, True), (500, False)])
+def test_image_receipt_follows_the_local_server_acceptance(
+    monkeypatch: pytest.MonkeyPatch, status: int, delivered: bool,
+) -> None:
+    import httpx
+
+    from app.modules.ai.contracts import AIRequest
+    from app.modules.ai.providers import local_llamacpp_adapter
+    from app.modules.ai.providers.local_llamacpp_adapter import LocalLlamaCppAdapter
+    from app.modules.local_ai.runtime import model_registry
+
+    ws, thread, interaction = _session()
+    with open_sqlite_connection() as conn:
+        conn.execute("UPDATE ai_thread_turn_extras SET images_unsupported=1 WHERE interaction_id=?", (interaction,))
+        conn.commit()
+    monkeypatch.setattr(image_dispatch, "image_dispatch_allowed", lambda *_args: True)
+    monkeypatch.setattr(model_registry, "get_active_model_entry", lambda: None)
+    cfg = SimpleNamespace(base_url="http://127.0.0.1:18081/v1", model_id="local",
+                          thinking="off", request_timeout_s=5, vision=True)
+    monkeypatch.setattr(local_llamacpp_adapter, "llama_cpp_runtime_config", lambda: cfg)
+    monkeypatch.setattr(local_llamacpp_adapter, "get_llama_cpp_runtime_owner",
+                        lambda: SimpleNamespace(auth_headers=lambda: {}))
+
+    class Client:
+        def post(self, url, *, json, **_kwargs):
+            assert json["messages"][0]["content"][1]["type"] == "image_url"
+            request = httpx.Request("POST", url)
+            return httpx.Response(status, json=[], request=request)  # accepted, then an unusable body
+
+        def close(self):
+            pass
+
+    response = LocalLlamaCppAdapter(client_factory=Client).complete(AIRequest(
+        task_type="synthesis", prompt="Read this image", model_preference="local",
+        images=["data:image/png;base64,AAAA"],
+        metadata={"selected_route_class": "local:llamacpp",
+                  "image_dispatch_expected": ("local:llamacpp", "local", "local"),
+                  "on_image_delivered": lambda: paper_sketch.mark_image_delivered(interaction)},
+    ))
+    assert response.error is not None
+    assert paper_sketch.interaction_has_local_image(ws, thread, interaction) is delivered
 
 
 def test_photo_turn_can_edit_existing_process_draft_through_tool() -> None:

@@ -7,6 +7,7 @@ accepts operator corrections and confirmation, and compiles draft handoffs.
 from __future__ import annotations
 
 import contextvars
+import errno
 import json
 import os
 import shutil
@@ -197,8 +198,17 @@ def _is_active_reservation(workspace_id: str, thread_id: str, handoff_result: ob
         if parsed.get("pid") == os.getpid():
             return False
     pid, started = parsed.get("pid"), parsed.get("process_start")
-    return (isinstance(pid, int) and pid > 0 and isinstance(started, str)
-            and _process_start(pid) == started)
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    observed = _process_start(pid)
+    if observed is not None and isinstance(started, str):
+        return observed == started
+    # /proc may be hidden from this worker. Only a definitely absent PID proves a crash.
+    try:
+        os.kill(pid, 0)
+    except OSError as exc:
+        return exc.errno != errno.ESRCH
+    return True
 
 
 def _recover_crashed_reservation(
@@ -745,11 +755,14 @@ def handoff(workspace_id: str, thread_id: str, request: SketchHandoff, *, sketch
             output = {"destination": "process", "draft_id": outcome["draft_id"],
                       "result_revision": outcome["revision"]}
         with open_sqlite_connection() as conn:
-            conn.execute(
+            updated = conn.execute(
                 "UPDATE paper_sketch_threads SET handoff_state='done',handoff_result=? "
-                "WHERE workspace_id=? AND thread_id=? AND current_revision=? AND handoff_state='reserved'",
-                (json.dumps(output), workspace_id, thread_id, request.revision),
+                "WHERE workspace_id=? AND thread_id=? AND current_revision=? AND handoff_state='reserved' "
+                "AND handoff_result IS ?",
+                (json.dumps(output), workspace_id, thread_id, request.revision, reserve_payload),
             )
+            if updated.rowcount != 1:
+                raise PaperSketchError("Draft was created but its handoff reservation changed; inspect drafts")
             conn.commit()
     except Exception as exc:
         next_state = "failed" if mutated else "idle"
@@ -759,14 +772,16 @@ def handoff(workspace_id: str, thread_id: str, request: SketchHandoff, *, sketch
                 conn.execute(
                     "UPDATE paper_sketch_threads SET handoff_state='idle',handoff_result=NULL,"
                     "confirmed_revision=NULL,destination=NULL,base_revision=NULL,draft_id=NULL "
-                    "WHERE workspace_id=? AND thread_id=? AND current_revision=? AND handoff_state='reserved'",
-                    (workspace_id, thread_id, request.revision),
+                    "WHERE workspace_id=? AND thread_id=? AND current_revision=? AND handoff_state='reserved' "
+                    "AND handoff_result IS ?",
+                    (workspace_id, thread_id, request.revision, reserve_payload),
                 )
             else:
                 conn.execute(
                     "UPDATE paper_sketch_threads SET handoff_state=?,handoff_result=? "
-                    "WHERE workspace_id=? AND thread_id=? AND current_revision=? AND handoff_state='reserved'",
-                    (next_state, error_payload, workspace_id, thread_id, request.revision),
+                    "WHERE workspace_id=? AND thread_id=? AND current_revision=? AND handoff_state='reserved' "
+                    "AND handoff_result IS ?",
+                    (next_state, error_payload, workspace_id, thread_id, request.revision, reserve_payload),
                 )
             conn.commit()
         if mutated and not isinstance(exc, PaperSketchError):

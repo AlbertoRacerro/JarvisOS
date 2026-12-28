@@ -285,7 +285,9 @@ def test_images_reach_the_model_only_on_a_vision_enabled_llamacpp_route(monkeypa
 
     def fake_run(**kwargs):
         seen.append(kwargs)
-        return SimpleNamespace(response=SimpleNamespace(text="answer"))
+        if "on_image_delivered" in kwargs:
+            kwargs["on_image_delivered"]()
+        return SimpleNamespace(status="success", response=SimpleNamespace(text="answer"))
 
     monkeypatch.setattr(thread_service, "run_ai_task", fake_run)
     import app.modules.local_ai.runtime.llama_cpp as llama_runtime
@@ -301,6 +303,25 @@ def test_images_reach_the_model_only_on_a_vision_enabled_llamacpp_route(monkeypa
         assert interaction.images_unsupported is (not vision)
     assert "images" not in seen[0]
     assert seen[1]["images"] == [_url(PNG)]
+
+
+def test_failed_image_inference_keeps_delivery_receipt(monkeypatch) -> None:
+    workspace_id = _workspace()
+    thread = create_thread(AIThreadCreate(workspace_id=workspace_id))
+    monkeypatch.setattr(thread_service, "_image_snapshot", lambda _payload: ("local:llamacpp", "local", "local"))
+    monkeypatch.setattr(thread_service, "_retain_images", lambda *_args: [])
+
+    def failed_run(**kwargs):
+        kwargs["on_image_delivered"]()
+        return SimpleNamespace(status="provider_error", response=None)
+
+    monkeypatch.setattr(thread_service, "run_ai_task", failed_run)
+    interaction = submit_interaction(
+        workspace_id=workspace_id, thread_id=thread.id,
+        payload=AIThreadSubmit(request_id="failed-image", prompt="describe", route_class="local:llamacpp",
+                               images=[_url(PNG)]),
+    ).interaction
+    assert interaction.image_count == 1 and interaction.images_unsupported is False
 
 
 def test_llamacpp_adapter_sends_image_parts_only_when_vision_is_enabled(monkeypatch) -> None:

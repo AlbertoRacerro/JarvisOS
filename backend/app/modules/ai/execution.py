@@ -16,6 +16,7 @@ import json
 import re
 import sqlite3
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -970,6 +971,7 @@ def run_ai_task(
     existing_flow_id: str | None = None,
     images: list[str] | None = None,
     expected_image_dispatch: tuple[str, str, str] | None = None,
+    on_image_delivered: Callable[[], None] | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> AiTaskOutcome:
     started = time.perf_counter()
@@ -1437,7 +1439,8 @@ def run_ai_task(
             temperature=temperature,
             structured_output_schema=structured_output_schema,
             metadata={**(metadata or {}), "context_digest": context_digest, "selected_route_class": selected_route_class,
-                      **({"image_dispatch_expected": image_snapshot} if image_snapshot else {})},
+                      **({"image_dispatch_expected": image_snapshot,
+                          "on_image_delivered": on_image_delivered} if image_snapshot else {})},
             images=list(images or []),
         )
         try:

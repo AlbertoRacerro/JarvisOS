@@ -815,6 +815,7 @@ def _record_result(config: dict[str, Any], run_id: str, relay_workspace_id: str,
         text, technical_details = _ingest_relay_actions(
             text, workspace_id=run["workspace_id"], thread_id=run["thread_id"], run_id=run_id,
             model=run["model"], action_context=context,
+            source_interaction_id=run["source_interaction_id"],
         )
     elif is_escalation and not should_ingest:
         # A repeated result read must not submit an action twice or replace stored presentation.
@@ -833,7 +834,8 @@ def _record_result(config: dict[str, Any], run_id: str, relay_workspace_id: str,
 
 
 def _ingest_relay_actions(text: str, *, workspace_id: str, thread_id: str, run_id: str,
-                          model: str | None, action_context: dict[str, str] | None
+                          model: str | None, action_context: dict[str, str] | None,
+                          source_interaction_id: str | None = None,
                           ) -> tuple[str, str | None]:
     openings = list(re.finditer(re.escape(_ACTION_BLOCK_OPEN), text))
     if not openings:
@@ -876,7 +878,8 @@ def _ingest_relay_actions(text: str, *, workspace_id: str, thread_id: str, run_i
                           or request.base_revision != action_context.get("base_revision"))
     if invalid_reason or request is None:
         return _append_action_failure(prose), technical
-    origin = ActionOrigin(kind="relay", thread_id=thread_id, relay_run_id=run_id, model=model)
+    origin = ActionOrigin(kind="relay", thread_id=thread_id, interaction_id=source_interaction_id,
+                          relay_run_id=run_id, model=model)
     try:
         workspace_actions.submit(workspace_id, request, origin)
     except Exception:  # a broken executor must not expose the protocol as user-facing prose
