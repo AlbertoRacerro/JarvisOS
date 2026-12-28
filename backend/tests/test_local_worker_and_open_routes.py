@@ -385,3 +385,16 @@ def test_local_worker_auto_resume_after_continuous_gpu_idle(tmp_path: Path, monk
     assert r4["action"] == "resumed"
     assert reloaded["count"] == 1
     assert model_registry.get_local_worker_pause_status()["paused"] is False
+
+
+def test_worker_routing_asks_for_the_local_model_that_is_not_loaded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wr = _load_script("worker_routing")
+    monkeypatch.setenv("JARVISOS_LOCAL_WORKERS_FILE", str(tmp_path / "local-workers.json"))
+    wanted = tmp_path / "local-worker-wanted.json"
+    entry = {"worker": "local-nano", "kind": "local", "model": "nano-served"}
+    for reason in ("operator_paused", "chat_busy"):
+        wr.ask_for_local_model({"skipped": [{**entry, "skipped": reason}]})
+    wr.ask_for_local_model({"skipped": [{"worker": "luna", "kind": "codex", "model": "x", "skipped": "model_not_loaded"}]})
+    assert not wanted.exists()
+    wr.ask_for_local_model({"skipped": [{**entry, "skipped": "model_not_loaded"}]})
+    assert json.loads(wanted.read_text(encoding="utf-8"))["model"] == "nano-served"

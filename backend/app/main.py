@@ -130,12 +130,14 @@ def _warm_pbr_imports() -> None:
 
 
 async def _gpu_auto_resume_loop() -> None:
+    from app.modules.local_ai.runtime import away_worker
     from app.modules.local_ai.runtime.model_registry import tick_local_worker_auto_resume
 
     while True:
-        await asyncio.sleep(60)
+        await asyncio.sleep(15 if away_worker.on_loan() else 60)
         try:
             await asyncio.to_thread(tick_local_worker_auto_resume)
+            await asyncio.to_thread(away_worker.tick)
         except Exception:  # noqa: BLE001 - background watcher must never crash server
             logging.getLogger(__name__).debug("GPU auto-resume tick failed", exc_info=True)
 
