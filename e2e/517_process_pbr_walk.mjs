@@ -103,6 +103,13 @@ try {
     assert(value, `no visible port 0 option for ${tag}`);
     await patched(() => control.selectOption(value));
   };
+  const setQuantity = async (scope, label, value, unit) => {
+    const selector = scope.getByLabel(`${label} unit`, { exact: true });
+    // QuantityInput disables the selector for quantities with a single display unit.
+    if (await selector.isEnabled()) await selector.selectOption({ value: unit });
+    assert(await selector.inputValue() === unit, `${label} must use ${unit}`);
+    await scope.getByRole("textbox", { name: label, exact: true }).fill(value);
+  };
   const setBio = async (library, label, value) => {
     const row = library.locator("table.bio-parameter-table tbody tr", { hasText: label });
     await row.getByRole("button", { name: "Edit", exact: true }).click();
@@ -154,16 +161,14 @@ try {
   await selectTag("S1");
   await selectPort(page.getByLabel("Destinatario corrente"), pbrTag);
   for (const [label, value, unit] of [["Pressure", "101325", "Pa"], ["Temperature", "298.15", "K"], ["Mass flow", feedMassFlow(0.015), "kg/s"]]) {
-    await page.getByRole("textbox", { name: label, exact: true }).fill(value);
-    await page.getByLabel(`${label} unit`, { exact: true }).selectOption(unit);
+    await setQuantity(page, label, value, unit);
   }
   await patched(() => page.getByRole("button", { name: "Applica condizioni" }).click());
   await page.getByLabel("Water frazione massiva").fill("1");
   await patched(() => page.getByRole("button", { name: "Applica composizione massiva" }).click());
   await page.getByLabel("Questo alimento contiene una coltura").check();
   for (const [label, value, unit] of [["Biomassa X", "0", "kg/m3"], ["Azoto disciolto (come N)", "0.2", "kg/m3"], ["O₂ disciolto", "0.008", "kg/m3"], ["Salinità", "35", "g/kg"]]) {
-    await page.getByRole("textbox", { name: label, exact: true }).fill(value);
-    await page.getByLabel(`${label} unit`, { exact: true }).selectOption(unit);
+    await setQuantity(page, label, value, unit);
   }
   await patched(() => page.getByRole("button", { name: "Applica coltura" }).click());
   await selectTag("S2");
@@ -182,8 +187,7 @@ try {
   for (const [tab, fields] of params) {
     await inspector.getByRole("tab", { name: tab, exact: true }).click();
     for (const [label, value, unit] of fields) {
-      await inspector.getByRole("textbox", { name: label, exact: true }).fill(value);
-      await inspector.getByLabel(`${label} unit`, { exact: true }).selectOption(unit);
+      await setQuantity(inspector, label, value, unit);
     }
     await patched(() => inspector.getByRole("button", { name: `Applica ${tab.toLowerCase()}` }).click());
   }
@@ -236,7 +240,7 @@ try {
   // Raise dilution through the same feed controls. The 517 fixture has no exclusion bound here;
   // the solver must report its bounded uncertainty rather than washout.
   await selectTag("S1");
-  await page.getByRole("textbox", { name: "Mass flow", exact: true }).fill(feedMassFlow(0.065));
+  await setQuantity(page, "Mass flow", feedMassFlow(0.065), "kg/s");
   await patched(() => page.getByRole("button", { name: "Applica condizioni" }).click());
   await selectTag(pbrTag);
   await inspector.getByRole("tab", { name: "Risultati", exact: true }).click();
