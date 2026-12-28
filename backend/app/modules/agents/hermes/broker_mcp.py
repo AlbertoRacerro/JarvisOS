@@ -406,7 +406,7 @@ _CAD_DRAFT_TOOL = {
     "name": "jarvis_cad_draft",
     "description": (
         "Interpret an attached paper sketch (op='interpret_paper_sketch') with per-dimension values, units, provenance, "
-        "and required destinations; mark illegible required values unreadable with no value. "
+        "and required destinations; mark illegible required values provenance='unreadable' with value=null and unit=null. "
         "Render a CAD chat sketch (op='render_sketch', mode='2d'|'3d') or save an on-request CAD draft (op='create_draft'). "
         "Read stored designs first with jarvis_cad_draft_read; use source.stored to copy parts. "
         "Ask for a paper sketch only when geometry/layout/connection ambiguity blocks a reliable result (name view & missing dimension). "

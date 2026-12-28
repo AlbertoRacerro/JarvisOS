@@ -2154,6 +2154,8 @@ def _cad_draft_tool(call: StructuredToolCall, workspace_id: str, error: str, int
             return None, "paper_sketch_requires_revision_bound_user_confirmation"
         if op not in {"render_sketch", "create_draft"}:
             return None, "invalid_arguments"
+        from app.modules.workspace_actions.models import CreateDraftAction, RenderSketchAction
+
         action_payload: dict[str, Any] = {
             "op": op,
             "name": args["name"],
@@ -2166,6 +2168,7 @@ def _cad_draft_tool(call: StructuredToolCall, workspace_id: str, error: str, int
             action_payload["view"] = args["view"]
         if op == "create_draft":
             action_payload["confirm_required"] = (constraints or {}).get("surface") != "bluecad"
+        (RenderSketchAction if op == "render_sketch" else CreateDraftAction).model_validate(action_payload)
         req_payload: dict[str, Any] = {
             "surface": "bluecad",
             "base_revision": "new",
@@ -3663,7 +3666,7 @@ def _with_paper_sketch_system_rule(prompt: str, has_images: bool, allowed_tools:
         "\n\nFor this image-bearing turn: if the attached image is an engineering paper sketch, "
         "call jarvis_cad_draft with op=interpret_paper_sketch before answering. "
         "Record each dimension as read_from_sketch, assumed, or unreadable; an unreadable "
-        "dimension has no numeric value. The server will display the interpretation for user "
+        "dimension has no numeric value (set value=null and unit=null). The server will display the interpretation for user "
         "correction and revision-bound confirmation. Do not call render_sketch or create_draft "
         "from the photo. If the image is not an engineering paper sketch, answer the user's "
         "actual question normally. A refusal of a different CAD operation in an earlier turn "
