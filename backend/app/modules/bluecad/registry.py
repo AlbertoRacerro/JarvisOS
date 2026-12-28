@@ -281,6 +281,7 @@ class _ToolProcesses:
 
     An MPI launcher starts its ranks in new sessions, so the session alone misses the whole solver. A process
     seen once stays known by pid and start time after its parent has gone; a reused pid is not mistaken for it.
+    A process orphaned into a session of its own between two reads, never seen before, is missed.
     """
 
     def __init__(self, root: int) -> None:
@@ -318,6 +319,20 @@ class _ToolProcesses:
 
     def live(self) -> list[int]:
         return sorted(pid for pid, (state, _rss) in self.read().items() if state != "Z")
+
+
+def _shared_once_bytes(processes: dict[int, tuple[str, int]]) -> int:
+    """Memory of the processes with every shared page counted once, not once per rank; slower to read than RSS."""
+    total = 0
+    for pid, (_state, rss) in processes.items():
+        try:
+            rollup = Path(f"/proc/{pid}/smaps_rollup").read_text()
+            total += next(int(line.split()[1]) * 1024 for line in rollup.splitlines() if line.startswith("Pss:"))
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # it has ended since the read
+        except (OSError, StopIteration):
+            total += rss
+    return total
 
 
 def _tree_bytes(root: Path) -> int:
@@ -362,7 +377,8 @@ def _stop_tool(process: subprocess.Popen, processes: _ToolProcesses, grace: floa
 def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limits: RunLimits, cancel: Event | None, on_stdout: Callable[[str], None] | None, lifeline: bool = False) -> ToolRunResult:
     """Run one tool in its own session under wall, memory, disk and output limits.
 
-    Memory is the resident total of the tool and all its descendants, MPI ranks included; disk is the size of
+    Memory is the resident total of the tool and all its descendants, MPI ranks included, with pages they
+    share counted once before the limit may fire; disk is the size of
     ``limits.disk_path`` with ``RLIMIT_FSIZE`` as a per-file backstop; output is the byte
     total of stdout and stderr, whose capture stops at the limit. A case directory that
     reaches the disk limit counts as hit, while running and after: the backstop stops a
@@ -436,11 +452,14 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
             fire("wall_seconds", limits.wall_seconds, round(now - started, 3))
             break
         if now >= next_memory:
-            rss = sum(rss for _state, rss in processes.read().values())
-            peak_memory = max(peak_memory, rss)
+            running = processes.read()
+            used = sum(rss for _state, rss in running.values())
+            if used > limits.memory_bytes:
+                used = _shared_once_bytes(running)
+            peak_memory = max(peak_memory, used)
             next_memory = now + limits.memory_poll_seconds
-            if rss > limits.memory_bytes:
-                fire("memory_bytes", limits.memory_bytes, rss)
+            if used > limits.memory_bytes:
+                fire("memory_bytes", limits.memory_bytes, used)
                 break
         if now >= next_disk:
             size = _tree_bytes(limits.disk_path)

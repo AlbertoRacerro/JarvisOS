@@ -889,6 +889,21 @@ def _pid_is_alive(pid: Any) -> bool:
         return False
 
 
+def _worker_lock_held() -> bool | None:
+    """Whether a local worker holds its lock; None if none ever took one. A worker in the sandbox has a process number
+    that means nothing here, while the lock is seen from both sides."""
+    import fcntl
+
+    try:
+        with local_worker_active_path().with_suffix(".lock").open("rb") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return None
+
+
 def _read_active_local_worker() -> dict[str, Any] | None:
     path = local_worker_active_path()
     if not path.is_file():
@@ -900,7 +915,8 @@ def _read_active_local_worker() -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     pid = raw.get("pid")
-    if pid is not None and not _pid_is_alive(pid):
+    held = _worker_lock_held()
+    if held is False or (held is None and pid is not None and not _pid_is_alive(pid)):
         # Ignore stale heartbeat from a dead process so the operator is never stuck waiting.
         return None
     return {
@@ -941,6 +957,12 @@ def unload_active_model() -> dict[str, Any]:
                         entry.served_model or "",
                     )
                     stopped_ids.append(entry.id)
+            # What starts next is the user's choice, not a model that had the card for a while.
+            chosen = _configured_model_entry(entries)
+            if chosen is not None and chosen.runtime == "strata" and getattr(owner, "active_model_id", None) in {
+                e.id for e in entries if e.runtime == "strata"
+            }:
+                owner.active_model_id = chosen.id
     return {"unloaded": True, "stopped_models": stopped_ids}
 
 

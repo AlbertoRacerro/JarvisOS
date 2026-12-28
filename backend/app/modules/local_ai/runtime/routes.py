@@ -43,7 +43,11 @@ def update_local_worker_pause(body: LocalWorkerPauseRequest) -> dict[str, object
 
 @workers_router.post("/unload-vram")
 def unload_local_model() -> dict[str, object]:
-    return unload_active_model()
+    from app.modules.local_ai.runtime import away_worker
+
+    done = unload_active_model()
+    away_worker.end_loan()  # the card stays free: no model comes back by itself
+    return done
 
 
 @models_router.post("/restore-default")

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -22,7 +24,7 @@ from app.modules.bluecad.cfd_pipe.mesh_limits import (
     read_host,
     run_limits,
 )
-from app.modules.bluecad.registry import RunLimits, run_tool
+from app.modules.bluecad.registry import RunLimits, _shared_once_bytes, run_tool
 
 pytestmark = pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="bounded runs need /proc")
 
@@ -149,6 +151,23 @@ def test_a_rank_in_a_session_of_its_own_is_measured_and_stopped(tmp_path: Path) 
     assert result.code == "LIMIT" and result.limit["name"] == "memory_bytes" and result.limit["measured"] > 100 * MIB
     assert result.usage["peak_memory_bytes"] == result.limit["measured"]
     assert result.survivors == () and result.usage["output_open"] is False and not _alive(_wait_pid(pidfile))
+
+
+def test_memory_shared_between_ranks_counts_once(tmp_path: Path) -> None:
+    # Four forked children read the same 100 MiB: about 500 MiB by resident size, about 100 MiB in fact.
+    body = ("b = b'x' * (100 * 1024 * 1024)\nfor _ in range(4):\n    if os.fork() == 0:\n"
+            "        b.count(b'y')\n        time.sleep(2)\n        os._exit(0)\ntime.sleep(2.5)")
+    registry = _tool(tmp_path, body)
+    result = run_tool("fake", [], tmp_path, 30, registry, limits=_limits(tmp_path, memory_bytes=250 * MIB))
+    assert (result.returncode, result.code) == (0, None)
+    assert 100 * MIB < result.usage["peak_memory_bytes"] <= 250 * MIB
+
+
+def test_a_process_that_ended_since_the_read_uses_no_memory() -> None:
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait()
+    assert _shared_once_bytes({child.pid: ("R", 500 * MIB)}) == 0
+    assert 0 < _shared_once_bytes({os.getpid(): ("R", 0)})
 
 
 def test_disk_limit_on_case_directory_growth(tmp_path: Path) -> None:

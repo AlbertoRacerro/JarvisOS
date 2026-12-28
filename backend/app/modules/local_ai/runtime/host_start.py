@@ -445,6 +445,8 @@ class StrataRuntimeController:
             if receipt is not None and not self._probe_fn(host, port, served_model):
                 break
             if self._clock_fn() >= deadline:
+                # A stop carried out later would unload a model that is wanted again by then.
+                (spool / "requests" / f"{req_id}.json").unlink(missing_ok=True)
                 st.state = "failed"
                 st.reason = "The model did not stop in time."
                 return st
