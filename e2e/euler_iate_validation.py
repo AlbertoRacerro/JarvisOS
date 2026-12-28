@@ -17,7 +17,8 @@ Drives the product chain in-process on a fresh temporary ``JARVISOS_DATA_ROOT``:
 An interrupted Criterion 4 suite is continued into a new evidence directory with
 ``--suite c4 --resume-from <earlier evidence dir>`` (``--resume-data-root <dir>`` if that evidence does not record its
 data root). A recorded run is reused only when its candidate, mesh setup and run setup digests equal the current ones,
-so pass the same ``--timeout-s``, ``--processors``, ``--log-mb`` and ``--disk-mb``.
+so pass the same ``--timeout-s``, ``--processors``, ``--log-mb`` and ``--disk-mb``, and when its recorded digest of the
+CFD code and tool registry also matches: commits that leave those files unchanged keep it reusable.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import contextvars
+import hashlib
 import json
 import math
 import os
@@ -414,6 +416,9 @@ PRADES_SPARGER_TOP_M = PRADES_FLOOR_GAP_M + PRADES_SPARGER_H_M  # 0.06 m (2-cell
 PRADES_COL_HEIGHT_M = PRADES_SPARGER_TOP_M + 1.00  # 1.06 m (preserves 1.00 m above sparger top)
 PRADES_PLANE_020_M = PRADES_SPARGER_TOP_M + 0.20  # 0.26 m
 PRADES_PLANE_070_M = PRADES_SPARGER_TOP_M + 0.70  # 0.76 m
+C2_BASE_BLOCKS = [10, 10, 110]
+C2_FINE_BLOCKS = [15, 15, 165]  # 1.5x in all three directions, so the GCI also covers the vertical
+PRADES_SUPPORTING_FLOWS = (20, 60, 80)
 PRADES_BASE_BLOCKS = [22, 22, 55]
 PRADES_FINE_BLOCKS = [44, 44, 110]
 
@@ -1444,9 +1449,10 @@ def _run_preflight(
         obs: dict[str, Any] = {}
         cell_budget = int(LIMIT_FIELDS["cell_limit"].default)
         base_cells = 0
-        fine_est_cells = 15 * 15 * 110
+        fine_est_cells = 0
         cell_budget_ok = False
         empty_sources_accepted = False
+        sources_off_ok = False
         eps: Any = None
         eps_ok = False
         rise_velocity_m_s: float | None = None
@@ -1461,7 +1467,7 @@ def _run_preflight(
             c2_comp, c2_mesh_id = _setup_and_mesh(
                 data_ws=data_ws, project_id=project_id, version_id=version_id,
                 geometry=_c2_geometry(height_m=2.20), label="preflight_c2_col",
-                blocks=[10, 10, 110],
+                blocks=C2_BASE_BLOCKS,
             )
             c2_preflight_vals = {
                 "solver_mode": "twoPhaseEulerFoam",
@@ -1494,15 +1500,18 @@ def _run_preflight(
                 values=c2_preflight_vals, timeout_s=c2_call_timeout,
             )
             c2_eval = _check_euler_run(c2_detail, c2_case_dir, end_time_s=12.0)
-            empty_sources_accepted = c2_eval["passed"]
             obs = c2_detail.get("observables") or {}
+            sources_off_ok = c2_eval["passed"]
+            empty_sources_accepted = sources_off_ok and obs.get("iate_sources_encoding") != "zero_coefficients"
 
-            base_cells = _mesh_cell_count(c2_detail, [10, 10, 110])
+            base_cells = _mesh_cell_count(c2_detail, C2_BASE_BLOCKS)
+            # Upper estimate: every cell scales with the block ratio in three directions.
+            fine_est_cells = math.ceil(base_cells * math.prod(C2_FINE_BLOCKS) / math.prod(C2_BASE_BLOCKS))
             cell_budget_ok = base_cells <= cell_budget and fine_est_cells <= cell_budget
 
             eps = obs.get("dispersion_gas_holdup")
             z_fs = obs.get("free_surface_height_m")
-            rise_velocity_m_s = _measure_gas_rise_velocity(c2_case_dir, z_fs, 6.0, 12.0) if empty_sources_accepted else None
+            rise_velocity_m_s = _measure_gas_rise_velocity(c2_case_dir, z_fs, 6.0, 12.0) if sources_off_ok else None
             h_aerated = (z_fs - 0.04) if z_fs is not None else 1.80
             transit_time_s = (h_aerated / rise_velocity_m_s) if (rise_velocity_m_s and rise_velocity_m_s > 0) else None
             transit_ok = transit_time_s is not None and c2_averaging_start_s >= 3.0 * transit_time_s
@@ -1614,7 +1623,7 @@ def _run_preflight(
                     out["limitations"] = _sanitize_text_list(ctx["limitations"])
             return out
 
-        passed = empty_sources_accepted and cell_budget_ok and transit_ok and deen_eval["passed"]
+        passed = sources_off_ok and cell_budget_ok and transit_ok and deen_eval["passed"]
         return {
             "passed": passed,
             "partial": False,
@@ -1669,7 +1678,7 @@ def _run_c2(
     active_interrupted_ctx: dict[str, Any] | None = None
 
     with _budget_scope(active_budget):
-        for label, blocks in (("base", [10, 10, 110]), ("fine", [15, 15, 110])):
+        for label, blocks in (("base", C2_BASE_BLOCKS), ("fine", C2_FINE_BLOCKS)):
             try:
                 active_budget.check(f"c2 {label}")
                 comp, mesh_id = _setup_and_mesh(
@@ -1949,6 +1958,24 @@ def _git_head() -> str:
                           text=True).stdout.strip()
 
 
+def _generation_fingerprint() -> str:
+    """Digest of the code and tool registry that turn digested settings into written fields."""
+    workspaces = ROOT / "backend/app/modules/workspaces"
+    files = {
+        path.relative_to(ROOT).as_posix(): path
+        for path in (
+            *(ROOT / "backend/app/modules/bluecad").rglob("*.py"),
+            *(workspaces / name for name in ("design_components.py", "design_mesh.py", "design_generic_cfd.py")),
+        )
+    }
+    if registry := os.environ.get("JARVISOS_BLUECAD_TOOL_REGISTRY"):
+        files["tool_registry"] = Path(registry)
+    digest = hashlib.sha256()
+    for name, path in sorted(files.items()):
+        digest.update(f"{name}\0{hashlib.sha256(path.read_bytes()).hexdigest()}\n".encode())
+    return f"sha256:{digest.hexdigest()}"
+
+
 def _current_mesh(project_id: str, version_id: str, component: Mapping[str, Any], mesh_id: str) -> dict[str, Any]:
     from app.modules.workspaces.design_mesh import get_component_mesh_run
 
@@ -2030,7 +2057,7 @@ def _c4_case_error(case: Path, settings: Mapping[str, Any]) -> str | None:
 
 
 class ResumeSource:
-    """Read-only view of the finished Criterion 4 runs of an earlier suite, found again by their three digests."""
+    """Read-only view of an earlier suite's Criterion 4 runs, matched by three digests and the generation code."""
 
     _ID_RE = re.compile(r"[A-Za-z0-9_-]+")
     _DIGESTS = ("candidate_digest", "mesh_setup_digest", "setup_digest")
@@ -2120,6 +2147,8 @@ class ResumeSource:
             return None, f"the recorded run did not finish (state {record.get('state')})"
         if record.get("failure_reasons") or record.get("observable_errors"):
             return None, "the recorded run has failure reasons or observable errors"
+        if record.get("generation") != _generation_fingerprint():
+            return None, "the generation code or tool registry differs from the recorded run, or was not recorded"
         case, root = self._find_case(record)
         if case is None:
             return None, "the case is not retained; written fields cannot be validated"
@@ -2547,6 +2576,7 @@ def _run_c4(
     verdicts: dict[int, dict[str, Any]] = {}
     other_flows: dict[int, dict[str, Any]] = {}
     head = _git_head()
+    generation = _generation_fingerprint()
     data_root = os.environ.get("JARVISOS_DATA_ROOT")
     checkpoint_state: dict[str, Any] = {
         "spec": "507",
@@ -2556,6 +2586,7 @@ def _run_c4(
         "passed": False,
         "outcome": "incomplete",
         "head": head,
+        "generation": generation,
         "data_root": data_root,
         "updated_at": _utc_now(),
         "completed_trials": completed_trials,
@@ -2705,6 +2736,9 @@ def _run_c4(
             active_trial["termination"] = None
 
         def on_iter(iter_record: dict[str, Any]) -> None:
+            # Code edited while the suite runs leaves this run's origin unprovable.
+            if "reused_from" not in iter_record and _generation_fingerprint() != generation:
+                iter_record.pop("generation", None)
             if resume_record is not None:
                 if "reused_from" in iter_record:
                     resume_record["reused_iterations"] += 1
@@ -2738,7 +2772,7 @@ def _run_c4(
 
         fit = _fit_inlet_diameter(
             lookup=lookup,
-            record_meta={"head": head, "data_root": data_root},
+            record_meta={"head": head, "generation": generation, "data_root": data_root},
             project_id=project_id,
             version_id=version_id,
             component=component,
@@ -3034,7 +3068,7 @@ def _run_c4(
                 flush_checkpoint()
 
             if include_other_flows:
-                for flow in (20, 60, 80):
+                for flow in PRADES_SUPPORTING_FLOWS:
                     target_020 = PRADES_DATA[flow]["d32_020_mm"] / 1000.0
                     target_070 = PRADES_DATA[flow]["d32_070_mm"] / 1000.0
                     settings = _prades_base_settings(flow, args)
@@ -3120,14 +3154,26 @@ def _run_c4(
                 checkpoint_state["active_trial"] = None
             flush_checkpoint()
 
+            # Supporting flows must be shown; what they show never enters a verdict.
+            missing = [
+                flow for flow in PRADES_SUPPORTING_FLOWS
+                if other_flows.get(flow, {}).get("rel_deviation") is None
+            ]
             passed = (
-                set(verdicts.keys()) == {40, 100}
+                not missing
+                and set(verdicts.keys()) == {40, 100}
                 and all(v["verdict"] == "pass" for v in verdicts.values())
             )
-            checkpoint_state["status"] = "completed"
-            checkpoint_state["partial"] = False
+            incomplete = (
+                {"stopped_reason": "supporting_flows_not_shown", "supporting_flows_not_shown": missing}
+                if missing else {}
+            )
+            checkpoint_state.update(incomplete)
+            checkpoint_state["status"] = "partial_supporting_flows" if missing else "completed"
+            checkpoint_state["partial"] = bool(missing)
             checkpoint_state["passed"] = passed
-            outcome = _suite_outcome({"criterion_4": {"passed": passed, "flows": verdicts}})
+            outcome = "incomplete" if missing else _suite_outcome(
+                {"criterion_4": {"passed": passed, "flows": verdicts}})
             checkpoint_state["outcome"] = outcome
             flush_checkpoint()
             return {
@@ -3137,8 +3183,9 @@ def _run_c4(
                 "other_flows": other_flows,
                 "scheme_comparison": comparison,
                 "completed_trials": completed_trials,
-                "partial": False,
+                "partial": bool(missing),
                 "passed": passed,
+                **incomplete,
             }
         except SuiteBudgetExhausted as exc:
             checkpoint_state["status"] = "partial_budget_exhausted"
@@ -3192,7 +3239,7 @@ def main() -> int:
     parser.add_argument("--log-mb", type=int, default=LOG_LIMIT_MB, help="captured solver log limit in MiB")
     parser.add_argument("--disk-mb", type=int, default=DISK_LIMIT_MB, help="case disk limit in MiB")
     parser.add_argument("--skip-other-flows", action="store_true",
-                        help="skip non-deciding 20/60/80 L/min runs in Criterion 4")
+                        help="skip the 20/60/80 L/min runs; Criterion 4 then stays incomplete")
     parser.add_argument("--resume-from", default=None,
                         help="Criterion 4 only: evidence directory of an earlier interrupted suite")
     parser.add_argument("--resume-data-root", default=None,

@@ -48,7 +48,7 @@ from app.modules.agents.hermes.generic_cfd_tool import (
     dispatch_generic_cfd_act_tool,
     dispatch_generic_cfd_read_tool,
 )
-from app.modules.bluecad.cfd_pipe import case_runs
+from app.modules.bluecad.cfd_pipe import case_runs, euler_euler_execution
 from app.modules.bluecad.cfd_pipe.bubble_regime import bubble_regime
 from app.modules.bluecad.cfd_pipe.euler_euler_execution import (
     compute_diameter_observables,
@@ -58,6 +58,7 @@ from app.modules.bluecad.cfd_pipe.euler_euler_execution import (
     euler_euler_dictionaries,
     parse_euler_observables,
 )
+from app.modules.bluecad.cfd_pipe.generic_flow_execution import execute_generic_flow
 from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
     DEFERRED_SETTINGS,
     EULER_FIELD_NAMES,
@@ -69,13 +70,20 @@ from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
     recorded_defaults,
 )
 from app.modules.bluecad.cfd_pipe.mesh_reading import cell_geometry, face_geometry, read_polymesh
+from app.modules.bluecad.registry import ToolRunResult
 from app.modules.workspaces import design_generic_cfd
 from tests.test_491_design_generic_cfd import (
     HOST,
     _put_generic_setup,
     _setup_component_with_mesh,
 )
-from tests.test_491_generic_flow_execution import CUSTOM_PATCHES, _write_unit_cube_polymesh
+from tests.test_491_generic_flow_execution import (
+    CANDIDATE_DIGEST,
+    CUSTOM_PATCHES,
+    MESH_SETUP_DIGEST,
+    _mesh_fixture,
+    _write_unit_cube_polymesh,
+)
 
 BASE_PINNED_COMMIT = "ee5d7116"
 PINNED_BASE_DIGESTS = {
@@ -1118,3 +1126,94 @@ def test_euler_iate_validation_gci_verdicts_and_plane_d32(tmp_path: Path) -> Non
         "Time = 40\ndeltaT = 0.01\nPhase-1 volume fraction = 0.02 Min(alpha.air) = -1e-6 Max(alpha.air) = 1.0\nEnd\n"
     )
     assert val._check_euler_run(ok_detail, c3_dir, end_time_s=40.0, check_deen_bands=True)["passed"] is False
+
+
+_SOURCES_IO_ERROR = (
+    "--> FOAM FATAL IO ERROR: (openfoam-2412)\nsynthetic rejection text\n\n"
+    "file: constant/phaseProperties/air/IATECoeffs/sources at line 1.\n\nFOAM exiting\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("first_output", "all_off", "retried"),
+    [
+        (_SOURCES_IO_ERROR, True, True),
+        (_SOURCES_IO_ERROR.replace("FOAM FATAL IO", "[0] --> FOAM FATAL IO").replace("\nfile:", "\n[0] file:"), True, True),
+        (_SOURCES_IO_ERROR, False, False),
+        ("Time = 0.1\n" + _SOURCES_IO_ERROR, True, False),
+        (_SOURCES_IO_ERROR.replace("IATECoeffs/sources", "IATECoeffs/dMax"), True, False),
+        (_SOURCES_IO_ERROR.replace("phaseProperties/air/IATECoeffs/sources", "fvSchemes/divSchemes"), True, False),
+        ("--> FOAM FATAL ERROR: sources\nFOAM exiting\n", True, False),
+        ("Segmentation fault\n", True, False),
+    ],
+)
+def test_zero_coefficient_fallback_only_follows_an_explicit_empty_sources_rejection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, first_output: str, all_off: bool, retried: bool,
+) -> None:
+    mesh_record, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    monkeypatch.setattr(euler_euler_execution, "resolve_tool", lambda _tool, _registry=None: {"version_pin": "v2412"})
+    solved: list[str] = []
+
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        if tool_id != "openfoam_twophaseeulerfoam":
+            return ToolRunResult(0, "ok\n", "")
+        solved.append((cwd / "constant/phaseProperties").read_text(encoding="utf-8"))
+        # The second attempt fails for another reason, which must be reported as it is.
+        return ToolRunResult(1, first_output if len(solved) == 1 else "unrelated second failure\n", "")
+
+    monkeypatch.setattr(euler_euler_execution, "run_tool", fake_run)
+    switches = dict.fromkeys(
+        ("iate_source_wake_entrainment", "iate_source_random_coalescence", "iate_source_turbulent_breakup"), "no",
+    ) if all_off else {}
+    case = tmp_path / "case"
+    result = execute_generic_flow(
+        _admit_iate(gravity_m_s2=[-9.81, 0, 0], **switches), mesh_run_id=mesh_record["run_id"],
+        mesh_run_record=mesh_record, mesh_setup=mesh_setup, mesh_case_dir=mesh_dir, case_dir=case,
+        current_candidate_digest=CANDIDATE_DIGEST, current_mesh_setup_digest=MESH_SETUP_DIGEST,
+    )
+
+    assert result.status == "refused" and "exit_1" in result.reasons[0]
+    logs = [run["log"] for run in result.tool_runs if run["tool"] == "openfoam_twophaseeulerfoam"]
+    if not retried:
+        assert len(solved) == 1 and logs == ["twoPhaseEulerFoam.log"]
+        return
+    assert "sources ();" in solved[0] and "Cwe 0;" in solved[1] and "Cti 0;" in solved[1]
+    assert logs == ["twoPhaseEulerFoam.emptySources.log", "twoPhaseEulerFoam.log"]
+    assert (case / logs[0]).read_text(encoding="utf-8") == first_output
+    assert result.files["constant/phaseProperties"] == hashlib.sha256(
+        (case / "constant/phaseProperties").read_bytes()).hexdigest()
+
+
+def test_accepted_zero_coefficient_retry_is_reported_as_the_encoding_used(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    mesh_record, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    monkeypatch.setattr(euler_euler_execution, "resolve_tool", lambda _tool, _registry=None: {"version_pin": "v2412"})
+    attempts: list[str] = []
+    finished = "Time = 10\nCourant Number mean: 0.1 max: 0.4\nEnd\n"
+
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        if tool_id != "openfoam_twophaseeulerfoam":
+            return ToolRunResult(0, "ok\n", "")
+        attempts.append(tool_id)
+        return ToolRunResult(1, _SOURCES_IO_ERROR, "") if len(attempts) == 1 else ToolRunResult(0, finished, "")
+
+    parsed: list[bool] = []
+
+    def fake_parse(*_args, iate_zero_coeff_fallback: bool = False):
+        parsed.append(iate_zero_coeff_fallback)
+        return "10", {}, ()
+
+    monkeypatch.setattr(euler_euler_execution, "run_tool", fake_run)
+    monkeypatch.setattr(euler_euler_execution, "parse_euler_observables", fake_parse)
+    result = execute_generic_flow(
+        _admit_iate(
+            gravity_m_s2=[-9.81, 0, 0], iate_source_wake_entrainment="no",
+            iate_source_random_coalescence="no", iate_source_turbulent_breakup="no",
+        ),
+        mesh_run_id=mesh_record["run_id"], mesh_run_record=mesh_record, mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir, case_dir=tmp_path / "case",
+        current_candidate_digest=CANDIDATE_DIGEST, current_mesh_setup_digest=MESH_SETUP_DIGEST,
+    )
+    assert result.status == "finished", result.reasons
+    assert parsed == [True]

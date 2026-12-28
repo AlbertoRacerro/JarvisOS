@@ -1460,7 +1460,7 @@ class _FakeC4:
         evidence = self.tmp_path / suite / "evidence"
         self.monkeypatch.setenv("JARVISOS_DATA_ROOT", str(self.tmp_path / suite / "data"))
         self.monkeypatch.setattr(self.val, "_git_head", lambda: f"head-{suite}")
-        return self.val._run_c4("proj", "ver", "ws", args or _args(), include_other_flows=False,
+        return self.val._run_c4("proj", "ver", "ws", args or _args(),
                                 checkpoint_path=evidence / "c4_checkpoint.json", resume=resume)
 
     def interrupted(self, suite: str, *, run: int | None = None, plane_070_of_run: int | None = None) -> Path:
@@ -1486,7 +1486,7 @@ def test_c4_resume_reuses_matching_runs_without_writing_to_the_source(
     fake = _FakeC4(val, monkeypatch, tmp_path)
     reference = fake.run("whole")
     total = fake.calls
-    assert total == 34  # 16 deciding trials and the vanLeer comparison, two fit iterations each
+    assert total == 40  # 16 deciding trials, 3 supporting flows and the vanLeer comparison, two iterations each
     assert reference["passed"] is True
     assert reference["outcome"] == "completed_pass"
 
@@ -1623,7 +1623,7 @@ def test_c4_resume_runs_again_whatever_does_not_match_by_digest(
 
     changed = fake.run("third", resume=val.ResumeSource(earlier), args=_args(processors=2))
     assert changed["resume"]["reused_iterations"] == 0
-    assert fake.calls == 34
+    assert fake.calls == 40
     assert changed["resume"]["rerun"][0]["reason"] == "run setup digest differs (settings: processors)"
 
 
@@ -1637,7 +1637,7 @@ def test_c4_resume_requires_retained_fields_even_with_complete_recorded_numbers(
 
     retained = fake.run("second", resume=val.ResumeSource(earlier))
     assert retained["resume"]["reused_iterations"] == 6
-    assert fake.calls == 34 - 6
+    assert fake.calls == 40 - 6
 
     shutil.rmtree(tmp_path / "first/data")
     gone = fake.run("third", resume=val.ResumeSource(earlier))
@@ -1716,7 +1716,7 @@ def test_resume_rejects_invalid_inlet_field_even_with_matching_digests(
         )
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    record = {"state": "finished", "identifiers": {
+    record = {"state": "finished", "generation": val._generation_fingerprint(), "identifiers": {
         "candidate_digest": "c", "mesh_setup_digest": "m", "setup_digest": "s",
     }, "plane_020": {"central_d32_m": 0.003, "half_window_rel_diff": 0.01}}
     (evidence / "c4_checkpoint.json").write_text(json.dumps({
@@ -1898,3 +1898,153 @@ def test_c4_vanleer_comparison_never_decides(
         assert comparison["error"].startswith(("RuntimeError", "SuiteBudgetExhausted"))
         assert comparison["interrupted_trial"]["variant"] == "convection_vanleer"
 
+
+
+@pytest.mark.parametrize("recorded", [None, "sha256:other-code"])
+def test_c4_resume_refuses_runs_of_unknown_or_different_generation_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, recorded: str | None,
+) -> None:
+    val = _load_iate_val()
+    fake = _FakeC4(val, monkeypatch, tmp_path)
+    earlier = fake.interrupted("first", run=5)
+    path = earlier / "c4_checkpoint.json"
+    checkpoint = json.loads(path.read_text(encoding="utf-8"))
+    for trial in checkpoint["completed_trials"]:
+        for record in trial["fit_iterations"]:
+            record.pop("generation")
+            if recorded:
+                record["generation"] = recorded
+    path.write_text(json.dumps(checkpoint), encoding="utf-8")
+
+    resumed = fake.run("second", resume=val.ResumeSource(earlier))
+    assert resumed["resume"]["reused_iterations"] == 0
+    assert fake.calls == 40
+    assert resumed["resume"]["rerun"][0]["reason"].startswith("the generation code or tool registry differs")
+
+
+def test_c4_run_is_not_reusable_when_the_code_changes_while_it_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    val = _load_iate_val()
+    fake = _FakeC4(val, monkeypatch, tmp_path)
+    original = fake.run_cfd
+
+    def edited_during_second_run(**kwargs: Any) -> tuple[dict[str, Any], Path]:
+        monkeypatch.setattr(val, "_generation_fingerprint", lambda: "sha256:after" if fake.calls == 2 else "sha256:at")
+        return original(**kwargs)
+
+    monkeypatch.setattr(val, "_generation_fingerprint", lambda: "sha256:at")
+    monkeypatch.setattr(val, "_run_cfd", edited_during_second_run)
+    result = fake.run("edited")
+    records = [item for trial in result["completed_trials"] for item in trial["fit_iterations"]]
+    assert [item.get("generation") for item in records[:4]] == ["sha256:at", None, "sha256:at", "sha256:at"]
+
+
+def test_generation_fingerprint_follows_code_and_tool_registry_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    val = _load_iate_val()
+    app = tmp_path / "backend/app/modules"
+    (app / "bluecad/cfd_pipe").mkdir(parents=True)
+    (app / "workspaces").mkdir()
+    for name in ("design_components.py", "design_mesh.py", "design_generic_cfd.py"):
+        (app / "workspaces" / name).write_text("", encoding="utf-8")
+    generator = app / "bluecad/cfd_pipe/generator.py"
+    generator.write_text("a = 1\n", encoding="utf-8")
+    registry = tmp_path / "registry.yaml"
+    registry.write_text("pin: 1\n", encoding="utf-8")
+    monkeypatch.setattr(val, "ROOT", tmp_path)
+    monkeypatch.setenv("JARVISOS_BLUECAD_TOOL_REGISTRY", str(registry))
+
+    first = val._generation_fingerprint()
+    (tmp_path / "unrelated.md").write_text("new commit", encoding="utf-8")
+    copy = tmp_path / "copy.yaml"
+    copy.write_bytes(registry.read_bytes())
+    monkeypatch.setenv("JARVISOS_BLUECAD_TOOL_REGISTRY", str(copy))
+    assert val._generation_fingerprint() == first
+    generator.write_text("a = 2\n", encoding="utf-8")
+    changed_code = val._generation_fingerprint()
+    assert changed_code != first
+    copy.write_text("pin: 2\n", encoding="utf-8")
+    assert val._generation_fingerprint() != changed_code
+
+
+def test_c4_supporting_flows_are_required_to_be_shown_but_their_values_do_not_decide(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    val = _load_iate_val()
+    fake = _FakeC4(val, monkeypatch, tmp_path)
+    shown = fake.run("shown")
+    # The fake's supporting values are far from the measured ones and the flows still pass.
+    assert shown["passed"] is True and shown["partial"] is False
+    assert any(abs(item["rel_deviation"]) > val.PRADES_BAND_REL for item in shown["other_flows"].values())
+
+    fake.suite, fake.calls = "skipped", 0
+    checkpoint = tmp_path / "skipped/c4_checkpoint.json"
+    skipped = val._run_c4("proj", "ver", "ws", _args(), include_other_flows=False, checkpoint_path=checkpoint)
+    assert _verdicts(skipped) == _verdicts(shown)
+    for result in (skipped, json.loads(checkpoint.read_text(encoding="utf-8"))):
+        assert result["passed"] is False and result["partial"] is True
+        assert result["outcome"] == "incomplete"
+        assert result["stopped_reason"] == "supporting_flows_not_shown"
+        assert result["supporting_flows_not_shown"] == [20, 60, 80]
+
+
+def test_c4_supporting_flow_without_a_value_leaves_the_criterion_incomplete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    val = _load_iate_val()
+    fake = _FakeC4(val, monkeypatch, tmp_path)
+    original = fake.run_cfd
+
+    def failing_60(**kwargs: Any) -> tuple[dict[str, Any], Path]:
+        detail, case = original(**kwargs)
+        if kwargs["values"]["inlet_gas_velocity_m_s"] == val._prades_base_settings(60, _args())["inlet_gas_velocity_m_s"]:
+            detail["reasons"] = ["solver failed"]
+        return detail, case
+
+    monkeypatch.setattr(val, "_run_cfd", failing_60)
+    result = fake.run("failing")
+    assert result["supporting_flows_not_shown"] == [60]
+    assert result["passed"] is False and result["outcome"] == "incomplete"
+    assert [item["verdict"] for item in result["flows"].values()] == ["pass", "pass"]
+
+
+def test_c2_fine_mesh_refines_every_direction(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    val = _load_iate_val()
+    blocks: dict[str, list[int]] = {}
+
+    def setup(**kwargs: Any) -> tuple[dict[str, Any], str]:
+        blocks[kwargs["label"]] = kwargs["blocks"]
+        return {"id": "comp", "revision": 1}, "mesh"
+
+    monkeypatch.setattr(val, "_setup_and_mesh", setup)
+    monkeypatch.setattr(val, "_run_cfd", lambda **_kw: (_fake_detail(run_id="r", state="failed"), tmp_path))
+    val._run_c2("proj", "ver", "ws", _args())
+
+    ratios = {fine / base for base, fine in zip(blocks["c2_base"], blocks["c2_fine"], strict=True)}
+    assert ratios == {1.5}
+    preflight = val._run_preflight("proj", "ver", "ws", _args())
+    assert blocks["preflight_c2_col"] == blocks["c2_base"]
+    assert preflight["c2_fine_est_cells"] == pytest.approx(preflight["c2_base_cells"] * 1.5**3, abs=1)
+    assert preflight["c2_fine_est_cells"] < preflight["cell_budget"]
+
+
+@pytest.mark.parametrize(("encoding", "accepted"), [("empty_list", True), ("zero_coefficients", False)])
+def test_preflight_tells_an_accepted_empty_list_from_the_fallback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, encoding: str, accepted: bool,
+) -> None:
+    val = _load_iate_val()
+    monkeypatch.setattr(val, "_setup_and_mesh", lambda **_kw: ({"id": "comp", "revision": 1}, "mesh"))
+    monkeypatch.setattr(val, "_run_cfd", lambda **_kw: (
+        _fake_detail(run_id="r", observables={"iate_sources_encoding": encoding}), tmp_path))
+    monkeypatch.setattr(val, "_check_euler_run", lambda *_a, **_kw: {
+        "passed": True, "state": "finished", "checks": {}, "alpha_min": 0.0, "final_time_s": 12.0,
+        "run_identifiers": {}, "failure_reasons": [], "observable_errors": [], "termination": {},
+    })
+    monkeypatch.setattr(val, "_measure_gas_rise_velocity", lambda *_a: 0.25)
+
+    preflight = val._run_preflight("proj", "ver", "ws", _args())
+    assert preflight["sources_encoding"] == encoding
+    assert preflight["empty_sources_accepted"] is accepted
+    assert preflight["rise_velocity_m_s"] == 0.25 and preflight["passed"] is True

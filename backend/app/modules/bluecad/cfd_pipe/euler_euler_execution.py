@@ -193,6 +193,24 @@ def iate_sources_encoding(v: Mapping[str, Any], *, zero_coeff_fallback: bool = F
     return "zero_coefficients" if zero_coeff_fallback else "empty_list"
 
 
+# The v2412 IO error layout, pointing at the sources entry itself.
+_SOURCES_REJECTED = re.compile(
+    r"FOAM FATAL IO ERROR(?:(?!FOAM exiting).)*?^(?:\[\d+\] )?file: \S*phaseProperties\S*IATECoeffs[./]sources\b",
+    re.DOTALL | re.MULTILINE,
+)
+
+
+def _empty_sources_rejected(v: Mapping[str, Any], result: Any, log_text: str) -> bool:
+    """True only when the solver refused ``sources ();`` before its first time step."""
+    return (
+        v["diameter_model"] == "IATE"
+        and iate_sources_encoding(v) == "empty_list"
+        and result.returncode != 0 and result.code is None and result.limit is None and not result.survivors
+        and re.search(r"^(?:\[\d+\] )?Time = ", log_text, re.MULTILINE) is None
+        and _SOURCES_REJECTED.search(log_text) is not None
+    )
+
+
 def _iate_diameter_entry(v: Mapping[str, Any], *, zero_coeff_fallback: bool = False) -> str:
     sources: list[str] = []
     all_off = iate_sources_encoding(v, zero_coeff_fallback=False) == "empty_list"
@@ -1501,6 +1519,15 @@ def execute_euler_euler(
         tool = "openfoam_mpiexec" if processors > 1 else "openfoam_twophaseeulerfoam"
         args = mpi_args if processors > 1 else ["-case", str(case_dir)]
         res, log_text = run_step(tool, args, "twoPhaseEulerFoam.log")
+        if (not iate_zero_coeff_fallback and not (cancel is not None and cancel.is_set())
+                and _empty_sources_rejected(v, res, log_text)):
+            (case_dir / "twoPhaseEulerFoam.log").replace(case_dir / "twoPhaseEulerFoam.emptySources.log")
+            tool_runs[-1]["log"] = "twoPhaseEulerFoam.emptySources.log"
+            iate_zero_coeff_fallback = True
+            properties = case_dir / "constant" / "phaseProperties"
+            properties.write_text(_phase_properties(v, iate_zero_coeff_fallback=True), encoding="utf-8")
+            files["constant/phaseProperties"] = hashlib.sha256(properties.read_bytes()).hexdigest()
+            res, log_text = run_step(tool, args, "twoPhaseEulerFoam.log")
         final_time, max_co, alpha_min, alpha_max, rows, complete = parse_euler_log(log_text)
         if reason := failure(res, tool):
             return refused(reason, **{**common, "tool_runs": tuple(tool_runs), "limit": res.limit,
