@@ -751,48 +751,31 @@ def _solve_inhibitory(growth: Growth, clock: _Clock, lambda_h: float) -> _Soluti
 
     stable_brackets: list[tuple[float, float, float, float]] = []
     unstable_brackets: list[tuple[float, float]] = []
+    refine_func = _Map(growth, clock)
     for seg in segments:
-        covered_zero_until = -1
-        for idx in range(len(seg) - 1):
-            x_a, f_a = seg[idx]
-            x_b, f_b = seg[idx + 1]
-            tol_a, tol_b = _residual_tolerance(x_a), _residual_tolerance(x_b)
-            if abs(f_a) <= tol_a and x_a > 0.0 and (x_in > 0.0 or x_a > X_RESOLUTION * (1.0 + 1e-9)):
-                prev_positive = idx > 0 and seg[idx - 1][1] > _residual_tolerance(seg[idx - 1][0])
-                if not prev_positive and idx >= covered_zero_until:
-                    if abs(f_b) <= tol_b:
-                        end = idx + 1
-                        while end + 1 < len(seg) and abs(seg[end][1]) <= _residual_tolerance(seg[end][0]):
-                            end += 1
-                        if seg[end][1] < -_residual_tolerance(seg[end][0]):
-                            stable_brackets.append((x_a, f_a, seg[end][0], seg[end][1]))
-                            covered_zero_until = end
-                    elif f_b < -tol_b:
-                        stable_brackets.append((x_a, f_a, x_b, f_b))
-            if f_a > tol_a and f_b <= tol_b:
-                if abs(f_b) <= tol_b:
-                    end = idx + 1
-                    while end + 1 < len(seg) and abs(seg[end][1]) <= _residual_tolerance(seg[end][0]):
-                        end += 1
-                    end_x, end_f = seg[end]
-                    end_tol = _residual_tolerance(end_x)
-                    if end_f < -end_tol:
-                        stable_brackets.append((x_a, f_a, end_x, end_f))
-                        covered_zero_until = end
-                    elif end_f > end_tol:
-                        prev_x, prev_f = seg[end - 1]
-                        stable_brackets.append((x_a, f_a, prev_x, prev_f))
-                        covered_zero_until = end - 1
-                    else:
-                        stable_brackets.append((x_a, f_a, end_x, end_f))
-                        covered_zero_until = end
+        last_signed: tuple[float, float, int] | None = None
+        for x0, fast_f in seg:
+            f = fast_f
+            if abs(f) <= _residual_tolerance(x0):
+                try:
+                    f = refine_func(x0)
+                except PbrFailure as exc:
+                    failed_codes.append(exc.code)
+                    last_signed = None  # An exact-map failure is a gap, not a bracket endpoint.
+                    continue
+            tol = _residual_tolerance(x0)
+            sign = 1 if f > tol else -1 if f < -tol else 0
+            if sign == 0:
+                continue
+            if last_signed is not None and sign != last_signed[2]:
+                x_a, f_a, previous_sign = last_signed
+                if previous_sign > 0:
+                    stable_brackets.append((x_a, f_a, x0, f))
                 else:
-                    stable_brackets.append((x_a, f_a, x_b, f_b))
-            elif f_a < -tol_a and f_b > tol_b:
-                unstable_brackets.append((x_a, x_b))
+                    unstable_brackets.append((x_a, x0))
+            last_signed = (x0, f, sign)
 
     # Refine from highest to lowest stable positive bracket using the exact seeded-orbit map.
-    refine_func = _Map(growth, clock)
     for idx in range(len(stable_brackets) - 1, -1, -1):
         x_a, f_a, x_b, f_b = stable_brackets[idx]
         try:

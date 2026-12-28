@@ -714,3 +714,65 @@ def test_leading_consecutive_near_zero_points_bridge_to_negative_neighbor(
     assert sol.branch == "productive"
     assert sol.x_star == pytest.approx(1.25, abs=1e-9)
     assert sol.alternative_branches == ()
+
+
+@pytest.mark.parametrize(
+    ("grid", "fast_values", "exact_values", "failed_x"),
+    [
+        ([0.5, 1.0], {0.5: 0.1, 1.0: 0.0}, {1.0: 0.0}, None),
+        ([0.5, 1.0, 1.5], {0.5: 0.1, 1.0: 0.0, 1.5: 0.1}, {1.0: 0.0}, None),
+        ([0.5, 1.0], {0.5: 0.0, 1.0: -0.1}, {0.5: 0.0}, None),
+        ([0.5, 1.0, 1.5], {0.5: 0.1, 1.0: 0.0, 1.5: -0.1}, {}, 1.0),
+    ],
+)
+def test_near_zero_or_failed_trial_cannot_certify_stable_crossing(
+    monkeypatch: pytest.MonkeyPatch,
+    grid: list[float],
+    fast_values: dict[float, float],
+    exact_values: dict[float, float],
+    failed_x: float | None,
+) -> None:
+    """A scan needs resolved positive and negative samples in one valid segment."""
+    g = _growth()
+    monkeypatch.setattr(pbr_unit, "_inhibitory_scan_grid", lambda *_args: grid)
+
+    def synthetic_map(self: pbr_unit._Map, x0: float) -> float:
+        if x0 == failed_x:
+            raise PbrFailure("PBR_PERIODIC_STEADY_FAILED", "synthetic gap")
+        value = fast_values[x0] if self.fast else exact_values.get(x0, fast_values[x0])
+        self.points.append((x0, value))
+        return value
+
+    monkeypatch.setattr(pbr_unit._Map, "__call__", synthetic_map)
+    with pytest.raises(PbrFailure) as raised:
+        solve_periodic(g, _clock())
+    assert raised.value.code == "PBR_BRANCH_UNRESOLVED"
+    assert raised.value.detail["scan_interval_kg_m3"] == [grid[0], grid[-1]]
+    assert raised.value.detail["domain_limit"] == "nitrogen_cap"
+    assert raised.value.detail["failed_scan_trials"] == (1 if failed_x is not None else 0)
+
+
+@pytest.mark.parametrize("fast_values", [
+    {0.5: 0.25, 1.0: 0.0},
+    {0.5: 0.25, 1.0: 0.0, 1.5: 0.25},
+])
+def test_exact_negative_near_zero_sample_resolves_real_stable_crossing(
+    monkeypatch: pytest.MonkeyPatch, fast_values: dict[float, float],
+) -> None:
+    """Exact evaluation can expose the negative side hidden by fast-map tolerance."""
+    g = _growth()
+    grid = list(fast_values)
+    monkeypatch.setattr(pbr_unit, "_inhibitory_scan_grid", lambda *_args: grid)
+
+    def synthetic_map(self: pbr_unit._Map, x0: float) -> float:
+        value = fast_values[x0] if self.fast else (0.75 - x0 if len(grid) == 2 else (x0 - 0.75) * (x0 - 1.25))
+        self.points.append((x0, value))
+        return value
+
+    monkeypatch.setattr(pbr_unit._Map, "__call__", synthetic_map)
+    sol = solve_periodic(g, _clock())
+    assert sol.branch == "productive"
+    assert sol.x_star == pytest.approx(0.75, abs=1e-6)
+    assert sol.alternative_branches == ()
+    assert sol.scan_interval == (grid[0], grid[-1])
+    assert sol.domain_limit == "nitrogen_cap"
