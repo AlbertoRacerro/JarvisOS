@@ -20,9 +20,11 @@ from app.modules.agents.hermes.document_chat import (
     project_branches,
     work_report,
 )
+from app.modules.agents.hermes.interrupted_turn import unfinished_turns
 from app.modules.agents.hermes.number_check import checked_block, data_of_answer, number_check, user_turn
 from app.modules.agents.hermes.number_check import schedule as schedule_number_check
 from app.modules.agents.hermes.private_reads import has_private_reads
+from app.modules.agents.hermes.short_summary import compact_focus
 from app.modules.agents.hermes.take_back_tool import changes_to_take_back
 from app.modules.agents.hermes.ways import NEEDS, WAYS, interaction_follow, interaction_ways
 from app.modules.ai.agent_contracts import MAX_USER_PROMPT_CHARS
@@ -44,7 +46,7 @@ from app.modules.ai.kept_answers import (
     record_turn_inputs,
     turn_inputs,
 )
-from app.modules.ai.live_usage import turn_usage
+from app.modules.ai.live_usage import step_detail, turn_usage
 from app.modules.ai.project_sheet import PROJECT_SHEET_SOURCE, project_sheet_block
 from app.modules.ai.retrieval_owners import is_document_thread
 from app.modules.ai.settings import ensure_ai_settings
@@ -251,6 +253,8 @@ def submit_interaction(
     thread_id = _safe_id(thread_id, "thread_id")
     request_id = _safe_id(payload.request_id, "request_id")
     prompt = _bounded_required_text(payload.prompt, MAX_USER_PROMPT_CHARS, "prompt")
+    if payload.route_class != "hermes:agent" and compact_focus(prompt) is not None:
+        raise AIThreadError("/compact funziona con l'agente Jarvis: sceglilo sotto il messaggio.")
     digest_payload: dict[str, object] = {
         "prompt": prompt,
         "task_kind": payload.task_kind,
@@ -613,7 +617,10 @@ def _submit_hermes_interaction(
             blocks = list(context_blocks or [])
             image_kwargs: dict[str, Any] = {"images": images} if images else {}
             result: dict[str, Any] = {}
-            if private:
+            focus = compact_focus(prompt)
+            if focus is not None:
+                result = worker.compact(focus, interaction_id=interaction_id)
+            elif private:
                 result = _run_document_turn(worker, prompt, payload, workspace_id, thread_id, interaction_id,
                                             images, record_sent)
             elif (not images and not payload.files and turn_weight(prompt, has_ui_context=payload.ui_context is not None) == "light"
@@ -626,15 +633,15 @@ def _submit_hermes_interaction(
                     prompt, interaction_id=interaction_id, sheldon_mode=payload.sheldon_mode, light=True,
                     context_blocks=page_blocks,
                     allowed_tools=[])
-            if not private and has_private_reads(thread_id) and not _is_local_turn(worker):
+            if focus is None and not private and has_private_reads(thread_id) and not _is_local_turn(worker):
                 raise AIThreadError("Questa chat ha letto file del PC: continua con un modello locale o aprine una nuova.")
-            if not private and not _has_final_answer(result):
+            if focus is None and not private and not _has_final_answer(result):
                 result = _run_work_turn(
                     worker, prompt=prompt, payload=payload, interaction_id=interaction_id, blocks=blocks,
                     workspace_id=workspace_id, thread_id=thread_id, app_state=app_state,
                     route_availability=route_availability, surface_brief=surface_brief, record_sent=record_sent, **image_kwargs)
-            estimates = not private and getattr(worker, "turn_estimates", False) is True
-            local_turn_active = _is_local_turn(worker)
+            estimates = focus is None and not private and getattr(worker, "turn_estimates", False) is True
+            local_turn_active = focus is None and _is_local_turn(worker)
             memory_route = worker.selected_turn_route() if local_turn_active else None
             check_route = worker.selected_turn_route() if estimates else None
             check_question = "\n\n".join([prompt, *(text for _, text in worker.turn_notes)]) if estimates else prompt
@@ -836,7 +843,7 @@ def _run_document_turn(
             "Local coworking tools are unlocked in this private local thread (no cloud model sees it): "
             + "; ".join(grant_parts)
             + ". Use op=find in jarvis_repo_read for fast cross-PC filename search. "
-            + "For supervisor status/activity, use jarvis_dev_read(op='supervisor') (includes live workers and readable turn log) or jarvis_shell on journalctl/logs, and explain in plain Italian what it is actually doing rather than listing opaque job/directive IDs unless asked. "
+            + "For supervisor status/activity, use jarvis_dev_read(op='supervisor', days=N): that one call holds what it did in the last N days (without days: what runs now). Answer from it, by theme, in plain Italian what it is actually doing rather than listing opaque job/directive IDs unless asked. "
             + bypass_note
             + " Search the web when public facts help: write generic queries without names, figures or details from the files; "
             "each one is checked before it leaves. Pages open only at addresses found by a search or written by the user."
@@ -1126,6 +1133,7 @@ def _ensure_hermes_thread_session(worker: HermesSupervisor, *, thread_id: str, w
         bind_session,
         current_mapping,
         durable_history,
+        thread_sessions,
     )
 
     target_role = get_role(role_id).role_id
@@ -1143,6 +1151,8 @@ def _ensure_hermes_thread_session(worker: HermesSupervisor, *, thread_id: str, w
             raise AIThreadConflictError("Hermes session generation or revision changed")
         connection.commit()
         history = durable_history(connection, thread_id)
+        if current is not None:
+            history += unfinished_turns(connection, thread_id, worker.home, thread_sessions(connection, thread_id))
     worker.session = ref
     bind_id = str(uuid4())
     worker._send({"type": "bind", "id": bind_id, "session_ref": ref.model_dump(mode="json"),
@@ -2582,13 +2592,14 @@ def interaction_live_steps(
                     steps_by_id[call_id]["label"] = _tool_step_label(str(payload["tool_name"]))
 
     result: list[LiveStepRead] = []
-    for cid in ordered_ids[:limit]:
+    for cid in ordered_ids[-limit:]:
         item = steps_by_id[cid]
         result.append(
             LiveStepRead(
                 call_id=item["call_id"][:128],
                 tool_name=item["tool_name"][:80],
                 label=item["label"][:160],
+                detail=step_detail(cid),
                 status=item["status"][:32],
             )
         )
@@ -2674,14 +2685,14 @@ def interaction_activity(connection: sqlite3.Connection, interaction_id: str) ->
         SELECT event_type, json_extract(payload, '$.status') AS custom_status,
                json_extract(payload, '$.tool_name') AS tool_name
         FROM events
-        WHERE event_type IN ('hermes.tool_started', 'hermes.tool_result', 'hermes.status')
+        WHERE event_type IN ('hermes.tool_started', 'hermes.tool_result', 'hermes.status', 'hermes.context_summary')
           AND json_extract(payload, '$.interaction_id') = ?
         ORDER BY rowid DESC LIMIT 1
         """,
         (interaction_id,),
     ).fetchone()
     # Between one tool and the next the model is thinking; how the last tool ended is no news to who waits.
-    if row is None or row["event_type"] == "hermes.tool_result":
+    if row is None or row["event_type"] in {"hermes.tool_result", "hermes.context_summary"}:
         return "Sta pensando…"
     if row["custom_status"]:
         return str(row["custom_status"])

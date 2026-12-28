@@ -394,6 +394,38 @@ def test_op_supervisor_scrubs_secrets_and_paths(monkeypatch: pytest.MonkeyPatch)
     assert res["safe_value"] == 42
 
 
+def test_op_supervisor_tells_the_last_days_in_one_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import timedelta
+
+    from app.modules.agents.hermes import dev_read_tool
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-q", "--allow-empty", "-m", "Tetto ai core (#750)"],
+                   cwd=tmp_path, check=True)
+    now = datetime.now(UTC)
+    rows = [{"id": f"L{k}", "kind": "note", "ts": now.isoformat(), "text": f"ciclo {k} j-20261228T114137Z-caddc6 {Path.home()}/x"}
+            for k in range(30)]
+    rows += [{"id": "old", "kind": "note", "ts": (now - timedelta(days=9)).isoformat(), "text": "vecchia"},
+             {"id": "q", "kind": "question", "ts": now.isoformat(), "text": "procedo?"},
+             {"id": "m", "kind": "note", "ts": now.isoformat(), "text": "relay-continuity: mission m submitted"},
+             {"id": "f", "kind": "finding", "ts": now.isoformat(), "text": "rumore"}]
+    (tmp_path / "ledger.jsonl").write_text("\n".join([*map(json.dumps, rows), "{broken", "3"]), encoding="utf-8")
+    monkeypatch.setattr(relay_monitor, "snapshot", lambda: {"state": "paused", "workers": [{"label": "507"}], "problems": []})
+    monkeypatch.setattr(dev_read_tool, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(dev_read_tool, "_control_root", lambda: tmp_path)
+
+    res, _ = dispatch_dev_read_tool(_make_call({"op": "supervisor", "days": 3}), "workspace-test", "err")
+    assert res is not None and res["now"] == {"state": "paused", "working_on": ["507"]}
+    assert len(res["days"]) == 3 and res["days"][0]["merged"] == ["Tetto ai core (#750)"]
+    today = res["days"][0]
+    assert today["notes_count"] == 30 and len(today["notes"]) == 7 and "ciclo 29" in today["notes"][-1]
+    assert today["asked"][0].endswith("procedo?")
+    told = json.dumps(res)
+    assert "vecchia" not in told and "rumore" not in told and "j-2026" not in told and str(Path.home()) not in told
+    for days in (0, 15, True, "3"):
+        assert dispatch_dev_read_tool(_make_call({"op": "supervisor", "days": days}), "workspace-test", "err")[0] is None
+
+
 # ---------------------------------------------------------------------------
 # Op 6: directives (ledger reading & scrubbing)
 # ---------------------------------------------------------------------------

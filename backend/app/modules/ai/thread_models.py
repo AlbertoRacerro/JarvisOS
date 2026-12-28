@@ -162,6 +162,7 @@ class LiveStepRead(BaseModel):
     tool_name: str = Field(min_length=1, max_length=80)
     label: str = Field(min_length=1, max_length=160)
     status: str = "running"
+    detail: str | None = None  # what it was asked; known while this server runs, never stored
 
 
 class NumberProvenanceEntry(BaseModel):

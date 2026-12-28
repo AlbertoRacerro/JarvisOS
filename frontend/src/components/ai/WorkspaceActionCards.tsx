@@ -180,8 +180,13 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
     actions.length ? JSON.stringify(actions.map(({ request, request_digest, origin, result_revision }) => ({ request, request_digest, origin, result_revision })), null, 2) : null,
     technicalInfo ? JSON.stringify(technicalInfo, null, 2) : null
   ].filter(Boolean).join("\n\n");
+  const ran = actions.filter((action) => action.surface === "local_shell" && action.state === "applied" && action.tier === "immediate");
+  const shown = ran.length > 1 ? actions.filter((action) => !ran.includes(action)) : actions;
   return <div className="jarvis-action-list">
-    {actions.map((action) => {
+    {ran.length > 1 ? <details className="jarvis-action-compact"><summary><span>Ha lanciato {ran.length} comandi</span></summary>
+      <div className="jarvis-action-compact__body">{ran.map((action) => <details key={action.action_id}><summary>{actionSummaryText(action)}</summary>
+        {action.changes.map((change, index) => <pre key={index}>{change.after ?? ""}</pre>)}</details>)}</div></details> : null}
+    {shown.map((action) => {
       const presentation = actionStatePresentation(action.state);
       const cardReason = (action.state === "refused" || action.state === "stale") && action.reason
         ? action.reason

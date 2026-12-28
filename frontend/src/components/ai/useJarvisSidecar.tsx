@@ -43,6 +43,8 @@ import {
   type NumberProvenanceEntry,
   type ConsultBlock
 } from "../../api/threads";
+import { RunningAnswer } from "./RunningAnswer";
+import { commandOf, matchingCommands, type SlashCommand } from "./slashCommands";
 import { answerNow, sendNote, stopThread, type ActiveModel, type Effort, type Thinking } from "../../api/chatTools";
 import {
   activateLocalModel,
@@ -230,7 +232,7 @@ function relativeTime(iso: string): string {
 
 function outcomeNotice(interaction: ThreadInteraction): string | null {
   if (interaction.terminal_reason === "stopped_by_user") return "Hai fermato questa risposta.";
-  if (interaction.terminal_reason === "server_restarted") return "JarvisOS si è riavviato durante la risposta. Rimandala.";
+  if (interaction.terminal_reason === "server_restarted") return "JarvisOS si è riavviato durante la risposta. Scrivi «continua»: riparte da quello che aveva già letto.";
   if (interaction.flow_state === "partial_terminal") {
     return interaction.terminal_reason === "output_length_limit" || interaction.terminal_reason === "length"
       ? "La risposta si è fermata al limite di lunghezza. Puoi farla continuare."
@@ -950,11 +952,24 @@ export function useJarvisSidecar(
     try { window.localStorage.setItem(RESPONDER_STORAGE_KEY, next); } catch { /* preference only */ }
   };
 
+  const runCommand = (command: SlashCommand) => {
+    if (command.acts === "new") selectThread(null);
+    else if (command.acts === "stop") void stopAnswer();
+    else if (command.acts === "answer") void answerWithWhatYouHave();
+  };
+  const pickCommand = (command: SlashCommand) => {
+    if (command.acts === "message") { setPrompt(`${command.name} `); promptRef.current?.focus(); return; }
+    setPrompt("");
+    runCommand(command);
+  };
   const submit = async (event?: FormEvent, afterThisAnswer = false) => {
     event?.preventDefault();
     if (composerTarget === "relay") { await sendRelay(); return; }
     const text = prompt.trim();
     if (!text || attachments.busy) return;
+    const command = commandOf(text);
+    if (command && command.acts !== "message") { setPrompt(""); runCommand(command); return; }
+    if (command) afterThisAnswer = true; // a summary cannot be a note to the answer it would summarise
     // The same message while its new conversation is being created: a second press of Enter, not a second message.
     if (submitting && inFlight?.threadId === null && inFlight.requestId === null && inFlight.prompt.startsWith(text)) return;
     if ((submitting || detailRunning) && workspaceId) {
@@ -1591,15 +1606,9 @@ export function useJarvisSidecar(
           {running
             ? (
               <>
-                <p className="jarvis-working"><span className="jarvis-working__dots" aria-hidden="true"><i /><i /><i /></span>{(interaction.activity === "Sage sta ragionando in locale" || interaction.consult_blocks?.some(b => b.state === "approved" && b.model_id === "sage")) ? "Sage sta ragionando in locale" : (interaction.activity ?? "Sta pensando…")} · {Math.max(0, Math.floor((now - Date.parse(interaction.created_at)) / 1000))}s</p>
-                {viaAgent ? <ThinkingBox thinking={live?.interactionId === interaction.id ? live.thinking : null} effort={live?.effort} running /> : null}
-                {viaAgent ? <p className="jarvis-working__live"><LiveTokens live={live} />{live?.engine ? <button type="button" className="jarvis-link-button" title="Smetti di ragionare e rispondi con quello che hai" onClick={() => void answerWithWhatYouHave()}>Rispondi adesso</button> : null}</p> : null}
-                {hasProgress && (
-                  <div className="jarvis-live-progress" data-testid="jarvis-live-progress">
-                    {renderTurnPlan(interaction.turn_plan)}
-                    {renderLiveSteps(interaction.live_steps)}
-                  </div>
-                )}
+                <RunningAnswer activity={(interaction.activity === "Sage sta ragionando in locale" || interaction.consult_blocks?.some(b => b.state === "approved" && b.model_id === "sage")) ? "Sage sta ragionando in locale" : (interaction.activity ?? "Sta pensando…")}
+                  seconds={(now - Date.parse(interaction.created_at)) / 1000} live={live} effort={live?.effort} steps={interaction.live_steps}
+                  thinking={live?.interactionId === interaction.id ? live.thinking : null} onAnswerNow={viaAgent ? () => void answerWithWhatYouHave() : undefined} />
               </>
             )
             : <ThinkingBox thinking={reasoned.current.get(interaction.id)} running={false} />}
@@ -1612,7 +1621,7 @@ export function useJarvisSidecar(
                   () => { if (selectedThreadId) loadDetail(selectedThreadId, true); }
                 )
               : null}
-          <WorkspaceActionCards actions={interaction.actions ?? []} onApply={applyAction} onDismiss={dismissAction} onUndo={undoAction}
+          <WorkspaceActionCards actions={(interaction.actions ?? []).filter((action) => !running || action.state === "proposed")} onApply={applyAction} onDismiss={dismissAction} onUndo={undoAction}
             technicalDetails={interaction.technical_details}
             technicalInfo={unsafeAssistantText ? interaction.assistant_text : undefined} />
           {running ? null : interaction.number_check ? <NumberCheckNote check={interaction.number_check} /> : renderNumberProvenance(interaction.number_provenance)}
@@ -1736,8 +1745,7 @@ export function useJarvisSidecar(
         <li className="jarvis-turn" key="in-flight">
           <div className="jarvis-bubble jarvis-bubble--jarvis is-working">
             <div className="jarvis-bubble__meta"><span className="jarvis-bubble__author">{optimisticAuthor}</span><span>sta lavorando…</span></div>
-            <p className="jarvis-working"><span className="jarvis-working__dots" aria-hidden="true"><i /><i /><i /></span>{workingLabel(inFlight.startedAt, inFlight.routeClass)}</p>
-            <p className="jarvis-working__live"><LiveTokens live={live} /></p>
+            <RunningAnswer activity={workingLabel(inFlight.startedAt, inFlight.routeClass)} seconds={(now - inFlight.startedAt) / 1000} live={live} />
             {hermesCold ? <p className="jarvis-bubble__notice">Il primo messaggio avvia l'agente; poi risponde prima.</p> : null}
           </div>
         </li>
@@ -1770,6 +1778,8 @@ export function useJarvisSidecar(
       {composerTarget === "jarvis" && roleUnavailableReason ? <p className="jarvis-sidecar__error jarvis-role-unavailable" role="alert">{roleUnavailableReason}</p> : null}
       <div className="jarvis-sidecar__input">
         <AttachmentChips attachments={attachments} warning={attachmentWarning} />
+        {composerTarget === "jarvis" && isAgent && matchingCommands(prompt).length ? <ul className="jarvis-commands" aria-label="Comandi">{matchingCommands(prompt).map((command) =>
+          <li key={command.name}><button type="button" onClick={() => pickCommand(command)}><strong>{command.name}</strong><span>{command.help}</span></button></li>)}</ul> : null}
         <textarea id="jarvis-prompt" aria-label={composerTarget === "relay" ? "Task for the Relay agent" : "Message"} value={prompt} ref={promptRef} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); attachments.add(event.clipboardData.files); } }} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={MAX_PROMPT_CHARS} rows={Math.min(8, Math.max(2, prompt.split("\n").length))} disabled={!workspaceId} placeholder={composerTarget === "relay" ? "Task for the Relay agent…" : dictation.interim || (runningHere ? "Scrivi il prossimo messaggio…" : "Chiedi a Jarvis…")} />
         <div className="jarvis-sidecar__tools">
           {composerTarget === "jarvis" ? <AttachButton attachments={attachments} disabled={!workspaceId} /> : null}

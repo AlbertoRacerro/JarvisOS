@@ -4,9 +4,10 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.modules.ai.agent_contracts import StructuredToolCall
 from app.modules.coding import control_room, provider_quota, relay_monitor
@@ -29,7 +30,7 @@ _OP_ALLOWED_KEYS = {
     "spec_text": {"op", "spec_id"},
     "recent_work": {"op", "limit"},
     "plan": {"op"},
-    "supervisor": {"op"},
+    "supervisor": {"op", "days"},
     "directives": {"op", "limit"},
     "quotas": {"op"},
     "runtime_health": {"op"},
@@ -253,38 +254,86 @@ def _handle_plan(repo_root: Path) -> dict[str, Any]:
     }
 
 
-def _handle_supervisor() -> dict[str, Any]:
+def _ledger_path(repo_root: Path) -> Path | None:
+    candidates = [repo_root / ".agent-relay" / "devctx" / "ledger.jsonl", _control_root() / "ledger.jsonl",
+                  _control_root().parent / "ledger.jsonl"]
+    return next((p for p in candidates if p.is_file()), None)
+
+
+_DAY_NOTES, _DAY_NOTE_CHARS, _DAY_MERGES = 7, 420, 40
+_JOB_ID_RE = re.compile(r"\s?\b[jm]-\d{8}T\d{6}Z-[0-9a-f]{6}\b")
+
+
+def _supervisor_days(days: int, repo_root: Path) -> list[dict[str, Any]]:
+    """Day by day, the newest first: what was merged, what the supervisor wrote down for its next cycle, what it asked."""
+    home_str = str(Path.home())
+    zone = ZoneInfo("Europe/Rome")
+    since = (datetime.now(zone) - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    by_day: dict[str, dict[str, Any]] = {
+        (since + timedelta(days=back)).strftime("%Y-%m-%d"): {"merged": [], "notes": [], "asked": []}
+        for back in range(days - 1, -1, -1)}
+    try:
+        log = subprocess.run(["git", "log", "--first-parent", f"--since={since.isoformat()}", "--format=%cI%x00%s", "HEAD", "--"],
+                             cwd=repo_root, capture_output=True, text=True, timeout=6, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        log = ""
+    for line in log.splitlines():
+        at, _, subject = line.partition("\0")
+        day = by_day.get(datetime.fromisoformat(at).astimezone(zone).strftime("%Y-%m-%d")) if subject else None
+        if day is not None:
+            day["merged"].append(str(_scrub_value(subject, home_str))[:160])
+    ledger = _ledger_path(repo_root)
+    kinds = {"note": "notes", "blocker": "asked", "question": "asked"}
+    for line in ledger.read_text(encoding="utf-8", errors="replace").splitlines() if ledger is not None else ():
+        try:
+            entry = json.loads(line)
+            place = kinds.get(entry.get("kind"))
+            moment = datetime.fromisoformat(str(entry["ts"]).replace("Z", "+00:00")).astimezone(zone)
+        except (ValueError, KeyError, AttributeError, TypeError):
+            continue
+        day = by_day.get(moment.strftime("%Y-%m-%d"))
+        text = str(entry.get("text") or "")
+        if place is not None and day is not None and not text.startswith("relay-continuity:"):  # the machinery's own rows
+            text = _JOB_ID_RE.sub("", str(_scrub_value(text, home_str)))
+            day[place].append(f"{moment:%H:%M} {text[:_DAY_NOTE_CHARS]}")
+    told = []
+    for date, day in by_day.items():
+        notes = day["notes"]
+        if len(notes) > _DAY_NOTES:  # spread over the day, the last one always
+            notes = [notes[round(k * (len(notes) - 1) / (_DAY_NOTES - 1))] for k in range(_DAY_NOTES)]
+        told.append({"day": date, "merged_count": len(day["merged"]), "merged": day["merged"][:_DAY_MERGES],
+                     "notes_count": len(day["notes"]), "notes": notes, "asked": day["asked"][-3:]})
+    return told
+
+
+def _handle_supervisor(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
     home_str = str(Path.home())
     try:
         snap = relay_monitor.snapshot()
     except Exception as exc:
         snap = {"state": "unknown", "reason": f"snapshot_error:{type(exc).__name__}"}
+    scrubbed = _scrub_value(snap, home_str)
+    if "days" in args:
+        now = {key: scrubbed.get(key) for key in ("state", "reason", "open_questions", "problems") if scrubbed.get(key)}
+        now["working_on"] = [str(row.get("label")) for row in scrubbed.get("workers") or [] if isinstance(row, dict)]
+        return {"op": "supervisor", "now": now, "days": _supervisor_days(args["days"], repo_root),
+                "note": "Titles of merged changes and the supervisor's own notes: enough for a summary by theme."}
     recent_timeline: list[dict[str, Any]] = []
     try:
-        tl = relay_monitor.timeline(None, start="turn", limit=25)
+        tl = relay_monitor.timeline(None, start="turn", limit=8)
         raw_items = tl.get("items") if isinstance(tl, dict) else None
         if isinstance(raw_items, list):
-            recent_timeline = _scrub_value(raw_items[-25:], home_str)
+            recent_timeline = _scrub_value(raw_items[-8:], home_str)
     except Exception:
         recent_timeline = []
-    scrubbed = _scrub_value(snap, home_str)
-    return {
-        "op": "supervisor",
-        "snapshot": scrubbed,
-        "recent_timeline": recent_timeline,
-        **scrubbed,
-    }
+    return {"op": "supervisor", "recent_timeline": recent_timeline, **scrubbed}
 
 
 def _handle_directives(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
     limit = args.get("limit", 15)
     home_str = str(Path.home())
 
-    candidates = [
-        repo_root / ".agent-relay" / "devctx" / "ledger.jsonl",
-        _control_root() / "ledger.jsonl",
-    ]
-    ledger_path = next((p for p in candidates if p.is_file()), None)
+    ledger_path = _ledger_path(repo_root)
 
     directives: list[dict[str, Any]] = []
     notes: list[dict[str, Any]] = []
@@ -519,7 +568,10 @@ def dispatch_dev_read_tool(
         return _handle_plan(repo_root), default_error
 
     if op == "supervisor":
-        return _handle_supervisor(), default_error
+        days = raw_args.get("days", 1)
+        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 14:
+            return None, "invalid_arguments"
+        return _handle_supervisor(raw_args, repo_root), default_error
 
     if op == "directives":
         return _handle_directives(raw_args, repo_root), default_error

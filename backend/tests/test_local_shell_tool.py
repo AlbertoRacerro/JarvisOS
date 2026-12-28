@@ -1,6 +1,7 @@
 """Tests for guarded local shell coworking tool (jarvis_shell / surface=local_shell)."""
 from __future__ import annotations
 
+import shutil
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -32,7 +33,12 @@ def _sandbox_works() -> bool:
 def _plain_shell_without_bubblewrap(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
     """Hosts that cannot build the sandbox still test everything but the barrier itself."""
     if "real_sandbox" not in request.keywords and not _sandbox_works():
-        monkeypatch.setattr(lsa, "sandbox_argv", lambda command: ["bash", "-c", command])
+        def plain(command: str, *, read_only: bool = False) -> list[str]:
+            if read_only:
+                raise RuntimeError("no sandbox")
+            return ["bash", "-c", command]
+
+        monkeypatch.setattr(lsa, "sandbox_argv", plain)
 
 
 def _make_grant(
@@ -337,3 +343,54 @@ def test_what_runs_outside_later_is_read_only_inside(monkeypatch: pytest.MonkeyP
         assert ["--ro-bind", str(tmp_path / name)] in pairs
     assert ["--bind", str(tmp_path / "src" / "JarvisOS" / ".git")] in pairs
     assert not any("worktrees" in argument for argument in arguments)
+
+
+@pytest.mark.skipif(not _sandbox_works(), reason="this host cannot build the sandbox")
+def test_asked_first_a_command_that_only_reads_answers_at_once_and_one_that_writes_waits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("JARVISOS_DATA_ROOT", str(tmp_path / "data"))
+    monkeypatch.setenv("JARVISOS_PC_ACCESS_ENABLED", "1")
+    initialize_database()
+    ws = create_workspace(WorkspaceCreate(name="Shell Look", slug="shell-look"))
+    ref = AgentSessionRef(workspace_id=ws.id, jarvis_thread_id="look", hermes_session_id="h", profile_id="default",
+                          generation=1, upstream_revision="r")
+    grant = _make_grant(ws.id, "look", is_local=True, bypass=False, isolate_network=True)
+    (tmp_path / "a.txt").write_text("uno\ndue\n")
+
+    def run(command: str) -> dict[str, object]:
+        done = dispatch_tool(_make_call("look", grant.grant_id, {"command": command, "cwd": str(tmp_path)}, ref),
+                             live_grants={grant.grant_id: grant}, interaction_id="i")
+        assert done.result is not None
+        return done.result
+
+    # None of these changes anything; a pattern with a bar, a loop, a script used to wait for a click.
+    for command in ("grep -E 'uno|due' a.txt", "for f in *.txt; do wc -l $f; done", "python3 -c 'print(open(\"a.txt\").read())'"):
+        looked = run(command)
+        assert looked["executed"] is True and looked["exit_code"] == 0 and looked["stdout"], command
+    for command in ("touch b.txt", "python3 -c 'open(\"b.txt\", \"w\")'", "kill 1"):
+        assert run(command)["state"] == "proposed", command
+    assert not (tmp_path / "b.txt").exists()
+
+
+def test_a_change_that_would_fail_in_silence_is_asked_about() -> None:
+    from app.modules.workspace_actions.local_shell_actions import hides_a_refused_change
+
+    for command in ("mkdir x >/dev/null 2>&1 || true", "python3 a.py > out.txt 2>/dev/null", "if true; then rm a 2>/dev/null; fi"):
+        assert hides_a_refused_change(command), command
+    for command in ("ls a b 2>/dev/null", "grep x f 2>/dev/null || true", "for f in *.py; do wc -l $f 2>/dev/null; done", "mkdir x"):
+        assert not hides_a_refused_change(command), command
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bubblewrap")
+def test_looking_first_cannot_stop_what_is_running(tmp_path: Path) -> None:
+    from app.modules.workspace_actions.local_shell_actions import execute_shell_command
+
+    running = subprocess.Popen(["sleep", "30"])
+    try:
+        execute_shell_command(f"for p in {running.pid}; do kill $p; done", cwd=tmp_path, read_only=True)
+        execute_shell_command(f"python3 -c 'import os; os.kill({running.pid}, 15)'", cwd=tmp_path, read_only=True)
+        assert running.poll() is None
+    finally:
+        running.kill()
+        running.wait()

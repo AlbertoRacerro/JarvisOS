@@ -45,7 +45,8 @@ _DECISION_TOOL = {
 }
 _DEV_READ_TOOL = {
     "name": "jarvis_dev_read",
-    "description": "Read JarvisOS development, supervisor, quota, or runtime-health state.",
+    "description": ("Read JarvisOS development, supervisor, quota, or runtime-health state. op=supervisor with days=N "
+                    "tells in one call what the supervisor did day by day."),
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -66,6 +67,7 @@ _DEV_READ_TOOL = {
             "spec_id": {"type": "string", "maxLength": 16},
             "status": {"type": "string", "maxLength": 32},
             "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            "days": {"type": "integer", "minimum": 1, "maximum": 14},
         },
         "required": ["grant_id", "op"],
         "additionalProperties": False,

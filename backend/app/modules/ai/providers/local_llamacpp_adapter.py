@@ -252,7 +252,8 @@ class LocalLlamaCppAdapter:
                     return response.json()
                 # A conversation is read as it is written, so its reasoning can be shown meanwhile.
                 streamed = {**content, "stream": True, "stream_options": {"include_usage": True}}
-                if active_entry and active_entry.runtime == "strata":
+                keeps_limit = (request.metadata or {}).get("keeps_limit") == "true"
+                if active_entry and active_entry.runtime == "strata" and not keeps_limit:
                     del streamed["max_tokens"]  # it may think as long as its memory allows; the user can end it
                 with running, client.stream("POST", request_url, json=streamed, headers=headers, timeout=timeout,
                                             extensions={"trace": running.trace}) as response:

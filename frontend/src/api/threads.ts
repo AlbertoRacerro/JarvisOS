@@ -57,6 +57,8 @@ export type LiveStep = {
   tool_name: string;
   label: string;
   status: string;
+  /** What the step was asked, while the server that ran it is still up. */
+  detail?: string | null;
 };
 
 export type ConsultBlock = {
