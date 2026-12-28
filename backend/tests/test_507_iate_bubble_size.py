@@ -523,6 +523,7 @@ def test_diameter_observables_exact_sauter_mean_errors_and_column_diagnostics(tm
         (tdir / "U.water").write_text("internalField uniform (0 0 0.2);\n")
         (tdir / "p_rgh").write_text("internalField uniform 100;\n")
         if t > 0:
+            (tdir / "kappai.air").write_text("internalField uniform 1500;\n")
             (tdir / "d.air").write_text(
                 f"internalField nonuniform List<scalar> 12({' '.join(map(str, d_arr))});\n"
                 f"boundaryField {{ {three_patches['inlet']} {{ value uniform 0.004; }} }}\n"
@@ -543,6 +544,41 @@ def test_diameter_observables_exact_sauter_mean_errors_and_column_diagnostics(tm
     assert parsed_obs["sauter_mean_diameter_m"] == pytest.approx(expected_d_k)
     assert parsed_obs["inlet_sauter_diameter_m"] == pytest.approx(0.004)
     assert not any("d.air" in e or "diameter" in e for e in errors)
+    assert not any("kappai.air" in e for e in errors)
+
+    # Native IATE transport can fail while d.air remains positive after dMax
+    # clamping. The error must survive even outside the averaging/bubbly masks.
+    k7 = case / "7/kappai.air"
+    valid_k = k7.read_text()
+    for bad_k, expected in (
+        ("internalField nonuniform List<scalar> 12(-1 " + "1500 " * 11 + ");\n", "negative"),
+        ("internalField nonuniform List<scalar> 11(" + "1500 " * 11 + ");\n", "cell count mismatch"),
+        ("internalField uniform nan;\n", "non-finite"),
+        ("internalField uniform nope;\n", "invalid"),
+        ("boundaryField {};\n", "lacks internalField"),
+    ):
+        k7.write_text(bad_k)
+        _final, bad_obs, bad_errors = parse_euler_observables(case, adm, three_patches, mesh, fa, log)
+        assert bad_obs["sauter_mean_diameter_m"] == pytest.approx(expected_d_k)
+        assert any("kappai.air" in e and "7" in e and expected in e for e in bad_errors)
+    k7.unlink()
+    _final, _obs, missing_k_errors = parse_euler_observables(case, adm, three_patches, mesh, fa, log)
+    assert any("kappai.air" in e and "missing" in e and "7" in e for e in missing_k_errors)
+    k7.write_text(valid_k)
+
+    # Time zero is an initial field: absent is allowed, but a present field is checked.
+    k0 = case / "0/kappai.air"
+    k0.write_text("internalField uniform -1;\n")
+    _final, _obs, zero_errors = parse_euler_observables(case, adm, three_patches, mesh, fa, log)
+    assert any("kappai.air" in e and "time 0" in e for e in zero_errors)
+    k0.unlink()
+    # A solver write before the averaging window must also be checked.
+    early = case / "1"
+    early.mkdir()
+    (early / "kappai.air").write_text("internalField uniform -1;\n")
+    _final, _obs, early_errors = parse_euler_observables(case, adm, three_patches, mesh, fa, log)
+    assert any("kappai.air" in e and "time 1" in e for e in early_errors)
+    (early / "kappai.air").write_text(valid_k)
 
     # Non-finite d.air -> named error, never zero
     d7 = case / "7/d.air"

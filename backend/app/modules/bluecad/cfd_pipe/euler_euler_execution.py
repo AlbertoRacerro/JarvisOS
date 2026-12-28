@@ -1076,6 +1076,24 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
         if arr.shape != ((len(volumes), 3) if vector else (len(volumes),)):
             raise ValueError(f"{name} cell count mismatch")
         return arr
+    if v["diameter_model"] == "IATE":
+        # d.air is clamped by the native diameter model, so it cannot expose a
+        # negative transported interfacial area. Check the native field at every
+        # solver write, regardless of the averaging window or bubbly-cell mask.
+        for directory in time_dirs:
+            path = directory / "kappai.air"
+            if _numeric_dir(directory) == 0 and not path.is_file():
+                continue  # Initial time is not a solver write; validate it when present.
+            if not path.is_file():
+                errors.append(f"kappai.air is missing at written time {directory.name}")
+                continue
+            try:
+                kappai = field("kappai.air", base=directory)
+            except (OSError, ValueError, KeyError) as exc:
+                errors.append(f"kappai.air is invalid at time {directory.name}: {exc}")
+                continue
+            if not np.isfinite(kappai).all() or (kappai < 0).any():
+                errors.append(f"kappai.air internalField is negative or non-finite at time {directory.name}")
     try:
         alpha_dirs = [directory for directory in time_dirs if (directory / "alpha.air").is_file()]
         if min_alpha is None and not alpha_dirs:
