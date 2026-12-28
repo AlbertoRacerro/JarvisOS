@@ -317,6 +317,8 @@ def _shared_once_bytes(processes: dict[int, tuple[str, int]]) -> int:
         try:
             rollup = Path(f"/proc/{pid}/smaps_rollup").read_text()
             total += next(int(line.split()[1]) * 1024 for line in rollup.splitlines() if line.startswith("Pss:"))
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # it has ended since the read
         except (OSError, StopIteration):
             total += rss
     return total

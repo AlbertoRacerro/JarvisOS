@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -22,7 +24,7 @@ from app.modules.bluecad.cfd_pipe.mesh_limits import (
     read_host,
     run_limits,
 )
-from app.modules.bluecad.registry import RunLimits, run_tool
+from app.modules.bluecad.registry import RunLimits, _shared_once_bytes, run_tool
 
 pytestmark = pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="bounded runs need /proc")
 
@@ -159,6 +161,13 @@ def test_memory_shared_between_ranks_counts_once(tmp_path: Path) -> None:
     result = run_tool("fake", [], tmp_path, 30, registry, limits=_limits(tmp_path, memory_bytes=250 * MIB))
     assert (result.returncode, result.code) == (0, None)
     assert 100 * MIB < result.usage["peak_memory_bytes"] <= 250 * MIB
+
+
+def test_a_process_that_ended_since_the_read_uses_no_memory() -> None:
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait()
+    assert _shared_once_bytes({child.pid: ("R", 500 * MIB)}) == 0
+    assert 0 < _shared_once_bytes({os.getpid(): ("R", 0)})
 
 
 def test_disk_limit_on_case_directory_growth(tmp_path: Path) -> None:
