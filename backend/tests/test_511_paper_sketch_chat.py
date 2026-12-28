@@ -1137,8 +1137,8 @@ def test_qualified_and_strata_vision_models_preserve_fail_closed_on_switch(monke
         with monkeypatch.context() as patch:
             allowed = image_dispatch.image_dispatch_allowed
 
-            def switch_after_check(route, guard, original=active):
-                result = allowed(route, guard)
+            def switch_after_check(route, guard, original=active, check=allowed):
+                result = check(route, guard)
                 entries = iter((aliased_entry if original != aliased_entry else qualified_entry, original))
                 patch.setattr(model_registry, "get_active_model_entry", lambda: next(entries))
                 return result
@@ -1424,13 +1424,18 @@ def test_image_receipt_follows_the_local_server_acceptance(
     from app.modules.ai.providers import local_llamacpp_adapter
     from app.modules.ai.providers.local_llamacpp_adapter import LocalLlamaCppAdapter
     from app.modules.local_ai.runtime import model_registry
+    from app.modules.local_ai.runtime.model_registry import ModelEntry
 
     ws, thread, interaction = _session()
     with open_sqlite_connection() as conn:
         conn.execute("UPDATE ai_thread_turn_extras SET images_unsupported=1 WHERE interaction_id=?", (interaction,))
         conn.commit()
+    active_entry = ModelEntry(
+        id="local", label="Local VL", runtime="llama_cpp", qualification="qualified",
+        model_path="/tmp/local.gguf", model_sha256="a" * 64, vision=True,
+    )
     monkeypatch.setattr(image_dispatch, "image_dispatch_allowed", lambda *_args: True)
-    monkeypatch.setattr(model_registry, "get_active_model_entry", lambda: None)
+    monkeypatch.setattr(model_registry, "get_active_model_entry", lambda: active_entry)
     cfg = SimpleNamespace(base_url="http://127.0.0.1:18081/v1", model_id="local",
                           thinking="off", request_timeout_s=5, vision=True)
     monkeypatch.setattr(local_llamacpp_adapter, "llama_cpp_runtime_config", lambda: cfg)
