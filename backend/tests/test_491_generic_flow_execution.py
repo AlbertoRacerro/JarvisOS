@@ -600,6 +600,15 @@ def test_execute_thermal_buoyant_mpi_energy_balance_and_coverage(monkeypatch, tm
 
     def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
         calls.append(tool_id)
+        if tool_id == "openfoam_postprocess":
+            from tests.test_509_generic_cfd_fields import _write_generic_vtk_export
+
+            assert "-latestTime" in args
+            assert (case_dir / "system" / "postProcess3dDict").is_file()
+            _write_generic_vtk_export(
+                Path(cwd), time_name="10", solver_mode="buoyantBoussinesqSimpleFoam",
+                patches=CUSTOM_PATCHES,
+            )
         if tool_id == "openfoam_mpiexec":
             assert "-np" in args and "2" in args
             if on_stdout is not None:
@@ -624,7 +633,13 @@ def test_execute_thermal_buoyant_mpi_energy_balance_and_coverage(monkeypatch, tm
         current_mesh_setup_digest=MESH_SETUP_DIGEST,
     )
     assert res.status == "finished" and res.residual_converged is True
-    assert calls == ["openfoam_decomposepar", "openfoam_mpiexec", "openfoam_reconstructpar"]
+    assert calls == ["openfoam_decomposepar", "openfoam_mpiexec", "openfoam_reconstructpar", "openfoam_postprocess"]
+    from app.modules.bluecad.cfd_pipe.field_export import read_generic_field_surfaces_3d
+
+    export = read_generic_field_surfaces_3d(
+        case_dir, solver_mode="buoyantBoussinesqSimpleFoam", simulation_type="RAS", patches=CUSTOM_PATCHES,
+    )
+    assert export["status"] == "available"
     assert res.observables["pressure_drop_kind"] == "piezometric_delta_p_rgh"
     assert res.observables["pressure_drop_pa"] == pytest.approx(0.1 * rho_ref)
     assert res.observables["wall_heat_rate_w"] == pytest.approx(0.0)
