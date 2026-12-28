@@ -27,6 +27,10 @@ The earlier geometry-admission proposal refused unsupported bodies, and Specs 46
 
 The maintainer accepted this chain on 2026-12-09; no further direction question is asked for it or its stages. The later browser walks must cover the visible controls of each delivered stage.
 
+## Freeform Fluid journey (`req-6972f01d`)
+
+[Spec 518](518-freeform-fluid-journey.md) defines the planned user journey after Spec 509: coordinated save/checked mesh/flow start, duplicate prevention across remounts, measured progress and conditional ETA, and side-by-side comparison of two generic fields on the part. Its native-setting, compatibility, legacy-link and clean-browser evidence contract supersedes the earlier detailed amendment here. It remains planned and authorizes no product change.
+
 ## Code facts checked at `1c6e6f87`
 
 - `backend/app/modules/bluecad/cfd_pipe/domain.py::derive_fluid_domain` derives a fluid domain only from one `tube_run`; `FluidDomain` stores a smooth circular bore and inlet, outlet and wall patches.
