@@ -984,11 +984,6 @@ def _run_work_turn(
         paper_tool = "mcp__jarvis__jarvis_cad_draft"
         if paper_tool not in tools:
             tools = [*tools[:6], paper_tool]
-        blocks.append({"source": "jarvis:paper-sketch-instruction", "content": (
-            "If the attached image is an engineering paper sketch, call jarvis_cad_draft "
-            "op=interpret_paper_sketch with typed dimension readings and explicit unreadable values. "
-            "Use the existing chat sketch card for review. Do not create a CAD or Process draft from the photo. "
-            "If it is not a paper sketch, answer the user's actual question normally.")})
     if ways is not None and changes_to_take_back(workspace_id, thread_id):
         tools.append("mcp__jarvis__jarvis_take_back")
     workspace = get_workspace(workspace_id)

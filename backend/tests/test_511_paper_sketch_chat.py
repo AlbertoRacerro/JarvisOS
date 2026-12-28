@@ -738,6 +738,22 @@ def test_assemble_turn_prompt_keeps_grant_and_system_envelope_ahead_of_image_una
     assert "project-sheet-marker" not in tight
 
 
+def test_photo_interpretation_is_a_system_rule_only_when_local_tool_is_admitted() -> None:
+    from app.modules.agents.hermes.supervisor import _with_paper_sketch_system_rule
+
+    base = "Local agent system instructions"
+    cad = ["mcp__jarvis__jarvis_cad_draft"]
+    photo_turn = _with_paper_sketch_system_rule(base, True, cad)
+    assert photo_turn.startswith(base)
+    assert "op=interpret_paper_sketch before answering" in photo_turn
+    assert "unreadable dimension has no numeric value" in photo_turn
+    assert "revision-bound confirmation" in photo_turn
+    assert "Do not call render_sketch or create_draft" in photo_turn
+    assert "not an engineering paper sketch" in photo_turn
+    assert _with_paper_sketch_system_rule(base, False, cad) == base
+    assert _with_paper_sketch_system_rule(base, True, []) == base
+
+
 def _add_interaction(workspace_id: str, thread_id: str, index: int, *, image_count: int = 0) -> str:
     interaction_id = str(uuid4())
     flow_id = str(uuid4())

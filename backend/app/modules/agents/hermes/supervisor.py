@@ -3450,6 +3450,8 @@ class HermesSupervisor:
                 CONVERSATION_RULES, ESTIMATE_RULE if self.turn_estimates else "", ways_guide(self.turn_ways)) if part)
         self.compact_system_prompt = (LIGHT_ROLE_LINE if self.turn_light
                                       else f"{role_instructions}\n\n{methodology}")
+        self.compact_system_prompt = _with_paper_sketch_system_rule(
+            self.compact_system_prompt, bool(self.active_turn_images), allowed_tools)
         if self.bench_intermediate_prose:
             self.compact_system_prompt += "\n\n" + INTERMEDIATE_PROSE_INSTRUCTIONS
         if not self.turn_light:
@@ -3643,6 +3645,21 @@ _PINNED_CONTEXT_SOURCES = (
     "jarvis:image-unavailable",
     "jarvis:project-sheet",
 )
+
+
+def _with_paper_sketch_system_rule(prompt: str, has_images: bool, allowed_tools: list[str] | None) -> str:
+    if not has_images or not allowed_tools or "mcp__jarvis__jarvis_cad_draft" not in allowed_tools:
+        return prompt
+    return prompt + (
+        "\n\nFor this image-bearing turn: if the attached image is an engineering paper sketch, "
+        "call jarvis_cad_draft with op=interpret_paper_sketch before answering. "
+        "Record each dimension as read_from_sketch, assumed, or unreadable; an unreadable "
+        "dimension has no numeric value. The server will display the interpretation for user "
+        "correction and revision-bound confirmation. Do not call render_sketch or create_draft "
+        "from the photo. If the image is not an engineering paper sketch, answer the user's "
+        "actual question normally. A refusal of a different CAD operation in an earlier turn "
+        "does not authorize skipping this interpretation call."
+    )
 
 ENGINEERING_METHODOLOGY_RULES = (
     "Engineering methodology rules:\n"
