@@ -265,21 +265,48 @@ def _kill_group(process: subprocess.Popen) -> None:
         pass
 
 
-def _session_processes(session: int) -> dict[int, tuple[str, int]]:
-    """Live processes of one session as {pid: (state, rss_bytes)}, read from /proc."""
-    page = os.sysconf("SC_PAGE_SIZE")
-    found: dict[int, tuple[str, int]] = {}
-    for entry in os.scandir("/proc"):
-        if not entry.name.isdigit():
-            continue
-        try:
-            raw = Path(entry.path, "stat").read_bytes()
-        except OSError:
-            continue
-        fields = raw[raw.rfind(b")") + 2:].split()
-        if int(fields[3]) == session:
-            found[int(entry.name)] = (fields[0].decode(), int(fields[21]) * page)
-    return found
+class _ToolProcesses:
+    """The live processes of one tool: its session and every descendant, also those in a session of their own.
+
+    An MPI launcher starts its ranks in new sessions, so the session alone misses the whole solver. A process
+    seen once stays known by pid and start time after its parent has gone; a reused pid is not mistaken for it.
+    """
+
+    def __init__(self, root: int) -> None:
+        self.root = root
+        self._known: dict[int, int] = {}  # pid -> start time
+
+    def read(self) -> dict[int, tuple[str, int]]:
+        """Live processes as {pid: (state, rss_bytes)}, read from /proc."""
+        page = os.sysconf("SC_PAGE_SIZE")
+        table: dict[int, tuple[str, int, int, int]] = {}  # pid -> state, parent, start time, rss
+        members: set[int] = set()
+        for entry in os.scandir("/proc"):
+            if not entry.name.isdigit():
+                continue
+            try:
+                raw = Path(entry.path, "stat").read_bytes()
+            except OSError:
+                continue
+            fields = raw[raw.rfind(b")") + 2:].split()
+            pid, started = int(entry.name), int(fields[19])
+            table[pid] = (fields[0].decode(), int(fields[1]), started, int(fields[21]) * page)
+            if int(fields[3]) == self.root or self._known.get(pid) == started:
+                members.add(pid)
+        children: dict[int, list[int]] = {}
+        for pid, (_state, parent, _started, _rss) in table.items():
+            children.setdefault(parent, []).append(pid)
+        queue = list(members)
+        while queue:
+            for pid in children.get(queue.pop(), ()):
+                if pid not in members:
+                    members.add(pid)
+                    queue.append(pid)
+        self._known = {pid: table[pid][2] for pid in members}
+        return {pid: (table[pid][0], table[pid][3]) for pid in members}
+
+    def live(self) -> list[int]:
+        return sorted(pid for pid, (state, _rss) in self.read().items() if state != "Z")
 
 
 def _tree_bytes(root: Path) -> int:
@@ -296,30 +323,27 @@ def _tree_bytes(root: Path) -> int:
     return total
 
 
-def _live(session: int) -> list[int]:
-    return sorted(pid for pid, (state, _rss) in _session_processes(session).items() if state != "Z")
-
-
-def _signal_session(process: subprocess.Popen, sig: int) -> None:
-    """Signal the tool's group and every other process of its session, which may have left the group."""
+def _signal_tool(process: subprocess.Popen, processes: _ToolProcesses, sig: int) -> None:
+    """Signal the tool's group and every other process it started."""
+    targets = processes.live()  # read first: a stopped parent would hide its children
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, sig)
-    for pid in _live(process.pid):
+    for pid in targets:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.kill(pid, sig)
 
 
-def _stop_session(process: subprocess.Popen, grace: float) -> tuple[int, ...]:
-    """SIGTERM the session, SIGKILL after the grace period, then report any process left."""
-    _signal_session(process, signal.SIGTERM)
+def _stop_tool(process: subprocess.Popen, processes: _ToolProcesses, grace: float) -> tuple[int, ...]:
+    """SIGTERM the tool's processes, SIGKILL after the grace period, then report any process left."""
+    _signal_tool(process, processes, signal.SIGTERM)
     deadline = time.monotonic() + grace
-    while time.monotonic() < deadline and (process.poll() is None or _live(process.pid)):
+    while time.monotonic() < deadline and (process.poll() is None or processes.live()):
         time.sleep(0.05)
-    _signal_session(process, signal.SIGKILL)
+    _signal_tool(process, processes, signal.SIGKILL)
     process.wait()
     deadline = time.monotonic() + 2.0
-    while (left := _live(process.pid)) and time.monotonic() < deadline:
-        _signal_session(process, signal.SIGKILL)  # a process forked during the first sweep
+    while (left := processes.live()) and time.monotonic() < deadline:
+        _signal_tool(process, processes, signal.SIGKILL)  # a process forked during the first sweep
         time.sleep(0.05)
     return tuple(left)
 
@@ -327,14 +351,14 @@ def _stop_session(process: subprocess.Popen, grace: float) -> tuple[int, ...]:
 def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limits: RunLimits, cancel: Event | None, on_stdout: Callable[[str], None] | None, lifeline: bool = False) -> ToolRunResult:
     """Run one tool in its own session under wall, memory, disk and output limits.
 
-    Memory is the resident total of every process in the session; disk is the size of
+    Memory is the resident total of the tool and all its descendants, MPI ranks included; disk is the size of
     ``limits.disk_path`` with ``RLIMIT_FSIZE`` as a per-file backstop; output is the byte
     total of stdout and stderr, whose capture stops at the limit. A case directory that
     reaches the disk limit counts as hit, while running and after: the backstop stops a
     file exactly there and the tool may then exit on its own write error. The first limit
-    that fires, or a cancellation, stops the whole session and is reported with its
-    measurement. ``usage["output_open"]`` is true when a process that left the session
-    still held the output pipes after the stop. With ``lifeline`` the tool's stdin is a pipe
+    that fires, or a cancellation, stops all of them and is reported with its
+    measurement. ``usage["output_open"]`` is true when a process
+    out of reach still held the output pipes after the stop. With ``lifeline`` the tool's stdin is a pipe
     nothing is written to: it closes when this process dies, and a tool that watches it can stop.
     """
     if not Path("/proc/self/stat").exists() or not hasattr(os, "killpg"):
@@ -389,6 +413,7 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
     )
     for reader in readers:
         reader.start()
+    processes = _ToolProcesses(process.pid)
     peak_memory = peak_disk = 0
     next_memory = next_disk = started
     while process.poll() is None and state["limit"] is None and state["callback_error"] is None:
@@ -400,7 +425,7 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
             fire("wall_seconds", limits.wall_seconds, round(now - started, 3))
             break
         if now >= next_memory:
-            rss = sum(rss for _state, rss in _session_processes(process.pid).values())
+            rss = sum(rss for _state, rss in processes.read().values())
             peak_memory = max(peak_memory, rss)
             next_memory = now + limits.memory_poll_seconds
             if rss > limits.memory_bytes:
@@ -415,11 +440,11 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
                 break
         time.sleep(0.02)
     stopped = state["limit"] is not None or state["callback_error"] is not None
-    survivors = _stop_session(process, limits.term_grace_seconds if stopped else 0.0)
+    survivors = _stop_tool(process, processes, limits.term_grace_seconds if stopped else 0.0)
     if process.stdin is not None:
         process.stdin.close()
     for reader in readers:
-        reader.join(timeout=5.0)  # a process that left the session can still hold the pipes
+        reader.join(timeout=5.0)  # a process out of reach can still hold the pipes
     if state["callback_error"] is not None:
         raise state["callback_error"]
     size = _tree_bytes(limits.disk_path)
