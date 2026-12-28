@@ -506,6 +506,14 @@ def test_diameter_observables_exact_sauter_mean_errors_and_column_diagnostics(tm
     assert obs_no_fs["sparger_excluded_gas_share"] is None
     assert obs_no_fs["sparger_exclusion_rel_bias"] is None
 
+    # A valid native diameter does not establish a domain statistic when no
+    # cell meets the bubbly-region mask.
+    with pytest.raises(ValueError, match="domain Sauter mean and spread/histogram unavailable: bubbly-region mask is empty"):
+        compute_diameter_observables(
+            mesh, fc, fa, cc, vols, CUSTOM_PATCHES["inlet"], (0.0, 0.0, -9.81), 0.004,
+            [(np.full(12, 0.95), d_arr, inlet_alpha, inlet_d)],
+        )
+
     # End-to-end parse_euler_observables checks: missing and non-finite d.air produce named errors, never zero
     case = tmp_path / "case"
     (case / "constant").mkdir(parents=True)
@@ -546,6 +554,19 @@ def test_diameter_observables_exact_sauter_mean_errors_and_column_diagnostics(tm
     assert not any("d.air" in e or "diameter" in e for e in errors)
     assert not any("kappai.air" in e for e in errors)
 
+    alpha_files = [case / str(t) / "alpha.air" for t in range(5, 11)]
+    original_alpha = [path.read_text() for path in alpha_files]
+    for path, content in zip(alpha_files, original_alpha, strict=True):
+        path.write_text(content.replace(
+            f"internalField nonuniform List<scalar> 12({' '.join(map(str, alpha))});",
+            "internalField uniform 0.95;",
+        ))
+    _final, empty_obs, empty_errors = parse_euler_observables(case, adm, three_patches, mesh, fa, log)
+    assert empty_obs.get("sauter_mean_diameter_m") is None
+    assert any("diameter observables unavailable" in e and "bubbly-region mask is empty" in e for e in empty_errors)
+    for path, content in zip(alpha_files, original_alpha, strict=True):
+        path.write_text(content)
+
     # Native IATE transport can fail while d.air remains positive after dMax
     # clamping. The error must survive even outside the averaging/bubbly masks.
     k7 = case / "7/kappai.air"
@@ -579,6 +600,16 @@ def test_diameter_observables_exact_sauter_mean_errors_and_column_diagnostics(tm
     _final, _obs, early_errors = parse_euler_observables(case, adm, three_patches, mesh, fa, log)
     assert any("kappai.air" in e and "time 1" in e for e in early_errors)
     (early / "kappai.air").write_text(valid_k)
+
+    # A write outside the averaging window still needs its native d.air.
+    _final, early_obs, early_d_errors = parse_euler_observables(case, adm, three_patches, mesh, fa, log)
+    assert early_obs["sauter_mean_diameter_m"] == pytest.approx(expected_d_k)
+    assert any("d.air is missing at written time 1" in e for e in early_d_errors)
+    (early / "d.air").write_text("internalField uniform -1;\n")
+    _final, early_obs, early_d_errors = parse_euler_observables(case, adm, three_patches, mesh, fa, log)
+    assert early_obs["sauter_mean_diameter_m"] == pytest.approx(expected_d_k)
+    assert any("d.air" in e and "non-positive" in e and "time 1" in e for e in early_d_errors)
+    (early / "d.air").write_text((case / "6/d.air").read_text())
 
     # Non-finite d.air -> named error, never zero
     d7 = case / "7/d.air"

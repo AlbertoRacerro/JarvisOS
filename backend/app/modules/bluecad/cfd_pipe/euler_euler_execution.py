@@ -814,9 +814,7 @@ def compute_diameter_observables(
         else:
             histogram = [{"low_m": d_min, "high_m": d_max, "gas_volume_fraction": 1.0}]
     else:
-        kept_gas_vol = 0.0
-        d32 = d_min = d_max = None
-        histogram = None
+        raise ValueError("d.air domain Sauter mean and spread/histogram unavailable: bubbly-region mask is empty")
 
     if slab_cell_mask is not None:
         if slab_gas_vol > 0 and slab_inv_d_sum > 0:
@@ -1094,6 +1092,22 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
                 continue
             if not np.isfinite(kappai).all() or (kappai < 0).any():
                 errors.append(f"kappai.air internalField is negative or non-finite at time {directory.name}")
+        # A native diameter is required at every positive solver write, even
+        # when the write falls outside the averaging window.
+        for directory in time_dirs:
+            if (_numeric_dir(directory) or 0) <= 0:
+                continue
+            path = directory / "d.air"
+            if not path.is_file():
+                errors.append(f"d.air is missing at written time {directory.name}")
+                continue
+            try:
+                diameter = field("d.air", base=directory)
+            except (OSError, ValueError, KeyError) as exc:
+                errors.append(f"d.air is invalid at time {directory.name}: {exc}")
+                continue
+            if not np.isfinite(diameter).all() or (diameter <= 0).any():
+                errors.append(f"d.air internalField is non-positive or non-finite at time {directory.name}")
     try:
         alpha_dirs = [directory for directory in time_dirs if (directory / "alpha.air").is_file()]
         if min_alpha is None and not alpha_dirs:
