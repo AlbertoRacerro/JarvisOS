@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { designTarget } from "../app/designTargets";
-import { getComponentCfdRun, getComponentCfdToolchain, getComponentFluidDomain, getComponentStudyContractSchema, listComponentStudyTemplates, setComponentStudyTemplate, startComponentCfdRun,
+import { getComponentCfdRun, getComponentCfdToolchain, getComponentFluidDomainStatus, getComponentStudyContractSchema, listComponentStudyTemplates, setComponentStudyTemplate, startComponentCfdRun,
   type CfdRun, type DesignComponent, type FluidDomain, type JsonSchema, type PipeStudyContract } from "../api/designProject";
 import { runLabel } from "../components/design/designText";
 import { changed, duration, entranceProblem, meshWord, OPTION_WORD, regimeFor, SETTING_WORD, suggestedTolerance, switchRegime, TOLERANCE, toleranceText, tookSeconds } from "../components/space3d/fluidRunLogic";
@@ -45,7 +45,7 @@ export default function FluidSetup({ projectId, versionId, component, runs, show
   const [schema, setSchema] = useState<JsonSchema | null>(null);
   const [schemaFailed, setSchemaFailed] = useState(false);
   const [domain, setDomain] = useState<FluidDomain | null>(null);
-  const [ready, setReady] = useState<"loading" | "tube" | "free" | "none">("loading");
+  const [ready, setReady] = useState<"loading" | "tube" | "free" | "none" | "error">("loading");
   const [tools, setTools] = useState<boolean | null>(null);
   const [form, setForm] = useState<StudyTemplateFormState | null>(null);
   const [base, setBase] = useState<Readonly<{ id: string; values: Record<string, string>; run: CfdRun | null }> | null>(null);
@@ -65,11 +65,11 @@ export default function FluidSetup({ projectId, versionId, component, runs, show
   }, [projectId, versionId, component.id]);
   useEffect(() => {
     let live = true;
-    void Promise.allSettled([getComponentFluidDomain(projectId, versionId, component.id), getComponentCfdToolchain(projectId, versionId, component.id)])
+    void Promise.allSettled([getComponentFluidDomainStatus(projectId, versionId, component.id), getComponentCfdToolchain(projectId, versionId, component.id)])
       .then(([bore, chain]) => {
         if (!live) return;
-        setDomain(settled(bore));
-        setReady(bore.status === "fulfilled" ? "tube" : component.geometry_candidate_id ? "free" : "none");
+        setDomain(settled(bore)?.domain ?? null);
+        setReady(bore.status === "rejected" ? "error" : bore.value.domain ? "tube" : component.geometry_candidate_id ? "free" : "none");
         setTools(settled(chain)?.binary_verified ?? null);
       });
     return () => { live = false; };
@@ -188,6 +188,7 @@ export default function FluidSetup({ projectId, versionId, component, runs, show
         <option value="">Nessuna</option>{list.filter((run) => run.run_id !== shown?.run_id && run.state === "finished").map((run) => <option key={run.run_id} value={run.run_id}>{optionText(run)}</option>)}</select></> : null}
   </div> : null;
 
+  if (ready === "error") return <div className="fluid-setup">{picker}<p role="alert">Impossibile verificare il dominio fluido.</p></div>;
   if (ready === "none") return <div className="fluid-setup"><p>Per simulare il flusso serve prima la forma del pezzo.</p><button type="button" className="fluid-setup__go" onClick={() => onOpenNode("Geometry")}>Disegna la geometria</button></div>;
   if (ready === "free") return <div className="fluid-setup">{picker}<p>Questa forma non è un tubo dritto: si calcola con la mesh su forma libera, in due passi.</p>
     <button type="button" className="fluid-setup__go" onClick={() => onOpenNode("Mesh")}>1. Prepara la mesh</button><button type="button" onClick={() => onOpenNode("Physics")}>2. Scegli il flusso e avvia</button></div>;

@@ -252,7 +252,7 @@ def test_execute_generic_flow_records_velocity_only_after_reconstruct_and_when_f
         current_candidate_digest=CANDIDATE_DIGEST, current_mesh_setup_digest=MESH_SETUP_DIGEST,
     )
     assert res_p.status == "finished"
-    assert events == ["openfoam_decomposepar", "openfoam_mpiexec", "openfoam_reconstructpar"]
+    assert events == ["openfoam_decomposepar", "openfoam_mpiexec", "openfoam_reconstructpar", "openfoam_postprocess"]
     assert res_p.velocity is not None
     assert res_p.velocity["sha256"] == hashlib.sha256(b"reconstructed-U").hexdigest()
 

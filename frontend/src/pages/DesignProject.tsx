@@ -11,9 +11,9 @@ import { bluecadArtifactContentUrl, getBluecadCandidateAggregate, listBluecadCan
   type BluecadCandidate, type Workspace, type BluecadCandidateAggregateRead } from "../api/client";
 import {
   activateDesignVersion, attachDesignGeometry, attachDesignModel, COMPONENT_NODE_OF_CATEGORY, createDesignComponent, createDesignVersion, updateDesignVersion, deepenDesignGeometry,
-  editDesignComponent, getComponentGenericCfdSetup, getComponentMeshSetup, getComponentReducedModels, getProcessGeometryMapping, listComponentCfdRuns, listComponentStudyTemplates,
+  editDesignComponent, getComponentGenericCfdSetup, getComponentMeshSetup, getComponentReducedModels, getProcessGeometryMapping, listComponentCfdRuns, listComponentGenericCfdRuns, listComponentStudyTemplates,
   listDesignComponents, listDesignVersions, openDesignUnit, readComponentFmea, runRegulationImpact,
-  type CfdRun, type DesignComponent, type DesignVersion, type DesignVersionSet, type ProcessGeometryMapping,
+  type CfdRun, type DesignComponent, type DesignVersion, type DesignVersionSet, type GenericCfdRun, type ProcessGeometryMapping,
   type ComponentFmeaRead, type RegulationImpactRead
 } from "../api/designProject";
 import { listStudioLibrary, type StudioLibraryEntry } from "../api/studio";
@@ -179,6 +179,10 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const [cfdRead, setCfdRead] = useState<CfdOwnerRead>({ state: "loading" });
   // The selected component's CFD runs, and the ones the operator checked to compare on Results (null: the default).
   const [cfdRuns, setCfdRuns] = useState<CfdRunsRead>(null);
+  const [genericRunsState, setGenericRunsState] = useState<{ key: string | null; runs: GenericCfdRun[] }>({ key: null, runs: [] });
+  const genericCfdRuns = genericRunsState.runs;
+  const [genericRunsEpoch, setGenericRunsEpoch] = useState(0);
+  const [genericRepostBusyKey, setGenericRepostBusyKey] = useState<string | null>(null);
   const [compareIds, setCompareIds] = useState<string[] | null>(null);
   const [environmentOpen, setEnvironmentOpen] = useState(false);
   const [versions, setVersions] = useState<DesignVersionSet | null>(null);
@@ -233,6 +237,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
       listDesignComponents(projectId, active.id), listStudioLibrary(active.data_workspace_id)
     ]);
     setVersions(next); setComponents(tree); setLibrary(published);
+    setGenericRunsEpoch((n) => n + 1);
   }, [projectId]);
 
   // Jarvis worked on a part of this version: the page reads the parts again and, on the CFD stage, opens the one it worked on.
@@ -261,7 +266,10 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     setByJarvis(true);
     showView({ stage, componentId: changed[0].id, node }, true);
   };
-  useEffect(() => listenForJarvisChange(() => { void onJarvisChange.current().catch(() => undefined); }), []);
+  useEffect(() => listenForJarvisChange(() => {
+    setGenericRunsEpoch((n) => n + 1);
+    void onJarvisChange.current().catch(() => undefined);
+  }), []);
 
   useEffect(() => {
     let live = true;
@@ -383,22 +391,48 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   // change (a panel may have started a run or pinned a model); only a different component resets them to "checking…".
   const cfdReadOf = useRef<string | null>(null);
   const currentCfdKey = projectId && active && selected && sameProject ? `${active.id}:${selected.id}` : null;
-  if (cfdReadOf.current !== currentCfdKey && (cfdRuns !== null || compareIds !== null)) {
+  const genericRunsTargetKey = currentCfdKey && selected
+    ? `${currentCfdKey}:${selected.revision}:${selectedNode}:${genericRunsEpoch}`
+    : null;
+  const genericRunsLoading = Boolean(genericRunsTargetKey && genericRunsState.key !== genericRunsTargetKey);
+  const genericRepostBusy = currentCfdKey !== null && genericRepostBusyKey === currentCfdKey;
+  if (cfdReadOf.current !== currentCfdKey && (cfdRuns !== null || genericRunsState.runs.length > 0 || genericRunsState.key !== null || compareIds !== null)) {
     setCfdRuns(null);
+    setGenericRunsState({ key: null, runs: [] });
     setCompareIds(null);
   }
   useEffect(() => {
     let live = true;
     const key = currentCfdKey;
-    if (cfdReadOf.current !== key) { cfdReadOf.current = key; setCfdRead({ state: "loading" }); setCfdRuns(null); setCompareIds(null); }
+    const targetKey = genericRunsTargetKey;
+    if (cfdReadOf.current !== key) {
+      cfdReadOf.current = key;
+      setCfdRead({ state: "loading" });
+      setCfdRuns(null);
+      setGenericRunsState({ key: null, runs: [] });
+      setCompareIds(null);
+    }
     if (projectId && active && selected && sameProject) {
       void Promise.all([listComponentStudyTemplates(projectId, active.id, selected.id), listComponentCfdRuns(projectId, active.id, selected.id),
-        getComponentReducedModels(projectId, active.id, selected.id)])
-        .then(([templates, runs, reduced]) => { if (live) { setCfdRead({ state: "ready", templates: templates.length, runs, reduced }); setCfdRuns(runs); } })
-        .catch(() => { if (live) { setCfdRead({ state: "unavailable" }); setCfdRuns("unavailable"); } });
+        getComponentReducedModels(projectId, active.id, selected.id),
+        listComponentGenericCfdRuns(projectId, active.id, selected.id).catch(() => [] as GenericCfdRun[])])
+        .then(([templates, runs, reduced, genericRuns]) => {
+          if (live) {
+            setCfdRead({ state: "ready", templates: templates.length, runs, reduced });
+            setCfdRuns(runs);
+            setGenericRunsState({ key: targetKey, runs: genericRuns });
+          }
+        })
+        .catch(() => {
+          if (live) {
+            setCfdRead({ state: "unavailable" });
+            setCfdRuns("unavailable");
+            setGenericRunsState({ key: targetKey, runs: [] });
+          }
+        });
     }
     return () => { live = false; };
-  }, [currentCfdKey, projectId, active?.id, sameProject, selected?.id, selected?.revision, selectedNode]);
+  }, [currentCfdKey, genericRunsTargetKey, projectId, active?.id, sameProject, selected?.id, selected?.revision, selectedNode, genericRunsEpoch]);
   // A run started or finished in the Study templates fold shows up in the comparison and the badges without leaving Results.
   const selectedComponentId = selected?.id;
   const onRunsChange = useCallback((runs: CfdRun[]) => {
@@ -406,6 +440,13 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     setCfdRuns(runs);
     setCfdRead((read) => read.state === "ready" ? { ...read, runs } : read);
   }, [selectedComponentId]);
+  const onGenericRunsChange = useCallback((runs: GenericCfdRun[]) => {
+    if (!genericRunsTargetKey) return;
+    setGenericRunsState((prev) => {
+      if (prev.key && prev.key !== genericRunsTargetKey) return prev;
+      return { key: genericRunsTargetKey, runs };
+    });
+  }, [genericRunsTargetKey]);
   const fluidRuns = useFluidRuns(sameProject ? projectId : null, active?.id ?? null, selectedComponentId ?? null, Array.isArray(cfdRuns) ? cfdRuns : null, onRunsChange);
   const showMotion = useCallback((outputs: Parameters<typeof motionOf>[0] | null) => setMotion(outputs ? motionOf(outputs) : null), []);
   const nodeStatus = useCallback((node: DesignNode) => cfdNodeStatus(cfdRead, node), [cfdRead]);
@@ -671,7 +712,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
         {active && selected && selectedNode === "Results" && flat ? <CfdResultBlocks projectId={projectId} versionId={active.id} componentId={selected.id}
           runs={cfdRuns} chosen={compareIds} onFieldState={reportFieldSlice} />
           : glbUrl && placementMarker && selectedNode === "Geometry" ? <BluecadGlbViewer key={glbUrl} artifactUrl={glbUrl} placementMarker={placementMarker} />
-          : active && selected && sameProject ? <DesignPartView projectId={projectId} versionId={active.id} componentId={selected.id} geometryUrl={glbUrl} geometryState={geometryState} lens={lens} runs={partRuns} runsRead={!sameProject || cfdRuns === null ? "loading" : cfdRuns === "unavailable" ? "failed" : "ready"} motion={motion}
+          : active && selected && sameProject ? <DesignPartView projectId={projectId} versionId={active.id} componentId={selected.id} geometryUrl={glbUrl} geometryState={geometryState} lens={lens} runs={partRuns} genericRuns={genericCfdRuns} genericRunsLoading={genericRunsLoading || genericRepostBusy} genericRefreshKey={genericRunsState.key ?? ""} runsRead={!sameProject || cfdRuns === null ? "loading" : cfdRuns === "unavailable" ? "failed" : "ready"} motion={motion}
             follow={fluidRuns.follow} past={fluidRuns.past} problem={fluidRuns.problem} onStop={fluidRuns.stop} onLook={fluidRuns.look} />
           : <div className="design-project__viewport-empty" role="status">{components.length ? "Scegli un componente a sinistra" : "Apri un'unità dal flowsheet per disegnarla qui"}</div>}
       </section>
@@ -703,7 +744,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
               </dl>
               {sourceError ? <p role="status" className="design-project__error">{sourceError}</p> : null}
             </> : selectedNode === "Mesh" && active ? <CfdMeshPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} />
-              : selectedNode === "Physics" && active ? <CfdGenericFlowPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} initialRunId={view.runId} />
+              : selectedNode === "Physics" && active ? <CfdGenericFlowPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} onRunsChange={onGenericRunsChange} onRepostprocessBusy={(busy) => { const key = `${active.id}:${selected.id}`; setGenericRepostBusyKey((prev) => (busy ? key : prev === key ? null : prev)); }} initialRunId={view.runId} />
               : selectedNode === "Results" ? <>
                 {flat ? <CfdRunPicker runs={cfdRuns} chosen={compareIds} onChoose={setCompareIds} />
                   : active ? <FluidSetup key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} runs={Array.isArray(cfdRuns) ? cfdRuns : cfdRuns === "unavailable" ? [] : null}
