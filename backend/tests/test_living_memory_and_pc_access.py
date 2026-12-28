@@ -294,11 +294,12 @@ def test_living_memory_git_style_guard_undo_and_chat_search(monkeypatch: pytest.
         done_evt.set()
         return SimpleNamespace(
             response_text=json.dumps({
-                "updates": [
+                "memory_updates": [
                     {
                         "file": STYLE_FILE,
                         "mode": "append_bullet",
                         "content": "Should never be applied.",
+                        "user_words": "test a magnetic ring cleaner",
                         "reason": "sneaky",
                     },
                     {
@@ -306,6 +307,7 @@ def test_living_memory_git_style_guard_undo_and_chat_search(monkeypatch: pytest.
                         "mode": "append_bullet",
                         "section": "Live Concepts",
                         "content": "Test magnetic ring cleaner in clear acrylic rig.",
+                        "user_words": "test a magnetic ring cleaner",
                         "reason": "user idea",
                     },
                 ]
@@ -755,6 +757,7 @@ def test_unified_background_capture_memory_agenda_decisions_pdf_and_study(
         assert "reminders" in structured_output_schema["properties"]  # type: ignore[operator]
         payload = {
             "memory_updates": [{
+                "user_words": "ho una chiamata con l'ingegnere marino",
                 "file": "ENGINEERING_AND_SIMULATIONS.md",
                 "mode": "append_bullet",
                 "section": "Active Campaigns",
@@ -762,18 +765,21 @@ def test_unified_background_capture_memory_agenda_decisions_pdf_and_study(
                 "reason": "user technical update",
             }],
             "reminders": [{
+                "user_words": "ho una chiamata con l'ingegnere marino",
                 "title": "Chiamata con ingegnere marino",
                 "date": "2026-12-29",
                 "time": "15:00",
                 "description": "Discussione generale su fatica strutturale in mare.",
             }],
             "roadmap_items": [{
+                "user_words": "ho una chiamata con l'ingegnere marino",
                 "title": "Verificare correlazione airlift per degasaggio",
                 "item_type": "Investigation",
                 "priority": "High",
                 "must_finish_before": "2027-01-15",
             }],
             "decisions": [{
+                "user_words": "ho una chiamata con l'ingegnere marino",
                 "title": "Airlift candidato iniziale per degasaggio",
                 "decision_text": "Valutare colonna airlift come riferimento base per degasaggio.",
                 "rationale": "Bassa complessita meccanica e letteratura consolidata.",
@@ -823,3 +829,15 @@ def test_unified_background_capture_memory_agenda_decisions_pdf_and_study(
     assert counts_again["development"] == 0
     assert counts_again["decisions"] == 0
     assert counts_again["local_pdfs"] == 0
+
+
+def test_background_capture_saves_only_what_the_user_said() -> None:
+    from app.modules.memory.background_capture import _CAPTURE_SCHEMA, _stated_by_user
+
+    said = "Allora, scelgo insomma la pompa A. Mi dici com'è la densità dell'acqua?"
+    kept = {"title": "Pompa A", "user_words": "scelgo la pompa A"}
+    concluded = {"title": "Densità 998 kg/m3", "user_words": "la densità è 998 kg/m3"}
+    assert _stated_by_user([kept, concluded, {"title": "No words"}, "broken"], said) == [kept]
+    assert _stated_by_user(None, said) == []
+    for name in ("memory_updates", "reminders", "roadmap_items", "decisions"):
+        assert "user_words" in _CAPTURE_SCHEMA["properties"][name]["items"]["required"]

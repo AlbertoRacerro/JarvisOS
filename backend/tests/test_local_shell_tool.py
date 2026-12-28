@@ -258,7 +258,9 @@ def test_what_cannot_be_undone_is_told_apart_from_ordinary_work() -> None:
         assert lsa.classify_shell_command(cmd)[0] == "blocked", cmd
     for cmd in ("rm -rf /tmp/build", "rm note.txt", "git commit -m x", "git clean -n"):
         assert lsa.classify_shell_command(cmd)[0] == "confirm", cmd
-    for cmd in ("grep -rn truncate src", "grep -n shutdown app.py"):  # read about, not run
+    graph = "codebase-memory-mcp-sandbox cli --quiet "
+    assert lsa.classify_shell_command(graph + "delete_project --project x")[0] == "confirm"
+    for cmd in ("grep -rn truncate src", "grep -n shutdown app.py", graph + "trace_path --function-name run | head -5"):  # read about, not run
         assert lsa.classify_shell_command(cmd)[0] == "read_only", cmd
 
 

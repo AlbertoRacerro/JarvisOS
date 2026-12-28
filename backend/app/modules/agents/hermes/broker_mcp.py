@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -1565,6 +1566,8 @@ _FILE_EDIT_TOOL = {
         "additionalProperties": False,
     },
 }
+# The graph names a project after its folder.
+_CODE_GRAPH_PROJECT = str(Path.home() / "src" / "JarvisOS").strip("/").replace("/", "-")
 _SHELL_TOOL = {
     "name": "jarvis_shell",
     "description": (
@@ -1574,7 +1577,9 @@ _SHELL_TOOL = {
         "waits for the user's click; so do removals that cannot be undone. "
         "~/src/JarvisOS is the installed copy and is read-only: work on the code in a worktree under ~/src/worktrees. "
         "systemctl --user (status, start, stop, restart) works only as a command on its own line. "
-        "For work longer than 120 s start it with nohup ... > log 2>&1 & and read the log. Credentials are hidden."
+        "For work longer than 120 s start it with nohup ... > log 2>&1 & and read the log. Credentials are hidden. "
+        "To see who calls or uses a piece of the code, ask its graph before grep: codebase-memory-mcp-sandbox cli --quiet "
+        f"trace_path|search_graph|get_code_snippet|get_architecture --project {_CODE_GRAPH_PROJECT} (--help lists the options)."
     ),
     "inputSchema": {
         "type": "object",

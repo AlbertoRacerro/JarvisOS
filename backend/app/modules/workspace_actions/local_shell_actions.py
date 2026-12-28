@@ -216,7 +216,15 @@ def redact_local_shell_request(request: ActionRequest) -> ActionRequest:
     return request.model_copy(update={"base_revision": "[redacted]", "rationale": None, "actions": redacted})
 
 
+# Questions to the graph of the code (who calls what); building or deleting an index is not one of them.
+_CODE_GRAPH_RE = re.compile(
+    r"codebase-memory-mcp-sandbox\s+cli\s+(?:--quiet\s+|--json\s+)*(?:search_graph|trace_path|get_code_snippet|get_file_outline"
+    r"|search_code|get_architecture|query_graph|get_graph_schema|list_projects|index_status|detect_changes)\b")
+
+
 def _segment_is_readonly(segment: str) -> bool:
+    if _CODE_GRAPH_RE.match(segment.strip()):
+        return True
     seg = segment.strip()
     if not seg:
         return True
