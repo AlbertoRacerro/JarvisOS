@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 NUMBER_CHECK_EVENT = "chat.number_check"
 NUMBER_CHECK_SOURCE = "jarvis:number-check"
 SESSION = "jarvis-number-check"
+BEHIND_SESSION = "jarvis-bg-capture"  # everything else done behind the conversation
 MAX_INTERRUPTIONS = 8
 _QUANTITY = re.compile(
     r"[€$]\s?\d|\d[\d.,]*\s*(?:%|‰|€|°\s?[CF]|(?:[kMGTcdmµμn]?(?:Wh|W|J|Pa|V|A|N|g|m|L|l|mol|Hz|s|bar)|K|t|h|min|rpm|cP|psi|ppm"
@@ -107,6 +108,7 @@ _state = threading.Condition()
 _waiting: deque[_Job] = deque()
 _open: set[str] = set()  # answers whose check has not ended yet
 _users = 0  # questions of the user being answered now
+_asked = 0  # and how many there have been
 _current: _Job | None = None
 _interrupted = False
 _thread: threading.Thread | None = None
@@ -115,12 +117,14 @@ _thread: threading.Thread | None = None
 @contextmanager
 def user_turn() -> Iterator[None]:
     """While a question is answered the model belongs to it."""
-    global _users, _interrupted
+    global _users, _asked, _interrupted
     with _state:
         _users += 1
+        _asked += 1
         _interrupted = _current is not None
     if _interrupted and not abort_request(SESSION):  # its request may be about to start
         threading.Thread(target=_abort_current, daemon=True).start()
+    abort_request(BEHIND_SESSION)
     try:
         yield
     finally:
@@ -132,6 +136,20 @@ def user_turn() -> Iterator[None]:
 def _abort_current() -> None:
     while _interrupted and _current is not None and _users and not abort_request(SESSION):
         time.sleep(0.05)
+
+
+def when_free(runner: Callable[..., Any]) -> Callable[..., Any]:
+    """The same requests, for work nobody waits for: made while no question is being answered, and again if one cut them short."""
+    def ask(**request: Any) -> Any:
+        for _ in range(MAX_INTERRUPTIONS):
+            with _state:
+                _state.wait_for(lambda: not _users)
+                before = _asked
+            outcome = runner(**request)
+            if getattr(outcome, "status", "success") == "success" or before == _asked:
+                break
+        return outcome
+    return ask
 
 
 def has_numbers_to_check(answer: str) -> bool:

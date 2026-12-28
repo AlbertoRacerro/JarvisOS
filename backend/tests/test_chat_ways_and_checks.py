@@ -498,3 +498,32 @@ def test_one_question_reads_the_ways_and_the_reasoning_and_its_instructions_are_
     assert worker._choose_effort("thanks", None, "local:fake") == "medium" and len(seen) == 2
     starts = [request["user_prompt"].partition(request["metadata"]["read_once_until"])[0] for request in seen]
     assert starts[0] == starts[1] and "Which one" not in starts[0]
+
+
+def test_work_behind_the_conversation_waits_for_the_answer_and_starts_again_when_cut_short() -> None:
+    begun, cut, calls = threading.Event(), threading.Event(), []
+
+    def runner(**request: Any) -> SimpleNamespace:
+        calls.append(request)
+        begun.set()
+        if len(calls) == 1:
+            cut.wait(5)
+            return _reply("", status="provider_error")
+        return _reply("done")
+
+    replies: list[Any] = []
+    work = threading.Thread(target=lambda: replies.append(checks.when_free(runner)(user_prompt="note it")))
+    work.start()
+    assert begun.wait(5)
+    with checks.user_turn():
+        cut.set()
+        time.sleep(0.2)
+        assert len(calls) == 1 and not replies  # nothing is asked while the user waits
+    work.join(5)
+    assert len(calls) == 2 and replies[0].status == "success"
+
+
+def test_a_failure_of_its_own_is_not_repeated() -> None:
+    calls: list[Any] = []
+    checks.when_free(lambda **request: calls.append(request) or _reply("", status="provider_error"))(user_prompt="note it")
+    assert len(calls) == 1
