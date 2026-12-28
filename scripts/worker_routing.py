@@ -2605,10 +2605,31 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
+def ask_for_local_model(decision: dict[str, Any]) -> None:
+    """Leave word that this task suits the first local model of the list. If it is not loaded, JarvisOS loads it when the
+    user is away; nobody waits for it."""
+    target = local_workers_file()
+    suited = {e.get("worker") for e in [decision, *(decision.get("alternatives") or []), *(decision.get("skipped") or [])]
+              if e.get("skipped") in (None, "model_not_loaded", "model_mismatch") or e is decision}
+    first = next((w for w in load_local_workers(target) if w["key"] in suited), None)
+    if target is None or first is None:
+        return
+    path = target.with_name("local-worker-wanted.json")
+    try:
+        part = path.with_suffix(".tmp")
+        part.write_text(json.dumps({"worker": first["key"], "model": first["model"],
+                                    "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}) + "\n", encoding="utf-8")
+        part.replace(path)
+    except OSError:
+        pass  # a wish, never a reason to stop a decision
+
+
 def cmd_pick(args: argparse.Namespace) -> int:
     outcomes = load_records(args.record_file)
     decision = decide(args.difficulty, args.risk, resolve_pools(args.quota_file), args.review_of,
                       task=args.task, kind=args.kind, outcomes=outcomes)
+    if args.quota_file is None:
+        ask_for_local_model(decision)
     print(json.dumps(_json_safe(decision), indent=2, sort_keys=True, allow_nan=False) if args.json else render(decision))
     return 0 if decision["status"] == "ok" else NO_WORKER_EXIT
 
