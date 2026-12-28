@@ -1217,3 +1217,117 @@ def test_accepted_zero_coefficient_retry_is_reported_as_the_encoding_used(
     )
     assert result.status == "finished", result.reasons
     assert parsed == [True]
+
+
+@pytest.mark.parametrize("rank_copies", [False, True])
+def test_parallel_empty_sources_retry_updates_shared_or_decomposed_dictionary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rank_copies: bool,
+) -> None:
+    mesh_record, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    monkeypatch.setattr(euler_euler_execution, "resolve_tool", lambda _tool, _registry=None: {"version_pin": "v2412"})
+    pstream = tmp_path / "libPstream.so"
+    pstream.touch()
+    monkeypatch.setattr(euler_euler_execution, "mpi_solver_args",
+                        lambda _solver, _processors, _case: ["-genv", "LD_PRELOAD", str(pstream)])
+    attempts: list[list[str]] = []
+
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        if tool_id == "openfoam_decomposepar" and rank_copies:
+            source = (cwd / "constant/phaseProperties").read_text(encoding="utf-8")
+            for rank in range(2):
+                path = cwd / f"processor{rank}/constant/phaseProperties"
+                path.parent.mkdir(parents=True)
+                path.write_text(source, encoding="utf-8")
+        if tool_id == "openfoam_mpiexec":
+            paths = ([cwd / f"processor{rank}/constant/phaseProperties" for rank in range(2)]
+                     if rank_copies else [cwd / "constant/phaseProperties"])
+            attempts.append([path.read_text(encoding="utf-8") for path in paths])
+            return ToolRunResult(1, _SOURCES_IO_ERROR if len(attempts) == 1 else "second failure\n", "")
+        return ToolRunResult(0, "ok\n", "")
+
+    monkeypatch.setattr(euler_euler_execution, "run_tool", fake_run)
+    case = tmp_path / "case"
+    result = execute_generic_flow(
+        _admit_iate(gravity_m_s2=[-9.81, 0, 0], processors=2,
+                    iate_source_wake_entrainment="no", iate_source_random_coalescence="no",
+                    iate_source_turbulent_breakup="no"),
+        mesh_run_id=mesh_record["run_id"], mesh_run_record=mesh_record, mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir, case_dir=case, current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+    )
+    assert result.status == "refused" and len(attempts) == 2
+    assert all("sources ();" in content for content in attempts[0])
+    assert all("Cwe 0;" in content and "Cti 0;" in content for content in attempts[1])
+    assert [run["tool"] for run in result.tool_runs] == [
+        "openfoam_setfields", "openfoam_decomposepar", "openfoam_mpiexec", "openfoam_mpiexec",
+    ]
+    assert result.files["constant/phaseProperties"] == hashlib.sha256(
+        (case / "constant/phaseProperties").read_bytes()).hexdigest()
+    for rank in range(2):
+        relative = f"processor{rank}/constant/phaseProperties"
+        if rank_copies:
+            assert result.files[relative] == hashlib.sha256((case / relative).read_bytes()).hexdigest()
+        else:
+            assert relative not in result.files
+
+
+@pytest.mark.parametrize("link_kind", ["file_symlink", "parent_symlink", "hardlink"])
+def test_parallel_empty_sources_retry_does_not_write_through_links(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, link_kind: str,
+) -> None:
+    mesh_record, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    monkeypatch.setattr(euler_euler_execution, "resolve_tool", lambda _tool, _registry=None: {"version_pin": "v2412"})
+    pstream = tmp_path / "libPstream.so"
+    pstream.touch()
+    monkeypatch.setattr(euler_euler_execution, "mpi_solver_args",
+                        lambda _solver, _processors, _case: ["-genv", "LD_PRELOAD", str(pstream)])
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "phaseProperties"
+    sentinel.write_text("untouched", encoding="utf-8")
+    attempts = 0
+
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        nonlocal attempts
+        if tool_id == "openfoam_decomposepar":
+            for rank in range(2):
+                path = cwd / f"processor{rank}/constant/phaseProperties"
+                path.parent.mkdir(parents=True)
+                path.write_bytes((cwd / "constant/phaseProperties").read_bytes())
+            bad = cwd / "processor1/constant/phaseProperties"
+            if link_kind == "parent_symlink":
+                bad.unlink()
+                bad.parent.rmdir()
+                bad.parent.symlink_to(outside, target_is_directory=True)
+            else:
+                bad.unlink()
+                if link_kind == "hardlink":
+                    bad.hardlink_to(sentinel)
+                else:
+                    bad.symlink_to(sentinel)
+        if tool_id == "openfoam_mpiexec":
+            attempts += 1
+            return ToolRunResult(1, _SOURCES_IO_ERROR, "")
+        return ToolRunResult(0, "ok\n", "")
+
+    monkeypatch.setattr(euler_euler_execution, "run_tool", fake_run)
+    case = tmp_path / "case"
+    result = execute_generic_flow(
+        _admit_iate(gravity_m_s2=[-9.81, 0, 0], processors=2,
+                    iate_source_wake_entrainment="no", iate_source_random_coalescence="no",
+                    iate_source_turbulent_breakup="no"),
+        mesh_run_id=mesh_record["run_id"], mesh_run_record=mesh_record, mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir, case_dir=case, current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+    )
+    assert result.status == "refused"
+    if link_kind == "hardlink":
+        assert "exit_1" in result.reasons[0] and attempts == 2
+        relative = "processor1/constant/phaseProperties"
+        assert "Cwe 0;" in (case / relative).read_text(encoding="utf-8")
+        assert result.files[relative] == hashlib.sha256((case / relative).read_bytes()).hexdigest()
+    else:
+        assert "unsafe phaseProperties" in result.reasons[0] and attempts == 1
+    assert sentinel.read_text(encoding="utf-8") == "untouched"
+    if link_kind != "hardlink":
+        assert "sources ();" in (case / "constant/phaseProperties").read_text(encoding="utf-8")

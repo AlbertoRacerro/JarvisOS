@@ -2048,10 +2048,13 @@ def test_c4_supporting_flow_with_upper_value_but_unfitted_lower_plane_is_incompl
     assert [item["verdict"] for item in result["flows"].values()] == ["pass", "pass"]
 
 
-def test_c2_gci_requires_checked_mesh_cell_counts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("invalid_cells", [None, True])
+def test_c2_gci_requires_checked_mesh_cell_counts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, invalid_cells: int | bool | None,
+) -> None:
     val = _load_iate_val()
     monkeypatch.setattr(val, "_setup_and_mesh", lambda **kw: ({"id": "comp", "revision": 1}, "mesh"))
-    counts: list[int | None] = [1000, None]
+    counts: list[int | bool | None] = [1000, invalid_cells]
 
     def run_cfd(**_kwargs: Any) -> tuple[dict[str, Any], Path]:
         detail = _fake_detail(run_id="c2", observables={

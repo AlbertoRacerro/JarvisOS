@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import re
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -1525,8 +1527,33 @@ def execute_euler_euler(
             tool_runs[-1]["log"] = "twoPhaseEulerFoam.emptySources.log"
             iate_zero_coeff_fallback = True
             properties = case_dir / "constant" / "phaseProperties"
-            properties.write_text(_phase_properties(v, iate_zero_coeff_fallback=True), encoding="utf-8")
-            files["constant/phaseProperties"] = hashlib.sha256(properties.read_bytes()).hexdigest()
+            fallback_properties = _phase_properties(v, iate_zero_coeff_fallback=True)
+            processor_properties: list[Path] = []
+            if processors > 1:
+                candidates = [case_dir / f"processor{rank}" / "constant" / "phaseProperties"
+                              for rank in range(processors)]
+                processor_properties = [path for path in candidates if path.exists() or path.is_symlink()]
+                if processor_properties and len(processor_properties) != processors:
+                    return refused("incomplete decomposed phaseProperties for empty-sources retry",
+                                   **{**common, "tool_runs": tuple(tool_runs)})
+            for path in [properties, *processor_properties]:
+                parts = path.relative_to(case_dir).parts
+                if (not path.is_file() or any((case_dir.joinpath(*parts[:index])).is_symlink()
+                                              for index in range(1, len(parts) + 1))):
+                    return refused(f"unsafe phaseProperties for empty-sources retry: "
+                                   f"{path.relative_to(case_dir).as_posix()}",
+                                   **{**common, "tool_runs": tuple(tool_runs)})
+            for path in [properties, *processor_properties]:
+                # Replace the directory entry so even a hard-linked dictionary cannot
+                # mutate another file when the fallback encoding is selected.
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                                 prefix=".phaseProperties.", delete=False) as pending:
+                    pending.write(fallback_properties)
+                try:
+                    os.replace(pending.name, path)
+                finally:
+                    Path(pending.name).unlink(missing_ok=True)
+                files[path.relative_to(case_dir).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
             res, log_text = run_step(tool, args, "twoPhaseEulerFoam.log")
         final_time, max_co, alpha_min, alpha_max, rows, complete = parse_euler_log(log_text)
         if reason := failure(res, tool):

@@ -1147,7 +1147,7 @@ def _roache_gci(
 def _mesh_cell_count(detail: Mapping[str, Any]) -> int | None:
     """Extract a checked mesh cell count; requested blocks are not mesh evidence."""
     cells = ((detail.get("coverage") or {}).get("scope") or {}).get("domain", {}).get("cells")
-    if isinstance(cells, int) and cells > 0:
+    if isinstance(cells, int) and not isinstance(cells, bool) and cells > 0:
         return cells
     return None
 
@@ -1672,7 +1672,7 @@ def _run_c2(
 
     active_budget = _resolve_budget(args, budget)
     results: list[dict[str, Any]] = []
-    mesh_cells: dict[str, int] = {}
+    mesh_cells: dict[str, int | None] = {}
     partial = False
     stopped_reason: str | None = None
     active_interrupted_ctx: dict[str, Any] | None = None
