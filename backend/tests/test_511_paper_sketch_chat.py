@@ -1885,37 +1885,30 @@ def test_open_sketch_refusal_reaches_the_model_from_the_freecad_tool(monkeypatch
     assert take_refusal("freecad-open") == paper_sketch.PHOTO_DRAFT_REFUSAL
 
 
-@pytest.mark.parametrize("seen", [True, False])
-def test_relay_never_offers_an_attached_photo(seen: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("with_page_context", [False, True])
+def test_relay_offers_ordinary_image_only_on_opt_in_and_withholds_paper_sketch(
+    with_page_context: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from app.modules.ai.thread_images import RetainedScreenshot
     from app.modules.relay_gateway import service as relay
 
     ws, thread, interaction = _session()
-    with open_sqlite_connection() as conn:
-        conn.execute("UPDATE ai_thread_turn_extras SET images_unsupported=? WHERE interaction_id=?",
-                     (int(not seen), interaction))
-        conn.commit()
+    if with_page_context:
+        _as_page_screenshot(interaction)
     shot = RetainedScreenshot(digest="sha256:" + "a" * 64, extension="png", data=b"png")
     monkeypatch.setattr(relay, "retained_screenshots", lambda *_args: [shot])
-    monkeypatch.setattr(relay, "_source_turn_text", lambda *_args: "read my sketch")
-    # No interpretation was ever stored: the failed photo still stays on this PC.
+    monkeypatch.setattr(relay, "_source_turn_text", lambda *_args: "read my screenshot")
+
+    # Ordinary turn: offered for explicit opt-in, never included when image_digests is empty.
     offered = relay.draft_relay_escalation(ws, thread, interaction)
-    assert offered.image_count == 0 and offered.image_digests == []
-    with pytest.raises(relay.RelayGatewayError, match="image_not_in_source_turn"):
-        relay._approved_images(ws, thread, interaction, [shot.digest])
+    assert offered.image_count == 1 and offered.image_digests == [shot.digest]
+    assert relay._approved_images(ws, thread, interaction, []) == ()
+    assert relay._approved_images(ws, thread, interaction, [shot.digest]) == (shot,)
 
-
-def test_caller_page_context_cannot_offer_a_photo_to_relay(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.modules.ai.thread_images import RetainedScreenshot
-    from app.modules.relay_gateway import service as relay
-
-    ws, thread, interaction = _session()
-    _as_page_screenshot(interaction)
-    shot = RetainedScreenshot(digest="sha256:" + "a" * 64, extension="png", data=b"png")
-    monkeypatch.setattr(relay, "retained_screenshots", lambda *_args: [shot])
-    with pytest.raises(relay.RelayGatewayError, match="image_not_in_source_turn"):
-        relay._approved_images(ws, thread, interaction, [shot.digest])
+    # Once interpreted as a paper sketch (regardless of ui_context), Relay never offers or accepts it.
     create_from_image(ws, thread, interaction, _cad_input())
+    after = relay.draft_relay_escalation(ws, thread, interaction)
+    assert after.image_count == 0 and after.image_digests == []
     with pytest.raises(relay.RelayGatewayError, match="image_not_in_source_turn"):
         relay._approved_images(ws, thread, interaction, [shot.digest])
 

@@ -33,7 +33,7 @@ from app.core.paths import relay_root
 from app.modules.ai import sensitivity
 from app.modules.ai.cloud_escalation import screen_outbound_text, text_digest
 from app.modules.ai.egress_sanitizer import resolve_approved_prompt_derivative
-from app.modules.ai.paper_sketch import has_attached_photo, turn_became_sketch
+from app.modules.ai.paper_sketch import turn_became_sketch
 from app.modules.ai.sensitivity import deterministic_floor_trigger, revalidate_sanitized_derivative
 from app.modules.ai.thread_images import RetainedScreenshot, retained_screenshots
 from app.modules.ai.thread_ui_context import MAX_IMAGES
@@ -624,9 +624,8 @@ def escalate_with_relay(workspace_id: str, thread_id: str, interaction_id: str,
 
 
 def _relayable_screenshots(workspace_id: str, thread_id: str, interaction_id: str) -> list[RetainedScreenshot]:
-    """Only independently verified screenshots may leave this PC; page context alone is untrusted."""
-    if (has_attached_photo(workspace_id, thread_id, interaction_id)
-            or turn_became_sketch(workspace_id, thread_id, interaction_id)):
+    """Retained images stay subject to explicit operator opt-in in Relay; paper-sketch turns are always withheld."""
+    if turn_became_sketch(workspace_id, thread_id, interaction_id):
         return []
     return retained_screenshots(workspace_id, thread_id, interaction_id)
 
