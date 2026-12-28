@@ -61,7 +61,7 @@ Out of scope (binding non-goals):
 
 ## Slices
 
-1. **Runs that survive nothing they should not:** owner lock, run lock, recovery, resampling under the same rules, and the start sequence with its identity and stored requested values, in the backend with its API. Also needed by pipe, light and mesh runs, whatever the screen looks like.
+1. **Run ownership and start:** owner lock, run lock, recovery, resampling under the same rules, and the start sequence with its identity and stored requested values, in the backend with its API. Also needed by pipe, light and mesh runs, whatever the screen looks like.
 2. **The screen:** one Fluid entry, one start button, live progress, rerun beside the origin, comparison, deep links and the browser walk.
 
 Each slice is one pull request; slice 2 starts from the API of slice 1.
