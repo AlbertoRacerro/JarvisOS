@@ -583,24 +583,14 @@ def test_argument_validation_and_refusals() -> None:
     res, err = dispatch_dev_read_tool(call_unknown, "workspace-test", "err")
     assert res is None and err == "invalid_arguments"
 
-    # 3. Unexpected argument keys
-    call_extra = _make_call({"op": "plan", "extra_key": "bad"})
-    res, err = dispatch_dev_read_tool(call_extra, "workspace-test", "err")
-    assert res is None and err == "invalid_arguments"
+    # 3. A view only reads: what it does not take is left out instead of losing the call
+    res, _ = dispatch_dev_read_tool(_make_call({"op": "plan", "extra_key": "bad"}), "workspace-test", "err")
+    assert res is not None and res["op"] == "plan"
 
-    # 4. Out-of-range limit for specs (1..50)
-    call_limit_0 = _make_call({"op": "specs", "limit": 0})
-    res, err = dispatch_dev_read_tool(call_limit_0, "workspace-test", "err")
-    assert res is None and err == "invalid_arguments"
-
-    call_limit_51 = _make_call({"op": "specs", "limit": 51})
-    res, err = dispatch_dev_read_tool(call_limit_51, "workspace-test", "err")
-    assert res is None and err == "invalid_arguments"
-
-    # 5. Out-of-range limit for recent_work (1..30)
-    call_rw_limit = _make_call({"op": "recent_work", "limit": 35})
-    res, err = dispatch_dev_read_tool(call_rw_limit, "workspace-test", "err")
-    assert res is None and err == "invalid_arguments"
+    # 4-5. A limit out of range becomes the nearest one allowed
+    for op, asked, given in (("specs", 0, 1), ("specs", 51, 50), ("recent_work", 35, 30)):
+        res, _ = dispatch_dev_read_tool(_make_call({"op": op, "limit": asked, "days": 3}), "workspace-test", "err")
+        assert res is not None and len(res[{"specs": "specs"}.get(op, "items")]) <= given
 
     # 6. Non-int limit (bool is rejected)
     call_bool = _make_call({"op": "specs", "limit": True})

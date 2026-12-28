@@ -532,17 +532,15 @@ def dispatch_dev_read_tool(
     if not isinstance(op, str) or op not in _ALLOWED_OPS:
         return None, "invalid_arguments"
 
-    allowed_keys = _OP_ALLOWED_KEYS[op]
-    if set(raw_args.keys()) - allowed_keys:
-        return None, "invalid_arguments"
+    # Nothing here can change anything: what a view does not take is left out, and too large a number becomes the largest.
+    raw_args = {name: value for name, value in raw_args.items() if name in _OP_ALLOWED_KEYS[op]}
 
     if "limit" in raw_args:
         limit = raw_args["limit"]
         if isinstance(limit, bool) or not isinstance(limit, int):
             return None, "invalid_arguments"
         min_limit, max_limit = _OP_LIMIT_BOUNDS.get(op, (1, 30))
-        if not (min_limit <= limit <= max_limit):
-            return None, "invalid_arguments"
+        raw_args["limit"] = min(max(limit, min_limit), max_limit)
 
     repo_root = _repo_root()
 
