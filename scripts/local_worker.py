@@ -45,6 +45,7 @@ ALLOWED_GIT_SUBCOMMANDS = frozenset({"status", "diff", "log", "show"})
 FORBIDDEN_CHECK_TOKENS = frozenset({"&&", "||", ";", "|", "`", "$(", ">", ">>", "<", "\n"})
 CONFORMANCE_RE = re.compile(r"(^|/)test_[^/]+_conformance\.py$")
 
+# `temperature` and `max_tokens` are optional: without them the engine uses the model's own, and reasoning is not cut.
 DEFAULT_WORKERS: dict[str, dict[str, Any]] = {
     "local-nano": {
         "key": "local-nano",
@@ -54,9 +55,7 @@ DEFAULT_WORKERS: dict[str, dict[str, Any]] = {
         "capability": 1,
         "host": "127.0.0.1",
         "port": 18085,
-        "reasoning_effort": "low",
-        "temperature": 0.2,
-        "max_tokens": 4096,
+        "reasoning_effort": "high",  # its engine knows none, low, high, max
     },
     "local-qwen4": {
         "key": "local-qwen4",
@@ -67,8 +66,6 @@ DEFAULT_WORKERS: dict[str, dict[str, Any]] = {
         "host": "127.0.0.1",
         "port": 18084,
         "reasoning_effort": "low",
-        "temperature": 0.2,
-        "max_tokens": 4096,
     },
 }
 
@@ -286,8 +283,8 @@ def load_worker_configs(path: Path | None = None) -> dict[str, dict[str, Any]]:
                     "host": host,
                     "port": port,
                     "reasoning_effort": str(row.get("reasoning_effort") or "low"),
-                    "temperature": float(row.get("temperature", 0.2)),
-                    "max_tokens": int(row.get("max_tokens", 4096)),
+                    **{name: row[name] for name in ("temperature", "max_tokens")
+                       if isinstance(row.get(name), int | float) and not isinstance(row[name], bool)},
                 }
     return configs or dict(DEFAULT_WORKERS)
 
@@ -587,15 +584,13 @@ def _wait_if_chat_busy(cfg: dict[str, Any], *, max_wait_s: float = BUSY_WAIT_S, 
 
 
 def _git_diff(worktree: Path) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(worktree), "diff"],
-        env=stripped_env(),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    return proc.stdout if proc.returncode == 0 else ""
+    """The worker's changes, new files included."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(worktree), *args], env=stripped_env(), capture_output=True, text=True,
+                              timeout=30, check=False).stdout
+
+    new = [name for name in git("ls-files", "-z", "--others", "--exclude-standard").split("\0") if name]
+    return git("diff") + "".join(git("diff", "--no-index", "--", "/dev/null", name) for name in new)
 
 
 def _git_head(worktree: Path) -> str:
@@ -708,8 +703,7 @@ def run_worker(
                     "model": cfg["model"],
                     "messages": messages,
                     "tools": TOOLS_SPEC,
-                    "temperature": cfg["temperature"],
-                    "max_tokens": cfg["max_tokens"],
+                    **{name: cfg[name] for name in ("temperature", "max_tokens") if name in cfg},
                     "stream": False,
                 }
                 effort = cfg.get("reasoning_effort")
@@ -717,7 +711,7 @@ def run_worker(
                     payload["reasoning_effort"] = effort
                 remaining = max(10.0, deadline - time.monotonic())
                 try:
-                    resp = http_fn(f"{origin}/v1/chat/completions", payload=payload, timeout=min(300.0, remaining))
+                    resp = http_fn(f"{origin}/v1/chat/completions", payload=payload, timeout=remaining)
                 except Exception as exc:  # noqa: BLE001
                     status_code = "failed"
                     failure_reason = f"http_error:{type(exc).__name__}"
@@ -743,6 +737,10 @@ def run_worker(
 
                 if not tool_calls:
                     final_answer = content
+                    if choices and choices[0].get("finish_reason") == "length":
+                        status_code, failure_reason = "failed", "cut_by_token_limit"
+                    elif not content.strip():
+                        status_code, failure_reason = "failed", "empty_answer"
                     break
 
                 for tc in tool_calls:
