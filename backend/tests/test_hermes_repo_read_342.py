@@ -101,7 +101,7 @@ def test_repo_read_tool_registered_in_allowlists_and_broker() -> None:
     assert schema["type"] == "object"
     assert schema["additionalProperties"] is False
     assert schema["required"] == ["grant_id", "op"]
-    assert set(schema["properties"]["op"]["enum"]) == {"list", "search", "read", "provenance"}
+    assert set(schema["properties"]["op"]["enum"]) == {"list", "search", "read", "provenance", "calls"}
     assert set(schema["properties"]["scope"]["enum"]) == {"public", "pack"}
     assert schema["properties"]["limit"]["minimum"] == 1
     assert schema["properties"]["limit"]["maximum"] == 200
@@ -825,3 +825,28 @@ def test_hermes_repo_read_provenance_local_and_cloud_boundary(
     assert res_cloud is not None
     assert res_cloud["sanitized"] is True
     assert res_cloud["egress_mode"] == "sanitized"
+
+
+def test_calls_asks_the_graph_and_says_when_it_has_no_answer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    project = str(tmp_path).strip("/").replace("/", "-")
+    asked: list[list[str]] = []
+
+    def fake_run(command: list[str], **_kwargs: Any) -> SimpleNamespace:
+        asked.append(command)
+        known = "submit" in command
+        return SimpleNamespace(returncode=0 if known else 1, stdout=f"callers: 1\n  {project}.app.main 1\n" if known else "")
+
+    monkeypatch.setattr(relay_monitor, "relay_repo", lambda: tmp_path)
+    monkeypatch.setattr("app.modules.agents.hermes.repo_read_tool.subprocess.run", fake_run)
+
+    def ask(**arguments: Any) -> tuple[dict[str, Any] | None, str]:
+        return dispatch_repo_read_tool(_make_call({"op": "calls", **arguments}), "workspace-test", "ok", grant=_make_grant())
+
+    found, status = ask(query="submit()")
+    assert status == "ok" and found is not None
+    assert found["op"] == "calls" and found["calls"] == "callers: 1\n  app.main 1"
+    assert asked[0][asked[0].index("--project") + 1] == project
+    missing, _ = ask(query="absent_name")
+    assert missing is not None and "op=search" in missing["error"] and "calls" not in missing
+    assert ask(query="--help")[1] == "invalid_arguments"
+    assert len(asked) == 2

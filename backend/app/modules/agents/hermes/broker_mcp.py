@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -74,12 +73,15 @@ _DEV_READ_TOOL = {
 }
 _REPO_READ_TOOL = {
     "name": "jarvis_repo_read",
-    "description": "Read, search, list, or check provenance in the public repo or a loaded pack.",
+    "description": (
+        "Read, search, list, or check provenance in the public repo or a loaded pack. "
+        "op=calls with query=<function name>: who calls it and what it calls, in one step."
+    ),
     "inputSchema": {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
-            "op": {"type": "string", "enum": ["list", "search", "read", "provenance"]},
+            "op": {"type": "string", "enum": ["list", "search", "read", "provenance", "calls"]},
             "scope": {"type": "string", "enum": ["public", "pack"]},
             "pack_id": {"type": "string", "maxLength": 64},
             "path": {"type": "string", "maxLength": 1024},
@@ -1566,8 +1568,6 @@ _FILE_EDIT_TOOL = {
         "additionalProperties": False,
     },
 }
-# The graph names a project after its folder; this program runs with a home of its own, so the folder is read from here.
-_CODE_GRAPH_PROJECT = str(Path(__file__).resolve().parents[5]).strip("/").replace("/", "-")
 _SHELL_TOOL = {
     "name": "jarvis_shell",
     "description": (
@@ -1577,9 +1577,7 @@ _SHELL_TOOL = {
         "waits for the user's click; so do removals that cannot be undone. "
         "~/src/JarvisOS is the installed copy and is read-only: work on the code in a worktree under ~/src/worktrees. "
         "systemctl --user (status, start, stop, restart) works only as a command on its own line. "
-        "For work longer than 120 s start it with nohup ... > log 2>&1 & and read the log. Credentials are hidden. "
-        "To see who calls or uses a piece of the code, ask its graph before grep: codebase-memory-mcp-sandbox cli --quiet "
-        f"trace_path|search_graph|get_code_snippet|get_architecture --project {_CODE_GRAPH_PROJECT} (--help lists the options)."
+        "For work longer than 120 s start it with nohup ... > log 2>&1 & and read the log. Credentials are hidden."
     ),
     "inputSchema": {
         "type": "object",
