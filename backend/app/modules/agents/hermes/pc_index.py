@@ -159,19 +159,16 @@ def _write_root(conn: sqlite3.Connection, alias: str, root: Path, batch: list[_R
     """Replace the folder's rows; a scan cut short only adds, so files already known stay findable."""
     if complete:
         conn.execute("DELETE FROM pc_files WHERE alias = ?", (alias,))
-        conn.execute("DELETE FROM pc_files_fts WHERE alias = ?", (alias,))
-    elif batch:
-        conn.executemany("DELETE FROM pc_files_fts WHERE alias_path = ?", [(row[0],) for row in batch])
     if batch:
         conn.executemany(
             "INSERT OR REPLACE INTO pc_files (alias_path, alias, rel_path, filename, ext, size_bytes, mtime) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             batch,
         )
-        conn.executemany(
-            "INSERT INTO pc_files_fts (alias_path, alias, rel_path, filename, ext) VALUES (?, ?, ?, ?, ?)",
-            [(row[0], row[1], row[2], row[3], row[4]) for row in batch],
-        )
+    # The search table has no key: rebuilt once from the rows above instead of searched for each file.
+    conn.execute("DELETE FROM pc_files_fts WHERE alias = ?", (alias,))
+    conn.execute("INSERT INTO pc_files_fts (alias_path, alias, rel_path, filename, ext) "
+                 "SELECT alias_path, alias, rel_path, filename, ext FROM pc_files WHERE alias = ?", (alias,))
     conn.execute(
         "INSERT OR REPLACE INTO pc_index_meta (alias, root_path, refreshed_at, entry_count) "
         "VALUES (?, ?, ?, ?)",

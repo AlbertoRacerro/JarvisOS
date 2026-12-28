@@ -1442,8 +1442,6 @@ _LOCAL_PRIVATE_CAPABILITIES = frozenset({
     "jarvis.records_act",
     "jarvis.queue_read",
     "jarvis.queue_act",
-    "jarvis.web_search",
-    "jarvis.browser_page_read",
 })
 
 
@@ -2606,8 +2604,6 @@ class HermesSupervisor:
                         "mcp__jarvis__jarvis_records_act",
                         "mcp__jarvis__jarvis_queue_read",
                         "mcp__jarvis__jarvis_queue_act",
-                        "mcp__jarvis__jarvis_web_search",
-                        "mcp__jarvis__jarvis_browser_page_read",
                     }
                     tools = [
                         document_tool(t) if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read" else t

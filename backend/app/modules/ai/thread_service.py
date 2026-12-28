@@ -809,8 +809,6 @@ def _run_document_turn(
             ("jarvis.records_act", "mcp__jarvis__jarvis_records_act", local_route_constraints),
             ("jarvis.queue_read", "mcp__jarvis__jarvis_queue_read", local_route_constraints),
             ("jarvis.queue_act", "mcp__jarvis__jarvis_queue_act", local_route_constraints),
-            ("jarvis.web_search", "mcp__jarvis__jarvis_web_search", local_route_constraints),
-            ("jarvis.browser_page_read", "mcp__jarvis__jarvis_browser_page_read", local_route_constraints),
         ]
         grant_parts: list[str] = []
         for cap_id, tool_name, constraints in extra_specs:
@@ -833,11 +831,12 @@ def _run_document_turn(
         local_now_str = now.astimezone(ZoneInfo("Europe/Rome")).strftime("%Y-%m-%d %H:%M %Z")
         extra_grants_line = (
             f" Local time (Italy): {local_now_str} (always report times to the user in Italian local time, converting any UTC timestamps). "
-            "Local coworking tools are unlocked in this private local thread. Only private content may not leave: web searches are checked and made generic, pages open at addresses found by a search or written by the user: "
+            "Local coworking tools are unlocked in this private local thread (web/cloud egress stays blocked): "
             + "; ".join(grant_parts)
             + ". Use op=find in jarvis_repo_read for fast cross-PC filename search. "
             + "For supervisor status/activity, use jarvis_dev_read(op='supervisor') (includes live workers and readable turn log) or jarvis_shell on journalctl/logs, and explain in plain Italian what it is actually doing rather than listing opaque job/directive IDs unless asked. "
             + bypass_note
+            + " For web searches only, the user can open a non-private chat."
         )
         grant_intro = (
             f"Local PC files & coworking tools. Use jarvis_repo_read with grant_id={grant_id}. Folders: {folders}. "

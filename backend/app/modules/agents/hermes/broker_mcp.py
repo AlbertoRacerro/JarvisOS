@@ -1572,6 +1572,7 @@ _SHELL_TOOL = {
         "Same freedom as a developer's terminal: read and edit files, git, tests, builds, scripts, GPU, logs. "
         "The network is closed: for a command that needs the internet (git push, curl, installs) set network=true, and it "
         "waits for the user's click; so do removals that cannot be undone. "
+        "~/src/JarvisOS is the installed copy and is read-only: work on the code in a worktree under ~/src/worktrees. "
         "systemctl --user (status, start, stop, restart) works only as a command on its own line. "
         "For work longer than 120 s start it with nohup ... > log 2>&1 & and read the log. Credentials are hidden."
     ),

@@ -89,9 +89,9 @@ def keep_answer(workspace_id: str, thread_id: str, interaction_id: str, payload:
         title = answer["title"] or "Untitled conversation"
         source = f"Chat “{title}”, {str(answer['created_at'])[:10]}. Question: {' '.join(answer['user_text'].split())[:300]}"
         # Keep promotes the text the user approved, never a private file question or its auto-title.
-        from app.modules.ai.retrieval_owners import is_document_thread
+        from app.modules.agents.hermes.private_reads import has_private_reads
 
-        if is_document_thread(thread_id):
+        if has_private_reads(thread_id):
             source = f"Local document chat, {str(answer['created_at'])[:10]}"
         row = create_decision_in_transaction(connection, workspace_id, DecisionCreate(
             title=payload.title, decision_text=payload.text, rationale=source, status="accepted",

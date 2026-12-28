@@ -18,12 +18,14 @@ from app.modules.events.service import log_event
 
 PRIVATE_READS_EVENT = "chat.private_reads"
 MAX_PRIVATE_CHARS = 6_000
-_PASSAGE_CHARS = 2_000
+_READ_CHARS = 60_000
+_PASSAGE_CHARS = 400
 _THREADS = 64
-_ADDRESS = re.compile(r"https?://[^\s\"'<>\\\])}]+", re.IGNORECASE)
+_ADDRESS = re.compile(r"https?://[^\s\"'<>\\\]}]+", re.IGNORECASE)
+_WRITTEN_ADDRESS = re.compile(r"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:/[^\s\"'<>\\\]}]*)?", re.IGNORECASE)
+_ECHOES = frozenset({"query", "searched_as", "removed", "message", "reason"})  # the model's own words, not a finding
 _WEB_TOOLS = frozenset({"jarvis.web_search", "jarvis.paper_search", "jarvis.patent_read", "jarvis.browser_page_read"})
 _PAGE_TOOLS = frozenset({"jarvis.browser_page_read", "jarvis.paper_pdf_read"})
-_ALWAYS_PRIVATE = frozenset({"jarvis.shell_exec", "jarvis.memory_read"})
 
 _LOCK = threading.Lock()
 _passages: deque[tuple[str, str]] = deque(maxlen=24)  # (workspace, text), oldest first
@@ -31,11 +33,26 @@ _addresses: OrderedDict[str, set[str]] = OrderedDict()
 
 
 def _plain(url: str) -> str:
-    return url.split("#", 1)[0].rstrip("/.,;:").lower()
+    url = re.sub(r"^https?://", "", url.strip().lower()).split("#", 1)[0]
+    while url and (url[-1] in "/.,;:*" or url[-1] == ")" and url.count(")") > url.count("(")):
+        url = url[:-1]
+    return url
 
 
-def _is_private(call: StructuredToolCall, grant: CapabilityGrantRef | None) -> bool:
-    if call.capability_id in _ALWAYS_PRIVATE:
+def _found_addresses(value: Any) -> set[str]:
+    if isinstance(value, dict):
+        return set().union(*(_found_addresses(item) for name, item in value.items() if name not in _ECHOES))
+    if isinstance(value, list):
+        return set().union(*map(_found_addresses, value))
+    return {_plain(url) for url in _ADDRESS.findall(value)} if isinstance(value, str) else set()
+
+
+def _is_private(call: StructuredToolCall, grant: CapabilityGrantRef | None, result: dict[str, Any]) -> bool:
+    if call.capability_id == "jarvis.shell_exec":
+        return bool(result.get("executed") and (result.get("stdout") or result.get("stderr")))
+    if call.capability_id == "jarvis.file_edit":
+        return bool(result.get("changes"))
+    if call.capability_id == "jarvis.memory_read":
         return True
     if call.capability_id != "jarvis.repo_read":
         return False
@@ -47,19 +64,19 @@ def _is_private(call: StructuredToolCall, grant: CapabilityGrantRef | None) -> b
 def note_result(call: StructuredToolCall, grant: CapabilityGrantRef | None, workspace_id: str, result: dict[str, Any]) -> None:
     """Remember what a tool brought back: private text to recognise later, or public addresses that may be opened."""
     thread_id = call.session_ref.jarvis_thread_id if call.session_ref is not None else ""
-    text = json.dumps(result, ensure_ascii=False, default=str)
     if call.capability_id in _WEB_TOOLS:
         with _LOCK:
             known = _addresses.setdefault(thread_id, set())
             _addresses.move_to_end(thread_id)
-            known.update(_plain(url) for url in _ADDRESS.findall(text))
+            known.update(_found_addresses(result))
             while len(_addresses) > _THREADS:
                 _addresses.popitem(last=False)
         return
-    if not _is_private(call, grant):
+    if not _is_private(call, grant, result):
         return
+    text = json.dumps(result, ensure_ascii=False, default=str)
     with _LOCK:
-        _passages.append((workspace_id, text[:_PASSAGE_CHARS]))
+        _passages.append((workspace_id, text[:_READ_CHARS]))
     if thread_id:
         _mark(workspace_id, thread_id)
 
@@ -84,11 +101,30 @@ def has_private_reads(thread_id: str) -> bool:
         return False
 
 
-def recent_private_text(workspace_id: str | None) -> str:
-    """The latest text read here, newest first; of every project when the caller does not say which."""
+def _marked_conversations(workspace_id: str | None) -> list[str]:
+    """What was said in the conversations that read files: it holds after a restart, when the passages are gone."""
+    try:
+        with open_sqlite_connection(read_only=True) as connection:
+            rows = connection.execute(
+                "SELECT i.user_text, i.assistant_text FROM ai_thread_interactions i JOIN ai_threads t ON t.id = i.thread_id "
+                "WHERE (? IS NULL OR t.workspace_id = ?) AND i.thread_id IN (SELECT target_id FROM events WHERE "
+                "target_type='ai_thread' AND event_type IN (?, 'chat.local_documents')) ORDER BY i.created_at DESC LIMIT 12",
+                (workspace_id, workspace_id, PRIVATE_READS_EVENT)).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [f"{row[0] or ''}\n{row[1] or ''}"[:_READ_CHARS] for row in rows]
+
+
+def recent_private_text(workspace_id: str | None, query: str = "") -> str:
+    """The passages read here that speak of the same things as the query, then the newest ones; of every project when
+    the caller does not say which."""
     with _LOCK:
         texts = [text for owner, text in reversed(_passages) if workspace_id is None or owner == workspace_id]
-    return "\n".join(texts)[:MAX_PRIVATE_CHARS]
+    texts += _marked_conversations(workspace_id)
+    pieces = [text[start:start + _PASSAGE_CHARS + 80] for text in texts for start in range(0, len(text), _PASSAGE_CHARS)]
+    words = {word for word in re.findall(r"\w{3,}", query.lower())}
+    ranked = sorted(pieces, key=lambda piece: -len(words & set(re.findall(r"\w{3,}", piece.lower()))))
+    return "\n".join(ranked)[:MAX_PRIVATE_CHARS]
 
 
 def address_refusal(call: StructuredToolCall) -> dict[str, Any] | None:
@@ -102,7 +138,7 @@ def address_refusal(call: StructuredToolCall) -> dict[str, Any] | None:
         return None
     with _LOCK:
         known = set(_addresses.get(thread_id, ()))
-    known.update(_plain(url) for url in _ADDRESS.findall(_user_words(thread_id)))
+    known.update(_plain(url) for url in _WRITTEN_ADDRESS.findall(_user_words(thread_id)))
     if all(_plain(url.strip()) in known for url in urls):
         return None
     return {

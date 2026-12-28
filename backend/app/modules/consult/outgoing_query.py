@@ -317,7 +317,7 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
         recorded = paths.build_paths().database_file.exists()
         sheet = _private_sheets(workspace_id) if recorded else ""
         private_words = packs.sensitivity_terms()
-        read_here = recent_private_text(workspace_id)
+        read_here = recent_private_text(workspace_id, query)
         if show_sheet and not sheet and not private_words and not read_here:
             return OutgoingQuery(query)
         earlier: list[str] = []

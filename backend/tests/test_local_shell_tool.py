@@ -256,8 +256,10 @@ def test_what_cannot_be_undone_is_told_apart_from_ordinary_work() -> None:
         assert lsa.classify_shell_command(cmd)[0] == "irreversible", cmd
     for cmd in ("rm -rf ~", "rm -rf ~/", "rm -rf /", "rm -rf /*", "rm -rf $HOME", "rm -rf /home/someone/", "rm -rf /mnt/c"):
         assert lsa.classify_shell_command(cmd)[0] == "blocked", cmd
-    for cmd in ("rm -rf /tmp/build", "rm note.txt", "git commit -m x"):
+    for cmd in ("rm -rf /tmp/build", "rm note.txt", "git commit -m x", "git clean -n"):
         assert lsa.classify_shell_command(cmd)[0] == "confirm", cmd
+    for cmd in ("grep -rn truncate src", "grep -n shutdown app.py"):  # read about, not run
+        assert lsa.classify_shell_command(cmd)[0] == "read_only", cmd
 
 
 def test_only_plain_commands_on_installed_services_leave_the_sandbox(
@@ -268,12 +270,15 @@ def test_only_plain_commands_on_installed_services_leave_the_sandbox(
     units.mkdir(parents=True)
     (units / "worker.service").write_text("[Service]\n", encoding="utf-8")
     for cmd in ("systemctl --user status worker", "systemctl --user restart worker.service",
-                "systemctl --user list-units --no-pager 2>&1 | head -n 20"):
+                "systemctl --user list-units --no-pager 2>&1 | head -n 20", "systemctl --user --failed",
+                "systemctl --user status worker -n 50", "systemctl --user show worker -p ActiveState",
+                "systemctl --user status worker | grep Active"):
         assert lsa.service_argv(cmd), cmd
     for cmd in ("systemctl --user start other", "systemctl --user status x; curl https://example.org",
                 "systemctl --user status $(cat secret)", "systemctl --user link /tmp/x.service", "systemctl start worker",
                 "systemctl --user -H host status worker", "systemd-run --user curl https://example.org",
-                "systemctl --user start ../worker"):
+                "systemctl --user start ../worker", "systemctl --user status worker -n '1 x'",
+                "systemctl --user status worker | grep $(id)"):
         assert lsa.service_argv(cmd) is None, cmd
 
 
@@ -312,8 +317,23 @@ def test_nothing_leaves_the_sandbox(tmp_path: Path) -> None:
         return str(done["stdout"]) + str(done["stderr"])
 
     assert "OPEN" not in out("(exec 3<>/dev/tcp/1.1.1.1/443) 2>/dev/null && echo OPEN")
-    assert "OPEN" not in out("systemd-run --user --wait -q true && echo OPEN")
-    assert out("ls -A /run/user/$(id -u) /run/WSL 2>/dev/null | grep -v : | tr -d '\\n'") == ""
+    for bus in ("", "DBUS_SESSION_BUS_ADDRESS=unix:path=/mnt/wslg/run/user/$(id -u)/bus XDG_RUNTIME_DIR=/mnt/wslg/run/user/$(id -u) "):
+        assert "OPEN" not in out(f"{bus}systemd-run --user --wait -q true && echo OPEN")
+    assert "OPEN" not in out("timeout 5 resolvectl query example.com >/dev/null 2>&1 && echo OPEN")
+    assert out("find /run /mnt/wslg /tmp/.X11-unix -type s 2>/dev/null") == ""
     assert "written" in out("echo written > file && cat file")
     if Path("/mnt/c/Windows/System32/cmd.exe").exists():
         assert "OPEN" not in out("/mnt/c/Windows/System32/cmd.exe /c echo OPEN")
+
+
+def test_what_runs_outside_later_is_read_only_inside(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".bashrc").write_text("", encoding="utf-8")
+    (tmp_path / "src" / "JarvisOS" / ".git" / "hooks").mkdir(parents=True)
+    (tmp_path / "src" / "worktrees").mkdir()
+    arguments = lsa.sandbox_argv("true") if lsa.shutil.which("bwrap") else lsa._private_places()
+    pairs = [arguments[index:index + 2] for index in range(len(arguments) - 1)]
+    for name in (".bashrc", "src/JarvisOS", "src/JarvisOS/.git/hooks"):
+        assert ["--ro-bind", str(tmp_path / name)] in pairs
+    assert ["--bind", str(tmp_path / "src" / "JarvisOS" / ".git")] in pairs
+    assert not any("worktrees" in argument for argument in arguments)

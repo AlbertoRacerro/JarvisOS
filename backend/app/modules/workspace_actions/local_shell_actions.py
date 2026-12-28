@@ -106,16 +106,19 @@ _BLOCKED_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)/proc/\d+/environ\b"), "Lettura environ di processi bloccata."),
     (re.compile(r"(?i)\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:/|~/?|\$HOME/?|/home/[^/\s]+/?|/mnt/[a-z]/?)\*?(?:\s|$)"), "Rimozione ricorsiva catastrofica bloccata."),
     (re.compile(r"(?i)\brm\s+-[a-z]*f[a-z]*r[a-z]*\s+(?:/|~/?|\$HOME/?|/home/[^/\s]+/?|/mnt/[a-z]/?)\*?(?:\s|$)"), "Rimozione ricorsiva catastrofica bloccata."),
-    (re.compile(r"(?i)\b(?:mkfs(?:\.[a-z0-9]+)?|fdisk|parted|wipefs|shutdown|reboot|poweroff|halt)\b"), "Comando distruttivo di sistema bloccato."),
+    (re.compile(r"(?i)(?:^|[;&|(\n]\s*|\bsudo\s+)(?:mkfs(?:\.[a-z0-9]+)?|fdisk|parted|wipefs|shutdown|reboot|poweroff|halt)\b"), "Comando distruttivo di sistema bloccato."),
     (re.compile(r"(?i)\bdd\s+if="), "Comando dd bloccato."),
     (re.compile(r":\(\)\s*\{"), "Fork bomb bloccata."),
     (re.compile(r"(?i)\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba|z|da)?sh\b"), "Esecuzione remota piped verso shell bloccata."),
     (re.compile(r"(?i)\bchmod\s+-R\s+777\s+/"), "Modifica permessi ricorsiva su root bloccata."),
 )
 
+# Where a command starts: a word inside an argument ("grep truncate src") is only read.
+_START = r"(?:^|[;&|(\n]\s*|\bsudo\s+|\bxargs\s+(?:-\S+\s+)*)"
 _IRREVERSIBLE_RE = re.compile(
-    r"\brm\s+(?:-\S+\s+)*-(?:[a-zA-Z]*[rR]|-recursive)|\bfind\b[^|;&]*\s-delete\b|\b(?:shred|truncate)\b"
-    r"|\bgit\b[^|;&]*\s(?:reset\s+--hard|clean\s+-|checkout\s+(?:\S+\s+)?--\s|restore\s|branch\s+-D|stash\s+(?:drop|clear))"
+    _START + r"(?:rm\s+(?:-\S+\s+)*-(?:[a-zA-Z]*[rR]|-recursive)|find\b[^|;&]*\s-delete\b|(?:shred|truncate)\b"
+    r"|git\b[^|;&]*\s(?:reset\s+--hard|clean\s+-(?!\S*n)|checkout\s+(?:\S+\s+)?--\s|restore\s|branch\s+-D"
+    r"|stash\s+(?:drop|clear)))"
 )
 _ONLY_TEMPORARY_RE = re.compile(r"rm\s+-[rRf]+(?:\s+/tmp/(?!\S*\.\.)[\w./-]+)+")
 
@@ -324,26 +327,55 @@ _HIDDEN_FILES = (
     ".netrc", ".git-credentials", ".claude/.credentials.json", ".codex/auth.json", ".config/jarvis/slack_bot.json",
     ".config/jarvisos/operator.env", ".local/share/opencode/auth.json",
 )
-_READ_ONLY_PLACES = (".config/systemd", ".bashrc", ".profile", ".bash_profile")  # what later runs outside, with the network
+# What runs outside later, with the network: services, start-up files, the installed copy of this program and its tools.
+# Reading is free; the checkout's .git stays writable, so branches and worktrees work as usual.
+_RUNS_OUTSIDE = (
+    ".config/systemd", ".bashrc", ".profile", ".bash_profile", ".gitconfig", ".local/bin", ".local/share/jarvisos-hostops",
+    ".claude/settings.json", ".claude/settings.local.json", ".codex/config.toml", "tools", "actions-runner-jarvis",
+    "src/JarvisOS",
+)
+_WINDOWS_STARTUP = "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup"
 _SERVICE_FLAG_RE = re.compile(
-    r"--(?:no-pager|full|all|plain|no-legend|value|now|lines=\d+|type=[\w,]+|state=[\w,-]+|property=[\w,]+)|-[al]|-n\d+")
+    r"--(?:no-pager|full|all|plain|no-legend|value|now|failed|lines=\d+|type=[\w,]+|state=[\w,-]+|property=[\w,]+)|-[al]|-n\d+")
+_SERVICE_VALUE_FLAGS = {"-n": r"\d+", "--lines": r"\d+", "-p": r"[\w,]+", "--property": r"[\w,]+", "-t": r"[\w,]+",
+                        "--type": r"[\w,]+", "--state": r"[\w,-]+"}
 _SERVICE_CHANGES = frozenset({"start", "stop", "restart", "try-restart", "reload", "reset-failed"})
-_TRAILING_RE = re.compile(r"\s*(?:2>&1|2>/dev/null|\|\|\s*true|\|\s*(?:head|tail)(?:\s+-n)?\s*-?\d*)\s*$")
+_TRAILING_RE = re.compile(r"\s*(?:2>&1|2>/dev/null|\|\|\s*true|\|\s*(?:head|tail)(?:\s+-n)?\s*-?\d*"
+                          r"|\|\s*grep(?:\s+-[a-zA-Z]+)*\s+(?:[\w.=-]+|'[^']*'|\"[^\"$`]*\"))\s*$")
+
+
+def places_run_outside() -> list[Path]:
+    """Existing files and folders whose content is later executed outside the sandbox."""
+    home = Path.home()
+    places = [home / name for name in _RUNS_OUTSIDE]
+    if (windows := Path("/mnt/c/Users") / home.name / _WINDOWS_STARTUP).is_dir():
+        places.append(windows)
+    return [place for place in places if place.exists()]
 
 
 def _private_places() -> list[str]:
-    """bwrap arguments that hide what a command must not see and protect what would run outside later."""
+    """bwrap arguments that hide the ways out and the credentials, and protect what would run outside later."""
     home = Path.home()
     args: list[str] = []
-    for folder in (Path("/run/WSL"), Path(f"/run/user/{os.getuid()}"), *(home / name for name in _HIDDEN_FOLDERS)):
+    # /run and the Windows bridge hold the sockets that start programs or resolve names outside; the logs come back.
+    for name in ("/run", "/mnt/wslg", "/mnt/wsl", "/tmp/.X11-unix"):
+        if Path(name).is_dir():
+            args += ["--tmpfs", name]
+    if Path("/run/log").is_dir():
+        args += ["--ro-bind", "/run/log", "/run/log"]
+    for folder in (home / name for name in _HIDDEN_FOLDERS):
         if folder.is_dir():
             args += ["--tmpfs", str(folder.resolve())]
     for name in _HIDDEN_FILES:
         if (home / name).is_file():
             args += ["--ro-bind", "/dev/null", str((home / name).resolve())]
-    for name in _READ_ONLY_PLACES:
-        if (home / name).exists():
-            args += ["--ro-bind", str((home / name).resolve()), str((home / name).resolve())]
+    for place in places_run_outside():
+        args += ["--ro-bind", str(place.resolve()), str(place.resolve())]
+    repository = home / "src" / "JarvisOS" / ".git"
+    if repository.is_dir():
+        args += ["--bind", str(repository.resolve()), str(repository.resolve())]
+        if (repository / "hooks").is_dir():
+            args += ["--ro-bind", str((repository / "hooks").resolve()), str((repository / "hooks").resolve())]
     return args
 
 
@@ -372,9 +404,18 @@ def service_argv(command: str) -> list[str] | None:
         return None
     if words[:1] != ["systemctl"] or "--user" not in words:
         return None
-    plain = [word for word in words[1:] if word != "--user" and not _SERVICE_FLAG_RE.fullmatch(word)]
-    if not plain or any(word.startswith("-") for word in plain):
+    plain: list[str] = []
+    rest = iter(word for word in words[1:] if word != "--user")
+    for word in rest:
+        if word in _SERVICE_VALUE_FLAGS:
+            if not re.fullmatch(_SERVICE_VALUE_FLAGS[word], next(rest, "")):
+                return None
+        elif not _SERVICE_FLAG_RE.fullmatch(word):
+            plain.append(word)
+    if any(word.startswith("-") for word in plain):
         return None
+    if not plain:
+        return words if "--failed" in words else None
     verb, units = plain[0], plain[1:]
     if verb in _SERVICE_CHANGES:
         folder = Path.home() / ".config" / "systemd" / "user"
