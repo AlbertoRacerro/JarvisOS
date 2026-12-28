@@ -127,7 +127,7 @@ try {
   if (!workspaceId) throw new Error("question has no workspace_id");
   await page.locator(".guided-flow-bar__question-card", { hasText: "Vincoli Process" }).click();
   const tools = page.getByRole("navigation", { name: "Design tools" });
-  if (!(await tools.getByRole("link", { name: "Process editor", exact: true }).isVisible())) await tools.getByText("More Design tools").click();
+  if (!(await tools.getByRole("link", { name: "Process editor", exact: true }).isVisible())) await tools.getByText("Altri strumenti").click();
   await tools.getByRole("link", { name: "Process editor", exact: true }).click();
   await page.getByRole("heading", { name: "Process workspace" }).waitFor();
 

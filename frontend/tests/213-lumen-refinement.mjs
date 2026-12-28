@@ -142,7 +142,7 @@ for (const path of ["/design/process", "/design/bluecad", "/design/studio"]) {
   assert.match(html, new RegExp(`href="${path}"[^>]*aria-current="page"`));
   assert.match(html, /<details open="">/, "the group is open on one of its own pages");
 }
-assert.match(renderToStaticMarkup(React.createElement(Rail, { current: "memory", currentPath: "/memory/models", navigate() {} })), /<details><summary>More Design tools/, "elsewhere the group is collapsed");
+assert.match(renderToStaticMarkup(React.createElement(Rail, { current: "memory", currentPath: "/memory/models", navigate() {} })), /<details><summary>Altri strumenti/, "elsewhere the group is collapsed");
 assert.ok(!read("src/pages/Studio.tsx").includes("design-stage__tabs"), "Studio no longer carries its own right-aligned switcher");
 // Maintainer BUBU-LAUNCHER-1 supersedes the old default-open requirement.
 assert.match(read("src/components/Layout.tsx"), /setSidecarOpen\(false\)/, "route entry restores the full work area");

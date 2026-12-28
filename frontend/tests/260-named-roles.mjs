@@ -29,7 +29,7 @@ for (const text of [
 // - Sheldon toggle when Isaac is selected
 assert.match(sidecar, /selectedRoleId === "isaac"/);
 assert.match(sidecar, /jarvis-sheldon-mode/);
-assert.match(sidecar, /Sheldon mode/);
+assert.match(sidecar, /Sheldon: cerca/);
 
 // - Label replies with the active role name
 assert.match(sidecar, /authorLabel/);

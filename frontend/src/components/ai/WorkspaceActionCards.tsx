@@ -307,7 +307,7 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
     });
     try { await fn(id); }
     catch (caught) {
-      const message = caught instanceof Error ? caught.message : "Workspace action could not be updated.";
+      const message = caught instanceof Error ? caught.message : "Non sono riuscito ad aggiornare questa azione.";
       setCardErrors((current) => ({ ...current, [id]: message }));
     }
     finally { setBusyId(null); }
@@ -341,8 +341,8 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
             ))}
             {action.surface !== "local_files" && action.surface !== "local_shell" && action.changes.length > 0 && <ul>{action.changes.map((change, index) => <li key={`${change.label}-${index}`}><strong>{change.label}</strong>: {change.before ? `${change.before} → ` : ""}{change.after ?? "—"}</li>)}</ul>}
             <div className="jarvis-action-compact__footer">
-              {action.undo_available && <button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Undo ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onUndo)}>Undo</button>}
-              {action.result_revision && <small>Revision {action.result_revision.split(":", 1)[0]}</small>}
+              {action.undo_available && <button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Annulla ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onUndo)}>Annulla</button>}
+              {action.result_revision && <small>Revisione {action.result_revision.split(":", 1)[0]}</small>}
             </div>
           </div>
         </details>;
@@ -370,11 +370,11 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
         ))}
         {action.surface !== "studio" && action.surface !== "local_files" && action.surface !== "local_shell" && !action.sketch && action.changes.length > 0 && <ul>{action.changes.map((change, index) => <li key={`${change.label}-${index}`}><strong>{change.label}</strong>: {change.before ? `${change.before} → ` : ""}{change.after ?? "—"}</li>)}</ul>}
         {cardReason && <p className="jarvis-action-card__reason" role="alert">{cardReason}</p>}
-        {action.state === "proposed" && <div className="jarvis-action-card__buttons"><button type="button" className="jarvis-primary-button" disabled={busyId === action.action_id} aria-label={`Apply ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onApply)}>Apply</button><button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Dismiss ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onDismiss)}>Dismiss</button></div>}
-        {action.state === "applied" && action.undo_available && <button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Undo ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onUndo)}>Undo</button>}
-        {action.state === "applied" && action.result_revision && <small>Revision {action.result_revision.split(":", 1)[0]}</small>}
+        {action.state === "proposed" && <div className="jarvis-action-card__buttons"><button type="button" className="jarvis-primary-button" disabled={busyId === action.action_id} aria-label={`Applica ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onApply)}>Applica</button><button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Scarta ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onDismiss)}>Scarta</button></div>}
+        {action.state === "applied" && action.undo_available && <button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Annulla ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onUndo)}>Annulla</button>}
+        {action.state === "applied" && action.result_revision && <small>Revisione {action.result_revision.split(":", 1)[0]}</small>}
       </section>;
     })}
-    {Boolean(details) && <details className="jarvis-action-technical"><summary>Technical details</summary><pre>{details}</pre></details>}
+    {Boolean(details) && <details className="jarvis-action-technical"><summary>Dettagli tecnici</summary><pre>{details}</pre></details>}
   </div>;
 }

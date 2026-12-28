@@ -135,7 +135,7 @@ try {
 
   await page.goto(`${base}/`, { waitUntil: "networkidle" });
   const tools = page.getByRole("navigation", { name: "Design tools" });
-  if (!await tools.getByRole("link", { name: "Runs", exact: true }).isVisible()) await tools.getByText("More Design tools").click();
+  if (!await tools.getByRole("link", { name: "Runs", exact: true }).isVisible()) await tools.getByText("Altri strumenti").click();
   await tools.getByRole("link", { name: "Runs", exact: true }).click();
   await page.getByRole("heading", { name: "Runs", level: 1 }).waitFor();
   const section = page.getByRole("region", { name: "Banco di prova" });

@@ -330,6 +330,24 @@ function openedFor(id: string): string[] {
   } catch { return []; }
 }
 
+const ASK_BEFORE_CHANGES_KEY = "jarvis.chat.askBeforeChanges";
+
+function readAskBeforeChanges(): boolean {
+  try {
+    return window.localStorage.getItem(ASK_BEFORE_CHANGES_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function storeAskBeforeChanges(value: boolean): void {
+  try {
+    window.localStorage.setItem(ASK_BEFORE_CHANGES_KEY, value ? "1" : "0");
+  } catch {
+    // The choice then lasts as long as the page.
+  }
+}
+
 export function useJarvisSidecar(
   workspaceId: string | null,
   routeId: string,
@@ -349,7 +367,7 @@ export function useJarvisSidecar(
   const [hermesRoles, setHermesRoles] = useState<HermesRoleOption[]>(DEFAULT_ROLES);
   const [selectedRoleId, setSelectedRoleId] = useState<string>("isaac");
   const [sheldonMode, setSheldonMode] = useState<boolean>(false);
-  const [bypassFileConfirm, setBypassFileConfirm] = useState<boolean>(false);
+  const [bypassFileConfirm, setBypassFileConfirm] = useState<boolean>(() => !readAskBeforeChanges());
   const [processSurface, setProcessSurface] = useState<ProcessSurface>(() => currentProcessSurface());
   const [surfaceBrief, setSurfaceBrief] = useState<Awaited<ReturnType<typeof getSurfaceBrief>> | null>(null);
   const guidedTourActive = useGuidedTourActive();
@@ -1782,19 +1800,19 @@ export function useJarvisSidecar(
             onChange={e => setSheldonMode(e.target.checked)}
             disabled={submitting}
           />
-          Sheldon mode (devil&apos;s advocate / rigor review)
+          Sheldon: cerca i punti deboli
         </label> : null}
-        <label className="jarvis-sidecar__toggle jarvis-bypass-toggle" title="Se attivo, Jarvis applica subito le modifiche ai file locali (mantiene sempre backup + Undo e blocca credenziali/segreti).">
+        <label className="jarvis-sidecar__toggle jarvis-bypass-toggle" title="Spento: Jarvis modifica file e lancia comandi da solo, con Annulla per i file. Chiede sempre prima di usare internet da un comando e di cancellare senza ritorno.">
           <input
             type="checkbox"
-            checked={bypassFileConfirm}
-            onChange={e => setBypassFileConfirm(e.target.checked)}
+            checked={!bypassFileConfirm}
+            onChange={e => { setBypassFileConfirm(!e.target.checked); storeAskBeforeChanges(e.target.checked); }}
             disabled={submitting}
           />
-          Bypass conferma file (applica subito con Undo)
+          Chiedi prima di modificare
         </label>
           </div></details> : null}
-          {composerTarget === "jarvis" && isAgent && bypassFileConfirm ? <span className="jarvis-bypass-badge" title="Modifiche file locali applicate subito con backup e Undo">Bypass file ON</span> : null}
+          {composerTarget === "jarvis" && isAgent && !bypassFileConfirm ? <span className="jarvis-bypass-badge" title="Le modifiche aspettano il tuo clic">Chiede prima</span> : null}
           {composerTarget === "jarvis" && isAgent && activeModel?.default_effort ? <EffortControl value={effort} onChange={(next) => { setEffort(next); storeEffort(next); }} /> : null}
           {dictation.interim || dictation.error ? <span className={`jarvis-sidecar__dictation${dictation.error ? " is-error" : ""}`} role={dictation.listening ? undefined : "status"}>{dictation.interim || dictation.error}</span> : null}
           <span className="jarvis-sidecar__tools-gap" />

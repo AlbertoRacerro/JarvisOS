@@ -293,16 +293,16 @@ print(json.dumps({
   summary.checks.push('both study template and Studio update proposals visible in Jarvis sidecar');
 
   // 1. Study template: Apply -> Undo
-  await tplCard.getByRole('button', { name: /^Apply/i }).click();
-  await tplCard.getByRole('button', { name: /^Undo/i }).waitFor({ timeout: 10000 });
+  await tplCard.getByRole('button', { name: /^Applica/i }).click();
+  await tplCard.getByRole('button', { name: /^Annulla/i }).waitFor({ timeout: 10000 });
   const afterTplApply = await fetchJson(`${seeded.base_components_url}/${seeded.component_id}/cfd-study-templates`);
   const tplApplyItem = Array.isArray(afterTplApply.body) ? afterTplApply.body.find(item => item.regime === 'turbulent_rans') : null;
   assert(afterTplApply.status === 200 && tplApplyItem?.contract?.mesh_level === 1, `expected mesh_level 1 after Apply, got ${JSON.stringify(afterTplApply)}`);
   await shot('02-template-applied.png');
   summary.checks.push('study template Apply recorded mesh_level=1 and enabled Undo');
 
-  await tplCard.getByRole('button', { name: /^Undo/i }).click();
-  await tplCard.getByText(/Undone/i).waitFor({ timeout: 10000 });
+  await tplCard.getByRole('button', { name: /^Annulla/i }).click();
+  await tplCard.getByText(/Annullata/i).waitFor({ timeout: 10000 });
   const afterTplUndo = await fetchJson(`${seeded.base_components_url}/${seeded.component_id}/cfd-study-templates`);
   const tplUndoItem = Array.isArray(afterTplUndo.body) ? afterTplUndo.body.find(item => item.regime === 'turbulent_rans') : null;
   assert(
@@ -315,15 +315,15 @@ print(json.dumps({
   summary.checks.push('study template Undo restored prior contract (mesh_level=0, v=0.15)');
 
   // 2. Studio update: Apply -> Undo
-  await studioCard.getByRole('button', { name: /^Apply/i }).click();
-  await studioCard.getByRole('button', { name: /^Undo/i }).waitFor({ timeout: 10000 });
+  await studioCard.getByRole('button', { name: /^Applica/i }).click();
+  await studioCard.getByRole('button', { name: /^Annulla/i }).waitFor({ timeout: 10000 });
   const afterStudioApply = await fetchJson(`/workspaces/${seeded.project_id}/studio/models/${seeded.model_id}`);
   assert(afterStudioApply.status === 200 && afterStudioApply.body.source.includes('* 1e-5'), `expected updated source after Apply, got ${JSON.stringify(afterStudioApply)}`);
   await shot('04-studio-applied.png');
   summary.checks.push('Studio update Apply wrote v2 source and enabled Undo');
 
-  await studioCard.getByRole('button', { name: /^Undo/i }).click();
-  await studioCard.getByText(/Undone/i).waitFor({ timeout: 10000 });
+  await studioCard.getByRole('button', { name: /^Annulla/i }).click();
+  await studioCard.getByText(/Annullata/i).waitFor({ timeout: 10000 });
   const afterStudioUndo = await fetchJson(`/workspaces/${seeded.project_id}/studio/models/${seeded.model_id}`);
   assert(
     afterStudioUndo.status === 200
@@ -399,8 +399,8 @@ wa_submit(project_id, ActionRequest.model_validate({
 
   const staleCard = jarvis2.locator('.jarvis-action-card', { hasText: /Pressure Model v3/i }).first();
   await staleCard.waitFor({ timeout: 10000 });
-  await staleCard.getByRole('button', { name: /^Apply/i }).click();
-  await staleCard.getByRole('button', { name: /^Undo/i }).waitFor({ timeout: 10000 });
+  await staleCard.getByRole('button', { name: /^Applica/i }).click();
+  await staleCard.getByRole('button', { name: /^Annulla/i }).waitFor({ timeout: 10000 });
 
   // Perform a manual Studio edit between Apply and Undo
   const manualEdit = await fetchJson(`/workspaces/${seeded.project_id}/studio/models/${seeded.model_id}`, {
@@ -411,12 +411,12 @@ wa_submit(project_id, ActionRequest.model_validate({
   assert(manualEdit.status === 200, `manual Studio edit failed: ${JSON.stringify(manualEdit)}`);
 
   // Click Undo -> expect inline [role="alert"] reason and Undo button removed (stale undo is final)
-  await staleCard.getByRole('button', { name: /^Undo/i }).click();
+  await staleCard.getByRole('button', { name: /^Annulla/i }).click();
   const alertEl = staleCard.locator('[role="alert"]');
   await alertEl.waitFor({ timeout: 10000 });
   const alertText = (await alertEl.innerText()).trim();
   assert(alertText.length > 0, 'stale undo alert text was empty');
-  assert((await staleCard.getByRole('button', { name: /^Undo/i }).count()) === 0, 'Undo button should disappear after stale undo (final)');
+  assert((await staleCard.getByRole('button', { name: /^Annulla/i }).count()) === 0, 'Undo button should disappear after stale undo (final)');
   const afterStale = await fetchJson(`/workspaces/${seeded.project_id}/studio/models/${seeded.model_id}`);
   assert(afterStale.body.source.includes('# manual edit'), 'manual edit was unexpectedly overwritten on stale undo');
   await shot('06-stale-undo-alert.png');

@@ -93,7 +93,7 @@ for (const currentPath of ["/design/project", "/memory/models", "/runs"]) {
 }
 const onProject = renderToStaticMarkup(React.createElement(Rail, { current: "design", currentPath: "/design/project", navigate() {} }));
 assert.match(onProject, /href="\/design\/project"[^>]*aria-current="page"[^>]*data-jarvis-target="rail\.design"/, "Design is the current page on New Design");
-assert.match(onProject, /<details><summary>More Design tools/, "the tools group is collapsed on New Design");
+assert.match(onProject, /<details><summary>Altri strumenti/, "the tools group is collapsed on New Design");
 
 // ---- Acceptance 3: the picker changes the workspace only through the App owner ----
 const app = read("src/App.tsx");

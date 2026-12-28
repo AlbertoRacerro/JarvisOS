@@ -21,6 +21,7 @@ from app.core.paths import build_paths
 from app.modules.agents.hermes.document_chat import pc_document_roots
 from app.modules.agents.hermes.local_documents import resolve_safe_local_path
 from app.modules.ai.sensitivity import deterministic_floor_trigger
+from app.modules.workspace_actions.local_shell_actions import places_run_outside
 from app.modules.workspace_actions.models import (
     ActionOrigin,
     ActionOutcome,
@@ -79,7 +80,31 @@ def redact_local_files_request(request: ActionRequest) -> ActionRequest:
     return request.model_copy(update={"base_revision": "[redacted]", "rationale": None, "actions": redacted})
 
 
-def _plan_single_action(action: FilePatchAction | FileCreateAction) -> dict[str, Any]:
+def _diff(alias_path: str, before_text: str, after_text: str) -> str:
+    lines = list(difflib.unified_diff(before_text.splitlines(), after_text.splitlines(),
+                                      fromfile=f"a/{alias_path}", tofile=f"b/{alias_path}", lineterm="", n=2))
+    text = "\n".join(lines[:120])
+    if len(lines) > 120:
+        text += f"\n... (+{len(lines) - 120} righe)"
+    return text or "(nessuna differenza)"
+
+
+def _plan_actions(actions: list[Any]) -> list[dict[str, Any]]:
+    """One plan for each file: several edits of the same file build on each other, none overwrites the one before."""
+    plans: dict[Path, dict[str, Any]] = {}
+    for action in actions:
+        if not isinstance(action, (FilePatchAction, FileCreateAction)):
+            raise ValueError("Azione non supportata su local_files.")
+        plan = _plan_single_action(action, plans)
+        first = plans.get(plan["target"])
+        if first is not None:
+            plan = {**plan, "existed": first["existed"], "before_text": first["before_text"], "before_sha": first["before_sha"],
+                    "diff": _diff(plan["alias_path"], first["before_text"], plan["after_text"])}
+        plans[plan["target"]] = plan
+    return list(plans.values())
+
+
+def _plan_single_action(action: FilePatchAction | FileCreateAction, planned: dict[Path, dict[str, Any]]) -> dict[str, Any]:
     roots = pc_document_roots()
     if not roots:
         raise ValueError("Nessuna cartella locale configurata.")
@@ -92,18 +117,19 @@ def _plan_single_action(action: FilePatchAction | FileCreateAction) -> dict[str,
     if suffix not in _EDITABLE_SUFFIXES:
         raise ValueError(f"Estensione non modificabile via editor testuale: {suffix or '(nessuna)'}")
 
+    earlier = planned.get(target)
     if isinstance(action, FileCreateAction):
         existed = target.exists()
-        if existed and not action.overwrite:
+        if (existed or earlier is not None) and not action.overwrite:
             raise ValueError(f"Il file esiste già ({alias_path}): usa file_patch oppure overwrite=true.")
         before_text = target.read_text(encoding="utf-8") if existed else ""
         after_text = action.content
         if len(after_text.encode("utf-8")) > _MAX_EDIT_BYTES:
             raise ValueError("Il file supera il limite di 512 KB.")
     else:
-        if not target.exists() or not target.is_file() or target.is_symlink():
+        if earlier is None and (not target.exists() or not target.is_file() or target.is_symlink()):
             raise ValueError(f"File non trovato: {alias_path}")
-        raw_bytes = target.read_bytes()
+        raw_bytes = target.read_bytes() if earlier is None else str(earlier["after_text"]).encode("utf-8")
         if len(raw_bytes) > _MAX_EDIT_BYTES or b"\x00" in raw_bytes:
             raise ValueError(f"File binario o troppo grande (>512 KB): {alias_path}")
         existed = True
@@ -123,19 +149,6 @@ def _plan_single_action(action: FilePatchAction | FileCreateAction) -> dict[str,
         if len(after_text.encode("utf-8")) > _MAX_EDIT_BYTES:
             raise ValueError("Il risultato supera il limite di 512 KB.")
 
-    diff_lines = list(
-        difflib.unified_diff(
-            before_text.splitlines(),
-            after_text.splitlines(),
-            fromfile=f"a/{alias_path}",
-            tofile=f"b/{alias_path}",
-            lineterm="",
-            n=2,
-        )
-    )
-    diff_text = "\n".join(diff_lines[:120])
-    if len(diff_lines) > 120:
-        diff_text += f"\n... (+{len(diff_lines) - 120} righe)"
     return {
         "alias_path": alias_path,
         "target": target,
@@ -144,7 +157,7 @@ def _plan_single_action(action: FilePatchAction | FileCreateAction) -> dict[str,
         "after_text": after_text,
         "before_sha": _sha256_bytes(before_text.encode("utf-8")) if existed else None,
         "after_sha": _sha256_bytes(after_text.encode("utf-8")),
-        "diff": diff_text or "(nessuna differenza)",
+        "diff": _diff(alias_path, before_text, after_text),
     }
 
 
@@ -221,12 +234,8 @@ def submit_local_files(workspace_id: str, request: ActionRequest, origin: Action
             request, origin,
         )
 
-    plans: list[dict[str, Any]] = []
     try:
-        for action in request.actions:
-            if not isinstance(action, (FilePatchAction, FileCreateAction)):
-                raise ValueError("Azione non supportata su local_files.")
-            plans.append(_plan_single_action(action))
+        plans = _plan_actions(list(request.actions))
     except (ValueError, PermissionError, OSError) as exc:
         return _store(
             _outcome(
@@ -244,7 +253,9 @@ def submit_local_files(workspace_id: str, request: ActionRequest, origin: Action
         isinstance(action, (FilePatchAction, FileCreateAction)) and action.bypass_confirm
         for action in request.actions
     )
-    if bypass:
+    # What a service or a login runs later works outside the sandbox: such a file still waits for the user.
+    outside = [place.resolve() for place in places_run_outside()]
+    if bypass and not any(plan["target"].resolve().is_relative_to(place) for plan in plans for place in outside):
         try:
             undo_steps = _execute_plans(plans)
         except OSError as exc:
@@ -259,7 +270,7 @@ def submit_local_files(workspace_id: str, request: ActionRequest, origin: Action
             )
         outcome = _outcome(
             workspace_id, request, origin, "applied", "immediate",
-            f"File aggiornato (bypass attivo): {paths_label}",
+            f"File aggiornato: {paths_label}",
             changes=changes,
         )
         outcome.result_revision = plans[-1]["after_sha"]
@@ -286,12 +297,8 @@ def apply_local_files(workspace_id: str, outcome: ActionOutcome, request: Action
     if not claimed:
         raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
 
-    plans: list[dict[str, Any]] = []
     try:
-        for action in request.actions:
-            if not isinstance(action, (FilePatchAction, FileCreateAction)):
-                raise ValueError("Azione non supportata su local_files.")
-            plans.append(_plan_single_action(action))
+        plans = _plan_actions(list(request.actions))
         undo_steps = _execute_plans(plans)
     except (ValueError, PermissionError, OSError) as exc:
         outcome.state = "refused"

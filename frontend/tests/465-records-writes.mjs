@@ -33,7 +33,7 @@ for (const sample of [
 assert(actionCards.includes('action.surface === "development" || action.surface === "decisions"'), "WorkspaceActionCards must check development/decisions surface");
 assert(actionCards.includes('action.tier === "immediate"'), "WorkspaceActionCards must check immediate tier");
 assert(actionCards.includes("scritto dall&apos;assistente") || actionCards.includes("scritto dall'assistente"), "WorkspaceActionCards must render scritto dall'assistente badge");
-assert(actionCards.includes("action.undo_available") && actionCards.includes(">Undo<"), "WorkspaceActionCards must render one-click Undo");
+assert(actionCards.includes("action.undo_available") && actionCards.includes(">Annulla<"), "WorkspaceActionCards must render one-click Undo");
 
 // 4. Memory -> Project Basis decision ledger fields & assistant badge
 for (const token of ["ledger_state", "ledger_reason", "reopen_condition", "superseded_by_decision_id", 'item.origin === "assistant"', "scritto dall"]) {
@@ -46,3 +46,8 @@ assert(roadmapPage.includes('allocation.created_by === "assistant"'), "Developme
 assert(roadmapPage.includes("scritto dall"), "DevelopmentRoadmap must render scritto dall'assistente badge");
 
 console.log("465 records writes frontend checks passed");
+
+// A narrow chat wraps its controls: the send button and the memory meter never leave the edge.
+const sidecarCss = fs.readFileSync(new URL("../src/components/ai/JarvisSidecar.css", import.meta.url), "utf8");
+assert(/\.jarvis-sidecar__input \.jarvis-sidecar__tools \{ flex-wrap: wrap; \}/.test(sidecarCss), "the message tools must wrap");
+assert(/\.jarvis-sidecar__composer-bar \.jarvis-hud \{[^}]*flex-wrap: wrap;/.test(sidecarCss), "the model bar must wrap");

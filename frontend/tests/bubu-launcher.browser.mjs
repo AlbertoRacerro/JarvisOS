@@ -96,7 +96,7 @@ try {
   assert.equal(await page.locator("#shell-sidecar").count(), 0);
   record("Escape cancels drag without opening chat");
 
-  await page.getByText("More Design tools", { exact: true }).click();
+  await page.getByText("Altri strumenti", { exact: true }).click();
   for (const name of ["Process editor", "Studio", "BlueCad workbench"]) {
     await page.getByRole("navigation", { name: "Design tools", exact: true }).getByRole("link", { name, exact: true }).click();
     await page.waitForTimeout(200);

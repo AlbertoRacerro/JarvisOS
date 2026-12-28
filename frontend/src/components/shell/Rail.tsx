@@ -61,7 +61,7 @@ function Rail({ current, currentPath, navigate, project }: RailProps) {
             {item.id === "design" ? (
               <nav className="shell-rail__tools" aria-label="Design tools" {...designTarget("rail.tools")}>
                 <details key={onTool ? "open" : "closed"} open={onTool}>
-                  <summary>More Design tools</summary>
+                  <summary>Altri strumenti</summary>
                   <ul className="shell-rail__switcher">
                     {DESIGN_TOOL_ITEMS.map((tool) => (
                       <li key={tool.href}>

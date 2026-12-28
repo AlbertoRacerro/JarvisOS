@@ -83,8 +83,8 @@ export const TOUR_STOPS: readonly TourStop[] = [
     absent: "Nel tempo is not on screen"
   },
   {
-    route: "/design/project", target: "rail.tools", title: "More Design tools",
-    text: "Expand More Design tools in the rail for the Process editor, Engineering studies, BlueCad workbench, Studio, Engineering data and Runs.",
+    route: "/design/project", target: "rail.tools", title: "Altri strumenti",
+    text: "Expand Altri strumenti in the rail for the Process editor, Engineering studies, BlueCad workbench, Studio, Engineering data and Runs.",
     absent: "the rail is not on screen"
   },
   {
