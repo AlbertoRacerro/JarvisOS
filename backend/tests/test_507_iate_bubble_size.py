@@ -801,11 +801,15 @@ def test_api_and_chat_tool_iate_lifecycle_with_undo(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(generic_cfd_tool, "_resolve_component", lambda *_a: ("component", 1, None))
     monkeypatch.setattr(generic_cfd_tool, "_tube_or_mesh_run", lambda args, _ws: args)
     monkeypatch.setattr(generic_cfd_tool, "get_component_generic_cfd_run", lambda *_a: fake_run)
+    monkeypatch.setattr(
+        generic_cfd_tool, "get_generic_cfd_run_fields_3d_availability", lambda *_a: {"status": "unavailable"}
+    )
     run_read, err = dispatch_generic_cfd_read_tool(
         SimpleNamespace(arguments={"op": "get_run", "component_id": "component", "run_id": "run-507"}),
         "project", "",
     )
     assert not err and run_read is not None and run_read["run"] == fake_run
+    assert run_read["fields_3d_availability"] == {"status": "unavailable"}
 
 
 def test_parse_euler_observables_synthesizes_zero_d_when_averaging_from_zero(tmp_path: Path) -> None:
