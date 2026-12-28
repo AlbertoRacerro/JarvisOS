@@ -327,6 +327,8 @@ def interaction_has_local_image(workspace_id: str, thread_id: str, interaction_i
 
 def mark_image_delivered(interaction_id: str | None) -> None:
     """Record a successful image-bearing inference before its tool calls are admitted."""
+    if not interaction_id:
+        return
     with open_sqlite_connection() as conn:
         conn.execute(
             "UPDATE ai_thread_turn_extras SET images_unsupported=0 "
