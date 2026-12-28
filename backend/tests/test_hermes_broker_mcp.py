@@ -110,3 +110,20 @@ def test_mcp_broker_invalid_method_and_missing_id() -> None:
     unknown = broker_mcp._reply({"method": "custom/random", "id": 99})
     assert unknown is not None
     assert unknown["error"]["code"] == -32601
+
+
+def test_broker_owns_tool_name_even_for_unnamed_preview(monkeypatch) -> None:
+    monkeypatch.setenv("JARVIS_HERMES_BROKER_URL", "http://127.0.0.1:12345/v1/jarvis/tool")
+    monkeypatch.setenv("JARVIS_HERMES_BROKER_TOKEN", "mock-token")
+    with patch.object(broker_mcp, "build_opener") as build:
+        opener = build.return_value
+        opener.open.return_value.__enter__.return_value.read.return_value = b'{"status":"succeeded"}'
+        for name, expected in (
+            ("jarvis_context_preview", {"grant_id": "grant-1", "request": {}}),
+            ("jarvis_cad_draft_read", {"grant_id": "grant-1", "tool_name": "jarvis_cad_draft_read"}),
+        ):
+            broker_mcp._reply({
+                "method": "tools/call", "id": "call-1",
+                "params": {"name": name, "arguments": {**expected, "tool_name": "jarvis_cad_draft"}},
+            })
+            assert json.loads(opener.open.call_args.args[0].data) == expected

@@ -499,19 +499,18 @@ def test_hermes_tools_and_grants_wired(isolated_env: str) -> None:
     # Dispatch jarvis_cad_draft_read and jarvis_cad_draft on surface='none'
     cid = _create_valid_tube_candidate(ws_id)
     read_call = SimpleNamespace(
-        tool_name="jarvis_cad_draft_read",
         capability_id="jarvis.bluecad_draft",
         grant_id=draft_grants[0].grant_id,
         arguments={"grant_id": draft_grants[0].grant_id},
         session_ref=None,
     )
-    read_res, read_err = _cad_draft_tool(read_call, ws_id, None, "int-h1", draft_grants[0].constraints)
+    read_res, read_err = _cad_draft_tool(read_call, ws_id, None, "int-h1", draft_grants[0].constraints,
+                                          tool_name="jarvis_cad_draft_read")
     assert read_err is None
     assert read_res is not None
     assert any(c["candidate_id"] == cid for c in read_res["candidates"])
 
     sketch_call = SimpleNamespace(
-        tool_name="jarvis_cad_draft",
         capability_id="jarvis.bluecad_draft",
         grant_id=draft_grants[0].grant_id,
         session_ref=None,
@@ -533,7 +532,8 @@ def test_hermes_tools_and_grants_wired(isolated_env: str) -> None:
             ],
         },
     )
-    sketch_res, sketch_err = _cad_draft_tool(sketch_call, ws_id, None, "int-h2", draft_grants[0].constraints)
+    sketch_res, sketch_err = _cad_draft_tool(sketch_call, ws_id, None, "int-h2", draft_grants[0].constraints,
+                                          tool_name="jarvis_cad_draft")
     assert sketch_err is None
     assert sketch_res is not None
     assert sketch_res["state"] == "applied"

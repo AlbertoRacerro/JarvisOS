@@ -383,8 +383,8 @@ def test_assistant_reads_and_edits_a_user_made_body_through_the_existing_tools()
         chat = _chat_draft(project, "body_1")
         made = _applied(client, project, base, component, _sequence(_body()))["candidate_id"]
 
-        read, error = _cad_draft_tool(SimpleNamespace(tool_name="jarvis_cad_draft_read", arguments={}),
-                                      project, None, "int-read", None)
+        read, error = _cad_draft_tool(SimpleNamespace(arguments={}), project, None, "int-read", None,
+                                      tool_name="jarvis_cad_draft_read")
         assert error is None
         newest = read["candidates"][0]
         assert newest["candidate_id"] == made and newest["draft"] is None

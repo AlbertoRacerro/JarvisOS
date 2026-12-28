@@ -1464,6 +1464,7 @@ def own_grant_id(live_grants: dict[str, CapabilityGrantRef], capability_id: str,
 
 def dispatch_tool(
     call: StructuredToolCall, *, live_grants: dict[str, CapabilityGrantRef],
+    tool_name: str = "",
     interaction_id: str | None = None,
     ai_job_id: str | None = None,
     paper_search_opener: Any = None,
@@ -1657,7 +1658,8 @@ def dispatch_tool(
                                 live_grants[other.grant_id] = other.model_copy(
                                     update={"constraints": {**other.constraints, "base_revision": revision, **made}})
                 elif call.capability_id == "jarvis.bluecad_draft":
-                    result, error = _cad_draft_tool(call, scope.workspace_id, error, interaction_id, grant.constraints)
+                    result, error = _cad_draft_tool(
+                        call, scope.workspace_id, error, interaction_id, grant.constraints, tool_name=tool_name)
                 elif call.capability_id == "jarvis.freecad_params_read":
                     from app.modules.agents.hermes.freecad_params_tool import dispatch_freecad_params_read_tool
 
@@ -2085,9 +2087,10 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
         return None, "invalid_or_unavailable_action"
 
 
-def _cad_draft_tool(call: Any, workspace_id: str, error: str, interaction_id: str | None,
-                    constraints: dict[str, str | int | float | bool] | None) -> tuple[dict[str, Any] | None, str]:
-    if call.tool_name in {"jarvis_cad_draft_read", "mcp__jarvis__jarvis_cad_draft_read"}:
+def _cad_draft_tool(call: StructuredToolCall, workspace_id: str, error: str, interaction_id: str | None,
+                    constraints: dict[str, str | int | float | bool] | None, *,
+                    tool_name: str) -> tuple[dict[str, Any] | None, str]:
+    if tool_name in {"jarvis_cad_draft_read", "mcp__jarvis__jarvis_cad_draft_read"}:
         from app.modules.bluecad.ledger import list_candidates
         from app.modules.workspace_actions.bluecad_actions import _base_spec
 
@@ -2117,6 +2120,8 @@ def _cad_draft_tool(call: Any, workspace_id: str, error: str, interaction_id: st
                 "parts": parts_out,
             })
         return {"candidates": items}, error
+    if tool_name not in {"jarvis_cad_draft", "mcp__jarvis__jarvis_cad_draft"}:
+        return None, "capability_denied"
 
     from app.modules.ai.paper_sketch import (
         PaperSketchInput,
@@ -2953,7 +2958,7 @@ class HermesSupervisor:
                     completed_at=now,
                 )
             else:
-                result = dispatch_tool(call, live_grants=self.live_grants,
+                result = dispatch_tool(call, live_grants=self.live_grants, tool_name=tool_name,
                                        interaction_id=self.active_interaction_id,
                                        ai_job_id=self.last_ledger_id.get(ref.hermes_session_id),
                                        paper_search_opener=self.paper_search_opener,

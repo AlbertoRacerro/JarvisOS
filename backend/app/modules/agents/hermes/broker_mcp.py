@@ -1663,8 +1663,12 @@ def _reply(message: dict[str, Any]) -> dict[str, Any] | None:
         if params.get("name") not in tool_names:
             return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "unknown tool"}}
         body = params.get("arguments") or {}
-        if params.get("name") in _NAMED and isinstance(body, dict):
-            body = {**body, "tool_name": params["name"]}
+        if isinstance(body, dict):
+            # Preview uses an unnamed envelope. Only the broker may supply the routing field.
+            body = dict(body)
+            body.pop("tool_name", None)
+            if params["name"] in _NAMED:
+                body["tool_name"] = params["name"]
         encoded = json.dumps(body).encode()
         broker_url = os.environ["JARVIS_HERMES_BROKER_URL"]
         parsed = urlsplit(broker_url)

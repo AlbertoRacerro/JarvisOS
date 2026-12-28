@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -498,6 +498,40 @@ def test_process_handoff_applies_confirmed_topology_only() -> None:
                                           base_revision="new"))
 
 
+@pytest.mark.parametrize("prefix", ["", "mcp__jarvis__"])
+def test_cad_dispatch_uses_broker_identity_for_photo_turn(prefix: str) -> None:
+    import sys
+
+    from app.modules.agents.hermes.supervisor import HermesSupervisor, dispatch_tool
+    from app.modules.ai.agent_contracts import AgentSessionRef, StructuredToolCall
+    from app.modules.ai.thread_service import _install_surface_grants
+    from app.modules.workspace_actions.models import SurfaceBrief, SurfaceRef
+
+    ws, thread, interaction = _session()
+    supervisor = HermesSupervisor(sys.executable)
+    brief = SurfaceBrief(surface="none", route_id="home", workspace_id=ws, summary="Home",
+                         text="", digest="sha256:" + "0" * 64)
+    _install_surface_grants(supervisor, ws, thread, SurfaceRef(route_id="home"), brief, compact=True)
+    grants = supervisor.live_grants
+    grant = next(g for g in grants.values() if g.capability_id == "jarvis.bluecad_draft")
+    now = datetime.now(UTC)
+    call = StructuredToolCall(
+        call_id="call-1", capability_id=grant.capability_id, grant_id=grant.grant_id, correlation_id="corr-1",
+        session_ref=AgentSessionRef(jarvis_thread_id=thread, hermes_session_id="hermes-1", profile_id="default",
+                                    workspace_id=ws, generation=1, upstream_revision="test"),
+        arguments={"op": "interpret_paper_sketch", "interpretation": _cad_input().model_dump(mode="json"),
+                   "tool_name": "jarvis_cad_draft_read"},
+        requested_at=now, deadline_at=now + timedelta(minutes=1),
+    )
+    assert dispatch_tool(call, live_grants=grants, interaction_id=interaction).status == "refused"
+    read = dispatch_tool(call, live_grants=grants, interaction_id=interaction, tool_name=prefix + "jarvis_cad_draft_read")
+    assert read.result == {"candidates": []}
+    assert not has_active(ws, thread)
+    draft = dispatch_tool(call, live_grants=grants, interaction_id=interaction, tool_name=prefix + "jarvis_cad_draft")
+    assert draft.result and draft.result["state"] == "interpretation_ready"
+    assert draft.result["revision"] == paper_sketch.current(ws, thread)["revision"]
+
+
 def test_direct_tool_and_promotion_bypasses_are_blocked() -> None:
     from app.modules.agents.hermes.supervisor import _cad_draft_tool
     from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
@@ -506,9 +540,9 @@ def test_direct_tool_and_promotion_bypasses_are_blocked() -> None:
     ws, thread, interaction = _session()
     shown = create_from_image(ws, thread, interaction, _cad_input())
     fake_ref = SimpleNamespace(jarvis_thread_id=thread)
-    call = SimpleNamespace(tool_name="jarvis_cad_draft", session_ref=fake_ref,
+    call = SimpleNamespace(session_ref=fake_ref,
                            arguments={"op": "create_draft", "name": "bypass", "draft_note": "bypass", "parts": []})
-    result, error = _cad_draft_tool(call, ws, "", interaction, {})
+    result, error = _cad_draft_tool(call, ws, "", interaction, {}, tool_name="jarvis_cad_draft")
     assert result is None and "confirmation" in error
     request = ActionRequest.model_validate({"surface": "bluecad", "base_revision": "new", "actions": [{
         "op": "create_draft", "name": "bypass", "draft_note": "bypass", "parts": [{
