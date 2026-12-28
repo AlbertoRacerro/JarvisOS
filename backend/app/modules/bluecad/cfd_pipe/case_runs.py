@@ -567,7 +567,7 @@ def start_mesh_run(workspace_id: str, component_id: str, setup: dict[str, Any], 
         _active[run_id] = stop
         try:
             _submit(path, run_id, _perform_mesh, path, run_id, setup, geometry_spec, stop, then)
-        except RuntimeError:
+        except (OSError, RuntimeError):
             _active.pop(run_id, None)
             raise
     return {**record, "live": True}
@@ -783,7 +783,7 @@ def start_generic_flow_run(
                 keep_last,
                 resolved_post,
             )
-        except RuntimeError:
+        except (OSError, RuntimeError):
             _active.pop(run_id, None)
             _keep_last.pop(run_id, None)
             raise
@@ -1532,7 +1532,7 @@ def start_light_history_run(
                 stop=stop,
                 pre_execute_check=pre_execute_check,
             )
-        except RuntimeError:
+        except (OSError, RuntimeError):
             _active.pop(run_id, None)
             raise
     return {**record, "live": True}
@@ -1745,7 +1745,7 @@ def start_run(workspace_id: str, component_id: str, regime: str, contract: PipeS
         _keep_last[run_id] = keep_last
         try:
             _submit(path, run_id, _perform, path, run_id, contract, stop, processors, keep_last)
-        except RuntimeError:
+        except (OSError, RuntimeError):
             _active.pop(run_id, None)
             _keep_last.pop(run_id, None)
             raise
