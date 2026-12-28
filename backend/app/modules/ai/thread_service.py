@@ -963,7 +963,9 @@ def _run_work_turn(
     # A local model in the chat: a conversation in plain words, with the ways of working this message asks for.
     ways: list[str] | None = None
     if _is_conversation(worker):
-        ways = worker.read_ways(prompt, interaction_id)
+        # An image turn needs its first local inference to see the image. A separate
+        # text-only ways inference can block the sketch card before interpretation.
+        ways = [] if images else worker.read_ways(prompt, interaction_id)
         _end_if_stopped(worker, interaction_id)
         from app.modules.memory.living_memory import living_memory_brief
 

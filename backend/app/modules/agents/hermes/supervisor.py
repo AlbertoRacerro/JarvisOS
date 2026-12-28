@@ -3401,6 +3401,7 @@ class HermesSupervisor:
             turn_timeout = turn_deadline(self.step_deadline_seconds, self.turn_cap)
         self.turn_light = bool(light and is_local_route(selected_route))
         if (self.active_turn_effort is None and unhurried and not self.turn_light
+                and not self.active_turn_images
                 and getattr(active_entry, "reasoning_effort_analysis", None) is not None):
             self.active_interaction_id = interaction_id  # Stop works from here on
             self.active_turn_effort = self._choose_effort(prompt, interaction_id, selected_route)
@@ -3561,7 +3562,7 @@ class HermesSupervisor:
             and needs_number_check(prompt, self.turn_ways)
         )
         session = chat_session(self.session.jarvis_thread_id)
-        if ways is None or documents_only(self.live_grants):  # otherwise notes are heard since read_ways
+        if ways is None or images or documents_only(self.live_grants):  # otherwise notes are heard since read_ways
             with self.notes_lock:
                 self.waiting_notes, self.turn_notes, self.hears_notes = [], [], False
         begin_turn(session, interaction_id or "")

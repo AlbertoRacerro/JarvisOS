@@ -567,6 +567,60 @@ def test_cloud_resolved_hermes_role_refuses_image(monkeypatch: pytest.MonkeyPatc
     assert not thread_service._route_accepts_images(payload)
 
 
+def test_local_photo_reaches_work_turn_without_text_only_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.ai import thread_service
+    from app.modules.ai.thread_models import AIThreadSubmit
+
+    sent = {}
+    worker = SimpleNamespace(
+        selected_turn_route=lambda: "local:general",
+        read_ways=lambda *_args: pytest.fail("image turn ran text-only ways inference"),
+        turn=lambda *_args, **kwargs: sent.update(kwargs) or {"status": "success"},
+    )
+    monkeypatch.setattr("app.modules.memory.living_memory.living_memory_brief", lambda: [])
+    monkeypatch.setattr(thread_service, "checked_block", lambda _thread_id: [])
+    monkeypatch.setattr(thread_service, "method_sheets_text", lambda _prompt: "")
+    monkeypatch.setattr(thread_service, "changes_to_take_back", lambda *_args: [])
+    monkeypatch.setattr(thread_service, "get_workspace", lambda _id: SimpleNamespace(name="Sketch"))
+    monkeypatch.setattr(thread_service, "_install_hermes_retrieval_grant", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(thread_service, "_install_surface_grants", lambda *_args, **_kwargs: "")
+    payload = AIThreadSubmit.model_validate({"request_id": str(uuid4()), "prompt": "Read the sketch"})
+
+    result = thread_service._run_work_turn(
+        worker, prompt=payload.prompt, payload=payload, interaction_id="interaction",
+        blocks=[], workspace_id="workspace", thread_id="thread", app_state=None,
+        route_availability=[], surface_brief=SimpleNamespace(surface="none"), images=["local-image"],
+    )
+
+    assert result["status"] == "success"
+    assert sent["images"] == ["local-image"]
+    assert sent["ways"] == []
+    assert "mcp__jarvis__jarvis_cad_draft" in sent["allowed_tools"]
+
+
+def test_image_turn_resets_notes_without_ways_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.agents.hermes import supervisor
+
+    monkeypatch.setattr(supervisor, "documents_only", lambda _grants: False)
+    monkeypatch.setattr(supervisor, "chat_session", lambda _thread_id: "session")
+    monkeypatch.setattr(supervisor, "begin_turn", lambda *_args: None)
+    monkeypatch.setattr(supervisor, "abort_request", lambda *_args: None)
+    observed = {}
+    worker = SimpleNamespace(
+        session=SimpleNamespace(jarvis_thread_id="thread"), live_grants={}, notes_lock=threading.Lock(),
+        waiting_notes=["stale note"], turn_notes=["stale note"], hears_notes=True,
+        _run_attempts=lambda *_args, **_kwargs: observed.update({
+            "waiting_notes": list(worker.waiting_notes), "turn_notes": list(worker.turn_notes),
+            "hears_notes": worker.hears_notes, "images": list(worker.active_turn_images),
+        }) or {"status": "success"},
+    )
+
+    supervisor.HermesSupervisor.turn(worker, "Read this sketch", ways=[], images=["local-image"])
+
+    assert observed == {"waiting_notes": [], "turn_notes": [], "hears_notes": False,
+                        "images": ["local-image"]}
+
+
 def test_hermes_early_dispatch_receives_image_unavailable_instruction(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.modules.ai import thread_service
     from app.modules.ai.thread_models import AIThreadSubmit
