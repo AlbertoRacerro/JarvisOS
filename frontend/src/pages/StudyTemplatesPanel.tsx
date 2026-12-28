@@ -5,7 +5,7 @@ import { readableKey, regimeLabel, shortWhen } from "../components/design/design
 import CfdRunsPanel from "./CfdRunsPanel";
 import ReducedModelPublishPanel from "./ReducedModelPublishPanel";
 import NumericInput from "../components/ui/NumericInput";
-import { getComponentCfdToolchain, getComponentFluidDomain, getComponentStudyContractSchema, listComponentStudyTemplates, setComponentStudyTemplate,
+import { getComponentCfdToolchain, getComponentFluidDomainStatus, getComponentStudyContractSchema, listComponentStudyTemplates, setComponentStudyTemplate,
   type CfdRun, type CfdToolchainStatus, type DesignComponent, type FluidDomain, type JsonSchema, type PipeStudyContract, type StudyTemplate } from "../api/designProject";
 import { sourceLabel } from "./studyTemplateForm";
 import { boundsText, buildStudyContract, fieldId, formFromStudyContract, initialStudyTemplateForm, inletChoices, isCoarseMesh, leafFields,
@@ -29,6 +29,7 @@ const toolReason = (reason: string | null) => ({
 export default function StudyTemplatesPanel({ projectId, versionId, component, onChanged, onRunsChange }: Props) {
   const [templates, setTemplates] = useState<StudyTemplate[] | null>(null);
   const [domain, setDomain] = useState<FluidDomain | null>(null);
+  const [domainFailed, setDomainFailed] = useState(false);
   const [domainWhy, setDomainWhy] = useState<string | null>(null);
   const [toolchain, setToolchain] = useState<CfdToolchainStatus | null>(null);
   const [toolchainWhy, setToolchainWhy] = useState<string | null>(null);
@@ -44,11 +45,12 @@ export default function StudyTemplatesPanel({ projectId, versionId, component, o
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     const [list, derived, tools, contractSchema] = await Promise.allSettled([
-      listComponentStudyTemplates(projectId, versionId, component.id), getComponentFluidDomain(projectId, versionId, component.id),
+      listComponentStudyTemplates(projectId, versionId, component.id), getComponentFluidDomainStatus(projectId, versionId, component.id),
       getComponentCfdToolchain(projectId, versionId, component.id), getComponentStudyContractSchema(projectId, versionId, component.id)]);
     if (seq !== loadSeq.current) return;
     if (list.status === "fulfilled") setTemplates(list.value); else { setTemplates([]); setError(message(list.reason, "Study templates are unavailable.")); }
-    if (derived.status === "fulfilled") { setDomain(derived.value); setDomainWhy(null); }
+    setDomainFailed(derived.status === "rejected");
+    if (derived.status === "fulfilled") { setDomain(derived.value.domain); setDomainWhy(derived.value.reason); }
     else { setDomain(null); setDomainWhy(message(derived.reason, "The tube fluid domain is unavailable.")); }
     if (contractSchema.status === "fulfilled") { setSchema(contractSchema.value); setSchemaWhy(null); }
     else { setSchema(null); setSchemaWhy(message(contractSchema.reason, "The study contract schema is unavailable.")); }
@@ -130,6 +132,7 @@ export default function StudyTemplatesPanel({ projectId, versionId, component, o
 
   return <section aria-label="CFD study templates" className="design-project__reduced" {...designTarget("design.panel.cfd-studies")}>
     <h3>CFD study templates</h3>
+    {domainFailed ? <p role="alert" className="design-project__error">{domainWhy}</p> : null}
     {error ? <p role="alert" className="design-project__error">{error}</p> : null}
     <dl className="design-project__fields">
       <div><dt>CFD tools</dt><dd>{toolchain ? toolchain.binary_verified

@@ -52,7 +52,7 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/studio_runtime` | live | Isolated execution of explicitly submitted engineering Python (bubblewrap sandbox). | 1 / 2 | — (+49 through imports) | 4 / 0 / 0 | yes (15) | yes (1) | n/a | meets | 600 |
 | `backend/app/modules/voice` | live | Speech to text for the chat, on this computer: started when the microphone is used and unloaded when idle. | 3 / 3 | — | 3 / 0 / 0 | yes (1) | yes (1) | n/a | meets | 300 |
 | `backend/app/modules/workspace_actions` | live | Typed, governed assistant actions over Process and BLUECAD owners, with apply and undo. | 4 / 4 | `bluecad_act`, `bluecad_draft`, `bluecad_read`, `environment_fetch`, `process_act`, `process_read`, `studio_act`, `studio_read`, `versions_act`, `versions_read` (+23 through imports) | 11 / 0 / 0 | yes (44) | yes (6) | n/a | meets | 7700 |
-| `backend/app/modules/workspaces` | live | Workspaces (create, archive, restore, rename), design versions (diff, Pareto ranking, scale similarity, evidence distance) and design components; seeds the default workspace. | 89 / 90 | — (+49 through imports) | 18 / 0 / 0 | yes (138) | yes (66) | n/a | meets | 9500 |
+| `backend/app/modules/workspaces` | live | Workspaces (create, archive, restore, rename), design versions (diff, Pareto ranking, scale similarity, evidence distance) and design components; seeds the default workspace. | 90 / 91 | — (+49 through imports) | 18 / 0 / 0 | yes (138) | yes (66) | n/a | meets | 9500 |
 
 ### Not wired: backend-only and orphan items
 
@@ -205,7 +205,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `backend/app/api` | live | System routes: health check, system info and storage initialization. | `/health`, `/system/info`, `/system/initialize` | 400 |
 | `backend/app/core` | live | Configuration, data-root paths, the SQLite database with additive schema (one `*_schema.py` per owner), the project-pack loader, the optional private vault overlay, bootstrap, errors and static serving of the built frontend. | `database.py`, `schema.py`, `packs.py`, `paths.py`, `config.py`, `theme_loader.py`, `appearance_profiles.py` | 6100 |
 | `backend/app/schemas` | backlog-candidate | One shared dataclass (ServiceStatus) with no consumer in the app; delete it or give it a purpose. | `common.py` | <100 |
-| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 228500 |
+| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 228600 |
 | `configs` | live | Declarative configuration: AI provider catalog, cloud escalation and egress policy, architecture-enforcement rules, BLUECAD tool registry, relay gateway. | `ai_providers.yaml`, `ai_egress_policy.json`, `architecture_enforcement.json` | <100 |
 | `e2e` | in-development | End-to-end browser walks (Playwright) over the built frontend; the required check for UI-changing PRs. Seed suite, to be developed (shared runner, CI, generated app path map). | `README.md`, `design_discovery_walk.mjs`, `case_walk.mjs` | 28400 |
 | `eval` | in-development | Local-model re-evaluation: classification and intake quality, latency, llama.cpp qualification and the second-brain retrieval benchmark. Everything here is marked to improve. | `local/README.md`, `local/llamacpp_qualification.py` | 1000 |
