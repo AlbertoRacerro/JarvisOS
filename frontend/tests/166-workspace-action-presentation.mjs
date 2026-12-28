@@ -66,7 +66,7 @@ assert.match(threadApi, /surface_context: surfaceContext/);
 assert.match(sidecar, /getSurfaceBrief\(workspaceId, surfaceContext\)/);
 assert.match(sidecar, /addEventListener\("jarvis:workspace-action", refreshBrief\)/);
 assert.match(sidecar, /surfaceBriefRefresh/);
-assert.match(sidecar, /<WorkspaceActionCards actions=\{interaction\.actions \?\? \[\]\}/);
+assert.match(sidecar, /<WorkspaceActionCards actions=\{\(interaction\.actions \?\? \[\]\)\.filter\(\(action\) => !running \|\| action\.state === "proposed"\)\}/);
 assert.match(sidecar, /surfaceBrief\?\.summary/);
 assert.match(sidecar, /technicalDetails=\{interaction\.technical_details\}/);
 assert.match(sidecar, /caught\.status === 409[\s\S]*getWorkspaceAction\(workspaceId, actionId\)[\s\S]*throw caught/);
