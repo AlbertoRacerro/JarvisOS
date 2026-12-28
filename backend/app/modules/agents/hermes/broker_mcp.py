@@ -1566,8 +1566,8 @@ _FILE_EDIT_TOOL = {
         "additionalProperties": False,
     },
 }
-# The graph names a project after its folder.
-_CODE_GRAPH_PROJECT = str(Path.home() / "src" / "JarvisOS").strip("/").replace("/", "-")
+# The graph names a project after its folder; this program runs with a home of its own, so the folder is read from here.
+_CODE_GRAPH_PROJECT = str(Path(__file__).resolve().parents[5]).strip("/").replace("/", "-")
 _SHELL_TOOL = {
     "name": "jarvis_shell",
     "description": (

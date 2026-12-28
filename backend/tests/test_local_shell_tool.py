@@ -339,3 +339,13 @@ def test_what_runs_outside_later_is_read_only_inside(monkeypatch: pytest.MonkeyP
         assert ["--ro-bind", str(tmp_path / name)] in pairs
     assert ["--bind", str(tmp_path / "src" / "JarvisOS" / ".git")] in pairs
     assert not any("worktrees" in argument for argument in arguments)
+
+
+def test_code_graph_project_does_not_follow_the_home_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import importlib
+
+    from app.modules.agents.hermes import broker_mcp
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    name = importlib.reload(broker_mcp)._CODE_GRAPH_PROJECT
+    assert name == str(Path(__file__).resolve().parents[2]).strip("/").replace("/", "-")
