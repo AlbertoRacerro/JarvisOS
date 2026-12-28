@@ -147,4 +147,5 @@ def test_compact_writes_one_short_summary_and_the_session_starts_again(monkeypat
     done = worker.compact("i numeri")
     assert done["final_response"] == "## Found\n12 m" and done["flow_id"] == "f1" and worker.session is None
     assert asked["max_output_tokens"] == SUMMARY_TOKENS and "Keep above all: i numeri" in str(asked["user_prompt"])
+    assert "## Cosa sappiamo" in str(asked["user_prompt"]) and "## Found" not in str(asked["user_prompt"])  # the user reads it
     assert asked["metadata"]["keeps_limit"] == "true"  # type: ignore[index]
