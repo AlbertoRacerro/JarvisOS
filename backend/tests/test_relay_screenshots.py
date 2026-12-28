@@ -42,7 +42,7 @@ def _retain(workspace_id: str, interaction_id: str, *raws: bytes) -> list[str]:
         connection.execute(
             "INSERT OR REPLACE INTO ai_thread_turn_extras "
             "(interaction_id, ui_context_json, image_artifact_ids_json, image_count, images_unsupported) "
-            "VALUES (?, NULL, ?, ?, 1)", (interaction_id, json.dumps(artifact_ids), len(raws)))
+            "VALUES (?, '{}', ?, ?, 1)", (interaction_id, json.dumps(artifact_ids), len(raws)))
         connection.commit()
     return artifact_ids
 

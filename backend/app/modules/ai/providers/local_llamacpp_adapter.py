@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 LOCAL_LLAMACPP_PROVIDER_ID = "local_llamacpp"
 _THINK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
+_UNSET: Any = object()
 
 
 def _loopback_url(value: str) -> bool:
@@ -42,10 +43,11 @@ class LocalLlamaCppAdapter:
     def __init__(self, *, client_factory: Any = httpx.Client) -> None:
         self._client_factory = client_factory
 
-    def _base_url(self) -> str:
-        from app.modules.local_ai.runtime.model_registry import get_active_model_entry
+    def _base_url(self, active: Any = _UNSET) -> str:
+        if active is _UNSET:
+            from app.modules.local_ai.runtime.model_registry import get_active_model_entry
 
-        active = get_active_model_entry()
+            active = get_active_model_entry()
         if active and active.runtime == "strata":
             host = active.host or "127.0.0.1"
             port = active.port or 8080
@@ -74,7 +76,9 @@ class LocalLlamaCppAdapter:
                 return AIProviderHealth.healthy if st.state == "ready" else AIProviderHealth.unavailable
 
         try:
-            response = self._client_factory().get(f"{self._base_url().removesuffix('/v1')}/health", timeout=1.5)
+            response = self._client_factory().get(
+                f"{self._base_url(active=active).removesuffix('/v1')}/health", timeout=1.5
+            )
             return AIProviderHealth.healthy if response.is_success else AIProviderHealth.unavailable
         except Exception:
             return AIProviderHealth.unavailable
@@ -102,9 +106,29 @@ class LocalLlamaCppAdapter:
         )]
 
     def complete(self, request: AIRequest) -> AIResponse:
-        from app.modules.local_ai.runtime.model_registry import get_active_model_entry
+        from app.modules.local_ai.runtime import model_registry
 
-        active_entry = get_active_model_entry()
+        served = None
+        if request.images:
+            from app.modules.ai.image_dispatch import active_vision_identity, image_dispatch_allowed
+
+            expected = request.metadata.get("image_dispatch_expected") if request.metadata else None
+            route = request.metadata.get("selected_route_class") if request.metadata else None
+            if (not isinstance(expected, (list, tuple)) or len(expected) != 3
+                    or not all(isinstance(part, str) for part in expected)
+                    or not isinstance(route, str)):
+                raise ValueError("Attached image was withheld: the local vision binding or model changed")
+            guard: tuple[str, str, str] = (expected[0], expected[1], expected[2])
+            if not image_dispatch_allowed(route, guard):
+                raise ValueError("Attached image was withheld: the local vision binding or model changed")
+            active_entry = model_registry.get_active_model_entry()
+            served = active_vision_identity(active_entry)
+            if served is None or served != guard[2]:
+                raise ValueError("Attached image was withheld: the active vision model changed")
+            if request.model_preference != guard[1]:
+                raise ValueError("Attached image was withheld: the bound model differs from the active vision model")
+        else:
+            active_entry = model_registry.get_active_model_entry()
 
         if active_entry and active_entry.qualification == "under_qualification":
             model_id = active_entry.served_model or active_entry.id
@@ -133,14 +157,14 @@ class LocalLlamaCppAdapter:
                                       message="Local model is still loading.", retryable=True),
             )
 
-        base_url = self._base_url()
+        base_url = self._base_url(active=active_entry)
         session = request.metadata.get("session") if request.metadata else None
         if active_entry and active_entry.runtime == "strata":
             model_id = active_entry.served_model or active_entry.id
             # Lets "answer now" and "stop" reach this conversation's request while it runs.
             headers: dict[str, str] = {"X-Session-Id": session} if session else {}
         else:
-            model_id = request.model_preference or (
+            model_id = served or request.model_preference or (
                 active_entry.id
                 if (active_entry and active_entry.qualification != "default")
                 else llama_cpp_runtime_config().model_id
@@ -245,10 +269,17 @@ class LocalLlamaCppAdapter:
             if isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait > 0:
                 timeout = min(timeout, wait)  # whoever asks has another way when the model is busy with an answer
 
+            def image_accepted() -> None:
+                # An error status can mean the server refused the photo, so only a success counts as delivery.
+                delivered = (request.metadata or {}).get("on_image_delivered") if request.images else None
+                if callable(delivered):
+                    delivered()
+
             def ask(content: dict[str, Any]) -> Any:
                 if running is None:
                     response = client.post(request_url, json=content, headers=headers, timeout=timeout)
                     response.raise_for_status()
+                    image_accepted()
                     return response.json()
                 # A conversation is read as it is written, so its reasoning can be shown meanwhile.
                 streamed = {**content, "stream": True, "stream_options": {"include_usage": True}}
@@ -259,6 +290,7 @@ class LocalLlamaCppAdapter:
                     if response.is_error:
                         response.read()
                     response.raise_for_status()
+                    image_accepted()
                     return running.read(response.iter_bytes())
 
             try:

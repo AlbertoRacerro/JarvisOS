@@ -216,8 +216,10 @@ def test_direct_workspace_mode_is_truthful_for_change_requests() -> None:
 
 
 def test_dispatch_submits_typed_action_to_workspace_executor(monkeypatch) -> None:
+    from app.core.database import initialize_database
     from app.modules.workspace_actions import service
 
+    initialize_database()
     captured = {}
 
     outcome = SimpleNamespace(state="proposed", summary="Move PFR", reason=None, changes=[],

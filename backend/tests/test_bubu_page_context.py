@@ -285,7 +285,9 @@ def test_images_reach_the_model_only_on_a_vision_enabled_llamacpp_route(monkeypa
 
     def fake_run(**kwargs):
         seen.append(kwargs)
-        return SimpleNamespace(response=SimpleNamespace(text="answer"))
+        if "on_image_delivered" in kwargs:
+            kwargs["on_image_delivered"]()
+        return SimpleNamespace(status="success", response=SimpleNamespace(text="answer"))
 
     monkeypatch.setattr(thread_service, "run_ai_task", fake_run)
     import app.modules.local_ai.runtime.llama_cpp as llama_runtime
@@ -303,7 +305,29 @@ def test_images_reach_the_model_only_on_a_vision_enabled_llamacpp_route(monkeypa
     assert seen[1]["images"] == [_url(PNG)]
 
 
+def test_failed_image_inference_keeps_delivery_receipt(monkeypatch) -> None:
+    workspace_id = _workspace()
+    thread = create_thread(AIThreadCreate(workspace_id=workspace_id))
+    monkeypatch.setattr(thread_service, "_image_snapshot", lambda _payload: ("local:llamacpp", "local", "local"))
+    monkeypatch.setattr(thread_service, "_retain_images", lambda *_args: [])
+
+    def failed_run(**kwargs):
+        kwargs["on_image_delivered"]()
+        return SimpleNamespace(status="provider_error", response=None)
+
+    monkeypatch.setattr(thread_service, "run_ai_task", failed_run)
+    interaction = submit_interaction(
+        workspace_id=workspace_id, thread_id=thread.id,
+        payload=AIThreadSubmit(request_id="failed-image", prompt="describe", route_class="local:llamacpp",
+                               images=[_url(PNG)]),
+    ).interaction
+    assert interaction.image_count == 1 and interaction.images_unsupported is False
+
+
 def test_llamacpp_adapter_sends_image_parts_only_when_vision_is_enabled(monkeypatch) -> None:
+    from app.modules.ai import image_dispatch
+    from app.modules.local_ai.runtime import llama_cpp, model_registry
+
     captured: list[dict] = []
 
     class Response:
@@ -325,16 +349,32 @@ def test_llamacpp_adapter_sends_image_parts_only_when_vision_is_enabled(monkeypa
         def close():
             return None
 
+    monkeypatch.setattr(model_registry, "get_active_model_entry", lambda: None)
     for vision in (False, True):
-        monkeypatch.setattr(local_llamacpp_adapter, "llama_cpp_runtime_config",
-                            lambda vision=vision: SimpleNamespace(base_url="http://127.0.0.1:18081/v1", model_id="local",
-                                                                  thinking="off", request_timeout_s=5, vision=vision))
+        cfg = SimpleNamespace(base_url="http://127.0.0.1:18081/v1", model_id="local",
+                              thinking="off", request_timeout_s=5, vision=vision)
+        monkeypatch.setattr(local_llamacpp_adapter, "llama_cpp_runtime_config", lambda cfg=cfg: cfg)
+        monkeypatch.setattr(llama_cpp, "llama_cpp_runtime_config", lambda cfg=cfg: cfg)
         monkeypatch.setattr(local_llamacpp_adapter, "get_llama_cpp_runtime_owner",
                             lambda: SimpleNamespace(auth_headers=lambda: {}))
-        LocalLlamaCppAdapter(client_factory=Client).complete(
-            AIRequest(task_type="synthesis", prompt="look", images=[_url(PNG)]))
-    assert captured[0]["messages"] == [{"role": "user", "content": "look"}]
-    assert captured[1]["messages"] == [{"role": "user", "content": [
+        snapshot = image_dispatch.image_dispatch_snapshot("local:llamacpp")
+        request = AIRequest(
+            task_type="synthesis",
+            prompt="look",
+            model_preference="local",
+            images=[_url(PNG)],
+            metadata={"selected_route_class": "local:llamacpp",
+                      "image_dispatch_expected": snapshot or ("local:llamacpp", "local", "local")},
+        )
+        if not vision:
+            assert snapshot is None
+            with pytest.raises(ValueError, match="withheld"):
+                LocalLlamaCppAdapter(client_factory=Client).complete(request)
+        else:
+            assert snapshot == ("local:llamacpp", "local", "local")
+            LocalLlamaCppAdapter(client_factory=Client).complete(request)
+    assert len(captured) == 1
+    assert captured[0]["messages"] == [{"role": "user", "content": [
         {"type": "text", "text": "look"}, {"type": "image_url", "image_url": {"url": _url(PNG)}}]}]
 
 

@@ -744,6 +744,19 @@ def get_bluecad_sketch_preview(workspace_id: str, sketch_id: str) -> FileRespons
     )
 
 
+@router.get("/sketches/{sketch_id}/process.svg")
+def get_bluecad_sketch_process_preview(workspace_id: str, sketch_id: str) -> FileResponse:
+    svg_path = _resolve_sketch_file(workspace_id, sketch_id, "process.svg")
+    return FileResponse(
+        svg_path,
+        media_type="image/svg+xml",
+        headers={
+            "Content-Security-Policy": "sandbox",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @router.get("/sketches/{sketch_id}/model.stl")
 def get_bluecad_sketch_stl(workspace_id: str, sketch_id: str) -> FileResponse:
     stl_path = _resolve_sketch_file(workspace_id, sketch_id, "model.stl")

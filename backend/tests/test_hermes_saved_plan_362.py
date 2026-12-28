@@ -95,6 +95,38 @@ def _connection() -> sqlite3.Connection:
         )
         """
     )
+    connection.execute(
+        """
+        CREATE TABLE paper_sketch_threads (
+            workspace_id TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            current_revision TEXT NOT NULL,
+            confirmed_revision TEXT,
+            destination TEXT CHECK (destination IN ('cad', 'process')),
+            handoff_state TEXT NOT NULL DEFAULT 'idle'
+                CHECK (handoff_state IN ('idle', 'reserved', 'done', 'dismissed', 'failed')),
+            handoff_result TEXT,
+            base_revision TEXT,
+            draft_id TEXT,
+            expires_at TEXT NOT NULL,
+            PRIMARY KEY (workspace_id, thread_id)
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE paper_sketch_revisions (
+            revision TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            source_interaction_id TEXT NOT NULL,
+            parent_revision TEXT,
+            sketch_id TEXT,
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
     return connection
 
 

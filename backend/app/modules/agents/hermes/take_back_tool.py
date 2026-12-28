@@ -24,11 +24,14 @@ def changes_to_take_back(workspace_id: str, thread_id: str) -> list[dict[str, An
     for row in rows:
         outcome = json.loads(row["outcome_json"])
         if outcome.get("undo_available"):
-            found.append({"id": row["id"], "message": row["message"], "summary": outcome.get("summary", "")})
+            found.append({"id": row["id"], "message": row["message"], "summary": outcome.get("summary", ""),
+                          "surface": outcome.get("surface")})
     return found
 
 
-def dispatch_take_back_tool(call: StructuredToolCall, error: str) -> tuple[dict[str, Any] | None, str]:
+def dispatch_take_back_tool(call: StructuredToolCall, error: str,
+                            interaction_id: str | None = None) -> tuple[dict[str, Any] | None, str]:
+    from app.modules.ai.paper_sketch import PHOTO_DRAFT_REFUSAL, blocks_direct_action
     from app.modules.workspace_actions import service
 
     ref = call.session_ref
@@ -42,7 +45,11 @@ def dispatch_take_back_tool(call: StructuredToolCall, error: str) -> tuple[dict[
         return {"taken_back": [], "notice": "This chat has changed nothing that can still be taken back."}, error
     chosen = changes[:last] if last else [item for item in changes if item["message"] == changes[0]["message"]]
     done, left = [], []
+    photo_gate = blocks_direct_action(ref.workspace_id, ref.jarvis_thread_id, interaction_id, new_draft=False)
     for item in chosen:
+        if photo_gate and item["surface"] in {"process", "bluecad"}:
+            left.append({"change": item["summary"], "why": PHOTO_DRAFT_REFUSAL})
+            continue
         try:
             service.undo(ref.workspace_id, item["id"])
             done.append(item["summary"])

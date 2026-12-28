@@ -16,6 +16,7 @@ import json
 import re
 import sqlite3
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -969,6 +970,8 @@ def run_ai_task(
     workspace_id: str | None = None,
     existing_flow_id: str | None = None,
     images: list[str] | None = None,
+    expected_image_dispatch: tuple[str, str, str] | None = None,
+    on_image_delivered: Callable[[], None] | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> AiTaskOutcome:
     started = time.perf_counter()
@@ -981,6 +984,11 @@ def run_ai_task(
     prompt_digest = canonical_digest({"prompt": user_prompt})
 
     early_binding, _early_decision = resolve_binding(selected_route_class, bindings)
+    if images:
+        from app.modules.ai.image_dispatch import image_dispatch_allowed
+
+        if not image_dispatch_allowed(selected_route_class, expected_image_dispatch):
+            raise ValueError("Attached image was withheld: a local vision-capable model is unavailable or changed.")
 
     if (
         early_binding is not None
@@ -1412,6 +1420,17 @@ def run_ai_task(
             model_id=attempt_binding.model_id,
             decision_reason=f"bound:{selected_route_class}",
         )
+        if images:
+            from app.modules.ai.image_dispatch import image_dispatch_allowed
+
+            if (attempt_binding.provider_id != "local_llamacpp" or attempt_binding.requires_network
+                    or not image_dispatch_allowed(selected_route_class, expected_image_dispatch)):
+                raise ValueError("Attached image was withheld: the final provider or vision model changed.")
+        image_snapshot = None
+        if images:
+            from app.modules.ai.image_dispatch import image_dispatch_snapshot
+
+            image_snapshot = expected_image_dispatch or image_dispatch_snapshot(selected_route_class)
         request = AIRequest(
             task_type=_ai_task_type_for(task_kind),
             prompt=_prompt_for_task(task_kind, blocks, user_prompt),
@@ -1419,7 +1438,9 @@ def run_ai_task(
             max_output_tokens=attempt_max,
             temperature=temperature,
             structured_output_schema=structured_output_schema,
-            metadata={**(metadata or {}), "context_digest": context_digest, "selected_route_class": selected_route_class},
+            metadata={**(metadata or {}), "context_digest": context_digest, "selected_route_class": selected_route_class,
+                      **({"image_dispatch_expected": image_snapshot,
+                          "on_image_delivered": on_image_delivered} if image_snapshot else {})},
             images=list(images or []),
         )
         try:

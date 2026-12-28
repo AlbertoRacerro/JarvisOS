@@ -209,7 +209,8 @@ NEEDS: dict[str, tuple[str, tuple[str, ...]]] = {
                   "in it, run it (DWSIM)", ("process_read", "process_act")),
     "flow_simulation": ("a flow or heat simulation (CFD): set up, start, stop or read", ("generic_cfd_read", "generic_cfd_act")),
     "strength": ("whether a part holds: stress, buckling, bending, waves, fatigue", ("structural_screening_read",)),
-    "drawing": ("the shape of a part: draw it, change it, or read its sketch", ("cad_draft_read", "cad_draft")),
+    "drawing": ("the shape of a part: draw, change or read its sketch; ask for a paper sketch only if "
+                "ambiguity blocks a result", ("cad_draft_read", "cad_draft")),
     "spreadsheet": ("the named parameters of a FreeCAD file", ("freecad_params_read", "freecad_params_act")),
     "supervisor_queue": ("read, reorder, pause, resume, add, split or close tasks and directives in the supervisor work queue, or inspect/control the supervisor service",
                          ("queue_read", "queue_act", "dev_read", "shell")),

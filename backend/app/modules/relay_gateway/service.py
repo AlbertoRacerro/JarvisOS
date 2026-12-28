@@ -33,6 +33,7 @@ from app.core.paths import relay_root
 from app.modules.ai import sensitivity
 from app.modules.ai.cloud_escalation import screen_outbound_text, text_digest
 from app.modules.ai.egress_sanitizer import resolve_approved_prompt_derivative
+from app.modules.ai.paper_sketch import turn_became_sketch
 from app.modules.ai.sensitivity import deterministic_floor_trigger, revalidate_sanitized_derivative
 from app.modules.ai.thread_images import RetainedScreenshot, retained_screenshots
 from app.modules.ai.thread_ui_context import MAX_IMAGES
@@ -573,7 +574,7 @@ def draft_relay_escalation(workspace_id: str, thread_id: str, interaction_id: st
     if brief_note:
         reason = f"{reason}; {brief_note}" if reason else brief_note
     secret = code == "secret_detected"
-    screenshots = [] if secret else retained_screenshots(workspace_id, thread_id, interaction_id)
+    screenshots = [] if secret else _relayable_screenshots(workspace_id, thread_id, interaction_id)
     return RelayEscalationDraftRead(
         status=status, reason_code=code, reason=reason, source_interaction_id=interaction_id,
         text="" if secret else draft_text, text_digest=None if secret else text_digest(draft_text),
@@ -622,11 +623,18 @@ def escalate_with_relay(workspace_id: str, thread_id: str, interaction_id: str,
                        images=images)
 
 
+def _relayable_screenshots(workspace_id: str, thread_id: str, interaction_id: str) -> list[RetainedScreenshot]:
+    """Retained images stay subject to explicit operator opt-in in Relay; paper-sketch turns are always withheld."""
+    if turn_became_sketch(workspace_id, thread_id, interaction_id):
+        return []
+    return retained_screenshots(workspace_id, thread_id, interaction_id)
+
+
 def _approved_images(workspace_id: str, thread_id: str, interaction_id: str,
                      digests: list[str]) -> tuple[RetainedScreenshot, ...]:
     if not digests:
         return ()
-    retained = {shot.digest: shot for shot in retained_screenshots(workspace_id, thread_id, interaction_id)}
+    retained = {shot.digest: shot for shot in _relayable_screenshots(workspace_id, thread_id, interaction_id)}
     if any(digest not in retained for digest in digests):
         raise RelayGatewayError("image_not_in_source_turn")
     return tuple(retained[digest] for digest in digests)
@@ -815,6 +823,7 @@ def _record_result(config: dict[str, Any], run_id: str, relay_workspace_id: str,
         text, technical_details = _ingest_relay_actions(
             text, workspace_id=run["workspace_id"], thread_id=run["thread_id"], run_id=run_id,
             model=run["model"], action_context=context,
+            source_interaction_id=run["source_interaction_id"],
         )
     elif is_escalation and not should_ingest:
         # A repeated result read must not submit an action twice or replace stored presentation.
@@ -833,7 +842,8 @@ def _record_result(config: dict[str, Any], run_id: str, relay_workspace_id: str,
 
 
 def _ingest_relay_actions(text: str, *, workspace_id: str, thread_id: str, run_id: str,
-                          model: str | None, action_context: dict[str, str] | None
+                          model: str | None, action_context: dict[str, str] | None,
+                          source_interaction_id: str | None = None,
                           ) -> tuple[str, str | None]:
     openings = list(re.finditer(re.escape(_ACTION_BLOCK_OPEN), text))
     if not openings:
@@ -876,9 +886,14 @@ def _ingest_relay_actions(text: str, *, workspace_id: str, thread_id: str, run_i
                           or request.base_revision != action_context.get("base_revision"))
     if invalid_reason or request is None:
         return _append_action_failure(prose), technical
-    origin = ActionOrigin(kind="relay", thread_id=thread_id, relay_run_id=run_id, model=model)
+    origin = ActionOrigin(kind="relay", thread_id=thread_id, interaction_id=source_interaction_id,
+                          relay_run_id=run_id, model=model)
     try:
         workspace_actions.submit(workspace_id, request, origin)
+    except workspace_actions.ActionError as exc:
+        if exc.code != "paper_sketch_confirmation_required":
+            return _append_action_failure(prose), technical
+        return f"{prose}\n\n{exc}".strip(), technical
     except Exception:  # a broken executor must not expose the protocol as user-facing prose
         return _append_action_failure(prose), technical
     return prose, technical

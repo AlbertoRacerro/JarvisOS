@@ -17,12 +17,13 @@ assert.match(api, /\.\.\.\(imageDigests\.length \? \{ image_digests: imageDigest
 
 // ---- approval panel: explicit, default on, honest about screening --------------------------------------------------------
 const hook = read("src/components/ai/useJarvisSidecar.tsx");
-assert.match(hook, /const \[relaySendImages, setRelaySendImages\] = useState\(true\)/, "ticked by default");
+assert.match(hook, /const \[relaySendImages, setRelaySendImages\] = useState\(false\)/, "unticked by default");
 assert.match(hook, /\(relayDraft\.image_count \?\? 0\) > 0/, "the checkbox exists only when the draft has screenshots");
-assert.match(hook, /Send \{relayDraft\.image_count\} screenshot\{relayDraft\.image_count === 1 \? "" : "s"\} to Claude/);
+assert.match(hook, /setRelaySendImages\(false\);\s+setRelayDraft\(draft\);/, "every new draft starts unticked");
+assert.doesNotMatch(hook, /setRelaySendImages\(true\)/);
+assert.match(hook, /Invia \{relayDraft\.image_count\} \{relayDraft\.image_count === 1 \? "immagine" : "immagini"\} a Claude/);
 assert.match(hook, /Screenshots are not screened like text\./);
 assert.match(hook, /relaySendImages \? relayDraft\.image_digests \?\? \[\] : \[\]/, "only ticked digests are approved");
-assert.match(hook, /setRelayDraft\(null\); setRelaySendImages\(true\)/, "a fresh review starts ticked again");
 
 // ---- Bubu: "Ask Claude" starts the same escalation, only when Relay is on -----------------------------------------------
 assert.match(hook, /askClaude: turnId => \{ void prepareRelayEscalation\(turnId\); \}/);

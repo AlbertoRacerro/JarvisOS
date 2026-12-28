@@ -11,6 +11,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from html import escape
 from pathlib import Path
 from typing import Any, Literal
 
@@ -83,6 +84,7 @@ def render_sketch(
     sources: dict[str, dict[str, Any]] | None = None,
     draft_note: str | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_SECONDS,
+    prune: bool = True,
 ) -> RenderedSketch:
     """Render a GeometrySpec to preview.svg (and model.stl when mode='3d') in a spawned subprocess."""
     if mode not in ("2d", "3d"):
@@ -129,7 +131,8 @@ def render_sketch(
             "created_at": datetime.now(UTC).isoformat(),
         }
         meta_path.write_text(json.dumps(metadata, indent=2, sort_keys=True), encoding="utf-8")
-        _prune_old_sketches(sketches_root, keep=MAX_SKETCHES_PER_WORKSPACE)
+        if prune:
+            _prune_old_sketches(sketches_root, keep=MAX_SKETCHES_PER_WORKSPACE, workspace_id=workspace_id)
     except Exception:
         shutil.rmtree(sketch_dir, ignore_errors=True)
         raise
@@ -146,13 +149,99 @@ def render_sketch(
     )
 
 
-def _prune_old_sketches(sketches_root: Path, *, keep: int = MAX_SKETCHES_PER_WORKSPACE) -> None:
+def paper_diagram_svg(interpretation: dict[str, Any], destination: Literal["cad", "process"]) -> str:
+    """Labeled nonmetric overlay of what one destination would build."""
+    dimensions = interpretation.get("dimensions", [])
+    if destination == "cad":
+        nodes = interpretation.get("parts", [])
+        edges = [f'{item.get("source")} → {item.get("target")}' for item in interpretation.get("cad_connections", [])]
+    else:
+        nodes = interpretation.get("units", [])
+        edges = [f'{item["source"]}.{item["source_port"]} → {item["target"]}.{item["target_port"]}'
+                 for item in interpretation.get("connections", [])]
+        for item in interpretation.get("endpoints", []):
+            tag = f' {item["tag"]}' if item.get("tag") else ""
+            port = f'{item["unit"]}.{item["port"]}'
+            edges.append(f"feed{tag} → {port}" if item["kind"] == "feed" else f"{port} → product{tag}")
+    rows = min(60, max(len(dimensions), len(nodes), 1))
+    height = 100 + 28 * (rows + len(edges) + 1)
+    labels = [f'<text x="24" y="34" font-size="18">{escape(str(interpretation.get("name", "Paper sketch")))}</text>',
+              f'<text x="24" y="57" font-size="12">{escape(str(interpretation.get("view", "top")))} view · nonmetric diagram</text>']
+    for index, node in enumerate(nodes[:60]):
+        title = node.get("label") or node.get("part_id") or node.get("tag") or "?"
+        kind = node.get("kind") or node.get("type") or "part"
+        y = 90 + index * 28
+        labels.append(f'<rect x="22" y="{y - 17}" width="200" height="23" fill="#eef4fa" stroke="#52677b"/>')
+        labels.append(f'<text x="29" y="{y}" font-size="12">{escape(str(title))} ({escape(str(kind))})</text>')
+    for index, dim in enumerate(dimensions[:60]):
+        y = 90 + index * 28
+        unreadable = dim.get("provenance") == "unreadable"
+        value = "? UNREADABLE" if unreadable else f"{dim.get('value')} {dim.get('unit')}"
+        color = "#b42318" if unreadable else "#182f43"
+        labels.append(f'<text x="245" y="{y}" font-size="12" fill="{color}">'
+                      f'{escape(str(dim.get("label", dim.get("key", "dimension"))))}: {escape(value)}'
+                      f' [{escape(str(dim.get("provenance", "unknown")))}]</text>')
+    for index, edge in enumerate(edges):
+        y = 95 + (rows + index) * 28
+        labels.append(f'<text x="24" y="{y}" font-size="12" fill="#324d67">{escape(edge)}</text>')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="850" height="{height}" '
+           f'viewBox="0 0 850 {height}" role="img"><rect width="850" height="{height}" fill="white"/>'
+           + "".join(labels) + "</svg>")
+
+
+def render_paper_diagram(workspace_id: str, interpretation: dict[str, Any],
+                         revision: str, thread_id: str, *, prune: bool = True) -> RenderedSketch:
+    """Labeled nonmetric overlay; no fabricated measurements reach the CAD kernel."""
+    sketch_id = uuid.uuid4().hex
+    root = build_paths().workspace_bluecad_sketches_dir(workspace_id)
+    root.mkdir(parents=True, exist_ok=True)
+    directory = root / sketch_id
+    directory.mkdir()
+    svg = paper_diagram_svg(interpretation, "cad" if interpretation.get("parts") else "process")
+    svg_path = directory / "preview.svg"
+    svg_path.write_text(svg, encoding="utf-8")
+    meta_path = directory / "sketch.json"
+    meta_path.write_text(json.dumps({
+        "sketch_id": sketch_id, "workspace_id": workspace_id, "paper_revision": revision,
+        "paper_thread_id": thread_id, "draft_note": interpretation.get("draft_note"),
+        "mode": "2d", "view": interpretation.get("view"), "spec": None,
+        "created_at": datetime.now(UTC).isoformat(),
+    }, sort_keys=True), encoding="utf-8")
+    if prune:
+        _prune_old_sketches(root, keep=MAX_SKETCHES_PER_WORKSPACE, workspace_id=workspace_id)
+    return RenderedSketch(sketch_id, "2d", interpretation.get("view"), directory,
+                          svg_path, None, meta_path, {})
+
+
+def _protected_paper_sketch_ids(workspace_id: str) -> set[str]:
+    import sqlite3
+
+    from app.core.database import open_sqlite_connection
+
+    try:
+        with open_sqlite_connection() as conn:
+            rows = conn.execute(
+                "SELECT r.sketch_id FROM paper_sketch_threads t "
+                "JOIN paper_sketch_revisions r ON r.revision = t.current_revision "
+                "WHERE t.workspace_id = ? AND t.handoff_state IN ('idle', 'reserved') "
+                "AND r.sketch_id IS NOT NULL",
+                (workspace_id,),
+            ).fetchall()
+            return {str(row["sketch_id"]) for row in rows if row["sketch_id"]}
+    except sqlite3.OperationalError:
+        return set()
+
+
+def _prune_old_sketches(
+    sketches_root: Path, *, keep: int = MAX_SKETCHES_PER_WORKSPACE, workspace_id: str | None = None
+) -> None:
     if not sketches_root.is_dir():
         return
+    protected = _protected_paper_sketch_ids(workspace_id) if workspace_id else set()
     dirs = [
         entry
         for entry in sketches_root.iterdir()
-        if entry.is_dir() and _SKETCH_ID_RE.fullmatch(entry.name)
+        if entry.is_dir() and _SKETCH_ID_RE.fullmatch(entry.name) and entry.name not in protected
     ]
     if len(dirs) <= keep:
         return

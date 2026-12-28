@@ -379,6 +379,7 @@ def test_escalation_result_ingestion_is_idempotent_and_read_exposes_actions(gate
     )
     finished = _wait(workspace_id, thread_id, run.id)
     assert len(submitted) == 1
+    assert outcome.origin.interaction_id == interaction_id
     assert finished.result_text.startswith("Here is the suggested change.")
     assert "```jarvis-actions" not in finished.result_text
     assert finished.technical_details

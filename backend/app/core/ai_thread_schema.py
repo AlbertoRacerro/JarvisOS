@@ -15,7 +15,45 @@ AI_THREAD_TURN_EXTRAS_MIGRATION_RECORD = {
     "checksum": None,
 }
 
+PAPER_SKETCH_MIGRATION_RECORD = {
+    "migration_id": "0051_paper_sketch_chat",
+    "name": "Conversation-bound paper sketch revisions and confirmation",
+    "checksum": None,
+}
+
 AI_THREAD_SCHEMA_STATEMENTS = [
+    """
+    CREATE TABLE IF NOT EXISTS paper_sketch_threads (
+        workspace_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        current_revision TEXT NOT NULL,
+        confirmed_revision TEXT,
+        destination TEXT CHECK (destination IN ('cad', 'process')),
+        handoff_state TEXT NOT NULL DEFAULT 'idle'
+            CHECK (handoff_state IN ('idle', 'reserved', 'done', 'dismissed', 'failed')),
+        handoff_result TEXT,
+        base_revision TEXT,
+        draft_id TEXT,
+        expires_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, thread_id),
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id),
+        FOREIGN KEY (thread_id) REFERENCES ai_threads(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS paper_sketch_revisions (
+        revision TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        source_interaction_id TEXT NOT NULL,
+        parent_revision TEXT,
+        sketch_id TEXT,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (workspace_id, thread_id) REFERENCES paper_sketch_threads(workspace_id, thread_id),
+        FOREIGN KEY (source_interaction_id) REFERENCES ai_thread_interactions(id)
+    )
+    """,
     """
     CREATE TABLE IF NOT EXISTS ai_threads (
         id TEXT PRIMARY KEY,

@@ -125,6 +125,92 @@ def _open_first_flowsheet(workspace_id: str, request: ActionRequest) -> ActionRe
     return request.model_copy(update={"base_revision": str(created["revision"]), "draft_id": str(created["draft_id"])})
 
 
+class ConfirmedProcessPrewriteError(ValueError):
+    """The confirmed topology did not change a Process draft."""
+
+
+class ConfirmedProcessMutationError(RuntimeError):
+    """The Process head may have changed; require inspection before retry."""
+
+
+def submit_confirmed_process(workspace_id: str, request: ActionRequest, origin: ActionOrigin,
+                             reservation: str) -> dict[str, str]:
+    """Apply a confirmed topology under the Process owner's workspace lock.
+
+    The lock spans the first-flowsheet check, operation compilation, creation and
+    patch. A competing conversation therefore sees the new head before writing.
+    """
+    from app.modules.ai.paper_sketch import PaperSketchError, confirmed_process_request
+
+    try:
+        confirmed = confirmed_process_request(workspace_id, origin.thread_id, origin.interaction_id, reservation)
+    except PaperSketchError as exc:
+        raise ConfirmedProcessPrewriteError(str(exc)) from exc
+    if origin.model != "paper-sketch-confirmed" or request != confirmed:
+        raise ConfirmedProcessPrewriteError("Process actions differ from the confirmed topology")
+    from app.modules.process_stack.editor import _lock
+
+    root = draft.drafts_root(workspace_id)
+    with _lock(root, lock_file=root.parent / ".drafts.writer.lock"):
+        first = request.base_revision == NEW_FLOWSHEET
+        found = _first_flowsheet(workspace_id) if first else _find_draft(
+            workspace_id, revision=request.base_revision, draft_id=request.draft_id)
+        if found is None:
+            raise ConfirmedProcessPrewriteError("Process base revision changed; refresh the Process brief")
+        draft_id, record = found
+        try:
+            ops, changes = _process_ops(record["document"], request, workspace_id, draft_id)
+            draft.apply_ops(record["document"], ops)
+        except Exception as exc:
+            raise ConfirmedProcessPrewriteError(str(exc)) from exc
+        created_id: str | None = None
+        if first:
+            created_id = str(uuid4())
+            draft_id = created_id
+            try:
+                created = draft._create_draft_locked(workspace_id, "Process draft", created_id)
+            except Exception as exc:
+                directory = draft.drafts_root(workspace_id) / created_id
+                if not (directory / "head.json").exists() and not any(
+                    (directory / "revisions").glob("*.json")
+                ):
+                    raise ConfirmedProcessPrewriteError(str(exc)) from exc
+                # The initial revision may be durable even when its projection fails.
+                raise ConfirmedProcessMutationError(str(exc)) from exc
+            base_revision = str(created["revision"])
+        else:
+            base_revision = str(request.base_revision)
+        try:
+            updated = draft.patch(
+                workspace_id, draft_id, base_revision, ops, actor=_actor(origin),
+                provenance={"action_request_digest": _digest(request.model_dump(mode="json"))},
+            )
+        except Exception as exc:
+            if created_id is not None:
+                # A published draft may already contain another edit. Never remove it.
+                raise ConfirmedProcessMutationError(str(exc)) from exc
+            try:
+                changed = any(item["draft_id"] == draft_id and item["revision"] != base_revision
+                              for item in draft.list_drafts(workspace_id))
+            except Exception as inspection_error:
+                raise ConfirmedProcessMutationError(str(exc)) from inspection_error
+            if changed:
+                raise ConfirmedProcessMutationError(str(exc)) from exc
+            raise ConfirmedProcessPrewriteError(str(exc)) from exc
+        try:
+            result = _outcome(
+                workspace_id, request, origin, "applied", "immediate",
+                _action_summary(request, changes), changes=changes, draft_id=draft_id,
+            )
+            result.result_revision = str(updated["revision"])
+            result.base_revision = base_revision
+            result.undo_available = True
+            _store(result, request, origin)
+        except Exception as exc:
+            raise ConfirmedProcessMutationError(str(exc)) from exc
+        return {"draft_id": draft_id, "revision": str(updated["revision"])}
+
+
 def flowsheet_catalogue() -> str:
     """What can be drawn and with which words: the names a request must use."""
     units = []
@@ -1738,6 +1824,15 @@ def _submit_environment(
 
 
 def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
+    """Every change a model proposes enters here; the user's screen controls do not."""
+    if request.surface in {"process", "bluecad"}:
+        from app.modules.ai.paper_sketch import PHOTO_DRAFT_REFUSAL, blocks_direct_action
+
+        new_draft = request.base_revision == NEW_FLOWSHEET and (
+            request.surface == "process"
+            or any(action.op in {"render_sketch", "create_draft"} for action in request.actions))
+        if blocks_direct_action(workspace_id, origin.thread_id, origin.interaction_id, new_draft=new_draft):
+            raise ActionError("paper_sketch_confirmation_required", PHOTO_DRAFT_REFUSAL, 409)
     request = request.model_copy(update={"actions": _unique_actions(request)})
     digest = _digest(request.model_dump(mode="json"))
     if origin.kind == "relay" and not origin.relay_run_id:

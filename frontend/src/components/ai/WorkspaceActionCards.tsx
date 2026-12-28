@@ -1,10 +1,173 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { API_BASE_URL } from "../../api/client";
-import type { ActionOutcome } from "../../api/workspaceActions";
+import NumericInput from "../ui/NumericInput";
+import { confirmPaperSketch, correctPaperSketch, dismissPaperSketch, getPaperSketch, getSurfaceBrief, handoffPaperSketch } from "../../api/workspaceActions";
+import type { ActionOutcome, PaperSketch, SurfaceRef } from "../../api/workspaceActions";
 import { actionOriginLabel, actionStatePresentation, actionSummaryText } from "./workspaceActionPresentation";
 import { studioProposalView } from "./studioProposalPresentation";
 
-type Props = { actions: ActionOutcome[]; onApply(actionId: string): Promise<void>; onDismiss(actionId: string): Promise<void>; onUndo(actionId: string): Promise<void>; technicalDetails?: string | null; technicalInfo?: unknown };
+type Props = { actions: ActionOutcome[]; onApply(actionId: string): Promise<void>; onDismiss(actionId: string): Promise<void>; onUndo(actionId: string): Promise<void>; paperSketch?: PaperSketch | null; processSurface?: SurfaceRef | null; processRevision?: string | null; onPaperChanged?: () => void; technicalDetails?: string | null; technicalInfo?: unknown };
+
+const provenanceLabel: Record<PaperSketch["dimensions"][number]["provenance"], string> = {
+  read_from_sketch: "Letta dallo schizzo", assumed: "Ipotizzata", unreadable: "Illeggibile", user_corrected: "Corretta da te"
+};
+
+function PaperSketchContents({ sketch, destination }: { sketch: PaperSketch; destination: "cad" | "process" }) {
+  const measure = (key: string) => {
+    const dim = sketch.dimensions.find(item => item.key === key);
+    return !dim || dim.value === null ? "?" : `${dim.value} ${dim.unit}`;
+  };
+  const lines = destination === "cad"
+    ? [
+        ...sketch.parts.map(part => `Parte ${part.label ?? part.part_id} [${part.part_id}] (${part.kind}): ${[
+          ...Object.entries(part.fixed).map(([name, value]) => `${name} = ${value}`),
+          ...Object.entries(part.dimensions).map(([name, key]) => `${name} = ${measure(key)}`)
+        ].join(", ")}`),
+        ...sketch.cad_connections.map(link => `Collegamento ${link.source} → ${link.target}`)
+      ]
+    : [
+        ...sketch.units.map(unit => `Unità ${unit.tag} (${unit.type})`),
+        ...sketch.connections.map(link => `Collegamento ${link.source}.${link.source_port} → ${link.target}.${link.target_port}`),
+        ...sketch.endpoints.map(end => `${end.kind === "feed" ? "Alimentazione" : "Prodotto"} ${end.tag ?? "(etichetta automatica)"} ${end.kind === "feed" ? "in" : "da"} ${end.unit}.${end.port}`)
+      ];
+  return <div className="jarvis-paper-sketch-contents">
+    <p>Cosa verrà creato in {destination === "cad" ? "CAD" : "Process"}:</p>
+    {lines.length ? lines.map((line, index) => <div key={index}>{line}</div>) : <p role="status">Nulla: lo schizzo non contiene {destination === "cad" ? "parti CAD" : "unità di processo"}.</p>}
+  </div>;
+}
+
+function PaperSketchCard({ initial, processSurface, processRevision, onChanged }: { initial: PaperSketch; processSurface?: SurfaceRef | null; processRevision?: string | null; onChanged?: () => void }) {
+  const [shown, setShown] = useState(initial);
+  const [destination, setDestination] = useState<"cad" | "process">(initial.confirmed_destination ?? "cad");
+  const [edits, setEdits] = useState<Record<string, { value: string; unit: string }>>({});
+  const [processBase, setProcessBase] = useState<{ revision: string; draftId: string | null; summary: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<string | null>(null);
+  const refreshProcessBase = () => {
+    const surfaceRef: SurfaceRef = processSurface?.route_id === "design-process" ? processSurface : { route_id: "design-process" };
+    return getSurfaceBrief(shown.workspace_id, surfaceRef)
+      .then(brief => {
+        if (brief.base_revision) {
+          setProcessBase({ revision: brief.base_revision, draftId: brief.draft_id, summary: brief.summary });
+        } else {
+          setProcessBase(null);
+        }
+      })
+      .catch(caught => {
+        setProcessBase(null);
+        setError(caught instanceof Error ? caught.message : "Schema Process non disponibile");
+      });
+  };
+  useEffect(() => {
+    setShown(initial);
+    if (initial.confirmed_destination) {
+      setDestination(initial.confirmed_destination);
+    }
+  }, [initial.revision, initial.confirmed_destination, initial.handoff_state, initial.handoff_error]);
+  useEffect(() => {
+    if (destination !== "process") {
+      setProcessBase(null);
+      return;
+    }
+    let active = true;
+    const surfaceRef: SurfaceRef = processSurface?.route_id === "design-process" ? processSurface : { route_id: "design-process" };
+    void getSurfaceBrief(shown.workspace_id, surfaceRef)
+      .then(brief => {
+        if (!active) return;
+        if (brief.base_revision) {
+          setProcessBase({ revision: brief.base_revision, draftId: brief.draft_id, summary: brief.summary });
+        } else {
+          setProcessBase(null);
+        }
+      })
+      .catch(caught => {
+        if (!active) return;
+        setProcessBase(null);
+        setError(caught instanceof Error ? caught.message : "Schema Process non disponibile");
+      });
+    return () => { active = false; };
+  }, [destination, shown.workspace_id, shown.revision, processSurface?.route_id, processSurface?.draft_id, processRevision]);
+  const missing = destination === "cad" ? shown.missing_cad : shown.missing_process;
+  const baseRevision = destination === "process" ? processBase?.revision : null;
+  const draftId = destination === "process" ? processBase?.draftId : null;
+  const act = async (operation: () => Promise<PaperSketch | { destination: string; candidate_id?: string; draft_id?: string }>) => {
+    setBusy(true); setError(null);
+    try {
+      const next = await operation();
+      if ("revision" in next) {
+        setShown(next);
+        if (next.confirmed_destination) setDestination(next.confirmed_destination);
+        setResult(null);
+        onChanged?.();
+      } else {
+        setResult(next.destination === "cad" ? `Bozza CAD ${next.candidate_id ?? "creata"}` : `Bozza Process ${next.draft_id ?? "creata"}`);
+        onChanged?.();
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Operazione non riuscita");
+      if (destination === "process") {
+        void refreshProcessBase();
+      }
+      void getPaperSketch(shown.workspace_id, shown.thread_id).then(latest => {
+        setShown(latest);
+        if (latest.confirmed_destination) setDestination(latest.confirmed_destination);
+        onChanged?.();
+      }).catch(() => undefined);
+    }
+    finally { setBusy(false); }
+  };
+  return <section className="jarvis-cad-sketch-card jarvis-paper-sketch-card" aria-label="Paper sketch interpretation">
+    <p><strong>{shown.name}</strong> · vista {shown.view} · revisione <code>{shown.revision.slice(0, 8)}</code></p>
+    <p>{shown.draft_note}</p>
+    <img src={`${API_BASE_URL}${destination === "process" && shown.process_preview_url ? shown.process_preview_url : shown.preview_url}`} alt={`Anteprima dello schizzo ${shown.name} con dimensioni e connessioni`} style={{ maxWidth: "100%", height: "auto", background: "#fff" }} />
+    {(shown.missing_cad.length || shown.missing_process.length) ? <p>Le parti incomplete sono mostrate come schema non metrico, con le dimensioni illeggibili segnate da ?.</p> : null}
+    <ul>{shown.dimensions.map(dim => <li key={dim.key}>
+      <strong>{dim.label}</strong>: {dim.provenance === "unreadable" ? "?" : `${dim.value} ${dim.unit}`} · {provenanceLabel[dim.provenance]}
+      {dim.basis ? ` (${dim.basis})` : null}
+      {dim.original ? <small> · lettura originale: {dim.original.provenance} {dim.original.value ?? "?"} {dim.original.unit ?? ""}</small> : null}
+      <div><NumericInput aria-label={`Correggi ${dim.label}`} value={edits[dim.key]?.value ?? ""}
+        onValueChange={value => setEdits(current => ({ ...current, [dim.key]: { value, unit: current[dim.key]?.unit ?? dim.unit ?? "mm" } }))} />
+        <input aria-label={`Unità ${dim.label}`} value={edits[dim.key]?.unit ?? dim.unit ?? "mm"}
+          onChange={event => setEdits(current => ({ ...current, [dim.key]: { value: current[dim.key]?.value ?? "", unit: event.target.value } }))} />
+        <button type="button" disabled={busy || !Number.isFinite(Number(edits[dim.key]?.value)) || !edits[dim.key]?.value || !edits[dim.key]?.unit}
+          onClick={() => void act(() => correctPaperSketch(shown, dim.key, Number(edits[dim.key].value), edits[dim.key].unit))}>Correggi</button></div>
+    </li>)}</ul>
+    <label>Destinazione <select aria-label="Destinazione schizzo" value={destination}
+      disabled={busy || Boolean(shown.confirmed_destination) || shown.handoff_state !== "idle"}
+      onChange={event => {
+        const nextDest = event.target.value as "cad" | "process";
+        setDestination(nextDest);
+        if (nextDest !== "process") setProcessBase(null);
+        setError(null);
+        setResult(null);
+      }}>
+      <option value="cad">CAD</option><option value="process">Process</option>
+    </select></label>
+    {destination === "process" ? (
+      <p className="jarvis-paper-sketch-base" role="status">
+        {processBase
+          ? (processBase.revision === "new" || !processBase.draftId
+            ? `Base Process: nuovo flowsheet (new)${processBase.summary ? ` · ${processBase.summary}` : ""}`
+            : `Base Process: bozza ${processBase.draftId.slice(0, 8)} · revisione ${processBase.revision.slice(0, 12)}${processBase.summary ? ` · ${processBase.summary}` : ""}`)
+          : "Caricamento base Process…"}
+      </p>
+    ) : null}
+    <PaperSketchContents sketch={shown} destination={destination} />
+    {missing.length ? <p role="status">Dimensioni richieste ancora illeggibili: {missing.join(", ")}</p> : null}
+    {shown.handoff_state === "dismissed" ? <p role="status">Interpretazione scartata. Le normali azioni CAD e Process sono di nuovo disponibili.</p> : null}
+    {shown.handoff_state === "failed" ? <p role="alert">Creazione bozza interrotta dopo l&apos;avvio della modifica{shown.handoff_error ? `: ${shown.handoff_error}` : ""}. Verifica le bozze esistenti o scarta questo schizzo.</p> : null}
+    <div className="jarvis-action-card__buttons">
+      <button type="button" disabled={busy || Boolean(missing.length) || shown.handoff_state !== "idle" || Boolean(shown.confirmed_destination) || (destination === "process" && !processBase)}
+        onClick={() => void act(() => confirmPaperSketch(shown, destination, baseRevision, draftId))}>Conferma revisione {shown.revision.slice(0, 8)} per {destination === "cad" ? "CAD" : "Process"}</button>
+      <button type="button" disabled={busy || Boolean(missing.length) || shown.confirmed_destination !== destination || shown.handoff_state !== "idle" || (destination === "process" && !processBase)}
+        onClick={() => void act(() => handoffPaperSketch(shown, destination, baseRevision, draftId))}>Crea bozza {destination === "cad" ? "CAD" : "Process"}</button>
+      <button type="button" className="jarvis-link-button" disabled={busy || (shown.handoff_state !== "idle" && shown.handoff_state !== "failed")}
+        onClick={() => void act(() => dismissPaperSketch(shown))}>Scarta schizzo</button>
+    </div>
+    {error ? <p role="alert">{error}</p> : null}{result ? <p role="status">{result}</p> : null}
+  </section>;
+}
 
 function ColoredDiff({ text }: Readonly<{ text: string }>) {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
@@ -156,7 +319,7 @@ function CadSketchCard({
   );
 }
 
-export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUndo, technicalDetails, technicalInfo }: Props) {
+export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUndo, paperSketch, processSurface, processRevision, onPaperChanged, technicalDetails, technicalInfo }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
   const run = async (id: string, fn: (actionId: string) => Promise<void>) => {
@@ -174,13 +337,14 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
     }
     finally { setBusyId(null); }
   };
-  if (!actions.length && !technicalDetails && !technicalInfo) return null;
+  if (!actions.length && !technicalDetails && !technicalInfo && !paperSketch) return null;
   const details = [
     technicalDetails,
     actions.length ? JSON.stringify(actions.map(({ request, request_digest, origin, result_revision }) => ({ request, request_digest, origin, result_revision })), null, 2) : null,
     technicalInfo ? JSON.stringify(technicalInfo, null, 2) : null
   ].filter(Boolean).join("\n\n");
   return <div className="jarvis-action-list">
+    {paperSketch ? <PaperSketchCard initial={paperSketch} processSurface={processSurface} processRevision={processRevision} onChanged={onPaperChanged} /> : null}
     {actions.map((action) => {
       const presentation = actionStatePresentation(action.state);
       const cardReason = (action.state === "refused" || action.state === "stale") && action.reason
