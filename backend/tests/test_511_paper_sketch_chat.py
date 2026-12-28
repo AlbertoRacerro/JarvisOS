@@ -1227,3 +1227,80 @@ def test_correct_clears_stale_draft_metadata_and_pruning_protects_active_sketche
         correct(ws2, thread2, SketchCorrection(revision=shown2["revision"], key="flow", value=7, unit="kg/s"))
     after_dirs = {p.name for p in sketches_root.iterdir() if p.is_dir()}
     assert after_dirs == before_dirs
+
+
+def test_cad_draft_tool_validation_error_uses_valid_reason_code_and_refusal_note() -> None:
+    """Validation errors in jarvis_cad_draft must return a valid ReasonCode + refusal note, not capability_denied."""
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.agents.hermes.supervisor import (
+        _HERMES_BLUECAD_DRAFT_CAPABILITY,
+        dispatch_tool,
+        refusal_message,
+    )
+    from app.modules.ai.agent_contracts import (
+        AgentSessionRef,
+        CapabilityGrantRef,
+        CapabilityScope,
+        StructuredToolCall,
+    )
+
+    ws, thread_id, interaction_id = _session()
+    now = datetime.now(UTC)
+    ref = AgentSessionRef(
+        workspace_id=ws,
+        jarvis_thread_id=thread_id,
+        hermes_session_id="hermes-sess-511-err",
+        profile_id="default",
+        upstream_revision="rev-1",
+        generation=1,
+    )
+    grant = CapabilityGrantRef(
+        grant_id="grant-cad-draft-err",
+        capability_id=_HERMES_BLUECAD_DRAFT_CAPABILITY.capability_id,
+        issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id=ws, jarvis_thread_id=thread_id),
+        issued_at=now - timedelta(seconds=5),
+        expires_at=now + timedelta(minutes=5),
+        constraints={"surface": "process"},
+    )
+    # Invalid interpretation: unreadable dimension mistakenly includes a unit
+    bad_interpretation = {
+        "name": "Test tube",
+        "draft_note": "Side view",
+        "view": "side",
+        "dimensions": [
+            {
+                "key": "s",
+                "label": "Wall thickness",
+                "value": None,
+                "unit": "mm",
+                "provenance": "unreadable",
+                "required_for": ["cad"],
+            }
+        ],
+    }
+    call = StructuredToolCall(
+        call_id="call-cad-bad-interp",
+        capability_id=_HERMES_BLUECAD_DRAFT_CAPABILITY.capability_id,
+        grant_id=grant.grant_id,
+        correlation_id="corr-cad-bad-interp",
+        session_ref=ref,
+        arguments={
+            "base_revision": "new",
+            "op": "interpret_paper_sketch",
+            "interpretation": bad_interpretation,
+        },
+        requested_at=now,
+        deadline_at=now + timedelta(seconds=60),
+    )
+    result = dispatch_tool(
+        call,
+        live_grants={grant.grant_id: grant},
+        tool_name="jarvis_cad_draft",
+        interaction_id=interaction_id,
+    )
+    assert result.status == "refused"
+    assert result.error_code == "invalid_or_unavailable_action"
+    note = refusal_message(call, result.error_code)
+    assert note is not None and "unreadable" in note.lower()

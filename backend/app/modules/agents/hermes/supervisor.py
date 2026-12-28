@@ -43,7 +43,7 @@ from app.modules.agents.hermes.message_budget import (
     newest_part,
     preserve_local_messages,
 )
-from app.modules.agents.hermes.refusals import take_refusal
+from app.modules.agents.hermes.refusals import note_refusal, take_refusal
 from app.modules.agents.hermes.test_time_compute import (
     AttemptCandidate,
     resolve_test_time_attempts,
@@ -2218,7 +2218,16 @@ def _cad_draft_tool(call: StructuredToolCall, workspace_id: str, error: str, int
             "sketch": outcome.sketch.model_dump(mode="json") if outcome.sketch else None,
         }, error
     except (KeyError, TypeError, ValueError, service.ActionError, NotImplementedError) as exc:
-        return None, f"invalid_or_unavailable_action: {exc}"
+        from pydantic import ValidationError
+
+        if isinstance(exc, KeyError):
+            missing = exc.args[0] if exc.args else "field"
+            note_refusal(call.call_id, f"missing required field: {missing}")
+        elif isinstance(exc, ValidationError):
+            note_refusal(call.call_id, exc)
+        else:
+            note_refusal(call.call_id, str(exc))
+        return None, "invalid_or_unavailable_action"
 
 
 def _surface_ref_from_constraints(constraints: dict[str, Any]) -> Any:
