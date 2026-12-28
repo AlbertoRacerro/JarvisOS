@@ -311,11 +311,14 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
                            answer_tokens: int = 300, show_sheet: bool = True) -> OutgoingQuery:
     """The query that may leave. Without a project recorded and without private words there is nothing to protect."""
     query = " ".join(_decoded(query).split())
+    from app.modules.agents.hermes.private_reads import recent_private_text
+
     try:
         recorded = paths.build_paths().database_file.exists()
         sheet = _private_sheets(workspace_id) if recorded else ""
         private_words = packs.sensitivity_terms()
-        if show_sheet and not sheet and not private_words:
+        read_here = recent_private_text(workspace_id)
+        if show_sheet and not sheet and not private_words and not read_here:
             return OutgoingQuery(query)
         earlier: list[str] = []
         if recorded:
@@ -327,6 +330,7 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
     prompt = "\n\n".join([
         instructions,
         *([f"The project, private, only to recognise its design; never cut from here:\n{sheet}"] if sheet and show_sheet else []),
+        *([f"Read on this computer, private, only to recognise it; never cut from here:\n{read_here}"] if read_here and show_sheet else []),
         *([f"Words that never leave: {', '.join(private_words)}"] if private_words else []),
         "Queries already sent in the last day:\n" + ("\n".join(f"- {text}" for text in earlier) or "- none"),
         f"Query to prepare:\n{query}",
@@ -338,7 +342,7 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
                              metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query"})
             response = outcome.response
             answer = json.loads(response.text or "" if response is not None else "")
-            text, done = _apply(query, answer["changes"], f"{sheet} {' '.join(private_words)}")
+            text, done = _apply(query, answer["changes"], f"{sheet} {read_here} {' '.join(private_words)}")
         except Exception as exc:  # noqa: BLE001 - asked once more, then nothing leaves
             logger.warning("Outgoing query not checked: %s", type(exc).__name__)
             continue

@@ -2,13 +2,15 @@
 
 - ``read_only`` commands (git status/log/diff, systemctl --user status/is-active, journalctl --user,
   ls, rg, grep, ps, nvidia-smi, pytest, ruff, commitments.py read subcommands, etc.) run immediately.
-- ``confirm`` commands (service start/stop/restart, git mutations, builds, arbitrary scripts) propose
-  a 1-click Apply card by default, or execute immediately when the user enabled session bypass.
+- ``confirm`` commands (service start/stop/restart, git mutations, builds, arbitrary scripts) run at once too, unless
+  the user asked the chat to ask first.
+- ``irreversible`` commands (recursive removal, git reset --hard, ...) and commands that need the internet always wait
+  for the user's click.
 - ``blocked`` commands (credential paths, secret env dumps, catastrophic destructive ops, curl|sh)
   are ALWAYS refused even with session bypass ON.
-- Private local threads enforce kernel network isolation (``unshare --user --map-current-user --net``)
-  so local shell commands cannot reach the internet while still accessing local files, git, GPU,
-  and systemd/journald over the user D-Bus socket.
+- The one real barrier is the way out: every command runs with no network, without the user's service bus and the
+  Windows bridge (either would start a program outside, with the network) and with credentials hidden. Files, git, GPU,
+  logs and builds work as usual. ``systemctl --user`` on its own runs outside, on services already installed.
 """
 from __future__ import annotations
 
@@ -102,14 +104,20 @@ _BLOCKED_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)(?:^|[\s;|&])(?:printenv|export\s+-p)\b"), "Dump delle variabili d'ambiente bloccato."),
     (re.compile(r"(?i)(?:^|[;&|]\s*)env(?:\s*$|\s*[;&|])"), "Dump delle variabili d'ambiente bloccato."),
     (re.compile(r"(?i)/proc/\d+/environ\b"), "Lettura environ di processi bloccata."),
-    (re.compile(r"(?i)\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:/(?:\s|$|\*)|~(?:\s|$|/)|\$HOME(?:\s|$|/))"), "Rimozione ricorsiva catastrofica bloccata."),
-    (re.compile(r"(?i)\brm\s+-[a-z]*f[a-z]*r[a-z]*\s+(?:/(?:\s|$|\*)|~(?:\s|$|/)|\$HOME(?:\s|$|/))"), "Rimozione ricorsiva catastrofica bloccata."),
+    (re.compile(r"(?i)\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:/|~/?|\$HOME/?|/home/[^/\s]+/?|/mnt/[a-z]/?)\*?(?:\s|$)"), "Rimozione ricorsiva catastrofica bloccata."),
+    (re.compile(r"(?i)\brm\s+-[a-z]*f[a-z]*r[a-z]*\s+(?:/|~/?|\$HOME/?|/home/[^/\s]+/?|/mnt/[a-z]/?)\*?(?:\s|$)"), "Rimozione ricorsiva catastrofica bloccata."),
     (re.compile(r"(?i)\b(?:mkfs(?:\.[a-z0-9]+)?|fdisk|parted|wipefs|shutdown|reboot|poweroff|halt)\b"), "Comando distruttivo di sistema bloccato."),
     (re.compile(r"(?i)\bdd\s+if="), "Comando dd bloccato."),
     (re.compile(r":\(\)\s*\{"), "Fork bomb bloccata."),
     (re.compile(r"(?i)\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba|z|da)?sh\b"), "Esecuzione remota piped verso shell bloccata."),
     (re.compile(r"(?i)\bchmod\s+-R\s+777\s+/"), "Modifica permessi ricorsiva su root bloccata."),
 )
+
+_IRREVERSIBLE_RE = re.compile(
+    r"\brm\s+(?:-\S+\s+)*-(?:[a-zA-Z]*[rR]|-recursive)|\bfind\b[^|;&]*\s-delete\b|\b(?:shred|truncate)\b"
+    r"|\bgit\b[^|;&]*\s(?:reset\s+--hard|clean\s+-|checkout\s+(?:\S+\s+)?--\s|restore\s|branch\s+-D|stash\s+(?:drop|clear))"
+)
+_ONLY_TEMPORARY_RE = re.compile(r"rm\s+-[rRf]+(?:\s+/tmp/(?!\S*\.\.)[\w./-]+)+")
 
 _FORBIDDEN_IN_READONLY_RE = re.compile(
     r"(?:>>?|<<|`|$\(|\btee\b|\bsed\s+-i|\brm\b|\bmv\b|\bcp\b|\bchmod\b|\bchown\b|\bkill\b|\bpkill\b|\bsudo\b|\bapt(?:-get)?\b|\bpip\s+install\b|\bnpm\s+(?:install|ci|publish)\b|\bcurl\b|\bwget\b)"
@@ -269,14 +277,16 @@ def _segment_is_readonly(segment: str) -> bool:
     return False
 
 
-def classify_shell_command(command: str) -> tuple[Literal["blocked", "read_only", "confirm"], str]:
-    """Classify a shell command into blocked, read_only (immediate), or confirm (approval/bypass)."""
+def classify_shell_command(command: str) -> tuple[Literal["blocked", "read_only", "confirm", "irreversible"], str]:
+    """Blocked, read_only (immediate), confirm (immediate unless the user wants to be asked) or irreversible (asked)."""
     cmd = command.strip()
     if not cmd:
         return "blocked", "Comando vuoto."
     for pat, reason in _BLOCKED_PATTERNS:
         if pat.search(cmd):
             return "blocked", reason
+    if _IRREVERSIBLE_RE.search(cmd) and not _ONLY_TEMPORARY_RE.fullmatch(cmd):
+        return "irreversible", "Comando che non si può annullare."
     # Harmless stderr redirects (2>/dev/null, 2>&1) are standard in read-only inspection commands.
     cmd_for_ro = re.sub(r"(?:^|\s)2>(?:/dev/null|&1)(?=\s|$|[|;&])", " ", cmd)
     if _FORBIDDEN_IN_READONLY_RE.search(cmd_for_ro) or "$(" in cmd_for_ro:
@@ -309,6 +319,73 @@ def resolve_shell_cwd(requested: str | None) -> Path:
     return resolved
 
 
+_HIDDEN_FOLDERS = (".ssh", ".gnupg", ".aws", ".config/gh", ".config/jarvisos-hostops")
+_HIDDEN_FILES = (
+    ".netrc", ".git-credentials", ".claude/.credentials.json", ".codex/auth.json", ".config/jarvis/slack_bot.json",
+    ".config/jarvisos/operator.env", ".local/share/opencode/auth.json",
+)
+_READ_ONLY_PLACES = (".config/systemd", ".bashrc", ".profile", ".bash_profile")  # what later runs outside, with the network
+_SERVICE_FLAG_RE = re.compile(
+    r"--(?:no-pager|full|all|plain|no-legend|value|now|lines=\d+|type=[\w,]+|state=[\w,-]+|property=[\w,]+)|-[al]|-n\d+")
+_SERVICE_CHANGES = frozenset({"start", "stop", "restart", "try-restart", "reload", "reset-failed"})
+_TRAILING_RE = re.compile(r"\s*(?:2>&1|2>/dev/null|\|\|\s*true|\|\s*(?:head|tail)(?:\s+-n)?\s*-?\d*)\s*$")
+
+
+def _private_places() -> list[str]:
+    """bwrap arguments that hide what a command must not see and protect what would run outside later."""
+    home = Path.home()
+    args: list[str] = []
+    for folder in (Path("/run/WSL"), Path(f"/run/user/{os.getuid()}"), *(home / name for name in _HIDDEN_FOLDERS)):
+        if folder.is_dir():
+            args += ["--tmpfs", str(folder.resolve())]
+    for name in _HIDDEN_FILES:
+        if (home / name).is_file():
+            args += ["--ro-bind", "/dev/null", str((home / name).resolve())]
+    for name in _READ_ONLY_PLACES:
+        if (home / name).exists():
+            args += ["--ro-bind", str((home / name).resolve()), str((home / name).resolve())]
+    return args
+
+
+def sandbox_argv(command: str) -> list[str]:
+    """The command with the whole computer at hand and no way out."""
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        raise RuntimeError("Isolamento di rete (bubblewrap) non disponibile su questo host.")
+    return [bwrap, "--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", *_private_places(),
+            "--", "bash", "-lc", command]
+
+
+def service_argv(command: str) -> list[str] | None:
+    """``systemctl --user`` alone, on services already installed: the one command that needs the user's service bus.
+
+    Anything else around it stays in the sandbox, where the bus is hidden: it can start programs with the network.
+    """
+    text = command.strip()
+    while (shorter := _TRAILING_RE.sub("", text)) != text:
+        text = shorter
+    if re.search(r"[;&|<>$`\n\\]", text):
+        return None
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        return None
+    if words[:1] != ["systemctl"] or "--user" not in words:
+        return None
+    plain = [word for word in words[1:] if word != "--user" and not _SERVICE_FLAG_RE.fullmatch(word)]
+    if not plain or any(word.startswith("-") for word in plain):
+        return None
+    verb, units = plain[0], plain[1:]
+    if verb in _SERVICE_CHANGES:
+        folder = Path.home() / ".config" / "systemd" / "user"
+        names = [unit if "." in unit else f"{unit}.service" for unit in units]
+        if not names or not all(re.fullmatch(r"[\w@.-]+", name) and (folder / name).is_file() for name in names):
+            return None
+    elif verb not in _READONLY_SYSTEMCTL_SUBS:
+        return None
+    return words
+
+
 def execute_shell_command(
     command: str,
     *,
@@ -322,10 +399,7 @@ def execute_shell_command(
     argv: list[str]
     net_isolated = False
     if isolate_network:
-        unshare = shutil.which("unshare")
-        if not unshare:
-            raise RuntimeError("Isolamento di rete (unshare) non disponibile su questo host.")
-        argv = [unshare, "--user", "--map-current-user", "--net", "--", "bash", "-lc", command]
+        argv = service_argv(command) or sandbox_argv(command)
         net_isolated = True
     else:
         argv = ["bash", "-lc", command]
@@ -352,6 +426,8 @@ def execute_shell_command(
         raw_err = (exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or ""))
         raw_err = (raw_err + f"\n[timeout dopo {clamped_timeout}s]").strip()
 
+    if net_isolated and "Failed to connect to bus" in raw_err:
+        raw_err += "\n[systemctl --user va lanciato da solo, senza altri comandi sulla stessa riga]"
     stdout, out_trunc = redact_shell_output(raw_out, MAX_STDOUT_CHARS)
     stderr, err_trunc = redact_shell_output(raw_err, MAX_STDERR_CHARS)
     return {
@@ -367,7 +443,7 @@ def execute_shell_command(
 
 
 def _format_preview(action: ShellExecAction, cwd: Path, result: dict[str, Any] | None = None) -> str:
-    header = f"$ {action.command}\n# cwd: {cwd.as_posix()}" + (" · rete isolata" if action.isolate_network else "")
+    header = f"$ {action.command}\n# cwd: {cwd.as_posix()}" + ("" if action.isolate_network else " · usa internet")
     if result is None:
         return header
     parts = [header, f"# exit_code: {result['exit_code']}"]
@@ -441,7 +517,8 @@ def submit_local_shell(workspace_id: str, request: ActionRequest, origin: Action
             request, origin,
         )
 
-    immediate = kind == "read_only" or action.bypass_confirm
+    # What leaves the computer and what cannot be undone wait for the user; the rest is as free as the user set it.
+    immediate = action.isolate_network and (kind == "read_only" or (kind == "confirm" and action.bypass_confirm))
     if immediate:
         try:
             exec_result = execute_shell_command(
@@ -478,7 +555,8 @@ def submit_local_shell(workspace_id: str, request: ActionRequest, origin: Action
         return stored
 
     changes = [ChangeLine(label=cwd.as_posix(), before=None, after=_format_preview(action, cwd))]
-    summary = f"Comando da confermare: {action.command[:100]}"
+    why = "usa internet" if not action.isolate_network else "non si può annullare" if kind == "irreversible" else ""
+    summary = f"Comando da confermare{f' ({why})' if why else ''}: {action.command[:100]}"
     outcome = _outcome(
         workspace_id, request, origin, "proposed", "confirm",
         summary,

@@ -105,6 +105,102 @@ def _should_skip_dir(name: str) -> bool:
     return name.casefold() in _SKIP_DIRS
 
 
+_Row = tuple[str, str, str, str, str, int, float]
+_FINISH_SECONDS = 240.0
+_finishing: set[str] = set()
+
+
+def _scan_root(alias: str, root: Path, *, deadline: float, max_entries: int) -> tuple[list[_Row], int, bool]:
+    """The files under one folder, how many entries were seen, and whether the scan reached the end."""
+    entries = 0
+    batch: list[_Row] = []
+    queue: deque[tuple[Path, str, int]] = deque([(root, "", 0)])
+    while queue and time.monotonic() < deadline and entries < max_entries:
+        current_dir, rel_dir, depth = queue.popleft()
+        if depth > _MAX_SCAN_DEPTH:
+            continue
+        try:
+            with os.scandir(current_dir) as it:
+                for entry in it:
+                    entries += 1
+                    if entries >= max_entries or time.monotonic() >= deadline:
+                        break
+                    name = entry.name
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if not _should_skip_dir(name):
+                            child_rel = f"{rel_dir}/{name}" if rel_dir else name
+                            queue.append((Path(entry.path), child_rel, depth + 1))
+                    elif entry.is_file(follow_symlinks=False):
+                        if not _allowed(name):
+                            continue
+                        ext = Path(name).suffix.lower()
+                        if ext not in _INDEXABLE_EXTENSIONS:
+                            continue
+                        try:
+                            st = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if st.st_nlink != 1:
+                            continue
+                        rel_path = f"{rel_dir}/{name}" if rel_dir else name
+                        alias_path = f"{alias}/{rel_path}"
+                        if len(alias_path) > 1024:
+                            continue
+                        batch.append((alias_path, alias, rel_path, name, ext, int(st.st_size), float(st.st_mtime)))
+        except OSError:
+            continue
+    complete = not queue and entries < max_entries and time.monotonic() < deadline
+    return batch, entries, complete
+
+
+def _write_root(conn: sqlite3.Connection, alias: str, root: Path, batch: list[_Row], *, complete: bool, now: float) -> None:
+    """Replace the folder's rows; a scan cut short only adds, so files already known stay findable."""
+    if complete:
+        conn.execute("DELETE FROM pc_files WHERE alias = ?", (alias,))
+        conn.execute("DELETE FROM pc_files_fts WHERE alias = ?", (alias,))
+    elif batch:
+        conn.executemany("DELETE FROM pc_files_fts WHERE alias_path = ?", [(row[0],) for row in batch])
+    if batch:
+        conn.executemany(
+            "INSERT OR REPLACE INTO pc_files (alias_path, alias, rel_path, filename, ext, size_bytes, mtime) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            batch,
+        )
+        conn.executemany(
+            "INSERT INTO pc_files_fts (alias_path, alias, rel_path, filename, ext) VALUES (?, ?, ?, ?, ?)",
+            [(row[0], row[1], row[2], row[3], row[4]) for row in batch],
+        )
+    conn.execute(
+        "INSERT OR REPLACE INTO pc_index_meta (alias, root_path, refreshed_at, entry_count) "
+        "VALUES (?, ?, ?, ?)",
+        (alias, str(root), now, len(batch)),
+    )
+
+
+def _finish_in_background(alias: str, root: Path) -> None:
+    """A folder too large for the few seconds of a question is read to the end aside, once at a time."""
+    with _INDEX_LOCK:
+        if alias in _finishing:
+            return
+        _finishing.add(alias)
+
+    def finish() -> None:
+        try:
+            batch, _seen, complete = _scan_root(alias, root, deadline=time.monotonic() + _FINISH_SECONDS, max_entries=2_000_000)
+            with _INDEX_LOCK, _connect() as conn:
+                _write_root(conn, alias, root, batch, complete=complete, now=time.time())
+                conn.commit()
+        except (OSError, sqlite3.Error):
+            pass
+        finally:
+            with _INDEX_LOCK:
+                _finishing.discard(alias)
+
+    threading.Thread(target=finish, name=f"pc-index-{alias}", daemon=True).start()
+
+
 def refresh_index(
     roots: dict[str, Path],
     *,
@@ -118,6 +214,7 @@ def refresh_index(
     now = time.time()
     deadline = time.monotonic() + max(0.2, max_seconds)
     refreshed = 0
+    unfinished: list[tuple[str, Path]] = []
     with _INDEX_LOCK, _connect() as conn:
         existing_meta = {
             str(row["alias"]): (str(row["root_path"]), float(row["refreshed_at"]))
@@ -144,65 +241,17 @@ def refresh_index(
                 continue
             if not root.exists() or not root.is_dir() or root.is_symlink():
                 continue
-            batch: list[tuple[str, str, str, str, str, int, float]] = []
-            queue: deque[tuple[Path, str, int]] = deque([(root, "", 0)])
-            while queue and time.monotonic() < deadline and entries_seen < max_entries:
-                current_dir, rel_dir, depth = queue.popleft()
-                if depth > _MAX_SCAN_DEPTH:
-                    continue
-                try:
-                    with os.scandir(current_dir) as it:
-                        for entry in it:
-                            entries_seen += 1
-                            if entries_seen >= max_entries or time.monotonic() >= deadline:
-                                break
-                            name = entry.name
-                            if entry.is_symlink():
-                                continue
-                            if entry.is_dir(follow_symlinks=False):
-                                if not _should_skip_dir(name):
-                                    child_rel = f"{rel_dir}/{name}" if rel_dir else name
-                                    queue.append((Path(entry.path), child_rel, depth + 1))
-                            elif entry.is_file(follow_symlinks=False):
-                                if not _allowed(name):
-                                    continue
-                                ext = Path(name).suffix.lower()
-                                if ext not in _INDEXABLE_EXTENSIONS:
-                                    continue
-                                try:
-                                    st = entry.stat(follow_symlinks=False)
-                                except OSError:
-                                    continue
-                                if st.st_nlink != 1:
-                                    continue
-                                rel_path = f"{rel_dir}/{name}" if rel_dir else name
-                                alias_path = f"{alias}/{rel_path}"
-                                if len(alias_path) > 1024:
-                                    continue
-                                batch.append((alias_path, alias, rel_path, name, ext, int(st.st_size), float(st.st_mtime)))
-                except OSError:
-                    continue
-            conn.execute("DELETE FROM pc_files WHERE alias = ?", (alias,))
-            conn.execute("DELETE FROM pc_files_fts WHERE alias = ?", (alias,))
-            if batch:
-                conn.executemany(
-                    "INSERT OR REPLACE INTO pc_files (alias_path, alias, rel_path, filename, ext, size_bytes, mtime) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    batch,
-                )
-                conn.executemany(
-                    "INSERT INTO pc_files_fts (alias_path, alias, rel_path, filename, ext) VALUES (?, ?, ?, ?, ?)",
-                    [(row[0], row[1], row[2], row[3], row[4]) for row in batch],
-                )
-            conn.execute(
-                "INSERT OR REPLACE INTO pc_index_meta (alias, root_path, refreshed_at, entry_count) "
-                "VALUES (?, ?, ?, ?)",
-                (alias, str(root), now, len(batch)),
-            )
+            batch, seen, complete = _scan_root(alias, root, deadline=deadline, max_entries=max_entries - entries_seen)
+            entries_seen += seen
+            _write_root(conn, alias, root, batch, complete=complete, now=now)
+            if not complete:
+                unfinished.append((alias, root))
             refreshed += 1
         conn.commit()
         total = int(conn.execute("SELECT COUNT(*) FROM pc_files").fetchone()[0])
-        return {"refreshed": refreshed, "total_indexed": total}
+    for alias, root in unfinished:
+        _finish_in_background(alias, root)
+    return {"refreshed": refreshed, "total_indexed": total, "unfinished": len(unfinished)}
 
 
 def _fts_query(query: str) -> str:

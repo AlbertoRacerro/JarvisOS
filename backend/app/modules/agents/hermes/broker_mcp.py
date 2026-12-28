@@ -1518,7 +1518,7 @@ _MEMORY_ACT_TOOL = {
 _FILE_EDIT_TOOL = {
     "name": "jarvis_file_edit",
     "description": (
-        "Propose (or apply immediately when session bypass is enabled) guarded text/Markdown/code edits or new files "
+        "Apply text/Markdown/code edits or new files (they wait for a click only when the user asked to be asked) "
         "in allowed local PC roots, with unified diff, automatic backup, and Undo."
     ),
     "inputSchema": {
@@ -1569,10 +1569,11 @@ _SHELL_TOOL = {
     "name": "jarvis_shell",
     "description": (
         "Run a local bash command on the user's machine (local routes with PC access enabled). "
-        "Read-only commands (systemctl --user status/is-active, journalctl --user, git status/log/diff, "
-        "pytest, ruff check, nvidia-smi, ls, rg, grep, commitments.py list/show, relay_continuity.py status) "
-        "run immediately; mutating commands (start/stop/restart services, git commit, builds, scripts) "
-        "propose a 1-click Apply card or run immediately when session bypass is ON. Secrets and catastrophic ops are blocked."
+        "Same freedom as a developer's terminal: read and edit files, git, tests, builds, scripts, GPU, logs. "
+        "The network is closed: for a command that needs the internet (git push, curl, installs) set network=true, and it "
+        "waits for the user's click; so do removals that cannot be undone. "
+        "systemctl --user (status, start, stop, restart) works only as a command on its own line. "
+        "For work longer than 120 s start it with nohup ... > log 2>&1 & and read the log. Credentials are hidden."
     ),
     "inputSchema": {
         "type": "object",
@@ -1581,6 +1582,7 @@ _SHELL_TOOL = {
             "command": {"type": "string", "minLength": 1, "maxLength": 4000},
             "cwd": {"type": "string", "maxLength": 1024},
             "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120},
+            "network": {"type": "boolean", "description": "true only when the command needs the internet"},
             "reason": {"type": "string", "maxLength": 240},
         },
         "required": ["grant_id", "command"],
