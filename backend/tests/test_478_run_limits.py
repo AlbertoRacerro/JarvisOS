@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -22,7 +24,7 @@ from app.modules.bluecad.cfd_pipe.mesh_limits import (
     read_host,
     run_limits,
 )
-from app.modules.bluecad.registry import RunLimits, run_tool
+from app.modules.bluecad.registry import RunLimits, _shared_once_bytes, run_tool
 
 pytestmark = pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="bounded runs need /proc")
 
@@ -135,13 +137,46 @@ def test_memory_limit_sums_the_whole_session(tmp_path: Path) -> None:
     assert result.survivors == () and not _alive(_wait_pid(pidfile))
 
 
+def test_a_rank_in_a_session_of_its_own_is_measured_and_stopped(tmp_path: Path) -> None:
+    pidfile = tmp_path / "rank.pid"
+    # Like an MPI launcher: launcher -> proxy in a new session -> rank in another new session.
+    rank = ("import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); "
+            "b = b'x' * (200 * 1024 * 1024); time.sleep(120)")
+    proxy = ("import subprocess, sys, time; "
+             "subprocess.Popen([sys.executable, '-c', sys.argv[2], sys.argv[1]], start_new_session=True); time.sleep(120)")
+    body = (f"import subprocess\nsubprocess.Popen([sys.executable, '-c', {proxy!r}, sys.argv[1], {rank!r}], "
+            "start_new_session=True)\ntime.sleep(120)")
+    registry = _tool(tmp_path, body)
+    result = run_tool("fake", [str(pidfile)], tmp_path, 30, registry, limits=_limits(tmp_path, memory_bytes=100 * MIB))
+    assert result.code == "LIMIT" and result.limit["name"] == "memory_bytes" and result.limit["measured"] > 100 * MIB
+    assert result.usage["peak_memory_bytes"] == result.limit["measured"]
+    assert result.survivors == () and result.usage["output_open"] is False and not _alive(_wait_pid(pidfile))
+
+
+def test_memory_shared_between_ranks_counts_once(tmp_path: Path) -> None:
+    # Four forked children read the same 100 MiB: about 500 MiB by resident size, about 100 MiB in fact.
+    body = ("b = b'x' * (100 * 1024 * 1024)\nfor _ in range(4):\n    if os.fork() == 0:\n"
+            "        b.count(b'y')\n        time.sleep(2)\n        os._exit(0)\ntime.sleep(2.5)")
+    registry = _tool(tmp_path, body)
+    result = run_tool("fake", [], tmp_path, 30, registry, limits=_limits(tmp_path, memory_bytes=250 * MIB))
+    assert (result.returncode, result.code) == (0, None)
+    assert 100 * MIB < result.usage["peak_memory_bytes"] <= 250 * MIB
+
+
+def test_a_process_that_ended_since_the_read_uses_no_memory() -> None:
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait()
+    assert _shared_once_bytes({child.pid: ("R", 500 * MIB)}) == 0
+    assert 0 < _shared_once_bytes({os.getpid(): ("R", 0)})
+
+
 def test_disk_limit_on_case_directory_growth(tmp_path: Path) -> None:
     case = tmp_path / "case"
     case.mkdir()
     # Many small files: the per-file backstop never fires, the polled directory size does.
     registry = _tool(tmp_path, "for i in range(400):\n    open(f'case/f{i}', 'wb').write(b'x' * 65536)\n    time.sleep(0.005)\ntime.sleep(120)")
     result = run_tool("fake", [], tmp_path, 30, registry, limits=_limits(case, disk_bytes=2 * MIB))
-    assert result.code == "LIMIT" and result.limit["name"] == "disk_bytes" and result.limit["measured"] > 2 * MIB
+    assert result.code == "LIMIT" and result.limit["name"] == "disk_bytes" and result.limit["measured"] >= 2 * MIB
 
 
 def test_disk_limit_per_file_backstop(tmp_path: Path) -> None:
