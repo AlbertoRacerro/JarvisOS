@@ -13,6 +13,11 @@ Drives the product chain in-process on a fresh temporary ``JARVISOS_DATA_ROOT``:
 
     PYTHONPATH=backend backend/.venv/bin/python e2e/euler_iate_validation.py <evidence-dir> \\
         --registry <operator registry yaml> [--suite all|preflight|c2|c3|c4] [--processors 1]
+
+An interrupted Criterion 4 suite is continued into a new evidence directory with
+``--suite c4 --resume-from <earlier evidence dir>`` (``--resume-data-root <dir>`` if that evidence does not record its
+data root). A recorded run is reused only when its candidate, mesh setup and run setup digests equal the current ones,
+so pass the same ``--timeout-s``, ``--processors``, ``--log-mb`` and ``--disk-mb``.
 """
 
 from __future__ import annotations
@@ -1794,6 +1799,16 @@ def _run_c2(
     return out
 
 
+_C3_SOURCES = ("iate_source_wake_entrainment", "iate_source_random_coalescence", "iate_source_turbulent_breakup")
+# Spec 507 Criterion 3 order; the chain stops at the first step that passes.
+C3_STEPS: tuple[tuple[str, dict[str, Any]], ...] = (
+    ("tutorial_defaults", {}),
+    ("fallback_sources_off", dict.fromkeys(_C3_SOURCES, "no")),
+    ("fallback_residual_alpha_1e-4", {**dict.fromkeys(_C3_SOURCES, "yes"), "iate_residual_alpha": 1e-4}),
+    ("fallback_residual_alpha_1e-3", {**dict.fromkeys(_C3_SOURCES, "yes"), "iate_residual_alpha": 1e-3}),
+)
+
+
 def _run_c3(
     project_id: str,
     version_id: str,
@@ -1812,6 +1827,19 @@ def _run_c3(
     active_budget = _resolve_budget(args, budget)
     history: list[dict[str, Any]] = []
     third_note = "third fallback step skipped: gas_residual_alpha was already 0.01"
+    step = C3_STEPS[0][0]
+    comp: dict[str, Any] | None = None
+    mesh_id: str | None = None
+
+    def fallback_fields() -> dict[str, Any]:
+        last = history[-1]
+        return {
+            "third_fallback_note": third_note,
+            "run_identifiers": last["run_identifiers"],
+            "failure_reasons": last["failure_reasons"],
+            "observable_errors": last["observable_errors"],
+            "termination": last["termination"],
+        }
 
     with _budget_scope(active_budget):
         try:
@@ -1845,131 +1873,257 @@ def _run_c3(
                 "log_mb": int(args.log_mb),
                 "disk_mb": int(args.disk_mb),
             }
-            call_timeout = active_budget.next_call_timeout_s(args.timeout_s, context="c3 tutorial_defaults")
-            detail, case_dir = _run_cfd(
-                project_id=project_id, version_id=version_id, component=comp, mesh_id=mesh_id,
-                values=base_vals, timeout_s=call_timeout,
-            )
-        except SuiteBudgetExhausted as exc:
-            ctx = exc.active_context if isinstance(exc.active_context, Mapping) else None
-            out: dict[str, Any] = {
-                "passed": False,
-                "partial": True,
-                "used_step": None,
-                "failed_at": "tutorial_defaults",
-                "stopped_reason": "suite_budget_exhausted",
-                "error": _sanitize_text(str(exc)),
-                "budget": active_budget.snapshot(),
-                "history": history,
-            }
-            if ctx is not None:
-                key = "active_mesh" if ctx.get("kind") == "mesh" else "active_run"
-                out[key] = _sanitize_json_value(ctx, max_items=64)
-                out["run_identifiers"] = ctx.get("identifiers")
-                out["failure_reasons"] = ctx.get("failure_reasons", [])
-                out["observable_errors"] = ctx.get("observable_errors", [])
-                out["termination"] = ctx.get("termination")
-                if ctx.get("limitations"):
-                    out["limitations"] = _sanitize_text_list(ctx["limitations"])
-            return out
-
-        eval_default = _check_euler_run(detail, case_dir, end_time_s=40.0, check_deen_bands=True)
-        history.append({
-            "step": "tutorial_defaults",
-            "state": eval_default["state"],
-            "passed": eval_default["passed"],
-            "checks": eval_default["checks"],
-            "alpha_min": eval_default["alpha_min"],
-            "final_time_s": eval_default["final_time_s"],
-            "obs": eval_default["obs"],
-            "run_identifiers": eval_default["run_identifiers"],
-            "failure_reasons": eval_default["failure_reasons"],
-            "observable_errors": eval_default["observable_errors"],
-            "termination": eval_default["termination"],
-        })
-        if eval_default["passed"]:
-            return {
-                "passed": True,
-                "partial": False,
-                "used_step": "tutorial_defaults",
-                "run_identifiers": eval_default["run_identifiers"],
-                "termination": eval_default["termination"],
-                "history": history,
-            }
-
-        # Spec 507 Criterion 3 fallback: try sources-off first; if even sources-off fails, Criterion 3 fails immediately.
-        sources_off_vals = {
-            **base_vals,
-            "iate_source_wake_entrainment": "no",
-            "iate_source_random_coalescence": "no",
-            "iate_source_turbulent_breakup": "no",
-        }
-        try:
-            fallback_timeout = active_budget.next_call_timeout_s(args.timeout_s, context="c3 fallback_sources_off")
-            detail_off, case_dir_off = _run_cfd(
-                project_id=project_id, version_id=version_id, component=comp, mesh_id=mesh_id,
-                values=sources_off_vals, timeout_s=fallback_timeout,
-            )
+            for step, overrides in C3_STEPS:
+                call_timeout = active_budget.next_call_timeout_s(args.timeout_s, context=f"c3 {step}")
+                detail, case_dir = _run_cfd(
+                    project_id=project_id, version_id=version_id, component=comp, mesh_id=mesh_id,
+                    values={**base_vals, **overrides}, timeout_s=call_timeout,
+                )
+                evaluation = _check_euler_run(detail, case_dir, end_time_s=40.0, check_deen_bands=True)
+                history.append({
+                    "step": step,
+                    "settings_overrides": dict(overrides),
+                    **{key: evaluation[key] for key in (
+                        "state", "passed", "checks", "alpha_min", "final_time_s", "obs", "run_identifiers",
+                        "failure_reasons", "observable_errors", "termination",
+                    )},
+                })
+                if evaluation["passed"]:
+                    out: dict[str, Any] = {
+                        "passed": True,
+                        "partial": False,
+                        "used_step": step,
+                        "run_identifiers": evaluation["run_identifiers"],
+                        "termination": evaluation["termination"],
+                        "history": history,
+                    }
+                    if step != C3_STEPS[0][0]:
+                        out["third_fallback_note"] = third_note
+                    return out
         except SuiteBudgetExhausted as exc:
             ctx = exc.active_context if isinstance(exc.active_context, Mapping) else None
             out = {
                 "passed": False,
                 "partial": True,
                 "used_step": None,
-                "failed_at": "tutorial_defaults",
+                "failed_at": step,
                 "stopped_reason": "suite_budget_exhausted",
                 "error": _sanitize_text(str(exc)),
-                "third_fallback_note": third_note,
-                "run_identifiers": eval_default["run_identifiers"],
-                "failure_reasons": eval_default["failure_reasons"],
-                "observable_errors": eval_default["observable_errors"],
-                "termination": eval_default["termination"],
                 "budget": active_budget.snapshot(),
                 "history": history,
             }
+            out["third_fallback_note"] = third_note
+            out["run_identifiers"] = {
+                "run_id": None,
+                "component_id": comp.get("id") if comp else None,
+                "mesh_run_id": mesh_id,
+            }
+            out["failure_reasons"] = [_sanitize_text(str(exc))]
+            out["observable_errors"] = []
+            out["termination"] = {"state": "not_started", "active": False,
+                                  "limit": {"name": "suite_budget_s", "value": active_budget.overall_budget_s}}
             if ctx is not None:
                 key = "active_mesh" if ctx.get("kind") == "mesh" else "active_run"
                 out[key] = _sanitize_json_value(ctx, max_items=64)
+                out["run_identifiers"] = ctx.get("identifiers") or out["run_identifiers"]
+                out["failure_reasons"] = ctx.get("failure_reasons", out["failure_reasons"])
+                out["observable_errors"] = ctx.get("observable_errors", [])
+                out["termination"] = ctx.get("termination") or out["termination"]
                 if ctx.get("limitations"):
                     out["limitations"] = _sanitize_text_list(ctx["limitations"])
             return out
 
-        eval_off = _check_euler_run(detail_off, case_dir_off, end_time_s=40.0, check_deen_bands=True)
-        history.append({
-            "step": "fallback_sources_off",
-            "state": eval_off["state"],
-            "passed": eval_off["passed"],
-            "checks": eval_off["checks"],
-            "alpha_min": eval_off["alpha_min"],
-            "final_time_s": eval_off["final_time_s"],
-            "obs": eval_off["obs"],
-            "run_identifiers": eval_off["run_identifiers"],
-            "failure_reasons": eval_off["failure_reasons"],
-            "observable_errors": eval_off["observable_errors"],
-            "termination": eval_off["termination"],
-        })
-        if eval_off["passed"]:
-            return {
-                "passed": True,
-                "partial": False,
-                "used_step": "fallback_sources_off",
-                "third_fallback_note": third_note,
-                "run_identifiers": eval_off["run_identifiers"],
-                "termination": eval_off["termination"],
-                "history": history,
-            }
-        return {
-            "passed": False,
-            "partial": False,
-            "used_step": None,
-            "failed_at": "fallback_sources_off",
-            "third_fallback_note": third_note,
-            "run_identifiers": eval_off["run_identifiers"],
-            "failure_reasons": eval_off["failure_reasons"],
-            "observable_errors": eval_off["observable_errors"],
-            "termination": eval_off["termination"],
-            "history": history,
+    return {
+        "passed": False,
+        "partial": False,
+        "used_step": None,
+        "failed_at": history[-1]["step"],
+        **fallback_fields(),
+        "history": history,
+    }
+
+
+def _git_head() -> str:
+    return subprocess.run(["git", "rev-parse", "HEAD"], check=False, cwd=ROOT, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def _current_mesh(project_id: str, version_id: str, component: Mapping[str, Any], mesh_id: str) -> dict[str, Any]:
+    from app.modules.workspaces.design_mesh import get_component_mesh_run
+
+    run = get_component_mesh_run(project_id, version_id, component["id"], mesh_id)
+    return {
+        "candidate_digest": run.get("candidate_digest"),
+        "mesh_setup_digest": run.get("setup_digest"),
+        "cells": (run.get("mesh") or {}).get("cells"),
+    }
+
+
+def _expected_setup_digest(values: Mapping[str, Any]) -> str:
+    """The run setup digest the current code gives the settings ``_run_cfd`` would save."""
+    from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
+        admit_generic_flow_settings,
+    )
+
+    return admit_generic_flow_settings(values, {key: "user" for key in values}).setup_digest
+
+
+def _complete_plane(plane: Any) -> bool:
+    return isinstance(plane, Mapping) and "central_d32_m" in plane and "half_window_rel_diff" in plane
+
+
+def _case_complete(case_dir: Path, settings: Mapping[str, Any]) -> bool:
+    """True when the case still holds its mesh and every write of the averaging window."""
+    from app.modules.bluecad.cfd_pipe.euler_euler_execution import _numeric_dir
+
+    if not (case_dir / "constant" / "polyMesh" / "points").is_file():
+        return False
+    start, end = float(settings["averaging_start_s"]), float(settings["end_time_s"])
+    interval = float(settings["write_interval_s"])
+    steps = round((end - start) / interval)
+    if steps < 1 or not math.isclose(start + steps * interval, end, abs_tol=1e-7):
+        return False
+    written = [
+        t for path in case_dir.iterdir()
+        if (t := _numeric_dir(path)) is not None and start <= t <= end
+        and (path / "alpha.air").is_file() and (path / "d.air").is_file()
+    ]
+    return all(any(math.isclose(t, start + index * interval, abs_tol=1e-7) for t in written)
+               for index in range(steps + 1))
+
+
+class ResumeSource:
+    """Read-only view of the finished Criterion 4 runs of an earlier suite, found again by their three digests."""
+
+    _ID_RE = re.compile(r"[A-Za-z0-9_-]+")
+    _DIGESTS = ("candidate_digest", "mesh_setup_digest", "setup_digest")
+
+    def __init__(self, evidence: Path, data_root: Path | None = None) -> None:
+        checkpoint = json.loads((evidence / "c4_checkpoint.json").read_text(encoding="utf-8"))
+        summary_path = evidence / "summary.json"
+        summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
+        if not isinstance(checkpoint, dict) or not isinstance(summary, dict):
+            raise TypeError("checkpoint and summary must be JSON objects")
+        self.name = evidence.name
+        self.head = str(checkpoint.get("head") or summary.get("head") or "unknown")
+        recorded = checkpoint.get("data_root") or summary.get("data_root")
+        self.data_roots = [Path(root) for root in (recorded, data_root) if root]
+        self._runs: dict[tuple[str, ...], dict[str, Any]] = {}
+        self._positions: dict[tuple[Any, int], Mapping[str, Any]] = {}
+        trials = [(trial, True) for trial in checkpoint.get("completed_trials") or []]
+        if isinstance(checkpoint.get("active_trial"), Mapping):
+            trials.append((checkpoint["active_trial"], False))
+        for trial, completed in trials:
+            iterations = trial.get("fit_iterations") or []
+            for index, record in enumerate(iterations):
+                self._positions[(trial.get("trial_id"), index)] = record
+                if record.get("data_root"):
+                    self.data_roots.append(Path(record["data_root"]))
+                ids = record.get("identifiers") or {}
+                digests = tuple(ids.get(name) for name in self._DIGESTS)
+                if not all(digests):
+                    continue
+                last = completed and index == len(iterations) - 1
+                entry = {
+                    "record": record,
+                    "completed_at": trial.get("completed_at") if last else None,
+                    "plane_070": (trial.get("measured") or {}).get("plane_070") if last else None,
+                }
+                if digests not in self._runs or last:
+                    self._runs[digests] = entry
+        self.data_roots = list(dict.fromkeys(root.resolve() for root in self.data_roots))
+
+    def recorded_plane_070(self, record: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        ids = record.get("identifiers") or {}
+        entry = self._runs.get(tuple(ids.get(name) for name in self._DIGESTS))
+        return entry["plane_070"] if entry else None
+
+    def _why_not(self, trial_id: str, iteration: int, digests: Sequence[str], settings: Mapping[str, Any]) -> str:
+        old = self._positions.get((trial_id, iteration))
+        if old is None:
+            return "no finished run is recorded for this iteration"
+        ids = old.get("identifiers") or {}
+        differs = [
+            label for label, name, now in zip(
+                ("candidate", "mesh setup", "run setup"), self._DIGESTS, digests, strict=True)
+            if ids.get(name) != now
+        ]
+        was, now_values = old.get("settings") or {}, _sanitize_json_value(settings, max_items=64)
+        changed = sorted(key for key in set(was) | set(now_values) if was.get(key) != now_values.get(key))
+        reason = f"{', '.join(differs) or 'recorded'} digest differs"
+        return f"{reason} (settings: {', '.join(changed)})" if changed else reason
+
+    def _find_case(self, record: Mapping[str, Any]) -> tuple[Path | None, Path | None]:
+        ids = record.get("identifiers") or {}
+        component_id, run_id = ids.get("component_id"), ids.get("run_id")
+        if not all(isinstance(item, str) and self._ID_RE.fullmatch(item) for item in (component_id, run_id)):
+            return None, None
+        own = [Path(record["data_root"])] if record.get("data_root") else []
+        for root in (*own, *self.data_roots):
+            for case in sorted(root.glob(f"workspaces/*/design_cfd_runs/{component_id}/{run_id}/case")):
+                return case, root
+        return None, None
+
+    def reuse(
+        self,
+        *,
+        trial_id: str,
+        iteration: int,
+        digests: tuple[str, str, str],
+        settings: Mapping[str, Any],
+        d_slice: float,
+        cells: int | None,
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """Return the reusable run for these digests, or ``None`` and why it has to be run again."""
+        entry = self._runs.get(digests)
+        if entry is None:
+            return None, self._why_not(trial_id, iteration, digests, settings)
+        record = entry["record"]
+        if record.get("state") != "finished":
+            return None, f"the recorded run did not finish (state {record.get('state')})"
+        case, root = self._find_case(record)
+        if case is None:
+            return None, "the case is not retained; written fields cannot be validated"
+        try:
+            if not _case_complete(case, settings):
+                return None, "the retained case has an incomplete averaging window"
+            from app.modules.bluecad.cfd_pipe.euler_euler_execution import (
+                validate_iate_written_fields,
+            )
+            from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
+                admit_generic_flow_settings,
+            )
+            from app.modules.bluecad.cfd_pipe.mesh_reading import read_polymesh
+
+            mesh = read_polymesh(case / "constant" / "polyMesh")
+            admitted = admit_generic_flow_settings(settings, {key: "user" for key in settings}).values
+            field_errors = validate_iate_written_fields(
+                case, mesh, "inlet", (float(admitted["iate_d_min_m"]), float(admitted["iate_d_max_m"]))
+            )
+            if field_errors:
+                return None, f"the retained case has invalid IATE fields: {_sanitize_text(field_errors[0])}"
+            plane_020 = _plane_d32(case, PRADES_PLANE_020_M, d_slice,
+                                   float(settings["averaging_start_s"]), float(settings["end_time_s"]))
+        except (OSError, ValueError, KeyError, IndexError) as exc:
+            return None, f"the retained case cannot be validated: {_sanitize_text(str(exc))}"
+        data_root = record.get("data_root") or (str(root) if root else None) or (
+            str(self.data_roots[0]) if self.data_roots else None)
+        reused = {
+            **{key: value for key, value in record.items() if key != "rerun_reason"},
+            "plane_020": _sanitize_json_value(plane_020),
+            "cells": record.get("cells") or cells,
+            "head": record.get("head") or self.head,
+            "data_root": data_root,
+            "reused_from": {"evidence": self.name, "head": self.head},
+            "fields_from": "retained_case",
+            "trial_completed_at": entry["completed_at"],
         }
+        return {
+            "record": reused,
+            "case_dir": case,
+            "plane_020": plane_020,
+            "plane_070": entry["plane_070"] if _complete_plane(entry["plane_070"]) else None,
+        }, None
 
 
 def _next_diameter_guess(
@@ -2002,6 +2156,22 @@ def _next_diameter_guess(
     return float(round(min(max(scaled, d_min), d_max), 7))
 
 
+def _fit_stops_at(
+    pairs: Sequence[tuple[float, float]],
+    iteration: int,
+    max_iters: int,
+    d_in: float,
+    d_020: float | None,
+    target_020: float,
+    d_min: float,
+    d_max: float,
+) -> bool:
+    """Whether the fit ends on this iteration, which then also needs the 0.70 m plane."""
+    if d_020 is None or target_020 <= 0 or abs(d_020 - target_020) / target_020 <= 0.01 or iteration == max_iters - 1:
+        return True
+    return _next_diameter_guess([*pairs, (d_in, d_020)], target_020, d_min=d_min, d_max=d_max) == d_in
+
+
 def _fit_inlet_diameter(
     *,
     project_id: str,
@@ -2016,6 +2186,8 @@ def _fit_inlet_diameter(
     on_iteration: Callable[[dict[str, Any]], None] | None = None,
     on_active_iteration: Callable[[dict[str, Any]], None] | None = None,
     budget: SuiteBudget | None = None,
+    lookup: Callable[[int, Mapping[str, Any]], tuple[dict[str, Any] | None, str | None]] | None = None,
+    record_meta: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Adjust ``bubble_diameter_m`` until 0.20 m central ``d32`` matches ``target_020`` within 1%."""
     d_min = float(base_settings.get("iate_d_min_m", 1e-4))
@@ -2034,6 +2206,18 @@ def _fit_inlet_diameter(
     active_budget = budget or _ACTIVE_BUDGET.get()
     comp_id = str(component.get("id") or "") or None
 
+    def result(converged: bool) -> dict[str, Any]:
+        last = history[-1]
+        return {
+            "converged": converged, "detail": detail, "case_dir": case_dir,
+            "bubble_diameter_m": executed_d, "plane_020": p020, "rel_err_020": rel_err,
+            "history": history,
+            "run_identifiers": last["identifiers"],
+            "failure_reasons": last["failure_reasons"],
+            "observable_errors": last["observable_errors"],
+            "termination": last["termination"],
+        }
+
     for iteration in range(max_iters):
         executed_d = d_guess
         vals = {**base_settings, "bubble_diameter_m": executed_d}
@@ -2046,151 +2230,118 @@ def _fit_inlet_diameter(
             "candidate_digest": None,
             "mesh_setup_digest": None,
         }
-        if on_active_iteration is not None:
-            on_active_iteration({
-                "iter": iteration,
-                "bubble_diameter_m": executed_d,
-                "settings": clean_vals,
-                "identifiers": base_ids,
-                "started_at": _utc_now(),
-            })
-        try:
-            if active_budget is not None:
-                call_timeout = active_budget.next_call_timeout_s(
-                    timeout_s, context=f"fit iteration {iteration}"
-                )
-            else:
-                call_timeout = float(timeout_s)
-            detail, case_dir = _run_cfd(
-                project_id=project_id, version_id=version_id, component=component, mesh_id=mesh_id,
-                values=vals, timeout_s=call_timeout,
-            )
-        except SuiteBudgetExhausted as exc:
-            if exc.active_context is None:
-                fallback_ctx = {
-                    "kind": "generic_flow",
-                    "active": False,
-                    "state": "not_started",
-                    "stop_requested": False,
-                    "limitations": [],
-                    "identifiers": base_ids,
+        hit: dict[str, Any] | None = None
+        rerun_reason: str | None = None
+        if lookup is not None:
+            hit, rerun_reason = lookup(iteration, vals)
+            if (hit is not None and hit["case_dir"] is None and hit["plane_070"] is None
+                    and _fit_stops_at(pairs, iteration, max_iters, executed_d, hit["plane_020"]["central_d32_m"],
+                                      target_020, d_min, d_max)):
+                hit, rerun_reason = None, "the case is not retained and the 0.70 m plane was not recorded"
+        if hit is not None:
+            iter_record = {**hit["record"], "iter": iteration}
+            termination = iter_record.get("termination") or {}
+            detail = {
+                "state": iter_record["state"], "status": iter_record.get("status"),
+                "observables": iter_record.get("obs") or {},
+                "started_at": termination.get("started_at"), "finished_at": termination.get("finished_at"),
+                "coverage": {"scope": {"domain": {"cells": iter_record.get("cells")}}},
+            }
+            case_dir = hit["case_dir"] or Path()  # never read when the case is gone
+            p020 = hit["plane_020"]
+            reasons = list(iter_record.get("failure_reasons") or [])
+        else:
+            if on_active_iteration is not None:
+                on_active_iteration({
+                    "iter": iteration,
+                    "bubble_diameter_m": executed_d,
                     "settings": clean_vals,
-                    "failure_reasons": [_sanitize_text(str(exc))],
-                    "observable_errors": [],
-                    "termination": {
-                        "state": "not_started",
+                    "identifiers": base_ids,
+                    "started_at": _utc_now(),
+                })
+            try:
+                if active_budget is not None:
+                    call_timeout = active_budget.next_call_timeout_s(
+                        timeout_s, context=f"fit iteration {iteration}"
+                    )
+                else:
+                    call_timeout = float(timeout_s)
+                detail, case_dir = _run_cfd(
+                    project_id=project_id, version_id=version_id, component=component, mesh_id=mesh_id,
+                    values=vals, timeout_s=call_timeout,
+                )
+            except SuiteBudgetExhausted as exc:
+                if exc.active_context is None:
+                    fallback_ctx = {
+                        "kind": "generic_flow",
                         "active": False,
-                        "message": _sanitize_opt_str(str(exc)),
-                        "limit": (
-                            {"name": "suite_budget_s", "value": active_budget.overall_budget_s}
-                            if active_budget is not None
-                            else None
-                        ),
-                    },
-                }
-                raise SuiteBudgetExhausted(str(exc), active_context=fallback_ctx) from exc
-            raise
-        diag = _extract_run_diagnostics(
-            detail,
-            component_id=comp_id,
-            mesh_id=mesh_id,
-        )
-        clean_settings = clean_vals
-        clean_obs = _sanitize_json_value(detail.get("observables") or {})
-        if detail.get("state") != "finished":
+                        "state": "not_started",
+                        "stop_requested": False,
+                        "limitations": [],
+                        "identifiers": base_ids,
+                        "settings": clean_vals,
+                        "failure_reasons": [_sanitize_text(str(exc))],
+                        "observable_errors": [],
+                        "termination": {
+                            "state": "not_started",
+                            "active": False,
+                            "message": _sanitize_opt_str(str(exc)),
+                            "limit": (
+                                {"name": "suite_budget_s", "value": active_budget.overall_budget_s}
+                                if active_budget is not None
+                                else None
+                            ),
+                        },
+                    }
+                    raise SuiteBudgetExhausted(str(exc), active_context=fallback_ctx) from exc
+                raise
+            diag = _extract_run_diagnostics(
+                detail,
+                component_id=comp_id,
+                mesh_id=mesh_id,
+            )
+            finished = detail.get("state") == "finished"
+            p020 = _plane_d32(case_dir, PRADES_PLANE_020_M, d_slice, start, end) if finished else None
+            reasons = list(diag["failure_reasons"])
+            if p020 is not None and p020["central_d32_m"] is None and p020.get("slab_reason"):
+                reasons = _sanitize_text_list([*reasons, f"plane_020:{p020['slab_reason']}"])
             iter_record = {
                 "iter": iteration,
                 "bubble_diameter_m": executed_d,
-                "settings": clean_settings,
+                "settings": clean_vals,
                 "identifiers": diag["run_identifiers"],
                 "state": diag["termination"]["state"],
                 "status": diag["termination"]["status"],
-                "failure_reasons": diag["failure_reasons"],
+                "failure_reasons": reasons,
                 "observable_errors": diag["observable_errors"],
                 "termination": diag["termination"],
-                "d32_020_m": None,
-                "rel_err_020": None,
-                "plane_020": None,
-                "obs": clean_obs,
+                "plane_020": _sanitize_json_value(p020),
+                "obs": _sanitize_json_value(detail.get("observables") or {}),
+                "cells": ((detail.get("coverage") or {}).get("scope") or {}).get("domain", {}).get("cells"),
                 "checkpointed_at": _utc_now(),
+                **(record_meta or {}),
             }
-            history.append(iter_record)
-            if on_iteration is not None:
-                on_iteration(iter_record)
-            return {
-                "converged": False, "detail": detail, "case_dir": case_dir,
-                "bubble_diameter_m": executed_d, "plane_020": None, "rel_err_020": None,
-                "history": history,
-                "run_identifiers": diag["run_identifiers"],
-                "failure_reasons": diag["failure_reasons"],
-                "observable_errors": diag["observable_errors"],
-                "termination": diag["termination"],
-            }
-        p020 = _plane_d32(case_dir, PRADES_PLANE_020_M, d_slice, start, end)
-        d_020 = p020["central_d32_m"]
+            if rerun_reason is not None:
+                iter_record["rerun_reason"] = rerun_reason
+        d_020 = p020["central_d32_m"] if p020 else None
         rel_err = abs(d_020 - target_020) / target_020 if (d_020 is not None and target_020 > 0) else None
-        iter_reasons = list(diag["failure_reasons"])
-        if d_020 is None and p020.get("slab_reason"):
-            iter_reasons = _sanitize_text_list([*iter_reasons, f"plane_020:{p020['slab_reason']}"])
-        iter_record = {
-            "iter": iteration,
-            "bubble_diameter_m": executed_d,
-            "settings": clean_settings,
-            "identifiers": diag["run_identifiers"],
-            "state": diag["termination"]["state"],
-            "status": diag["termination"]["status"],
-            "failure_reasons": iter_reasons,
-            "observable_errors": diag["observable_errors"],
-            "termination": diag["termination"],
-            "d32_020_m": d_020,
-            "rel_err_020": rel_err,
-            "plane_020": _sanitize_json_value(p020),
-            "obs": clean_obs,
-            "checkpointed_at": _utc_now(),
-        }
+        iter_record["d32_020_m"] = d_020
+        iter_record["rel_err_020"] = rel_err
+        iter_record["failure_reasons"] = reasons
         history.append(iter_record)
         if on_iteration is not None:
             on_iteration(iter_record)
         if d_020 is None or rel_err is None:
-            return {
-                "converged": False, "detail": detail, "case_dir": case_dir,
-                "bubble_diameter_m": executed_d, "plane_020": p020, "rel_err_020": None,
-                "history": history,
-                "run_identifiers": diag["run_identifiers"],
-                "failure_reasons": iter_reasons,
-                "observable_errors": diag["observable_errors"],
-                "termination": diag["termination"],
-            }
+            return result(False)
         if rel_err <= 0.01:
-            return {
-                "converged": True, "detail": detail, "case_dir": case_dir,
-                "bubble_diameter_m": executed_d, "plane_020": p020, "rel_err_020": rel_err,
-                "history": history,
-                "run_identifiers": diag["run_identifiers"],
-                "failure_reasons": iter_reasons,
-                "observable_errors": diag["observable_errors"],
-                "termination": diag["termination"],
-            }
+            return result(True)
         pairs.append((executed_d, d_020))
         next_guess = _next_diameter_guess(pairs, target_020, d_min=d_min, d_max=d_max)
         if next_guess == executed_d:
             break
         d_guess = next_guess
 
-    last_diag = _extract_run_diagnostics(
-        detail,
-        component_id=comp_id,
-        mesh_id=mesh_id,
-    )
-    return {
-        "converged": False, "detail": detail, "case_dir": case_dir,
-        "bubble_diameter_m": executed_d, "plane_020": p020, "rel_err_020": rel_err,
-        "history": history,
-        "run_identifiers": last_diag["run_identifiers"],
-        "failure_reasons": last_diag["failure_reasons"],
-        "observable_errors": last_diag["observable_errors"],
-        "termination": last_diag["termination"],
-    }
+    return result(False)
 
 
 def _criterion4_flow_verdict(
@@ -2324,6 +2475,24 @@ def _prades_base_settings(
     }
 
 
+def _suite_outcome(results: Mapping[str, Any]) -> str:
+    """Outcome of a suite that ran to completion: a recorded miss is not a failure to run."""
+    failed = {key: value for key, value in results.items() if not value.get("passed")}
+    if not failed:
+        return "completed_pass"
+    for key, value in failed.items():
+        if key == "criterion_4":
+            if any(flow.get("verdict") == "miss" for flow in (value.get("flows") or {}).values()):
+                return "completed_miss"
+        elif key == "criterion_2":
+            attributions = {run["verdict"].get("attribution") for run in value.get("runs") or []}
+            if attributions & {"missing_term_1_0", "textbook_1_3", "none_matched"}:
+                return "completed_miss"
+        else:
+            return "completed_miss"
+    return "completed_undecided"
+
+
 def _run_c4(
     project_id: str,
     version_id: str,
@@ -2334,6 +2503,7 @@ def _run_c4(
     checkpoint_path: Path | None = None,
     on_checkpoint: Callable[[dict[str, Any]], None] | None = None,
     budget: SuiteBudget | None = None,
+    resume: ResumeSource | None = None,
 ) -> dict[str, Any]:
     """Run Spec 507 Criterion 4 on Prades-Mateu et al. (2025) with fitting, controls, sensitivities, and GCI."""
     active_budget = _resolve_budget(args, budget)
@@ -2341,12 +2511,17 @@ def _run_c4(
     completed_trials: list[dict[str, Any]] = []
     verdicts: dict[int, dict[str, Any]] = {}
     other_flows: dict[int, dict[str, Any]] = {}
+    head = _git_head()
+    data_root = os.environ.get("JARVISOS_DATA_ROOT")
     checkpoint_state: dict[str, Any] = {
         "spec": "507",
         "criterion": "criterion_4",
         "status": "in_progress",
         "partial": True,
         "passed": False,
+        "outcome": "incomplete",
+        "head": head,
+        "data_root": data_root,
         "updated_at": _utc_now(),
         "completed_trials": completed_trials,
         "active_trial": None,
@@ -2355,6 +2530,17 @@ def _run_c4(
         "budget": active_budget.snapshot(),
         "error": None,
     }
+    resume_record: dict[str, Any] | None = None
+    if resume is not None:
+        resume_record = {
+            "from": resume.name,
+            "source_head": resume.head,
+            "heads": [head],
+            "reused_iterations": 0,
+            "reused_trials": [],
+            "rerun": [],
+        }
+        checkpoint_state["resume"] = resume_record
 
     def flush_checkpoint() -> None:
         checkpoint_state["updated_at"] = _utc_now()
@@ -2484,6 +2670,13 @@ def _run_c4(
             active_trial["termination"] = None
 
         def on_iter(iter_record: dict[str, Any]) -> None:
+            if resume_record is not None:
+                if "reused_from" in iter_record:
+                    resume_record["reused_iterations"] += 1
+                    resume_record["heads"] = sorted({*resume_record["heads"], iter_record["head"]})
+                elif "rerun_reason" in iter_record:
+                    resume_record["rerun"].append(
+                        {"trial_id": trial_id, "iter": iter_record["iter"], "reason": iter_record["rerun_reason"]})
             active_trial["fit_iterations"].append(iter_record)
             active_trial["active_iteration"] = None
             active_trial["identifiers"] = dict(iter_record["identifiers"])
@@ -2493,7 +2686,23 @@ def _run_c4(
             active_trial["termination"] = dict(iter_record["termination"])
             flush_checkpoint()
 
+        lookup = None
+        if resume is not None:
+            mesh_now = _current_mesh(project_id, version_id, component, mesh_id)
+
+            def lookup(iteration: int, vals: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+                return resume.reuse(
+                    trial_id=trial_id,
+                    iteration=iteration,
+                    digests=(mesh_now["candidate_digest"], mesh_now["mesh_setup_digest"], _expected_setup_digest(vals)),
+                    settings=vals,
+                    d_slice=d_slice,
+                    cells=mesh_now["cells"],
+                )
+
         fit = _fit_inlet_diameter(
+            lookup=lookup,
+            record_meta={"head": head, "data_root": data_root},
             project_id=project_id,
             version_id=version_id,
             component=component,
@@ -2507,11 +2716,13 @@ def _run_c4(
             budget=active_budget,
         )
         detail = fit["detail"]
-        p070 = (
-            _plane_d32(fit["case_dir"], PRADES_PLANE_070_M, d_slice, 20.0, 60.0)
-            if detail.get("state") == "finished"
-            else None
-        )
+        final = fit["history"][-1]
+        if final.get("fields_from") == "recorded_numbers":
+            p070 = resume.recorded_plane_070(final) if resume is not None else None
+        elif detail.get("state") == "finished":
+            p070 = _plane_d32(fit["case_dir"], PRADES_PLANE_070_M, d_slice, 20.0, 60.0)
+        else:
+            p070 = None
         d_070 = p070["central_d32_m"] if p070 else None
         rel_shift = abs(d_070 - d_base_070) / d_base_070 if (d_070 is not None and d_base_070) else None
         final_settings = _sanitize_json_value({**settings, "bubble_diameter_m": fit["bubble_diameter_m"]}, max_items=64)
@@ -2540,6 +2751,16 @@ def _run_c4(
         }
         if d_base_070 is not None:
             trial_record["measured"]["rel_shift_from_base"] = rel_shift
+        reused = [item for item in fit["history"] if "reused_from" in item]
+        if resume_record is not None:
+            trial_record["reused_iterations"] = len(reused)
+            if "fields_from" in final:
+                trial_record["plane_070_from"] = final["fields_from"]
+            if len(reused) == len(fit["history"]) and final.get("trial_completed_at"):
+                trial_record["reused_from"] = final["reused_from"]
+                trial_record["head"] = final["head"]
+                trial_record["completed_at"] = final["trial_completed_at"]
+                resume_record["reused_trials"].append(trial_id)
         completed_trials.append(trial_record)
         checkpoint_state["active_trial"] = None
         checkpoint_state.pop("active_mesh", None)
@@ -2816,8 +3037,12 @@ def _run_c4(
             checkpoint_state["status"] = "completed"
             checkpoint_state["partial"] = False
             checkpoint_state["passed"] = passed
+            outcome = _suite_outcome({"criterion_4": {"passed": passed, "flows": verdicts}})
+            checkpoint_state["outcome"] = outcome
             flush_checkpoint()
             return {
+                "outcome": outcome,
+                **({"resume": resume_record} if resume_record is not None else {}),
                 "flows": verdicts,
                 "other_flows": other_flows,
                 "completed_trials": completed_trials,
@@ -2833,6 +3058,8 @@ def _run_c4(
             _apply_interruption_context(exc, stopped_reason="suite_budget_exhausted")
             flush_checkpoint()
             out: dict[str, Any] = {
+                "outcome": "incomplete",
+                **({"resume": resume_record} if resume_record is not None else {}),
                 "flows": verdicts,
                 "other_flows": other_flows,
                 "completed_trials": completed_trials,
@@ -2875,12 +3102,32 @@ def main() -> int:
     parser.add_argument("--disk-mb", type=int, default=DISK_LIMIT_MB, help="case disk limit in MiB")
     parser.add_argument("--skip-other-flows", action="store_true",
                         help="skip non-deciding 20/60/80 L/min runs in Criterion 4")
+    parser.add_argument("--resume-from", default=None,
+                        help="Criterion 4 only: evidence directory of an earlier interrupted suite")
+    parser.add_argument("--resume-data-root", default=None,
+                        help="data root of that suite, when its evidence does not record it")
     args = parser.parse_args()
     check_wall_time_domain(args.timeout_s, parser.error)
     if args.suite_budget_s is not None and (not math.isfinite(args.suite_budget_s) or args.suite_budget_s <= 0):
         parser.error("--suite-budget-s must be a positive finite number")
 
     evidence = Path(args.evidence).resolve()
+    resume: ResumeSource | None = None
+    if args.resume_data_root and not args.resume_from:
+        parser.error("--resume-data-root requires --resume-from")
+    if args.resume_from:
+        if args.suite != "c4":
+            parser.error("--resume-from applies to --suite c4 only")
+        earlier = Path(args.resume_from).resolve()
+        earlier_root = Path(args.resume_data_root).resolve() if args.resume_data_root else None
+        if earlier_root is not None and not earlier_root.is_dir():
+            parser.error("--resume-data-root is not a directory")
+        try:
+            resume = ResumeSource(earlier, earlier_root)
+        except (OSError, TypeError, ValueError) as exc:
+            parser.error(f"--resume-from has no readable c4_checkpoint.json: {exc}")
+        if any(evidence.is_relative_to(path) for path in (earlier, *resume.data_roots)):
+            parser.error("the evidence directory must be outside the earlier evidence directory and data root")
     evidence.mkdir(parents=True, exist_ok=True)
     registry = evidence / "operator_registry.yaml"
     shutil.copyfile(args.registry, registry)
@@ -2914,10 +3161,13 @@ def main() -> int:
     budget = SuiteBudget(args.suite_budget_s, float(args.timeout_s))
     summary: dict[str, Any] = {
         "spec": "507",
-        "head": subprocess.run(["git", "rev-parse", "HEAD"], check=False, cwd=ROOT, capture_output=True, text=True).stdout.strip(),
+        "head": _git_head(),
+        "data_root": str(data_root),
         "suite": args.suite,
-        "partial": False,
+        "partial": True,
         "passed": False,
+        "outcome": "incomplete",
+        "resumed": resume is not None,
         "budget": budget.snapshot(),
         "results": {},
     }
@@ -2926,8 +3176,13 @@ def main() -> int:
         summary["budget"] = budget.snapshot()
         _atomic_write_json(evidence / "summary.json", summary)
 
+    if resume is not None:
+        summary["resume"] = {"from": resume.name, "source_head": resume.head, "heads": [summary["head"]]}
+
     def on_c4_checkpoint(snap: dict[str, Any]) -> None:
         summary["results"]["criterion_4"] = snap
+        if "resume" in snap:
+            summary["resume"] = snap["resume"]
         persist_summary()
 
     suite_steps: list[tuple[str, str]] = []
@@ -2940,11 +3195,11 @@ def main() -> int:
     if args.suite in ("all", "c4"):
         suite_steps.append(("c4", "criterion_4"))
 
+    persist_summary()
     try:
         with _budget_scope(budget):
             for step_name, result_key in suite_steps:
                 if budget.exhausted():
-                    summary["partial"] = True
                     summary["stopped_reason"] = "suite_budget_exhausted"
                     break
                 if step_name == "preflight":
@@ -2966,26 +3221,27 @@ def main() -> int:
                         checkpoint_path=evidence / "c4_checkpoint.json",
                         on_checkpoint=on_c4_checkpoint,
                         budget=budget,
+                        resume=resume,
                     )
                 persist_summary()
                 if summary["results"][result_key].get("partial"):
-                    summary["partial"] = True
                     summary["stopped_reason"] = summary["results"][result_key].get(
                         "stopped_reason", "suite_budget_exhausted"
                     )
                     break
 
-        any_partial = bool(summary.get("partial")) or any(
+        any_partial = bool(summary.get("stopped_reason")) or any(
             bool(v.get("partial")) for v in summary["results"].values()
         )
         all_expected_present = all(k in summary["results"] for _, k in suite_steps)
-        summary["partial"] = any_partial
+        summary["partial"] = any_partial or not all_expected_present
         summary["passed"] = (
-            not any_partial
-            and all_expected_present
+            not summary["partial"]
             and bool(summary["results"])
             and all(bool(v.get("passed")) for v in summary["results"].values())
         )
+        if not summary["partial"]:
+            summary["outcome"] = _suite_outcome(summary["results"])
         return 0 if summary["passed"] else 1
     except SuiteBudgetExhausted as exc:
         summary["partial"] = True

@@ -793,6 +793,9 @@ def compute_diameter_observables(
     d32: float | None = None
     d_min: float | None = None
     d_max: float | None = None
+    histogram: list[dict[str, float]] | None = None
+    kept_gas_vol = 0.0
+    diameter_status = "available"
     if bubbly_weights:
         all_w = np.concatenate(bubbly_weights)
         all_d = np.concatenate(bubbly_d)
@@ -814,7 +817,8 @@ def compute_diameter_observables(
         else:
             histogram = [{"low_m": d_min, "high_m": d_max, "gas_volume_fraction": 1.0}]
     else:
-        raise ValueError("d.air domain Sauter mean and spread/histogram unavailable: bubbly-region mask is empty")
+        # The inlet, free-surface and slab results do not depend on the mask, so they are still returned.
+        diameter_status = "not available: bubbly-region mask is empty"
 
     if slab_cell_mask is not None:
         if slab_gas_vol > 0 and slab_inv_d_sum > 0:
@@ -833,9 +837,10 @@ def compute_diameter_observables(
     sparger_bias: float | None = None
     if z_fs is not None and (kept_gas_vol + excluded_gas_vol) > 0:
         sparger_f = float(excluded_gas_vol / (kept_gas_vol + excluded_gas_vol))
-        if excluded_gas_vol > 0 and excluded_inv_d_sum > 0 and d32 is not None:
+        if excluded_gas_vol > 0 and excluded_inv_d_sum > 0:
             sparger_d_x = float(excluded_gas_vol / excluded_inv_d_sum)
-            sparger_bias = float(sparger_f * (d32 / sparger_d_x - 1.0))
+            if d32 is not None:
+                sparger_bias = float(sparger_f * (d32 / sparger_d_x - 1.0))
         elif d32 is not None:
             sparger_bias = 0.0
 
@@ -845,6 +850,7 @@ def compute_diameter_observables(
         "bubble_diameter_min_m": d_min,
         "bubble_diameter_max_m": d_max,
         "bubble_diameter_histogram": histogram,
+        "bubble_diameter_status": diameter_status,
         "bubble_diameter_cell_count": int(np.count_nonzero(any_bubbly)),
         "slice_thickness_d_m": d_slice,
         "free_surface_height_m": z_fs,
@@ -862,6 +868,8 @@ def compute_diameter_observables(
             + (f" and cell centre < {z_fs:g} m (free surface {free_surface_status})"
                if z_fs is not None else " (free surface not detected; alpha bounds only)")
             + ". IATE tracks one mean bubble diameter per cell (not a bubble size distribution)."
+            + ("" if d32 is not None
+               else f" Domain Sauter mean, minimum, maximum and histogram {diameter_status}.")
         ),
         "bubble_diameter_units": {
             "sauter_mean_diameter_m": "m",
@@ -978,6 +986,58 @@ def _read_patch_scalar_or_fallback(
     raise ValueError(f"{field_name} lacks {patch} patch values at time {t}")
 
 
+def validate_iate_written_fields(
+    case_dir: Path, mesh: Mapping[str, Any], inlet_patch: str, d_bounds: tuple[float, float],
+) -> list[str]:
+    """Check native IATE fields at every solver write, including the inlet faces."""
+    centres, areas = face_geometry(mesh["points"], mesh["faces"])
+    _cells, volumes = cell_geometry(dict(mesh), centres, areas)
+    inlet_faces = mesh["patches"][inlet_patch][1]
+    time_dirs = sorted((p for p in case_dir.iterdir() if p.is_dir() and _numeric_dir(p) is not None),
+                       key=lambda p: _numeric_dir(p) or 0)
+    errors: list[str] = []
+    for directory in time_dirs:
+        written = _numeric_dir(directory) or 0
+        for name in ("kappai.air", "d.air"):
+            path = directory / name
+            if written == 0 and not path.is_file():
+                continue  # Initial time is not a solver write.
+            if not path.is_file():
+                errors.append(f"{name} is missing at written time {directory.name}")
+                continue
+            try:
+                parsed = parse_foam_field(path.read_text(encoding="utf-8"))["internalField"]
+                if parsed is None:
+                    raise ValueError(f"{name} lacks internalField")
+                kind, data = parsed
+                values = np.asarray(data, dtype=float)
+                if kind == "uniform":
+                    values = np.broadcast_to(values, (len(volumes),))
+                if values.shape != (len(volumes),):
+                    raise ValueError(f"{name} cell count mismatch")
+            except (OSError, ValueError, KeyError) as exc:
+                errors.append(f"{name} is invalid at time {directory.name}: {exc}")
+            else:
+                invalid = not np.isfinite(values).all() or (values < 0).any() or (name == "d.air" and (values == 0).any())
+                if invalid:
+                    errors.append(f"{name} internalField is {'non-positive' if name == 'd.air' else 'negative'} "
+                                  f"or non-finite at time {directory.name}")
+            if written <= 0:
+                continue
+            try:
+                inlet = _read_patch_scalar_or_fallback(
+                    directory, name, inlet_patch, inlet_faces, written,
+                    fallback_kappai_bounds=d_bounds if name == "d.air" else None,
+                )
+            except (OSError, ValueError, KeyError) as exc:
+                errors.append(f"{name} inlet patch is invalid at time {directory.name}: {exc}")
+                continue
+            if (inlet < 0).any() or (name == "d.air" and (inlet == 0).any()):
+                errors.append(f"{name} inlet patch is "
+                              f"{'non-positive' if name == 'd.air' else 'negative'} at time {directory.name}")
+    return errors
+
+
 def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmission,
                             patches: Mapping[str, str], mesh: Mapping[str, Any],
                             face_areas: np.ndarray, log_text: str,
@@ -1075,39 +1135,9 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
             raise ValueError(f"{name} cell count mismatch")
         return arr
     if v["diameter_model"] == "IATE":
-        # d.air is clamped by the native diameter model, so it cannot expose a
-        # negative transported interfacial area. Check the native field at every
-        # solver write, regardless of the averaging window or bubbly-cell mask.
-        for directory in time_dirs:
-            path = directory / "kappai.air"
-            if _numeric_dir(directory) == 0 and not path.is_file():
-                continue  # Initial time is not a solver write; validate it when present.
-            if not path.is_file():
-                errors.append(f"kappai.air is missing at written time {directory.name}")
-                continue
-            try:
-                kappai = field("kappai.air", base=directory)
-            except (OSError, ValueError, KeyError) as exc:
-                errors.append(f"kappai.air is invalid at time {directory.name}: {exc}")
-                continue
-            if not np.isfinite(kappai).all() or (kappai < 0).any():
-                errors.append(f"kappai.air internalField is negative or non-finite at time {directory.name}")
-        # A native diameter is required at every positive solver write, even
-        # when the write falls outside the averaging window.
-        for directory in time_dirs:
-            if (_numeric_dir(directory) or 0) <= 0:
-                continue
-            path = directory / "d.air"
-            if not path.is_file():
-                errors.append(f"d.air is missing at written time {directory.name}")
-                continue
-            try:
-                diameter = field("d.air", base=directory)
-            except (OSError, ValueError, KeyError) as exc:
-                errors.append(f"d.air is invalid at time {directory.name}: {exc}")
-                continue
-            if not np.isfinite(diameter).all() or (diameter <= 0).any():
-                errors.append(f"d.air internalField is non-positive or non-finite at time {directory.name}")
+        errors.extend(validate_iate_written_fields(
+            case_dir, mesh, patches["inlet"], (float(v["iate_d_min_m"]), float(v["iate_d_max_m"]))
+        ))
     try:
         alpha_dirs = [directory for directory in time_dirs if (directory / "alpha.air").is_file()]
         if min_alpha is None and not alpha_dirs:

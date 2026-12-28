@@ -507,12 +507,22 @@ def test_diameter_observables_exact_sauter_mean_errors_and_column_diagnostics(tm
     assert obs_no_fs["sparger_exclusion_rel_bias"] is None
 
     # A valid native diameter does not establish a domain statistic when no
-    # cell meets the bubbly-region mask.
-    with pytest.raises(ValueError, match="domain Sauter mean and spread/histogram unavailable: bubbly-region mask is empty"):
-        compute_diameter_observables(
-            mesh, fc, fa, cc, vols, CUSTOM_PATCHES["inlet"], (0.0, 0.0, -9.81), 0.004,
-            [(np.full(12, 0.95), d_arr, inlet_alpha, inlet_d)],
-        )
+    # cell meets the bubbly-region mask; the independent results are still returned.
+    obs_empty = compute_diameter_observables(
+        mesh, fc, fa, cc, vols, CUSTOM_PATCHES["inlet"], (0.0, 0.0, -9.81), 0.004,
+        [(np.full(12, 0.95), d_arr, inlet_alpha, inlet_d)],
+    )
+    for key in ("sauter_mean_diameter_m", "bubble_diameter_min_m", "bubble_diameter_max_m",
+                "bubble_diameter_histogram", "sparger_exclusion_rel_bias"):
+        assert obs_empty[key] is None, key
+    assert obs_empty["bubble_diameter_status"] == "not available: bubbly-region mask is empty"
+    assert "not available: bubbly-region mask is empty" in obs_empty["bubble_diameter_basis"]
+    assert obs_empty["bubble_diameter_cell_count"] == 0
+    assert obs_empty["inlet_sauter_diameter_m"] == pytest.approx(0.004)
+    assert obs_empty["free_surface_status"] == "not detected"
+    assert obs_empty["comparison_slab_d32_m"] is None
+    assert obs_empty["comparison_slab_status"] == "not available: no free surface detected"
+    assert obs["bubble_diameter_status"] == "available"
 
     # End-to-end parse_euler_observables checks: missing and non-finite d.air produce named errors, never zero
     case = tmp_path / "case"
@@ -531,7 +541,10 @@ def test_diameter_observables_exact_sauter_mean_errors_and_column_diagnostics(tm
         (tdir / "U.water").write_text("internalField uniform (0 0 0.2);\n")
         (tdir / "p_rgh").write_text("internalField uniform 100;\n")
         if t > 0:
-            (tdir / "kappai.air").write_text("internalField uniform 1500;\n")
+            (tdir / "kappai.air").write_text(
+                "internalField uniform 1500;\n"
+                f"boundaryField {{ {three_patches['inlet']} {{ value uniform 1500; }} }}\n"
+            )
             (tdir / "d.air").write_text(
                 f"internalField nonuniform List<scalar> 12({' '.join(map(str, d_arr))});\n"
                 f"boundaryField {{ {three_patches['inlet']} {{ value uniform 0.004; }} }}\n"
@@ -563,7 +576,9 @@ def test_diameter_observables_exact_sauter_mean_errors_and_column_diagnostics(tm
         ))
     _final, empty_obs, empty_errors = parse_euler_observables(case, adm, three_patches, mesh, fa, log)
     assert empty_obs.get("sauter_mean_diameter_m") is None
-    assert any("diameter observables unavailable" in e and "bubbly-region mask is empty" in e for e in empty_errors)
+    assert empty_obs["bubble_diameter_status"] == "not available: bubbly-region mask is empty"
+    assert empty_obs["inlet_sauter_diameter_m"] == pytest.approx(0.004)
+    assert not any("diameter" in e or "d.air" in e for e in empty_errors)
     for path, content in zip(alpha_files, original_alpha, strict=True):
         path.write_text(content)
 
@@ -610,6 +625,21 @@ def test_diameter_observables_exact_sauter_mean_errors_and_column_diagnostics(tm
     assert early_obs["sauter_mean_diameter_m"] == pytest.approx(expected_d_k)
     assert any("d.air" in e and "non-positive" in e and "time 1" in e for e in early_d_errors)
     (early / "d.air").write_text((case / "6/d.air").read_text())
+
+    # The inlet patch is checked at every positive write, inside or outside the window.
+    for name, good, bad_values in (
+        ("kappai.air", "value uniform 1500;", ("value uniform -1;", "value uniform nan;", "")),
+        ("d.air", "value uniform 0.004;", ("value uniform 0;", "value uniform -1;", "value uniform nan;")),
+    ):
+        for step in ("1", "7"):
+            path = case / step / name
+            original = path.read_text()
+            assert good in original
+            for bad in bad_values:
+                path.write_text(original.replace(good, bad))
+                _final, _obs, patch_errors = parse_euler_observables(case, adm, three_patches, mesh, fa, log)
+                assert any(f"{name} inlet patch" in e and f"time {step}" in e for e in patch_errors), (name, step, bad)
+            path.write_text(original)
 
     # Non-finite d.air -> named error, never zero
     d7 = case / "7/d.air"
