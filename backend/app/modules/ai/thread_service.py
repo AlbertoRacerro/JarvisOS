@@ -450,6 +450,10 @@ def submit_interaction(
         existing_flow_id=flow_id,
         **image_kwargs,
     )
+    if model_images and outcome.status == "success" and outcome.response is not None:
+        from app.modules.ai.paper_sketch import mark_image_delivered
+
+        mark_image_delivered(interaction_id)
 
     assistant_text = outcome.response.text if outcome.response is not None else None
     technical_details = None
@@ -526,7 +530,8 @@ def _record_turn_extras(
     images = list(payload.images or [])
     if payload.ui_context is None and not images:
         return []
-    unsupported = bool(images) and not route_accepts_images
+    # This remains unsupported until a successful image-bearing inference returns.
+    unsupported = bool(images)
     artifact_ids = _retain_images(workspace_id, interaction_id, images) if images else []
     with open_sqlite_connection() as connection:
         connection.execute(
@@ -539,7 +544,7 @@ def _record_turn_extras(
              json.dumps(artifact_ids) if images else None, len(images), int(unsupported)),
         )
         connection.commit()
-    return [] if unsupported else images
+    return images if route_accepts_images else []
 
 
 def _retain_images(workspace_id: str, interaction_id: str, images: list[str]) -> list[str]:

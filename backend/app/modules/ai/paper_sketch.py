@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextvars
 import json
+import os
 import shutil
 import sqlite3
 import threading
@@ -168,6 +169,15 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _process_start(pid: int) -> str | None:
+    try:
+        # Field 22 follows the parenthesized comm field, which may contain spaces.
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as stat:
+            return stat.read().rsplit(") ", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
 def _is_active_reservation(workspace_id: str, thread_id: str, handoff_result: object) -> bool:
     if not isinstance(handoff_result, str) or not handoff_result:
         return False
@@ -175,13 +185,20 @@ def _is_active_reservation(workspace_id: str, thread_id: str, handoff_result: ob
         parsed = json.loads(handoff_result)
     except ValueError:
         return False
-    if not isinstance(parsed, dict) or parsed.get("boot_id") != _BOOT_ID:
+    if not isinstance(parsed, dict):
         return False
     token = parsed.get("reserve_token")
     if not isinstance(token, str) or not token:
         return False
-    with _ACTIVE_LOCK:
-        return _ACTIVE_HANDOFFS.get((workspace_id, thread_id)) == token
+    if parsed.get("boot_id") == _BOOT_ID:
+        with _ACTIVE_LOCK:
+            if _ACTIVE_HANDOFFS.get((workspace_id, thread_id)) == token:
+                return True
+        if parsed.get("pid") == os.getpid():
+            return False
+    pid, started = parsed.get("pid"), parsed.get("process_start")
+    return (isinstance(pid, int) and pid > 0 and isinstance(started, str)
+            and _process_start(pid) == started)
 
 
 def _recover_crashed_reservation(
@@ -287,17 +304,18 @@ def has_active(workspace_id: str, thread_id: str) -> bool:
     return shown is not None and shown["handoff_state"] in {"idle", "reserved"}
 
 
+# What the model tells the user when a photo or an open sketch stops a direct draft.
+PHOTO_DRAFT_REFUSAL = (
+    "Nothing was changed. If the photo is a hand drawing, use op=interpret_paper_sketch and let the user confirm the "
+    "sketch shown in the chat. If it is not, tell the user to send the same request again without the photo. "
+    "If an earlier sketch is still open in this chat, ask the user to confirm or dismiss it first."
+)
+
+
 def blocks_direct_action(workspace_id: str, thread_id: str, interaction_id: str | None = None) -> bool:
-    if has_active(workspace_id, thread_id):
-        return True
-    if not interaction_has_local_image(workspace_id, thread_id, interaction_id):
-        return False
-    shown = current(workspace_id, thread_id)
-    return not (
-        shown is not None
-        and shown["source_interaction_id"] == interaction_id
-        and shown["handoff_state"] in {"done", "dismissed", "failed"}
-    )
+    # A turn whose photo reached the model never drafts directly, whatever became of its sketch: code cannot
+    # tell what the photo shows. The image record exists before tools run. An unseen photo gates nothing.
+    return interaction_has_local_image(workspace_id, thread_id, interaction_id) or has_active(workspace_id, thread_id)
 
 
 def interaction_has_local_image(workspace_id: str, thread_id: str, interaction_id: str | None) -> bool:
@@ -312,6 +330,17 @@ def interaction_has_local_image(workspace_id: str, thread_id: str, interaction_i
             (interaction_id, thread_id, workspace_id),
         ).fetchone()
     return bool(row and row["image_count"] > 0 and not row["images_unsupported"])
+
+
+def mark_image_delivered(interaction_id: str) -> None:
+    """Record a successful image-bearing inference before its tool calls are admitted."""
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            "UPDATE ai_thread_turn_extras SET images_unsupported=0 "
+            "WHERE interaction_id=? AND image_count>0",
+            (interaction_id,),
+        )
+        conn.commit()
 
 
 def _render_revision(workspace_id: str, thread_id: str, revision: str, payload: PaperSketchInput):
@@ -668,7 +697,8 @@ def handoff(workspace_id: str, thread_id: str, request: SketchHandoff, *, sketch
         if sketch_id is not None and revision_row["sketch_id"] != sketch_id:
             raise PaperSketchError("Sketch ID differs from the confirmed revision")
         reserve_payload = json.dumps(
-            {"boot_id": _BOOT_ID, "reserve_token": reserve_token, "started_at": _now().isoformat()}
+            {"boot_id": _BOOT_ID, "pid": os.getpid(), "process_start": _process_start(os.getpid()),
+             "reserve_token": reserve_token, "started_at": _now().isoformat()}
         )
         with _ACTIVE_LOCK:
             _ACTIVE_HANDOFFS[(workspace_id, thread_id)] = reserve_token

@@ -1820,13 +1820,18 @@ def _submit_environment(
 
 
 def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
-    if request.surface in {"bluecad", "process"}:
+    creates_draft = (request.surface == "process" and request.base_revision == "new") or (
+        request.surface == "bluecad" and any(
+            action.op in {"render_sketch", "create_draft"} for action in request.actions
+        )
+    )
+    if creates_draft:
         from app.modules.ai.paper_sketch import blocks_direct_action, is_confirmed_handoff_context
 
         if not is_confirmed_handoff_context() and blocks_direct_action(
             workspace_id,
             origin.thread_id,
-            origin.interaction_id if origin.kind == "local" else None,
+            origin.interaction_id,
         ):
             raise ActionError("paper_sketch_confirmation_required",
                               "Photo-derived drafts require a confirmed stored interpretation", 409)

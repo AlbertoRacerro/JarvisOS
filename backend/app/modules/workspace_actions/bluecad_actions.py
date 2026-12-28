@@ -461,11 +461,12 @@ def create_draft_from_confirmed_paper(workspace_id: str, sketch_id: str, payload
     canonical = paper_cad_spec(payload)
     origin = ActionOrigin(kind="local", thread_id=metadata["paper_thread_id"],
                           interaction_id=metadata["paper_revision"])
-    child_id = _create_candidate(workspace_id, None, canonical, origin,
-                                 f"paper:{metadata['paper_revision']}")
+    request_digest = f"paper:{metadata['paper_revision']}"
+    child_id = _create_candidate(workspace_id, None, canonical, origin, request_digest)
     with open_sqlite_connection() as conn:
         conn.execute("UPDATE bluecad_candidates SET notes=? WHERE id=? AND workspace_id=?",
-                     (json.dumps({"paper_revision": metadata["paper_revision"],
+                     (json.dumps({"actor": origin.kind, "request_digest": request_digest,
+                                  "paper_revision": metadata["paper_revision"],
                                   "dimensions": [d.model_dump(mode="json") for d in payload.dimensions]}),
                       child_id, workspace_id))
         conn.commit()
