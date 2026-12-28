@@ -187,8 +187,8 @@ const componentPath = (projectId: string, versionId: string, componentId: string
   `${components(projectId, versionId)}/${encodeURIComponent(componentId)}`;
 export const getComponentCfdToolchain = (projectId: string, versionId: string, componentId: string) =>
   request<CfdToolchainStatus>(`${componentPath(projectId, versionId, componentId)}/cfd-toolchain`);
-export const getComponentFluidDomain = (projectId: string, versionId: string, componentId: string) =>
-  request<FluidDomain>(`${componentPath(projectId, versionId, componentId)}/fluid-domain`);
+export const getComponentFluidDomainStatus = (projectId: string, versionId: string, componentId: string) =>
+  request<{ domain: FluidDomain | null; reason: string | null }>(`${componentPath(projectId, versionId, componentId)}/fluid-domain-status`);
 export type JsonSchema = {
   type?: string; title?: string; unit?: string; default?: unknown; const?: unknown; enum?: string[]; pattern?: string;
   minimum?: number; maximum?: number; exclusiveMinimum?: number; exclusiveMaximum?: number;
