@@ -2755,8 +2755,8 @@ class HermesSupervisor:
                         )
                         self.turn_number_repair_used = bool(message)
                         return message
-                    if self.turn_number_repair_used or self.turn_estimates:
-                        return None  # estimates are checked after the answer, without keeping the user waiting
+                    if not self.asks_again_for_numbers():
+                        return None
                     try:
                         from app.modules.agents.hermes.provenance import (
                             pre_answer_findings,
@@ -3375,6 +3375,10 @@ class HermesSupervisor:
         self.session = None  # the next message binds a new Hermes session to the short history
         return {"status": "success", "completed": True, "final_response": text, "flow_id": outcome.flow_id,
                 "relay_flow_ids": [outcome.flow_id]}
+
+    def asks_again_for_numbers(self) -> bool:
+        """An answer is written twice only for a requested calculation: estimates are checked after it, without waiting."""
+        return not self.turn_number_repair_used and (not self.turn_conversation or "calculate" in self.turn_ways)
 
     def _choose_effort(self, prompt: str, interaction_id: str | None, route: str | None) -> str:
         assert self.session is not None
