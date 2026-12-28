@@ -841,7 +841,7 @@ def _run_document_turn(
             "Local coworking tools are unlocked in this private local thread (no cloud model sees it): "
             + "; ".join(grant_parts)
             + ". Use op=find in jarvis_repo_read for fast cross-PC filename search. "
-            + "For supervisor status/activity, use jarvis_dev_read(op='supervisor') (includes live workers and readable turn log) or jarvis_shell on journalctl/logs, and explain in plain Italian what it is actually doing rather than listing opaque job/directive IDs unless asked. "
+            + "For supervisor status/activity, use jarvis_dev_read(op='supervisor', days=N): that one call holds what it did in the last N days (without days: what runs now). Answer from it, by theme, in plain Italian what it is actually doing rather than listing opaque job/directive IDs unless asked. "
             + bypass_note
             + " Search the web when public facts help: write generic queries without names, figures or details from the files; "
             "each one is checked before it leaves. Pages open only at addresses found by a search or written by the user."
