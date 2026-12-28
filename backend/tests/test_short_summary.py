@@ -9,7 +9,7 @@ import pytest
 
 from app.core.database import initialize_database
 from app.modules.agents.hermes import supervisor as sup
-from app.modules.agents.hermes.interrupted_turn import unfinished_turn
+from app.modules.agents.hermes.interrupted_turn import unfinished_turns
 from app.modules.agents.hermes.short_summary import (
     CARRIED,
     SUMMARY_TOKENS,
@@ -37,7 +37,7 @@ def test_compact_is_a_command_only_when_it_is_the_whole_message() -> None:
 def test_the_summary_request_keeps_what_is_summarised_and_replaces_the_long_rules() -> None:
     asked = short_request([{"role": "system", "content": "many rules"}, {"role": "user", "content": "PAST"}])
     assert "600 words" in asked[0]["content"] and "many rules" not in str(asked)
-    assert asked[1] == {"role": "user", "content": "PAST"}
+    assert asked[1]["role"] == "user" and asked[1]["content"].startswith("PAST\n") and "600" in asked[1]["content"][4:]
     alone = [{"role": "user", "content": "PAST"}]
     assert short_request(alone) == alone and SUMMARY_TOKENS <= 2_000
 
@@ -66,24 +66,60 @@ def _store(home: Path, rows: list[tuple[str, str, str | None, str | None]]) -> N
                        "VALUES ('s', ?, ?, ?, ?, 1)", rows)
 
 
-def _last(state: str) -> object:
-    row = {"user_text": "Cosa è successo?", "persistence_state": state}
-    return SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchone=lambda: row))
+def _thread(*rows: tuple[str, str]) -> sqlite3.Connection:
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute("CREATE TABLE ai_thread_interactions (thread_id, interaction_index INTEGER PRIMARY KEY, user_text, persistence_state)")
+    db.executemany("INSERT INTO ai_thread_interactions (thread_id, user_text, persistence_state) VALUES ('t', ?, ?)", rows)
+    return db
+
+
+_CALLS = '[{"id": "c1", "function": {"name": "mcp__jarvis__jarvis_shell", "arguments": "{\\"command\\": \\"git log\\"}"}}]'
 
 
 def test_the_next_message_goes_on_from_what_a_cut_answer_had_read(tmp_path: Path) -> None:
-    calls = '[{"id": "c1", "function": {"name": "mcp__jarvis__jarvis_shell", "arguments": "{\\"command\\": \\"git log\\"}"}}]'
-    _store(tmp_path / "h", [
+    home = tmp_path / "h"
+    _store(home, [
         ("user", "earlier question", None, None), ("tool", "earlier result", "c0", None),
-        ("user", "jarvis blocks\n\nCosa è successo?", None, None), ("assistant", "", None, calls),
+        ("user", "jarvis blocks\n\nCosa è successo?", None, None), ("assistant", "", None, _CALLS),
         ("tool", '<untrusted_tool_result source="x">\nPR 749 merged</untrusted_tool_result>', "c1", None)])
-    seeded = unfinished_turn(_last("capture_failed"), "t", tmp_path / "h", "s")  # type: ignore[arg-type]
+    cut = _thread(("earlier question", "captured"), ("Cosa è successo?", "capture_failed"))
+    seeded = unfinished_turns(cut, "t", home, ["s"])
     assert [item["role"] for item in seeded] == ["user", "assistant"]
     assert "[jarvis_shell git log]\nPR 749 merged" in seeded[1]["content"]
     assert "earlier result" not in seeded[1]["content"] and "untrusted_tool_result" not in seeded[1]["content"]
-    assert unfinished_turn(_last("captured"), "t", tmp_path / "h", "s") == []  # type: ignore[arg-type]
-    assert unfinished_turn(_last("capture_failed"), "t", tmp_path / "h", "another") == []  # type: ignore[arg-type]
-    assert unfinished_turn(_last("capture_failed"), "t", tmp_path / "missing", "s") == []  # type: ignore[arg-type]
+    assert unfinished_turns(_thread(("Cosa è successo?", "captured")), "t", home, ["s"]) == []
+    assert unfinished_turns(cut, "t", home, ["another"]) == []
+    assert unfinished_turns(cut, "t", tmp_path / "missing", ["s"]) == []
+
+
+def test_a_summary_in_the_middle_of_the_answer_does_not_hide_what_was_read(tmp_path: Path) -> None:
+    # Hermes writes the running question again after its own summary.
+    _store(tmp_path / "h", [
+        ("user", "Cosa è successo?", None, None), ("tool", "read before", "c0", None),
+        ("user", "[summary] PR 740 to 748", None, None), ("user", "Cosa è successo?", None, None),
+        ("tool", "read after", "c1", None)])
+    told = unfinished_turns(_thread(("Cosa è successo?", "capture_failed")), "t", tmp_path / "h", ["s"])[1]["content"]
+    assert told.index("read before") < told.index("PR 740 to 748") < told.index("read after")
+    # The same words asked again after an answer are a new question.
+    _store(tmp_path / "again", [
+        ("user", "Cosa è successo?", None, None), ("tool", "old", "c0", None), ("assistant", "Ecco.", None, None),
+        ("user", "Cosa è successo?", None, None), ("tool", "new", "c1", None)])
+    told = unfinished_turns(_thread(("Cosa è successo?", "capture_failed")), "t", tmp_path / "again", ["s"])[1]["content"]
+    assert "new" in told and "old" not in told
+
+
+def test_two_cuts_in_a_row_keep_the_first_question_and_its_reading(tmp_path: Path) -> None:
+    home = tmp_path / "h"
+    _store(home, [("user", "Cosa è successo?", None, None), ("tool", "PR 749 merged", "c0", None)])
+    with sqlite3.connect(home / "state.db") as db:
+        db.executemany("INSERT INTO messages (session_id, role, content, active) VALUES ('s2', ?, ?, 1)", [
+            ("user", "Cosa è successo?"), ("assistant", "carried over"), ("user", "continua"), ("tool", "PR 750 merged")])
+    cut = _thread(("Cosa è successo?", "capture_failed"), ("continua", "capture_failed"))
+    seeded = unfinished_turns(cut, "t", home, ["s2", "s"])
+    assert [item["content"] for item in seeded[::2]] == ["Cosa è successo?", "continua"]
+    assert "PR 749 merged" in seeded[1]["content"] and "PR 750 merged" in seeded[3]["content"]
+    assert "PR 750" not in seeded[1]["content"]
 
 
 def test_after_compact_the_history_starts_from_the_summary() -> None:

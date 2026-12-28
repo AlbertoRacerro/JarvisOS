@@ -323,7 +323,8 @@ def resolve_shell_cwd(requested: str | None) -> Path:
     return resolved
 
 
-_HIDDEN_FOLDERS = (".ssh", ".gnupg", ".aws", ".config/gh", ".config/jarvisos-hostops")
+# .relay holds the socket that hands work to the cloud agents: a way out like the network.
+_HIDDEN_FOLDERS = (".ssh", ".gnupg", ".aws", ".config/gh", ".config/jarvisos-hostops", ".relay")
 _HIDDEN_FILES = (
     ".netrc", ".git-credentials", ".claude/.credentials.json", ".codex/auth.json", ".config/jarvis/slack_bot.json",
     ".config/jarvisos/operator.env", ".local/share/opencode/auth.json",
@@ -359,7 +360,7 @@ def _private_places(*, read_only: bool = False) -> list[str]:
     home = Path.home()
     args: list[str] = []
     # /run and the Windows bridge hold the sockets that start programs or resolve names outside; the logs come back.
-    for name in ("/run", "/mnt/wslg", "/mnt/wsl", "/tmp/.X11-unix"):
+    for name in ("/run", "/mnt/wslg", "/mnt/wsl", "/tmp/.X11-unix", "/tmp/cc-socks"):
         if Path(name).is_dir():
             args += ["--tmpfs", name]
     if Path("/run/log").is_dir():
@@ -388,9 +389,10 @@ def sandbox_argv(command: str, *, read_only: bool = False) -> list[str]:
     if not bwrap:
         raise RuntimeError("Isolamento di rete (bubblewrap) non disponibile su questo host.")
     if read_only:
+        # Its own process numbers, under the real /proc: it sees what runs and cannot stop it, and nothing outlives it.
         # Temporary files go to memory.
         return [bwrap, "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/dev/shm", "--unshare-net",
-                "--unshare-ipc", "--die-with-parent", *_private_places(read_only=True),
+                "--unshare-pid", "--unshare-ipc", "--die-with-parent", *_private_places(read_only=True),
                 "--setenv", "TMPDIR", "/dev/shm", "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
                 "--setenv", "GIT_OPTIONAL_LOCKS", "0", "--", "bash", "-lc", command]
     return [bwrap, "--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", *_private_places(),
@@ -401,11 +403,21 @@ _TRIED_TO_WRITE_RE = re.compile(
     r"read-only file system|file system in sola lettura|errno 30|erofs|readonly database|unable to open database file",
     re.I)
 _STOPS_A_PROCESS_RE = re.compile(_START + r"(?:kill|pkill|killall|renice|skill)\b")
+_CHANGES_RE = re.compile(
+    _START + r"(?:(?:do|then|else)\s+)?(?:mkdir|touch|rm|rmdir|mv|cp|ln|tee|install|rsync|chmod|chown|make|pip3?|npm|sed\s+(?:-\S+\s+)*-\S*i"
+    r"|git\b[^|;&]*\s(?:add|commit|push|pull|merge|rebase|checkout|switch|stash|fetch|cherry-pick|revert|tag\s+\S|worktree\s+(?:add|remove)))\b"
+    r"|(?<![0-9&=<-])>>?\s*(?!/dev/null|&|=)[\w./~$\"'-]")
+_SILENT_RE = re.compile(r"2>\s*/dev/null|&>|>\s*/dev/null\s+2>&1|\|\|\s*(?:true|:)")
+
+
+def hides_a_refused_change(command: str) -> bool:
+    """It means to change something and would keep quiet about not having managed: it is asked about, not tried."""
+    return _SILENT_RE.search(command) is not None and _CHANGES_RE.search(command) is not None
 
 
 def tried_to_change(result: dict[str, Any]) -> bool:
     """A command run with the disk read only that met it: what it wanted to do needs the user's click."""
-    return _TRIED_TO_WRITE_RE.search(f"{result['stderr']}\n{result['stdout']}") is not None
+    return result.get("met_read_only_disk") is True
 
 
 def service_argv(command: str) -> list[str] | None:
@@ -491,6 +503,9 @@ def execute_shell_command(
         raw_err = (exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or ""))
         raw_err = (raw_err + f"\n[timeout dopo {clamped_timeout}s]").strip()
 
+    met_read_only_disk = read_only and _TRIED_TO_WRITE_RE.search(f"{raw_err}\n{raw_out}") is not None
+    if read_only and "lookup self" in f"{raw_err}{raw_out}":
+        raw_err += "\n[ps va lanciato da solo, senza altri comandi sulla stessa riga]"
     if net_isolated and "Failed to connect to bus" in raw_err:
         raw_err += "\n[systemctl --user va lanciato da solo, senza altri comandi sulla stessa riga]"
     stdout, out_trunc = redact_shell_output(raw_out, MAX_STDOUT_CHARS)
@@ -504,6 +519,7 @@ def execute_shell_command(
         "stderr_truncated": err_trunc,
         "cwd": cwd.as_posix(),
         "network_isolated": net_isolated,
+        "met_read_only_disk": met_read_only_disk,
     }
 
 
@@ -585,7 +601,8 @@ def submit_local_shell(workspace_id: str, request: ActionRequest, origin: Action
     # What leaves the computer and what cannot be undone wait for the user; the rest is as free as the user set it.
     immediate = action.isolate_network and (kind == "read_only" or (kind == "confirm" and action.bypass_confirm))
     looks_first = (action.isolate_network and kind == "confirm" and not action.bypass_confirm
-                   and service_argv(action.command) is None and not _STOPS_A_PROCESS_RE.search(action.command))
+                   and service_argv(action.command) is None and not _STOPS_A_PROCESS_RE.search(action.command)
+                   and not hides_a_refused_change(action.command))
     exec_result: dict[str, Any] | None = None
     if immediate or looks_first:
         try:
@@ -611,7 +628,7 @@ def submit_local_shell(workspace_id: str, request: ActionRequest, origin: Action
         if looks_first:
             exec_result["disk"] = "read only: this command changed nothing"
         summary = (
-            f"Comando eseguito (exit {exec_result['exit_code']}): {action.command[:100]}"
+            f"Comando eseguito{' a disco in sola lettura' if looks_first else ''} (exit {exec_result['exit_code']}): {action.command[:100]}"
             if not exec_result["timed_out"]
             else f"Comando scaduto per timeout: {action.command[:100]}"
         )

@@ -34,7 +34,7 @@ from app.modules.agents.hermes.document_chat import (
 )
 from app.modules.agents.hermes.document_counts import DocumentCounts, comparison_check
 from app.modules.agents.hermes.effort_choice import choose_effort
-from app.modules.agents.hermes.interrupted_turn import unfinished_turn
+from app.modules.agents.hermes.interrupted_turn import unfinished_turns
 from app.modules.agents.hermes.message_budget import (
     DEFAULT_STEP_OVERHEAD,
     carry_reasoning,
@@ -533,6 +533,13 @@ def current_mapping(connection: sqlite3.Connection, thread_id: str) -> AgentSess
         "ORDER BY rowid DESC LIMIT 1", (_MAPPING_EVENT, thread_id),
     ).fetchone()
     return AgentSessionRef.model_validate(json.loads(row["payload"])["session_ref"]) if row else None
+
+
+def thread_sessions(connection: sqlite3.Connection, thread_id: str) -> list[str]:
+    """The Hermes sessions this conversation went through, the latest first."""
+    rows = connection.execute("SELECT payload FROM events WHERE event_type = ? AND target_id = ? ORDER BY rowid DESC LIMIT 12",
+                              (_MAPPING_EVENT, thread_id)).fetchall()
+    return list(dict.fromkeys(str(json.loads(row["payload"])["session_ref"]["hermes_session_id"]) for row in rows))
 
 
 def bind_session(
@@ -3196,7 +3203,8 @@ class HermesSupervisor:
         request_id = str(uuid4())
         with open_sqlite_connection() as connection:
             history = [*durable_history(connection, old.jarvis_thread_id),
-                       *unfinished_turn(connection, old.jarvis_thread_id, self.home, old.hermes_session_id)]
+                       *unfinished_turns(connection, old.jarvis_thread_id, self.home,
+                                         thread_sessions(connection, old.jarvis_thread_id))]
         self._send({"type": "bind", "id": request_id, "session_ref": self.session.model_dump(mode="json"),
                     "history": history})
         if self._await(request_id, timeout=30).get("type") != "ack":
@@ -3345,9 +3353,11 @@ class HermesSupervisor:
         if self.session is None:
             raise RuntimeError("Hermes session is not bound")
         route = self.selected_turn_route()
-        window = self._window() or HERMES_MIN_WINDOW
+        window = (bench_input_capacity(route, SUMMARY_TOKENS)[1] if route else None) or HERMES_MIN_WINDOW
         with open_sqlite_connection(read_only=True) as connection:
-            history = durable_history(connection, self.session.jarvis_thread_id, interactions=400, chars=window * 2)
+            thread_id = self.session.jarvis_thread_id
+            history = [*durable_history(connection, thread_id, interactions=400, chars=window * 2),
+                       *unfinished_turns(connection, thread_id, self.home, thread_sessions(connection, thread_id))]
         if not history:
             return {"status": "failed", "error": "nothing_to_compact"}
         self.active_interaction_id = interaction_id  # Stop works from here on

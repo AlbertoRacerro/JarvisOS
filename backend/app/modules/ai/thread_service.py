@@ -20,7 +20,7 @@ from app.modules.agents.hermes.document_chat import (
     project_branches,
     work_report,
 )
-from app.modules.agents.hermes.interrupted_turn import unfinished_turn
+from app.modules.agents.hermes.interrupted_turn import unfinished_turns
 from app.modules.agents.hermes.number_check import checked_block, data_of_answer, number_check, user_turn
 from app.modules.agents.hermes.number_check import schedule as schedule_number_check
 from app.modules.agents.hermes.private_reads import has_private_reads
@@ -253,6 +253,8 @@ def submit_interaction(
     thread_id = _safe_id(thread_id, "thread_id")
     request_id = _safe_id(payload.request_id, "request_id")
     prompt = _bounded_required_text(payload.prompt, MAX_USER_PROMPT_CHARS, "prompt")
+    if payload.route_class != "hermes:agent" and compact_focus(prompt) is not None:
+        raise AIThreadError("/compact funziona con l'agente Jarvis: sceglilo sotto il messaggio.")
     digest_payload: dict[str, object] = {
         "prompt": prompt,
         "task_kind": payload.task_kind,
@@ -1131,6 +1133,7 @@ def _ensure_hermes_thread_session(worker: HermesSupervisor, *, thread_id: str, w
         bind_session,
         current_mapping,
         durable_history,
+        thread_sessions,
     )
 
     target_role = get_role(role_id).role_id
@@ -1148,8 +1151,7 @@ def _ensure_hermes_thread_session(worker: HermesSupervisor, *, thread_id: str, w
             raise AIThreadConflictError("Hermes session generation or revision changed")
         connection.commit()
         history = durable_history(connection, thread_id)
-        if current is not None:
-            history += unfinished_turn(connection, thread_id, worker.home, current.hermes_session_id)
+        history += unfinished_turns(connection, thread_id, worker.home, thread_sessions(connection, thread_id))
     worker.session = ref
     bind_id = str(uuid4())
     worker._send({"type": "bind", "id": bind_id, "session_ref": ref.model_dump(mode="json"),

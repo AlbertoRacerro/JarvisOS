@@ -1,6 +1,7 @@
 """Tests for guarded local shell coworking tool (jarvis_shell / surface=local_shell)."""
 from __future__ import annotations
 
+import shutil
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -370,3 +371,26 @@ def test_asked_first_a_command_that_only_reads_answers_at_once_and_one_that_writ
     for command in ("touch b.txt", "python3 -c 'open(\"b.txt\", \"w\")'", "kill 1"):
         assert run(command)["state"] == "proposed", command
     assert not (tmp_path / "b.txt").exists()
+
+
+def test_a_change_that_would_fail_in_silence_is_asked_about() -> None:
+    from app.modules.workspace_actions.local_shell_actions import hides_a_refused_change
+
+    for command in ("mkdir x >/dev/null 2>&1 || true", "python3 a.py > out.txt 2>/dev/null", "if true; then rm a 2>/dev/null; fi"):
+        assert hides_a_refused_change(command), command
+    for command in ("ls a b 2>/dev/null", "grep x f 2>/dev/null || true", "for f in *.py; do wc -l $f 2>/dev/null; done", "mkdir x"):
+        assert not hides_a_refused_change(command), command
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bubblewrap")
+def test_looking_first_cannot_stop_what_is_running(tmp_path: Path) -> None:
+    from app.modules.workspace_actions.local_shell_actions import execute_shell_command
+
+    running = subprocess.Popen(["sleep", "30"])
+    try:
+        execute_shell_command(f"for p in {running.pid}; do kill $p; done", cwd=tmp_path, read_only=True)
+        execute_shell_command(f"python3 -c 'import os; os.kill({running.pid}, 15)'", cwd=tmp_path, read_only=True)
+        assert running.poll() is None
+    finally:
+        running.kill()
+        running.wait()
