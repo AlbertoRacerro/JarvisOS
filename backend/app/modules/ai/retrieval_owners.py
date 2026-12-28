@@ -19,13 +19,16 @@ if TYPE_CHECKING:
     from app.modules.ai.retrieval_index import SQLiteIndexStore
 
 _MAX_DOCUMENT_CHARS = 32_000
-_DOCUMENT_THREADS = "SELECT target_id FROM events WHERE event_type='chat.local_documents' AND target_type='ai_thread'"
+# Conversations that hold text read on this computer: never indexed, since a cloud chat may search the index.
+_DOCUMENT_THREADS = ("SELECT target_id FROM events WHERE event_type IN ('chat.local_documents', 'chat.private_reads') "
+                     "AND target_type='ai_thread'")
 
 
 def is_document_thread(thread_id: str) -> bool:
     """A local document conversation stays private even after a restart or a configuration change."""
     with open_sqlite_connection(read_only=True) as db:
-        return db.execute(_DOCUMENT_THREADS + " AND target_id=?", (thread_id,)).fetchone() is not None
+        return db.execute("SELECT 1 FROM events WHERE event_type='chat.local_documents' AND target_type='ai_thread' "
+                          "AND target_id=?", (thread_id,)).fetchone() is not None
 
 
 def _doc(owner: str, kind: str, object_id: str, workspace_id: str,

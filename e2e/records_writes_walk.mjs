@@ -263,8 +263,8 @@ print(json.dumps({
   for (const [label, card] of [['reminder', remCard], ['decision', decCard]]) {
     const text = await card.innerText();
     assert(text.includes("scritto dall'assistente"), `${label} card missing "scritto dall'assistente" badge: ${text}`);
-    assert((await card.getByRole('button', { name: /^Apply/i }).count()) === 0, `${label} card must not show Apply button`);
-    assert((await card.getByRole('button', { name: /^Undo/i }).count()) === 1, `${label} card must show Undo button`);
+    assert((await card.getByRole('button', { name: /^Applica/i }).count()) === 0, `${label} card must not show Apply button`);
+    assert((await card.getByRole('button', { name: /^Annulla/i }).count()) === 1, `${label} card must show Undo button`);
   }
   const remCardText = await remCard.innerText();
   assert(remCardText.includes('09:30') && remCardText.includes('09:45') && remCardText.includes('Europe/Rome'), `reminder card missing local start/end/tz: ${remCardText}`);
@@ -308,9 +308,9 @@ print(json.dumps({
   await jarvis2.waitFor();
   const remCard2 = jarvis2.locator('.jarvis-action-card', { hasText: /Order silicone tubes/i }).first();
   await remCard2.waitFor({ timeout: 10000 });
-  await remCard2.getByRole('button', { name: /^Undo/i }).click();
-  await remCard2.getByText(/Undone/i).waitFor({ timeout: 10000 });
-  assert((await remCard2.getByRole('button', { name: /^Undo/i }).count()) === 0, 'Undo button should disappear after Undone');
+  await remCard2.getByRole('button', { name: /^Annulla/i }).click();
+  await remCard2.getByText(/Annullata/i).waitFor({ timeout: 10000 });
+  assert((await remCard2.getByRole('button', { name: /^Annulla/i }).count()) === 0, 'Undo button should disappear after Undone');
 
   await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Development', exact: true }).click();
   await page.getByRole('navigation', { name: 'Roadmap views' }).getByRole('link', { name: 'Calendar', exact: true }).click();

@@ -44,6 +44,6 @@ assert.match(editor, /<SolverSection solver=\{draft\.solver\} onApply=\{\(solver
 assert.match(editor, /Solver diagnostics/);
 assert.match(editor, /diagnostics\?\.recommendation/);
 const section = read("src/components/process/SolverSection.tsx");
-assert.match(section, /Reset to defaults/);
-assert.match(section, /Advanced tolerances/);
+assert.match(section, /Torna ai predefiniti/);
+assert.match(section, /<summary>Tolleranze</);
 console.log("183 solver settings frontend ok");

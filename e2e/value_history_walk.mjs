@@ -202,7 +202,7 @@ try {
   if (await moreDetails.count()) {
     const isOpen = await moreDetails.getAttribute('open');
     if (isOpen === null) {
-      await designTools.getByText('More Design tools').click();
+      await designTools.getByText('Altri strumenti').click();
     }
   }
   await designTools.getByRole('link', { name: 'Runs', exact: true }).click();

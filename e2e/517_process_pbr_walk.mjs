@@ -125,7 +125,7 @@ try {
   await page.getByRole("button", { name: "Create workspace", exact: true }).click();
   await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Design", exact: true }).click();
   const tools = page.getByRole("navigation", { name: "Design tools" });
-  if (!(await tools.getByRole("link", { name: "Process editor", exact: true }).isVisible())) await tools.getByText("More Design tools").click();
+  if (!(await tools.getByRole("link", { name: "Process editor", exact: true }).isVisible())) await tools.getByText("Altri strumenti").click();
   await tools.getByRole("link", { name: "Process editor", exact: true }).click();
   await page.getByRole("heading", { name: "Process workspace" }).waitFor();
   await page.getByText("Advanced · Native DWSIM cases", { exact: true }).click();

@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -138,6 +139,36 @@ def test_local_worker_end_to_end_run_with_mock_openai(tmp_path: Path) -> None:
     assert (wt / "notes.txt").read_text(encoding="utf-8") == "beta\n"
     assert (ev / "result.json").is_file()
     assert (ev / "transcript.jsonl").is_file()
+
+
+def test_local_worker_does_not_cut_reasoning_nor_call_a_cut_answer_completed(tmp_path: Path) -> None:
+    lw = _load_script("local_worker")
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    subprocess.run(["git", "init", "-q", str(wt)], check=True)
+    (wt / "new.txt").write_text("added\n", encoding="utf-8")
+    task = tmp_path / "task.md"
+    task.write_text("Do it.", encoding="utf-8")
+    sent: list[dict[str, Any]] = []
+
+    def run(choice: dict[str, Any], name: str) -> dict[str, Any]:
+        def fake_http(url: str, *, payload: Any = None, **_kw: Any) -> Any:
+            if url.endswith("/v1/models"):
+                return {"data": [{"id": lw.DEFAULT_WORKERS["local-nano"]["model"]}]}
+            if url.endswith("/slots"):
+                return []
+            sent.append(payload)
+            return {"choices": [choice]}
+
+        return lw.run_worker(task_file=task, worktree=wt, model_key="local-nano", evidence_dir=tmp_path / name,
+                             config_path=tmp_path / "none.json", http_fn=fake_http)
+
+    cut = run({"message": {"content": ""}, "finish_reason": "length"}, "cut")
+    assert (cut["status"], cut["failure_reason"]) == ("failed", "cut_by_token_limit")
+    assert run({"message": {"content": " "}, "finish_reason": "stop"}, "empty")["failure_reason"] == "empty_answer"
+    assert run({"message": {"content": "Done."}, "finish_reason": "stop"}, "done")["status"] == "completed"
+    assert sent[0]["reasoning_effort"] == "high" and not {"max_tokens", "temperature"} & set(sent[0])
+    assert "+added" in (tmp_path / "done" / "diff.patch").read_text(encoding="utf-8")
 
 
 def test_worker_routing_picks_live_local_worker_first_on_tier1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -43,6 +43,7 @@ from app.modules.agents.hermes.message_budget import (
     newest_part,
     preserve_local_messages,
 )
+from app.modules.agents.hermes.private_reads import address_refusal, note_result
 from app.modules.agents.hermes.refusals import take_refusal
 from app.modules.agents.hermes.test_time_compute import (
     AttemptCandidate,
@@ -1441,6 +1442,8 @@ _LOCAL_PRIVATE_CAPABILITIES = frozenset({
     "jarvis.records_act",
     "jarvis.queue_read",
     "jarvis.queue_act",
+    "jarvis.web_search",  # rewritten beside the private text before it leaves
+    "jarvis.browser_page_read",  # only addresses found by a search or written by the user
 })
 
 
@@ -1827,6 +1830,8 @@ def dispatch_tool(
                     result, error = dispatch_patent_read_tool(
                         call, scope.workspace_id, error, grant=grant, opener=patent_read_opener, live_grants=live_grants
                     )
+                elif (refused := address_refusal(call)) is not None:
+                    result = refused
                 elif call.capability_id == "jarvis.web_search":
                     from app.modules.agents.hermes.web_search_tool import dispatch_web_search_tool
 
@@ -1846,6 +1851,8 @@ def dispatch_tool(
                     result, error = dispatch_paper_pdf_tool(
                         call, scope.workspace_id, error, grant=grant, opener=paper_search_opener, live_grants=live_grants
                     )
+    if result is not None and grant is not None:
+        note_result(call, grant, grant.scope.workspace_id, result)
     return StructuredToolResult(
         call_id=call.call_id, capability_id=call.capability_id,
         status="succeeded" if result is not None else "refused",
@@ -2599,6 +2606,8 @@ class HermesSupervisor:
                         "mcp__jarvis__jarvis_records_act",
                         "mcp__jarvis__jarvis_queue_read",
                         "mcp__jarvis__jarvis_queue_act",
+                        "mcp__jarvis__jarvis_web_search",
+                        "mcp__jarvis__jarvis_browser_page_read",
                     }
                     tools = [
                         document_tool(t) if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read" else t

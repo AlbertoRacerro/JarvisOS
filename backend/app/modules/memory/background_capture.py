@@ -4,6 +4,8 @@ Runs asynchronously after local Jarvis turns (never blocking the visible answer)
 the exact ``run_ai_task`` runner signature with ``reasoning_effort="none"`` and strict
 JSON output schema.
 
+Only what the user stated is saved, each item with the words that state it; the assistant's own findings are not.
+
 Three safe, deduplicated background channels:
 1. **Living memory**: durable factual updates into the 6 factual Markdown files under
    ``~/jarvis-memory/`` (NEVER touches ``STYLE_AND_COLLABORATION.md``), Git-committed + Undo.
@@ -46,6 +48,9 @@ logger = logging.getLogger(__name__)
 
 _BG_SESSION = "jarvis-bg-capture"
 
+# Every saved item carries the user's own words: a conclusion of the assistant, once saved, comes back as a fact.
+_USER_WORDS: dict[str, Any] = {"type": "string", "minLength": 8, "maxLength": 300}
+
 _CAPTURE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -55,6 +60,7 @@ _CAPTURE_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "properties": {
+                    "user_words": _USER_WORDS,
                     "file": {
                         "type": "string",
                         "enum": [name for name in CANONICAL_FILES if name != STYLE_FILE],
@@ -65,7 +71,7 @@ _CAPTURE_SCHEMA: dict[str, Any] = {
                     "content": {"type": "string", "maxLength": 500},
                     "reason": {"type": "string", "maxLength": 140},
                 },
-                "required": ["file", "mode", "content", "reason"],
+                "required": ["user_words", "file", "mode", "content", "reason"],
                 "additionalProperties": False,
             },
         },
@@ -75,12 +81,13 @@ _CAPTURE_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "properties": {
+                    "user_words": _USER_WORDS,
                     "title": {"type": "string", "minLength": 1, "maxLength": 180},
                     "date": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"},
                     "time": {"type": "string", "maxLength": 8},
                     "description": {"type": "string", "maxLength": 500},
                 },
-                "required": ["title", "date"],
+                "required": ["user_words", "title", "date"],
                 "additionalProperties": False,
             },
         },
@@ -90,6 +97,7 @@ _CAPTURE_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "properties": {
+                    "user_words": _USER_WORDS,
                     "title": {"type": "string", "minLength": 1, "maxLength": 180},
                     "item_type": {
                         "type": "string",
@@ -109,7 +117,7 @@ _CAPTURE_SCHEMA: dict[str, Any] = {
                     "description": {"type": "string", "maxLength": 500},
                     "must_finish_before": {"type": "string", "maxLength": 32},
                 },
-                "required": ["title", "item_type"],
+                "required": ["user_words", "title", "item_type"],
                 "additionalProperties": False,
             },
         },
@@ -119,11 +127,12 @@ _CAPTURE_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "properties": {
+                    "user_words": _USER_WORDS,
                     "title": {"type": "string", "minLength": 1, "maxLength": 180},
                     "decision_text": {"type": "string", "minLength": 1, "maxLength": 800},
                     "rationale": {"type": "string", "maxLength": 500},
                 },
-                "required": ["title", "decision_text"],
+                "required": ["user_words", "title", "decision_text"],
                 "additionalProperties": False,
             },
         },
@@ -165,11 +174,17 @@ _CAPTURE_SCHEMA: dict[str, Any] = {
 }
 
 _CAPTURE_SYSTEM_PROMPT = (
-    "You extract durable structured updates after one local JarvisOS conversation turn. "
-    "Return empty arrays for anything not clearly stated by the USER.\n"
+    "You keep the notes of a project. After one conversation turn, save only what the USER stated: facts they gave, "
+    "corrections, choices they made, things they commit to doing. Most turns state nothing new: then every array is empty.\n"
+    "- A question or a request to the assistant (search this, what is that, how is it going, do this) states nothing.\n"
+    "- The assistant's reply is there only to understand the user's words. What it found, computed, concluded or proposed "
+    "is not saved, even if it looks useful or true, unless the user accepts it in this message.\n"
+    "- What a program is doing right now is not saved: it changes within the hour and can be read live.\n"
+    "- `user_words` is copied exactly from the user message: the words that state the item. Without such words, no item.\n"
+    "- Write every item in the language of the user.\n"
     "Rules:\n"
-    "1. memory_updates: save durable NEW facts, corrections, simulation results, ideas, or superseded items into the 6 "
-    "factual Markdown files. NEVER modify STYLE_AND_COLLABORATION.md. Skip facts already in the memory snapshot.\n"
+    "1. memory_updates: lasting facts, corrections, ideas or superseded items, into the 6 factual Markdown files. "
+    "NEVER modify STYLE_AND_COLLABORATION.md. Skip facts already in the memory snapshot.\n"
     "2. reminders: whenever the user mentions a concrete upcoming meeting, call, or deadline with a date "
     "(e.g. '29 dicembre alle 15:00 chiamata con X'), extract ISO date YYYY-MM-DD and 24h HH:MM time if stated.\n"
     "3. roadmap_items: concrete next actions or experiments the user commits to doing.\n"
@@ -181,6 +196,18 @@ _CAPTURE_SYSTEM_PROMPT = (
     "administrative, legal, scheduling, or casual chats.\n"
     "7. NEVER store secrets, passwords, API keys, or tokens.\n"
 )
+
+
+def _stated_by_user(items: Any, user_text: str) -> list[dict[str, Any]]:
+    """The items whose quoted words are in the user's message, in the same order (a skipped "well" does not matter)."""
+    said = _norm_key(user_text).split()
+    kept = []
+    for item in items if isinstance(items, list) else []:
+        words = _norm_key(str(item.get("user_words") or "")).split() if isinstance(item, dict) else []
+        rest = iter(said)
+        if len(words) >= 2 and all(word in rest for word in words):
+            kept.append(item)
+    return kept
 
 
 def _norm_key(text: str) -> str:
@@ -627,20 +654,22 @@ def run_background_capture_now(
     if not isinstance(parsed, dict):
         return {"memory": 0, "development": 0, "decisions": 0, "local_pdfs": 0, "studies": 0}
 
+    stated = {name: _stated_by_user(parsed.get(name), cleaned_user)
+              for name in ("memory_updates", "reminders", "roadmap_items", "decisions")}
     mem_n = _apply_memory_updates(
         workspace_id,
         thread_id,
         interaction_id,
-        parsed.get("memory_updates") or parsed.get("updates") or [],
+        stated["memory_updates"],
     )
     dev_n = _apply_development_updates(
         workspace_id,
         thread_id,
         interaction_id,
-        parsed.get("reminders") or [],
-        parsed.get("roadmap_items") or [],
+        stated["reminders"],
+        stated["roadmap_items"],
     )
-    dec_n = _apply_decision_updates(workspace_id, thread_id, interaction_id, parsed.get("decisions") or [])
+    dec_n = _apply_decision_updates(workspace_id, thread_id, interaction_id, stated["decisions"])
     pdf_n = _ingest_local_pdfs_and_ocr(workspace_id, thread_id, interaction_id, parsed.get("local_pdfs") or [])
     study_n = (
         _launch_sanitized_literature_studies(

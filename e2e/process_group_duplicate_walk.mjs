@@ -134,7 +134,7 @@ try {
 
   const tools = page.getByRole("navigation", { name: "Design tools" });
   if (!(await tools.getByRole("link", { name: "Process editor", exact: true }).isVisible())) {
-    await tools.getByText("More Design tools").click();
+    await tools.getByText("Altri strumenti").click();
   }
   await tools.getByRole("link", { name: "Process editor", exact: true }).click();
   await page.getByRole("heading", { name: "Process workspace" }).waitFor();
