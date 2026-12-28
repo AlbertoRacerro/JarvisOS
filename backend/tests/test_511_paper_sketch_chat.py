@@ -13,6 +13,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.database import initialize_database, open_sqlite_connection
+from app.modules.agents.hermes.refusals import take_refusal
 from app.modules.ai import image_dispatch, paper_sketch
 from app.modules.ai.paper_sketch import (
     PaperSketchError,
@@ -86,14 +87,16 @@ def _process_input() -> PaperSketchInput:
 
 
 def test_final_image_gate_rechecks_binding_vision_route_and_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.local_ai.runtime import model_registry
+
     binding = SimpleNamespace(provider_id="local_llamacpp", requires_network=False,
                               execution_class="local_compute", model_id="vision-a")
     state = {"route": "local:general", "vision": True, "model": "vision-a"}
     monkeypatch.setattr(image_dispatch, "resolve_binding",
                         lambda route: (binding if route == state["route"] else None,
                                        SimpleNamespace(blocked=route != state["route"])))
-    monkeypatch.setattr(image_dispatch, "active_model_reads_images", lambda: state["vision"])
-    monkeypatch.setattr(image_dispatch, "get_active_model_entry", lambda: SimpleNamespace(id=state["model"]))
+    monkeypatch.setattr(model_registry, "active_model_reads_images", lambda: state["vision"])
+    monkeypatch.setattr(model_registry, "get_active_model_entry", lambda: SimpleNamespace(id=state["model"]))
     snapshot = image_dispatch.image_dispatch_snapshot("local:general")
     assert snapshot == ("local:general", "vision-a", "vision-a")
     assert image_dispatch.image_dispatch_allowed("local:general", snapshot)
@@ -149,28 +152,12 @@ def test_dimension_contract_and_nonmetric_unreadable_render(monkeypatch: pytest.
     assert "None mm" not in svg
 
 
-def test_cad_promotion_rejects_process_before_handoff(monkeypatch: pytest.MonkeyPatch) -> None:
-    ws, thread, interaction = _session()
-    shown = create_from_image(ws, thread, interaction, _process_input())
-    confirm(ws, thread, SketchConfirmation(revision=shown["revision"], destination="process", base_revision="new"))
-
-    def unexpected_handoff(*args: object, **kwargs: object) -> None:
-        pytest.fail("Process handoff must not run through CAD promotion")
-
-    monkeypatch.setattr(paper_sketch, "handoff", unexpected_handoff)
-    with pytest.raises(ValueError, match="CAD destination"):
-        bluecad_actions.create_draft_from_sketch(
-            ws, shown["sketch_id"],
-            SketchHandoff(revision=shown["revision"], destination="process", base_revision="new"),
-        )
-
-
 def test_corrections_invalidate_confirmation_and_cad_direct_promotion(monkeypatch: pytest.MonkeyPatch) -> None:
     ws, thread, interaction = _session()
     first = create_from_image(ws, thread, interaction, _cad_input())
     with pytest.raises(PaperSketchError, match="unreadable"):
         confirm(ws, thread, SketchConfirmation(revision=first["revision"], destination="cad"))
-    with pytest.raises(ValueError, match="confirmed"):
+    with pytest.raises(ValueError, match="confirmed card"):
         bluecad_actions.create_draft_from_sketch(ws, first["sketch_id"])
     second = correct(ws, thread, SketchCorrection(revision=first["revision"], key="diameter", value=30, unit="mm"))
     assert second["missing_cad"] == []
@@ -540,17 +527,17 @@ def test_direct_tool_and_promotion_bypasses_are_blocked() -> None:
     ws, thread, interaction = _session()
     shown = create_from_image(ws, thread, interaction, _cad_input())
     fake_ref = SimpleNamespace(jarvis_thread_id=thread)
-    call = SimpleNamespace(session_ref=fake_ref,
-                           arguments={"op": "create_draft", "name": "bypass", "draft_note": "bypass", "parts": []})
+    call = SimpleNamespace(call_id="bypass", session_ref=fake_ref, arguments=_DIRECT_DRAFT)
     result, error = _cad_draft_tool(call, ws, "", interaction, {}, tool_name="jarvis_cad_draft")
-    assert result is None and "confirmation" in error
+    assert result is None and error == "invalid_or_unavailable_action"
+    assert take_refusal("bypass") == paper_sketch.PHOTO_DRAFT_REFUSAL
     request = ActionRequest.model_validate({"surface": "bluecad", "base_revision": "new", "actions": [{
         "op": "create_draft", "name": "bypass", "draft_note": "bypass", "parts": [{
             "part_id": "p", "kind": "draft_body", "params": {"shape": "sphere", "diameter": 10},
             "source": {"assumed": "guess"}}]}]})
-    with pytest.raises(ActionError, match="confirmed"):
+    with pytest.raises(ActionError, match="confirm"):
         submit(ws, request, ActionOrigin(kind="local", thread_id=thread, interaction_id=interaction))
-    with pytest.raises(ValueError, match="confirmed"):
+    with pytest.raises(ValueError, match="confirmed card"):
         bluecad_actions.create_draft_from_sketch(ws, shown["sketch_id"])
 
 
@@ -564,7 +551,6 @@ def test_cloud_resolved_hermes_role_refuses_image(monkeypatch: pytest.MonkeyPatc
         "images": ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg=="],
     })
     assert thread_service._image_snapshot(payload) is None
-    assert not thread_service._route_accepts_images(payload)
 
 
 def test_local_photo_reaches_work_turn_without_text_only_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -826,6 +812,23 @@ def _add_interaction(workspace_id: str, thread_id: str, index: int, *, image_cou
     return interaction_id
 
 
+_DIRECT_DRAFT = {"op": "create_draft", "name": "Direct", "draft_note": "Direct", "parts": [{
+    "part_id": "p", "kind": "draft_body", "label": "Sphere", "params": {"shape": "sphere", "diameter": 10},
+    "source": {"assumed": "guess"}}]}
+
+
+def _local_origin(thread: str, interaction: str):
+    from app.modules.workspace_actions.models import ActionOrigin
+
+    return ActionOrigin(kind="local", thread_id=thread, interaction_id=interaction)
+
+
+def _sphere_request():
+    from app.modules.workspace_actions.models import ActionRequest
+
+    return ActionRequest.model_validate({"surface": "bluecad", "base_revision": "new", "actions": [_DIRECT_DRAFT]})
+
+
 def test_completed_or_dismissed_sketch_unblocks_later_ordinary_actions() -> None:
     from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
     from app.modules.workspace_actions.service import submit
@@ -898,24 +901,26 @@ def test_source_photo_turn_never_directly_drafts(ending: str) -> None:
         ("process", [{"op": "add_unit", "tag": "P3", "type": "Pump"}]),
     ):
         request = ActionRequest.model_validate({"surface": surface, "base_revision": "new", "actions": actions})
-        with pytest.raises(ActionError, match="confirmed"):
+        with pytest.raises(ActionError, match="confirm"):
             submit(ws, request, origin)
-        with pytest.raises(ActionError, match="confirmed"):
+        with pytest.raises(ActionError, match="confirm"):
             submit(ws, request, ActionOrigin(kind="relay", thread_id=thread,
                                             interaction_id=interaction, relay_run_id="test-run"))
-    call = SimpleNamespace(call_id=f"call-{ending}", session_ref=SimpleNamespace(jarvis_thread_id=thread), arguments={
-        "op": "create_draft", "name": "Direct", "draft_note": "Direct", "parts": []})
+    call = SimpleNamespace(call_id=f"call-{ending}", session_ref=SimpleNamespace(jarvis_thread_id=thread),
+                           arguments=_DIRECT_DRAFT)
     result, error = _cad_draft_tool(call, ws, "", interaction, {}, tool_name="jarvis_cad_draft")
-    assert result is None and "confirmation" in error
+    assert result is None and error == "invalid_or_unavailable_action"
     assert "without the photo" in (take_refusal(f"call-{ending}") or "")
-    process_call = SimpleNamespace(capability_id="jarvis.process_act",
+    process_call = SimpleNamespace(call_id=f"process-{ending}", capability_id="jarvis.process_act",
                                    session_ref=SimpleNamespace(jarvis_thread_id=thread),
-                                   arguments={"base_revision": "new", "actions": [], "run": True})
+                                   arguments={"base_revision": "new", "run": True,
+                                              "actions": [{"op": "add_unit", "tag": "P3", "type": "Pump"}]})
     result, error = _workspace_action_tool(
         process_call, ws, "", interaction,
         {"surface": "process", "route_id": "design-process"},
     )
-    assert result is None and error == "paper_sketch_process_requires_confirmed_draft_only_handoff"
+    assert result is None and error == "invalid_or_unavailable_action"
+    assert take_refusal(f"process-{ending}") == paper_sketch.PHOTO_DRAFT_REFUSAL
 
 
 def test_photo_the_model_never_saw_does_not_gate_ordinary_work() -> None:
@@ -1008,7 +1013,7 @@ def test_handoff_failure_after_mutation_marks_failed_and_blocks_blind_retry(monk
     shown1 = paper_sketch.current(ws1, thread1)
     assert shown1["handoff_state"] == "failed"
     assert "cad storage exploded" in (shown1["handoff_error"] or "")
-    assert not has_active(ws1, thread1)
+    assert has_active(ws1, thread1)  # a failed handoff stays open until dismissed
     with pytest.raises(PaperSketchError, match="Previous handoff failed"):
         handoff(ws1, thread1, SketchHandoff(revision=rev1["revision"], destination="cad"))
     assert len(cad_calls) == 1
@@ -1228,43 +1233,40 @@ def test_stale_and_refused_prewrite_process_handoff_returns_to_idle_not_failed(m
     assert after_stale["confirmed_destination"] is None
 
 
-def test_crashed_reserved_handoff_recovers_without_double_creation_or_permanent_block() -> None:
-    from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
-    from app.modules.workspace_actions.service import submit
+def test_startup_sweep_fails_an_interrupted_handoff_and_keeps_it_open() -> None:
+    from app.modules.workspace_actions.service import ActionError, submit
 
     ws, thread, interaction = _session()
     shown = create_from_image(ws, thread, interaction, _process_input())
     confirm(ws, thread, SketchConfirmation(revision=shown["revision"], destination="process", base_revision="new"))
-
-    # Simulate a process crash right after reserving in SQLite (foreign boot_id, no in-memory active reservation)
     with open_sqlite_connection() as conn:
-        conn.execute(
-            "UPDATE paper_sketch_threads SET handoff_state='reserved', handoff_result=? "
-            "WHERE workspace_id=? AND thread_id=?",
-            ('{"boot_id":"dead-process","reserve_token":"lost"}', ws, thread),
-        )
+        conn.execute("UPDATE paper_sketch_threads SET handoff_state='reserved', handoff_result=? "
+                     "WHERE workspace_id=? AND thread_id=?", ('{"reserve_token":"lost"}', ws, thread))
         conn.commit()
+    assert paper_sketch.current(ws, thread)["handoff_state"] == "reserved"
 
-    # Must not permanently block the conversation
-    assert not has_active(ws, thread)
-    next_inter = _add_interaction(ws, thread, 1)
-    assert not blocks_direct_action(ws, thread, next_inter)
+    paper_sketch.recover_interrupted()
 
-    # Must NOT allow double creation via retry handoff
+    swept = paper_sketch.current(ws, thread)
+    assert swept["handoff_state"] == "failed" and "inspect drafts" in swept["handoff_error"]
     with pytest.raises(PaperSketchError, match="Previous handoff failed"):
         handoff(ws, thread, SketchHandoff(revision=shown["revision"], destination="process", base_revision="new"))
-
-    # Conversation remains usable: dismiss or ordinary CAD action works
-    dismissed = dismiss(ws, thread, SketchDismiss(revision=shown["revision"]))
-    assert dismissed["handoff_state"] == "dismissed"
-    ordinary = ActionRequest.model_validate({"surface": "bluecad", "base_revision": "new", "actions": [{
-        "op": "render_sketch", "name": "Ok", "draft_note": "After crash recovery", "mode": "2d", "view": "front",
-        "parts": [{"part_id": "p", "kind": "draft_body", "label": "Recovered sphere",
-                   "params": {"shape": "sphere", "diameter": 10}, "source": {"assumed": "ok"}}]}]})
-    assert submit(ws, ordinary, ActionOrigin(kind="local", thread_id=thread, interaction_id=next_inter)).state == "applied"
+    later = _add_interaction(ws, thread, 1)
+    with pytest.raises(ActionError, match="confirm or dismiss"):
+        submit(ws, _sphere_request(), _local_origin(thread, later))
+    assert dismiss(ws, thread, SketchDismiss(revision=shown["revision"]))["handoff_state"] == "dismissed"
+    assert submit(ws, _sphere_request(), _local_origin(thread, later)).state == "applied"
 
 
-def test_other_worker_cannot_recover_live_handoff_or_replace_revision(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_app_startup_runs_the_sketch_sweep() -> None:
+    import inspect
+
+    from app import main
+
+    assert "asyncio.to_thread(recover_sketches)" in inspect.getsource(main.lifespan)
+
+
+def test_live_handoff_cannot_be_replaced_or_corrected(monkeypatch: pytest.MonkeyPatch) -> None:
     ws, thread, interaction = _session()
     shown = create_from_image(ws, thread, interaction, _cad_input())
     revised = correct(ws, thread, SketchCorrection(revision=shown["revision"], key="diameter", value=30, unit="mm"))
@@ -1279,11 +1281,9 @@ def test_other_worker_cannot_recover_live_handoff_or_replace_revision(monkeypatc
         return SimpleNamespace(id="candidate-live")
 
     monkeypatch.setattr(bluecad_actions, "create_draft_from_confirmed_paper", create)
-    monkeypatch.setattr(paper_sketch, "_process_start", lambda _pid: None)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(handoff, ws, thread, SketchHandoff(revision=revised["revision"], destination="cad"))
         assert entered.wait(5)
-        monkeypatch.setattr(paper_sketch, "_BOOT_ID", "second-worker")
         assert paper_sketch.current(ws, thread)["handoff_state"] == "reserved"
         with pytest.raises(PaperSketchError, match="in progress"):
             create_from_image(ws, thread, _add_interaction(ws, thread, 1, image_count=1), _cad_input())
@@ -1293,29 +1293,6 @@ def test_other_worker_cannot_recover_live_handoff_or_replace_revision(monkeypatc
         assert future.result(timeout=5)["candidate_id"] == "candidate-live"
     assert calls == [1]
     assert paper_sketch.current(ws, thread)["handoff_state"] == "done"
-
-
-def test_unreadable_proc_still_recovers_a_definitely_dead_worker(monkeypatch: pytest.MonkeyPatch) -> None:
-    import errno
-
-    monkeypatch.setattr(paper_sketch, "_process_start", lambda _pid: None)
-    monkeypatch.setattr(paper_sketch.os, "kill", lambda _pid, _signal: (_ for _ in ()).throw(
-        ProcessLookupError(errno.ESRCH, "No such process")))
-    reservation = json.dumps({"boot_id": "other-worker", "pid": 999999, "process_start": None,
-                              "reserve_token": "lost"})
-    assert not paper_sketch._is_active_reservation("ws", "thread", reservation)
-
-
-def test_missing_recorded_process_start_does_not_discard_live_reservation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(paper_sketch, "_process_start", lambda _pid: "12345")
-    monkeypatch.setattr(paper_sketch.os, "kill", lambda _pid, _signal: None)
-    reservation = {"boot_id": "other-worker", "pid": 999999, "process_start": None,
-                   "reserve_token": "live"}
-    assert paper_sketch._is_active_reservation("ws", "thread", json.dumps(reservation))
-    reservation["process_start"] = "different-start"
-    assert not paper_sketch._is_active_reservation("ws", "thread", json.dumps(reservation))
 
 
 def test_handoff_reports_lost_reservation_after_draft_creation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1349,7 +1326,7 @@ def test_relay_photo_action_uses_source_turn_gate() -> None:
         action_context={"surface": "process", "base_revision": "new"},
         source_interaction_id=interaction,
     )
-    assert relay._ACTION_FAILURE_TEXT in prose and technical
+    assert paper_sketch.PHOTO_DRAFT_REFUSAL in prose and technical
     with open_sqlite_connection() as conn:
         assert conn.execute("SELECT COUNT(*) FROM workspace_actions WHERE workspace_id=?", (ws,)).fetchone()[0] == 0
 
@@ -1453,7 +1430,6 @@ def test_photo_turn_can_edit_existing_process_draft_through_tool() -> None:
         call, ws, "", interaction,
         {"surface": "process", "route_id": "design-process", "draft_id": existing["draft_id"]},
     )
-    assert error != "paper_sketch_process_requires_confirmed_draft_only_handoff"
     assert result is not None and result["state"] == "applied", error
 
 
@@ -1485,7 +1461,7 @@ def test_ambiguous_mutations_are_rejected() -> None:
         "op": "create_draft", "name": "spoof", "draft_note": "spoof", "parts": [{
             "part_id": "p", "kind": "draft_body", "params": {"shape": "sphere", "diameter": 10},
             "source": {"assumed": "spoof"}}]}]})
-    with pytest.raises(ActionError, match="confirmed"):
+    with pytest.raises(ActionError, match="confirm"):
         submit(ws_cad, spoof, ActionOrigin(
             kind="local", thread_id=thread_cad, interaction_id=inter_cad, model="paper-sketch-confirmed",
         ))
@@ -1666,3 +1642,163 @@ def test_cad_draft_tool_validation_error_uses_valid_reason_code_and_refusal_note
     assert result.error_code == "invalid_or_unavailable_action"
     note = refusal_message(call, result.error_code)
     assert note is not None and "unreadable" in note.lower()
+
+
+def test_open_sketch_refuses_every_model_change_of_an_existing_draft() -> None:
+    from app.modules.agents.hermes.refusals import take_refusal
+    from app.modules.agents.hermes.supervisor import _workspace_action_tool
+    from app.modules.process_stack import draft
+    from app.modules.relay_gateway import service as relay
+    from app.modules.workspace_actions.models import ActionRequest
+    from app.modules.workspace_actions.service import ActionError, submit, surface_brief
+
+    ws, thread, interaction = _session()
+    existing = draft.create_draft(ws, "Existing")
+    create_from_image(ws, thread, interaction, _process_input())
+    later = _add_interaction(ws, thread, 1)  # "ok go", no photo
+    edit = {"surface": "process", "base_revision": existing["revision"], "draft_id": existing["draft_id"],
+            "actions": [{"op": "add_unit", "tag": "P9", "type": "Pump"}]}
+    cad_edit = {"surface": "bluecad", "base_revision": "candidate", "actions": [
+        {"op": "set_part_param", "part": "pipe", "param": "length", "value": 2, "unit": "m"}]}
+    for request in (edit, cad_edit):
+        with pytest.raises(ActionError, match="confirm or dismiss"):
+            submit(ws, ActionRequest.model_validate(request), _local_origin(thread, later))
+    call = SimpleNamespace(capability_id="jarvis.process_act", call_id="open-edit",
+                           session_ref=SimpleNamespace(jarvis_thread_id=thread),
+                           arguments={key: edit[key] for key in ("base_revision", "draft_id", "actions")})
+    constraints = {"surface": "process", "route_id": "design-process", "draft_id": existing["draft_id"]}
+    result, _error = _workspace_action_tool(call, ws, "", later, constraints)
+    assert result is None and take_refusal("open-edit") == paper_sketch.PHOTO_DRAFT_REFUSAL
+    prose, _ = relay._ingest_relay_actions(
+        "Proposed.\n\n```jarvis-actions\n" + json.dumps(edit) + "\n```",
+        workspace_id=ws, thread_id=thread, run_id="run-edit", model="test",
+        action_context={"surface": "process", "base_revision": existing["revision"]}, source_interaction_id=later,
+    )
+    assert paper_sketch.PHOTO_DRAFT_REFUSAL in prose
+    assert draft.projection(ws, existing["draft_id"])["revision"] == existing["revision"]
+    read = SimpleNamespace(capability_id="jarvis.process_read", call_id="open-read",
+                           session_ref=SimpleNamespace(jarvis_thread_id=thread), arguments={})
+    assert surface_brief and _workspace_action_tool(read, ws, "", later, constraints)[0] is not None
+
+
+def test_open_sketch_refuses_take_back_of_a_process_change() -> None:
+    from app.modules.agents.hermes.take_back_tool import dispatch_take_back_tool
+    from app.modules.process_stack import draft
+    from app.modules.workspace_actions.models import ActionRequest
+    from app.modules.workspace_actions.service import submit
+
+    ws, thread, interaction = _session()
+    existing = draft.create_draft(ws, "Existing")
+    earlier = _add_interaction(ws, thread, 1)
+    applied = submit(ws, ActionRequest.model_validate({
+        "surface": "process", "base_revision": existing["revision"], "draft_id": existing["draft_id"],
+        "actions": [{"op": "add_unit", "tag": "P9", "type": "Pump"}]}), _local_origin(thread, earlier))
+    assert applied.state == "applied"
+    create_from_image(ws, thread, interaction, _process_input())
+    call = SimpleNamespace(session_ref=SimpleNamespace(workspace_id=ws, jarvis_thread_id=thread), arguments={})
+    result, _ = dispatch_take_back_tool(call, "")
+    assert result["taken_back"] == [] and result["could_not"][0]["why"] == paper_sketch.PHOTO_DRAFT_REFUSAL
+    assert draft.projection(ws, existing["draft_id"])["revision"] == applied.result_revision
+
+
+def test_open_sketch_refusal_reaches_the_model_from_the_freecad_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.agents.hermes import freecad_params_tool
+    from app.modules.agents.hermes.refusals import take_refusal
+    from app.modules.bluecad import freecad_params
+
+    ws, thread, interaction = _session()
+    create_from_image(ws, thread, interaction, _cad_input())
+    monkeypatch.setattr(freecad_params_tool, "_check_grant", lambda *_args: None)
+    monkeypatch.setattr(freecad_params, "require_workspace", lambda _ws: None)
+    monkeypatch.setattr(freecad_params, "validate_apply_inputs",
+                        lambda _doc, _sheet, edits, **_kwargs: list(edits))
+    call = SimpleNamespace(call_id="freecad-open", session_ref=SimpleNamespace(jarvis_thread_id=thread), arguments={
+        "op": "apply", "document": "part.FCStd", "sheet": "Params",
+        "edits": [{"alias": "length", "expression": "20 mm", "expected_expression": "10 mm"}]})
+    result, error = freecad_params_tool.dispatch_freecad_params_act_tool(
+        call, ws, "", grant=SimpleNamespace(constraints={}), interaction_id=_add_interaction(ws, thread, 1))
+    assert result is None and error == "invalid_or_unavailable_action"
+    assert take_refusal("freecad-open") == paper_sketch.PHOTO_DRAFT_REFUSAL
+
+
+def test_relay_never_offers_a_photo_that_became_a_sketch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.ai.thread_images import RetainedScreenshot
+    from app.modules.relay_gateway import service as relay
+
+    ws, thread, interaction = _session()
+    shot = RetainedScreenshot(digest="sha256:" + "a" * 64, extension="png", data=b"png")
+    monkeypatch.setattr(relay, "retained_screenshots", lambda *_args: [shot])
+    # An unread photo may still be ticked: that is the user's explicit choice.
+    assert relay._approved_images(ws, thread, interaction, [shot.digest]) == (shot,)
+    monkeypatch.setattr(relay, "_source_turn_text", lambda *_args: "read my sketch")
+    assert relay.draft_relay_escalation(ws, thread, interaction).image_count == 1
+
+    shown = create_from_image(ws, thread, interaction, _cad_input())
+    for _state in ("open", "dismissed"):
+        offered = relay.draft_relay_escalation(ws, thread, interaction)
+        assert offered.image_count == 0 and offered.image_digests == []
+        with pytest.raises(relay.RelayGatewayError, match="image_not_in_source_turn"):
+            relay._approved_images(ws, thread, interaction, [shot.digest])
+        if _state == "open":
+            dismiss(ws, thread, SketchDismiss(revision=shown["revision"]))
+
+
+def test_sent_record_counts_an_image_only_once_the_local_server_accepted_it() -> None:
+    from app.modules.ai.kept_answers import TurnInputsRead, record_turn_inputs, turn_inputs
+
+    ws, _thread, interaction = _session()
+    record_turn_inputs(ws, interaction, TurnInputsRead(page="Design"))
+    with open_sqlite_connection() as conn:
+        assert turn_inputs(conn, interaction).images == 0
+    paper_sketch.mark_image_delivered(interaction)
+    paper_sketch.mark_image_delivered(interaction)  # one record per change, not one per step
+    with open_sqlite_connection() as conn:
+        assert turn_inputs(conn, interaction) == TurnInputsRead(page="Design", images=1)
+        assert conn.execute("SELECT COUNT(*) FROM events WHERE event_type='chat.turn_inputs' AND target_id=?",
+                            (interaction,)).fetchone()[0] == 2
+
+
+@pytest.mark.parametrize(("accepted", "images"), [(True, 1), (False, 0)])
+def test_submitted_turn_records_the_image_only_on_acceptance(
+    monkeypatch: pytest.MonkeyPatch, accepted: bool, images: int,
+) -> None:
+    from app.modules.ai import thread_service
+    from app.modules.ai.thread_models import AIThreadSubmit
+
+    ws, thread, _ = _session()
+    monkeypatch.setattr(thread_service, "_image_snapshot", lambda _payload: ("local:llamacpp", "local", "local"))
+    monkeypatch.setattr(thread_service, "_retain_images", lambda *_args: [])
+
+    def run(**kwargs):
+        if accepted:
+            kwargs["on_image_delivered"]()
+        return SimpleNamespace(status="provider_error", response=None)
+
+    monkeypatch.setattr(thread_service, "run_ai_task", run)
+    interaction = thread_service.submit_interaction(
+        workspace_id=ws, thread_id=thread, payload=AIThreadSubmit(
+            request_id=str(uuid4()), prompt="describe", route_class="local:llamacpp",
+            images=["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg=="]),
+    ).interaction
+    assert interaction.inputs is not None and interaction.inputs.images == images
+
+
+def test_process_preview_shows_units_feeds_and_products_even_beside_cad_parts() -> None:
+    from app.modules.bluecad import sketch_render
+
+    ws, thread, interaction = _session()
+    process = _process_input()
+    both = _cad_input().model_copy(update={
+        "units": process.units, "connections": process.connections,
+        "endpoints": [paper_sketch.SketchEndpoint(kind="feed", unit=process.units[0].tag, port="inlet", tag="F7"),
+                      paper_sketch.SketchEndpoint(kind="product", unit=process.units[-1].tag, port="outlet")]})
+    shown = create_from_image(ws, thread, interaction, both)
+    directory = sketch_render.resolve_sketch_dir(ws, shown["sketch_id"])
+    cad, flow = (directory / "preview.svg").read_text(), (directory / "process.svg").read_text()
+    assert shown["process_preview_url"].endswith(f"/{shown['sketch_id']}/process.svg")
+    assert f"feed F7 → {process.units[0].tag}.inlet" in flow and "→ product" in flow
+    assert all(unit.tag in flow for unit in process.units)
+    assert "feed F7" not in cad and both.parts[0].part_id in cad
+    from app.modules.bluecad.routes import get_bluecad_sketch_process_preview
+
+    assert get_bluecad_sketch_process_preview(ws, shown["sketch_id"]).path == directory / "process.svg"

@@ -4,6 +4,7 @@ owner = "maintainer"
 
 # Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
 [backend_only]
+"GET /workspaces/{workspace_id}/bluecad/sketches/{sketch_id}/process.svg" = "reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal"
 "GET /workspaces/{workspace_id}/bluecad/candidates/{candidate_id}/freecad-references/{reference_id}/model.3mf" = "reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal"
 "GET /workspaces/{workspace_id}/bluecad/candidates/{candidate_id}/freecad-references/{reference_id}/model.glb" = "reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal"
 "GET /workspaces/{workspace_id}/bluecad/candidates/{candidate_id}/freecad-references/{reference_id}/model.step" = "reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal"

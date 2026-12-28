@@ -32,4 +32,11 @@ assert.match(api, /revision: sketch\.revision/g);
 assert.match(sidecar, /paperSketch=\{interaction\.paper_sketch\}/, "chat displays the interpretation in its turn");
 assert.doesNotMatch(cards, /dangerouslySetInnerHTML/, "the diagram is never injected as markup");
 
+assert.match(cards, /destination === "process" && shown\.process_preview_url \? shown\.process_preview_url : shown\.preview_url/, "the preview follows the destination");
+assert.match(cards, /<PaperSketchContents sketch=\{shown\} destination=\{destination\} \/>/, "everything to be built is listed before confirmation");
+for (const listed of [/sketch\.parts\.map/, /sketch\.cad_connections\.map/, /sketch\.units\.map/, /sketch\.connections\.map/, /sketch\.endpoints\.map/]) {
+  assert.match(cards, listed);
+}
+assert.equal(cards.match(/\?\? dim\.unit \?\? "mm"/g)?.length, 2, "a correction starts from the unit that was read");
+
 console.log("511 paper sketch chat frontend checks passed");

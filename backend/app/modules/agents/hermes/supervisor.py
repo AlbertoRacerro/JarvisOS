@@ -2031,14 +2031,6 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
             read = brief.model_dump(mode="json")
             return {**read, "catalogue": service.flowsheet_catalogue()} if expected_surface == "process" else read, error
         surface = str((constraints or {})["surface"])
-        if surface == "process" and call.arguments.get("base_revision") == "new":
-            from app.modules.ai.paper_sketch import PHOTO_DRAFT_REFUSAL, blocks_direct_action
-
-            ref = call.session_ref
-            thread_id = ref.jarvis_thread_id if ref else "unknown"
-            if blocks_direct_action(workspace_id, thread_id, interaction_id):
-                note_refusal(str(getattr(call, "call_id", "")), PHOTO_DRAFT_REFUSAL)
-                return None, "paper_sketch_process_requires_confirmed_draft_only_handoff"
         # The grant, not the model, names the surface and (for Process) the draft.
         scoped = {**call.arguments, "surface": surface}
         draft_id = (constraints or {}).get("draft_id")
@@ -2091,7 +2083,9 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
                 **({"draft_id": draft_id} if surface == "process" and draft_id else {}),
                 "child_candidate_id": outcome.child_candidate_id,
                 "undo_available": getattr(outcome, "undo_available", False)}, error
-    except (KeyError, TypeError, ValueError, service.ActionError, NotImplementedError):
+    except (KeyError, TypeError, ValueError, service.ActionError, NotImplementedError) as exc:
+        if isinstance(exc, service.ActionError) and exc.code == "paper_sketch_confirmation_required":
+            note_refusal(call.call_id, str(exc))
         return None, "invalid_or_unavailable_action"
 
 
@@ -2132,9 +2126,7 @@ def _cad_draft_tool(call: StructuredToolCall, workspace_id: str, error: str, int
         return None, "capability_denied"
 
     from app.modules.ai.paper_sketch import (
-        PHOTO_DRAFT_REFUSAL,
         PaperSketchInput,
-        blocks_direct_action,
         create_from_image,
         interaction_has_local_image,
     )
@@ -2159,9 +2151,6 @@ def _cad_draft_tool(call: StructuredToolCall, workspace_id: str, error: str, int
                     "missing_cad": stored["missing_cad"], "missing_process": stored["missing_process"],
                     "preview_url": stored["preview_url"],
                     "summary": "The operator must correct required unreadable values, choose CAD or Process, and confirm the displayed revision."}, error
-        if blocks_direct_action(workspace_id, thread_id, interaction_id):
-            note_refusal(str(getattr(call, "call_id", "")), PHOTO_DRAFT_REFUSAL)
-            return None, "paper_sketch_requires_revision_bound_user_confirmation"
         if op not in {"render_sketch", "create_draft"}:
             return None, "invalid_arguments"
         from app.modules.workspace_actions.models import CreateDraftAction, RenderSketchAction
@@ -2734,11 +2723,6 @@ class HermesSupervisor:
                 def record_flow(outcome: AiTaskOutcome) -> None:
                     if stopped():
                         return
-                    if (sees_images and outcome.status == "success" and outcome.response is not None
-                            and self.active_interaction_id):
-                        from app.modules.ai.paper_sketch import mark_image_delivered
-
-                        mark_image_delivered(self.active_interaction_id)
                     step_outcomes.append(outcome)
                     usage = getattr(outcome.response, "usage", None)
                     if (step_size is not None and usage is not None and usage.usage_source == AIUsageSource.actual

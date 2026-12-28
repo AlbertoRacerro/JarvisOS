@@ -54,7 +54,12 @@ export type PaperDimension = {
 export type PaperSketch = {
   workspace_id: string; thread_id: string; revision: string; sketch_id: string;
   name: string; draft_note: string; view: "top" | "front" | "side";
-  preview_url: string; dimensions: PaperDimension[]; missing_cad: string[]; missing_process: string[];
+  preview_url: string; process_preview_url: string | null; dimensions: PaperDimension[]; missing_cad: string[]; missing_process: string[];
+  parts: { part_id: string; kind: string; label: string | null; dimensions: Record<string, string>; fixed: Record<string, string> }[];
+  cad_connections: { source: string; target: string }[];
+  units: { type: string; tag: string }[];
+  connections: { source: string; source_port: string; target: string; target_port: string }[];
+  endpoints: { kind: "feed" | "product"; unit: string; port: string; tag: string | null }[];
   confirmed_destination: "cad" | "process" | null;
   handoff_state: "idle" | "reserved" | "done" | "dismissed" | "failed";
   handoff_error?: string | null;

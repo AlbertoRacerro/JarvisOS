@@ -744,6 +744,19 @@ def get_bluecad_sketch_preview(workspace_id: str, sketch_id: str) -> FileRespons
     )
 
 
+@router.get("/sketches/{sketch_id}/process.svg")
+def get_bluecad_sketch_process_preview(workspace_id: str, sketch_id: str) -> FileResponse:
+    svg_path = _resolve_sketch_file(workspace_id, sketch_id, "process.svg")
+    return FileResponse(
+        svg_path,
+        media_type="image/svg+xml",
+        headers={
+            "Content-Security-Policy": "sandbox",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @router.get("/sketches/{sketch_id}/model.stl")
 def get_bluecad_sketch_stl(workspace_id: str, sketch_id: str) -> FileResponse:
     stl_path = _resolve_sketch_file(workspace_id, sketch_id, "model.stl")
@@ -758,8 +771,7 @@ def get_bluecad_sketch_stl(workspace_id: str, sketch_id: str) -> FileResponse:
 
 
 @router.post("/sketches/{sketch_id}/promote-draft", response_model=BluecadCandidateRead, status_code=201)
-def promote_sketch_to_draft_endpoint(workspace_id: str, sketch_id: str,
-                                     confirmation: dict[str, Any] | None = None) -> BluecadCandidateRead:
+def promote_sketch_to_draft_endpoint(workspace_id: str, sketch_id: str) -> BluecadCandidateRead:
     _require_workspace(workspace_id)
     try:
         validate_sketch_id(sketch_id)
@@ -768,7 +780,7 @@ def promote_sketch_to_draft_endpoint(workspace_id: str, sketch_id: str,
     from app.modules.workspace_actions.bluecad_actions import create_draft_from_sketch
 
     try:
-        return create_draft_from_sketch(workspace_id, sketch_id, confirmation)
+        return create_draft_from_sketch(workspace_id, sketch_id)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail={"error": "Sketch not found."}) from None
     except ValueError as exc:

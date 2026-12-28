@@ -149,19 +149,22 @@ def render_sketch(
     )
 
 
-def render_paper_diagram(workspace_id: str, interpretation: dict[str, Any],
-                         revision: str, thread_id: str, *, prune: bool = True) -> RenderedSketch:
-    """Labeled nonmetric overlay; no fabricated measurements reach the CAD kernel."""
-    sketch_id = uuid.uuid4().hex
-    root = build_paths().workspace_bluecad_sketches_dir(workspace_id)
-    root.mkdir(parents=True, exist_ok=True)
-    directory = root / sketch_id
-    directory.mkdir()
+def paper_diagram_svg(interpretation: dict[str, Any], destination: Literal["cad", "process"]) -> str:
+    """Labeled nonmetric overlay of what one destination would build."""
     dimensions = interpretation.get("dimensions", [])
-    nodes = interpretation.get("parts") or interpretation.get("units") or []
-    connections = interpretation.get("connections", []) or interpretation.get("cad_connections", [])
+    if destination == "cad":
+        nodes = interpretation.get("parts", [])
+        edges = [f'{item.get("source")} → {item.get("target")}' for item in interpretation.get("cad_connections", [])]
+    else:
+        nodes = interpretation.get("units", [])
+        edges = [f'{item["source"]}.{item["source_port"]} → {item["target"]}.{item["target_port"]}'
+                 for item in interpretation.get("connections", [])]
+        for item in interpretation.get("endpoints", []):
+            tag = f' {item["tag"]}' if item.get("tag") else ""
+            port = f'{item["unit"]}.{item["port"]}'
+            edges.append(f"feed{tag} → {port}" if item["kind"] == "feed" else f"{port} → product{tag}")
     rows = min(60, max(len(dimensions), len(nodes), 1))
-    height = 100 + 28 * (rows + min(len(connections), 40) + 1)
+    height = 100 + 28 * (rows + len(edges) + 1)
     labels = [f'<text x="24" y="34" font-size="18">{escape(str(interpretation.get("name", "Paper sketch")))}</text>',
               f'<text x="24" y="57" font-size="12">{escape(str(interpretation.get("view", "top")))} view · nonmetric diagram</text>']
     for index, node in enumerate(nodes[:60]):
@@ -178,18 +181,23 @@ def render_paper_diagram(workspace_id: str, interpretation: dict[str, Any],
         labels.append(f'<text x="245" y="{y}" font-size="12" fill="{color}">'
                       f'{escape(str(dim.get("label", dim.get("key", "dimension"))))}: {escape(value)}'
                       f' [{escape(str(dim.get("provenance", "unknown")))}]</text>')
-    for index, connection in enumerate(connections[:40]):
-        source = connection.get("source") or connection.get("from") or "?"
-        target = connection.get("target") or connection.get("to") or "?"
-        source_port = connection.get("source_port") or ""
-        target_port = connection.get("target_port") or ""
+    for index, edge in enumerate(edges):
         y = 95 + (rows + index) * 28
-        labels.append(f'<text x="24" y="{y}" font-size="12" fill="#324d67">'
-                      f'{escape(str(source))}.{escape(str(source_port))} → '
-                      f'{escape(str(target))}.{escape(str(target_port))}</text>')
-    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="850" height="{height}" '
+        labels.append(f'<text x="24" y="{y}" font-size="12" fill="#324d67">{escape(edge)}</text>')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="850" height="{height}" '
            f'viewBox="0 0 850 {height}" role="img"><rect width="850" height="{height}" fill="white"/>'
            + "".join(labels) + "</svg>")
+
+
+def render_paper_diagram(workspace_id: str, interpretation: dict[str, Any],
+                         revision: str, thread_id: str, *, prune: bool = True) -> RenderedSketch:
+    """Labeled nonmetric overlay; no fabricated measurements reach the CAD kernel."""
+    sketch_id = uuid.uuid4().hex
+    root = build_paths().workspace_bluecad_sketches_dir(workspace_id)
+    root.mkdir(parents=True, exist_ok=True)
+    directory = root / sketch_id
+    directory.mkdir()
+    svg = paper_diagram_svg(interpretation, "cad" if interpretation.get("parts") else "process")
     svg_path = directory / "preview.svg"
     svg_path.write_text(svg, encoding="utf-8")
     meta_path = directory / "sketch.json"

@@ -493,6 +493,7 @@ _PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU
 @pytest.mark.parametrize(("route", "seen"), [("local:llamacpp", True), ("external:cheap", False)])
 def test_images_reach_the_agent_only_when_its_own_model_is_local_and_reads_them(monkeypatch, route, seen) -> None:
     from app.modules.ai import settings
+    from app.modules.ai.paper_sketch import mark_image_delivered
     from app.modules.local_ai.runtime import llama_cpp, model_registry
 
     real = llama_cpp.llama_cpp_runtime_config()
@@ -502,6 +503,14 @@ def test_images_reach_the_agent_only_when_its_own_model_is_local_and_reads_them(
     monkeypatch.setattr(settings, "resolve_role_route", lambda _role: route)
     workspace_id = _workspace(f"workspace-images-{seen}")
     worker = _Worker([{"status": "failed"}])
+    turn = worker.turn
+
+    def delivering_turn(prompt: str, **kwargs: Any) -> dict:
+        if kwargs.get("images"):  # the local adapter reports acceptance; this worker has none
+            mark_image_delivered(kwargs["interaction_id"])
+        return turn(prompt, **kwargs)
+
+    worker.turn = delivering_turn
     interaction = _submit(worker, workspace_id, f"agent-img-{seen}", "mostrami la schermata CFD", ui_context=_ui(),
                           images=[_PNG])
     assert interaction.images_unsupported is (not seen)

@@ -6,15 +6,8 @@ accepts operator corrections and confirmation, and compiles draft handoffs.
 
 from __future__ import annotations
 
-import contextvars
-import errno
 import json
-import os
 import shutil
-import sqlite3
-import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import uuid4
@@ -22,31 +15,13 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.database import open_sqlite_connection
+from app.modules.ai.kept_answers import record_turn_inputs, turn_inputs
 
 _STRICT = ConfigDict(extra="forbid", allow_inf_nan=False)
 _TTL = timedelta(days=30)
-_BOOT_ID = uuid4().hex
-_ACTIVE_HANDOFFS: dict[tuple[str, str], str] = {}
-_ACTIVE_LOCK = threading.Lock()
-_CONFIRMED_HANDOFF_DEPTH: contextvars.ContextVar[int] = contextvars.ContextVar(
-    "paper_sketch_confirmed_handoff", default=0
-)
 _CRASH_RECOVERY_ERROR = (
     "Draft handoff was interrupted while in progress; inspect drafts or dismiss this sketch"
 )
-
-
-def is_confirmed_handoff_context() -> bool:
-    return _CONFIRMED_HANDOFF_DEPTH.get() > 0
-
-
-@contextmanager
-def _confirmed_handoff_context() -> Iterator[None]:
-    token = _CONFIRMED_HANDOFF_DEPTH.set(_CONFIRMED_HANDOFF_DEPTH.get() + 1)
-    try:
-        yield
-    finally:
-        _CONFIRMED_HANDOFF_DEPTH.reset(token)
 
 
 class PaperSketchError(ValueError):
@@ -170,85 +145,24 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _process_start(pid: int) -> str | None:
-    try:
-        # Field 22 follows the parenthesized comm field, which may contain spaces.
-        with open(f"/proc/{pid}/stat", encoding="utf-8") as stat:
-            return stat.read().rsplit(") ", 1)[1].split()[19]
-    except (OSError, IndexError):
-        return None
-
-
-def _is_active_reservation(workspace_id: str, thread_id: str, handoff_result: object) -> bool:
-    if not isinstance(handoff_result, str) or not handoff_result:
-        return False
-    try:
-        parsed = json.loads(handoff_result)
-    except ValueError:
-        return False
-    if not isinstance(parsed, dict):
-        return False
-    token = parsed.get("reserve_token")
-    if not isinstance(token, str) or not token:
-        return False
-    if parsed.get("boot_id") == _BOOT_ID:
-        with _ACTIVE_LOCK:
-            if _ACTIVE_HANDOFFS.get((workspace_id, thread_id)) == token:
-                return True
-        if parsed.get("pid") == os.getpid():
-            return False
-    pid, started = parsed.get("pid"), parsed.get("process_start")
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return False
-    observed = _process_start(pid)
-    if observed is not None and isinstance(started, str):
-        return observed == started
-    # /proc may be hidden from this worker. Only a definitely absent PID proves a crash.
-    try:
-        os.kill(pid, 0)
-    except OSError as exc:
-        return exc.errno != errno.ESRCH
-    return True
-
-
-def _recover_crashed_reservation(
-    conn, workspace_id: str, thread_id: str, row: Any, *, commit: bool = False
-) -> Any:
-    if row is None or row["handoff_state"] != "reserved":
-        return row
-    if _is_active_reservation(workspace_id, thread_id, row["handoff_result"]):
-        return row
-    recovered_payload = json.dumps({"error": _CRASH_RECOVERY_ERROR})
-    try:
+def recover_interrupted() -> None:
+    """At startup no handoff is running, so a reservation still there was cut off."""
+    with open_sqlite_connection() as conn:
         conn.execute(
-            "UPDATE paper_sketch_threads SET handoff_state='failed', handoff_result=? "
-            "WHERE workspace_id=? AND thread_id=? AND handoff_state='reserved' AND handoff_result IS ?",
-            (recovered_payload, workspace_id, thread_id, row["handoff_result"]),
+            "UPDATE paper_sketch_threads SET handoff_state='failed', handoff_result=? WHERE handoff_state='reserved'",
+            (json.dumps({"error": _CRASH_RECOVERY_ERROR}),),
         )
-        if commit and not conn.in_transaction:
-            conn.commit()
-        elif commit:
-            conn.commit()
-        refreshed = conn.execute(
-            "SELECT * FROM paper_sketch_threads WHERE workspace_id=? AND thread_id=?",
-            (workspace_id, thread_id),
-        ).fetchone()
-        return refreshed if refreshed is not None else row
-    except sqlite3.OperationalError:
-        simulated = dict(row)
-        simulated["handoff_state"] = "failed"
-        simulated["handoff_result"] = recovered_payload
-        return simulated
+        conn.commit()
 
 
-def _head(conn, workspace_id: str, thread_id: str, *, commit: bool = False):
+def _head(conn, workspace_id: str, thread_id: str):
     row = conn.execute(
         "SELECT * FROM paper_sketch_threads WHERE workspace_id=? AND thread_id=?",
         (workspace_id, thread_id),
     ).fetchone()
     if row is None or datetime.fromisoformat(row["expires_at"]) <= _now():
         raise PaperSketchError("Paper sketch context expired or was not found; attach the photo again")
-    return _recover_crashed_reservation(conn, workspace_id, thread_id, row, commit=commit)
+    return row
 
 
 def _payload(conn, revision: str) -> PaperSketchInput:
@@ -262,8 +176,8 @@ def _missing(payload: PaperSketchInput, destination: str) -> list[str]:
     return [d.key for d in payload.dimensions if destination in d.required_for and d.provenance == "unreadable"]
 
 
-def _view(conn, workspace_id: str, thread_id: str, *, commit: bool = False) -> dict:
-    head = _head(conn, workspace_id, thread_id, commit=commit)
+def _view(conn, workspace_id: str, thread_id: str) -> dict:
+    head = _head(conn, workspace_id, thread_id)
     row = conn.execute(
         "SELECT source_interaction_id, sketch_id FROM paper_sketch_revisions WHERE revision=?",
         (head["current_revision"],),
@@ -285,6 +199,8 @@ def _view(conn, workspace_id: str, thread_id: str, *, commit: bool = False) -> d
         "source_interaction_id": row["source_interaction_id"],
         "sketch_id": row["sketch_id"],
         "preview_url": f"/workspaces/{workspace_id}/bluecad/sketches/{row['sketch_id']}/preview.svg",
+        "process_preview_url": (f"/workspaces/{workspace_id}/bluecad/sketches/{row['sketch_id']}/process.svg"
+                                if payload.units else None),
         "confirmed_destination": (head["destination"] if head["confirmed_revision"] == head["current_revision"] else None),
         "missing_cad": _missing(payload, "cad"),
         "missing_process": _missing(payload, "process"),
@@ -296,22 +212,23 @@ def _view(conn, workspace_id: str, thread_id: str, *, commit: bool = False) -> d
 def current(workspace_id: str, thread_id: str) -> dict | None:
     try:
         with open_sqlite_connection() as conn:
-            return _view(conn, workspace_id, thread_id, commit=True)
+            return _view(conn, workspace_id, thread_id)
     except PaperSketchError:
         return None
 
 
 def for_interaction(conn, workspace_id: str, thread_id: str, interaction_id: str) -> dict | None:
     try:
-        view = _view(conn, workspace_id, thread_id, commit=not conn.in_transaction)
+        view = _view(conn, workspace_id, thread_id)
         return view if view["source_interaction_id"] == interaction_id else None
     except PaperSketchError:
         return None
 
 
 def has_active(workspace_id: str, thread_id: str) -> bool:
+    """A sketch stays open until its draft exists or the user dismisses it; a failed handoff is still open."""
     shown = current(workspace_id, thread_id)
-    return shown is not None and shown["handoff_state"] in {"idle", "reserved"}
+    return shown is not None and shown["handoff_state"] not in {"done", "dismissed"}
 
 
 # What the model tells the user when a photo or an open sketch stops a direct draft.
@@ -322,10 +239,22 @@ PHOTO_DRAFT_REFUSAL = (
 )
 
 
-def blocks_direct_action(workspace_id: str, thread_id: str, interaction_id: str | None = None) -> bool:
-    # A turn whose photo reached the model never drafts directly, whatever became of its sketch: code cannot
-    # tell what the photo shows. The image record exists before tools run. An unseen photo gates nothing.
-    return interaction_has_local_image(workspace_id, thread_id, interaction_id) or has_active(workspace_id, thread_id)
+def blocks_direct_action(workspace_id: str, thread_id: str, interaction_id: str | None = None,
+                         *, new_draft: bool = True) -> bool:
+    """The one rule for CAD and Process changes a model proposes."""
+    if has_active(workspace_id, thread_id):
+        return True
+    # A turn whose photo reached the model never starts a draft, whatever became of its sketch: code cannot
+    # tell what the photo shows. Edits of an existing draft stay allowed (they can be undone).
+    return new_draft and interaction_has_local_image(workspace_id, thread_id, interaction_id)
+
+
+def turn_became_sketch(workspace_id: str, thread_id: str, interaction_id: str) -> bool:
+    with open_sqlite_connection() as conn:
+        return conn.execute(
+            "SELECT 1 FROM paper_sketch_revisions WHERE workspace_id=? AND thread_id=? AND source_interaction_id=?",
+            (workspace_id, thread_id, interaction_id),
+        ).fetchone() is not None
 
 
 def interaction_has_local_image(workspace_id: str, thread_id: str, interaction_id: str | None) -> bool:
@@ -351,11 +280,27 @@ def mark_image_delivered(interaction_id: str) -> None:
             (interaction_id,),
         )
         conn.commit()
+        row = conn.execute(
+            "SELECT e.image_count, t.workspace_id FROM ai_thread_turn_extras e "
+            "JOIN ai_thread_interactions i ON i.id=e.interaction_id "
+            "JOIN ai_threads t ON t.id=i.thread_id WHERE i.id=?",
+            (interaction_id,),
+        ).fetchone()
+        sent = turn_inputs(conn, interaction_id)
+    if row and sent and sent.images != row["image_count"]:
+        record_turn_inputs(row["workspace_id"], interaction_id,
+                           sent.model_copy(update={"images": row["image_count"]}))
 
 
 def _render_revision(workspace_id: str, thread_id: str, revision: str, payload: PaperSketchInput):
     from app.modules.bluecad.models import BluecadError
-    from app.modules.bluecad.sketch_render import render_paper_diagram, render_sketch
+    from app.modules.bluecad.sketch_render import paper_diagram_svg, render_paper_diagram, render_sketch
+
+    def with_process_preview(rendered):
+        if payload.units:
+            svg = paper_diagram_svg(payload.model_dump(mode="json"), "process")
+            (rendered.sketch_dir / "process.svg").write_text(svg, encoding="utf-8")
+        return rendered
 
     if payload.parts and not _missing(payload, "cad"):
         from app.modules.workspace_actions.bluecad_actions import paper_cad_spec
@@ -370,13 +315,13 @@ def _render_revision(workspace_id: str, thread_id: str, revision: str, payload: 
             metadata = json.loads(rendered.meta_path.read_text(encoding="utf-8"))
             metadata.update({"paper_revision": revision, "paper_thread_id": thread_id})
             rendered.meta_path.write_text(json.dumps(metadata, sort_keys=True), encoding="utf-8")
-            return rendered
+            return with_process_preview(rendered)
         except (ValueError, BluecadError):
             pass
     try:
-        return render_paper_diagram(
+        return with_process_preview(render_paper_diagram(
             workspace_id, payload.model_dump(mode="json"), revision, thread_id, prune=False
-        )
+        ))
     except (ValueError, BluecadError) as exc:
         raise PaperSketchError(str(exc)) from exc
 
@@ -398,7 +343,6 @@ def create_from_image(workspace_id: str, thread_id: str, interaction_id: str, pr
             "SELECT * FROM paper_sketch_threads WHERE workspace_id=? AND thread_id=?",
             (workspace_id, thread_id),
         ).fetchone()
-        existing = _recover_crashed_reservation(conn, workspace_id, thread_id, existing, commit=True)
         if existing:
             prior = conn.execute(
                 "SELECT source_interaction_id FROM paper_sketch_revisions WHERE revision=?",
@@ -422,7 +366,6 @@ def create_from_image(workspace_id: str, thread_id: str, interaction_id: str, pr
                 "SELECT * FROM paper_sketch_threads WHERE workspace_id=? AND thread_id=?",
                 (workspace_id, thread_id),
             ).fetchone()
-            head = _recover_crashed_reservation(conn, workspace_id, thread_id, head, commit=False)
             if head:
                 prior = conn.execute(
                     "SELECT source_interaction_id FROM paper_sketch_revisions WHERE revision=?",
@@ -461,7 +404,7 @@ def correct(workspace_id: str, thread_id: str, correction: SketchCorrection) -> 
     from app.modules.bluecad.sketch_render import MAX_SKETCHES_PER_WORKSPACE, _prune_old_sketches
 
     with open_sqlite_connection() as conn:
-        head = _head(conn, workspace_id, thread_id, commit=True)
+        head = _head(conn, workspace_id, thread_id)
         if head["current_revision"] != correction.revision or head["handoff_state"] != "idle":
             raise PaperSketchError("Sketch changed; review its current revision")
         payload = _payload(conn, correction.revision)
@@ -668,7 +611,7 @@ def _clear_confirmation(conn, workspace_id: str, thread_id: str, revision: str) 
     )
 
 
-def handoff(workspace_id: str, thread_id: str, request: SketchHandoff, *, sketch_id: str | None = None) -> dict:
+def handoff(workspace_id: str, thread_id: str, request: SketchHandoff) -> dict:
     from app.modules.bluecad.models import BluecadError
     from app.modules.workspace_actions import service
     from app.modules.workspace_actions.bluecad_actions import create_draft_from_confirmed_paper, paper_cad_spec
@@ -676,7 +619,7 @@ def handoff(workspace_id: str, thread_id: str, request: SketchHandoff, *, sketch
 
     if request.run:
         raise PaperSketchError("Paper-sketch handoff is draft-only; run=true is forbidden")
-    reserve_token = uuid4().hex
+    reserve_payload = json.dumps({"reserve_token": uuid4().hex})
     with open_sqlite_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         head = _head(conn, workspace_id, thread_id)
@@ -704,26 +647,12 @@ def handoff(workspace_id: str, thread_id: str, request: SketchHandoff, *, sketch
             "SELECT sketch_id, source_interaction_id FROM paper_sketch_revisions WHERE revision=?",
             (request.revision,),
         ).fetchone()
-        if sketch_id is not None and revision_row["sketch_id"] != sketch_id:
-            raise PaperSketchError("Sketch ID differs from the confirmed revision")
-        reserve_payload = json.dumps(
-            {"boot_id": _BOOT_ID, "pid": os.getpid(), "process_start": _process_start(os.getpid()),
-             "reserve_token": reserve_token, "started_at": _now().isoformat()}
+        conn.execute(
+            "UPDATE paper_sketch_threads SET handoff_state='reserved', handoff_result=? "
+            "WHERE workspace_id=? AND thread_id=?",
+            (reserve_payload, workspace_id, thread_id),
         )
-        with _ACTIVE_LOCK:
-            _ACTIVE_HANDOFFS[(workspace_id, thread_id)] = reserve_token
-        try:
-            conn.execute(
-                "UPDATE paper_sketch_threads SET handoff_state='reserved', handoff_result=? "
-                "WHERE workspace_id=? AND thread_id=?",
-                (reserve_payload, workspace_id, thread_id),
-            )
-            conn.commit()
-        except Exception:
-            with _ACTIVE_LOCK:
-                if _ACTIVE_HANDOFFS.get((workspace_id, thread_id)) == reserve_token:
-                    _ACTIVE_HANDOFFS.pop((workspace_id, thread_id), None)
-            raise
+        conn.commit()
     mutated = False
     output: dict[str, Any] = {}
     try:
@@ -744,8 +673,7 @@ def handoff(workspace_id: str, thread_id: str, request: SketchHandoff, *, sketch
                                   interaction_id=revision_row["source_interaction_id"],
                                   model="paper-sketch-confirmed")
             try:
-                with _confirmed_handoff_context():
-                    outcome = service.submit_confirmed_process(workspace_id, action_request, origin)
+                outcome = service.submit_confirmed_process(workspace_id, action_request, origin)
             except service.ConfirmedProcessPrewriteError as exc:
                 raise PaperSketchError(str(exc)) from exc
             except service.ConfirmedProcessMutationError as exc:
@@ -789,8 +717,4 @@ def handoff(workspace_id: str, thread_id: str, request: SketchHandoff, *, sketch
                 f"Draft handoff failed after mutation started; inspect drafts before retrying: {exc}"
             ) from exc
         raise
-    finally:
-        with _ACTIVE_LOCK:
-            if _ACTIVE_HANDOFFS.get((workspace_id, thread_id)) == reserve_token:
-                _ACTIVE_HANDOFFS.pop((workspace_id, thread_id), None)
     return output

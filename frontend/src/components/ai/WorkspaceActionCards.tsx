@@ -12,6 +12,30 @@ const provenanceLabel: Record<PaperSketch["dimensions"][number]["provenance"], s
   read_from_sketch: "Letta dallo schizzo", assumed: "Ipotizzata", unreadable: "Illeggibile", user_corrected: "Corretta da te"
 };
 
+function PaperSketchContents({ sketch, destination }: { sketch: PaperSketch; destination: "cad" | "process" }) {
+  const measure = (key: string) => {
+    const dim = sketch.dimensions.find(item => item.key === key);
+    return !dim || dim.value === null ? "?" : `${dim.value} ${dim.unit}`;
+  };
+  const lines = destination === "cad"
+    ? [
+        ...sketch.parts.map(part => `Parte ${part.label ?? part.part_id} [${part.part_id}] (${part.kind}): ${[
+          ...Object.entries(part.fixed).map(([name, value]) => `${name} = ${value}`),
+          ...Object.entries(part.dimensions).map(([name, key]) => `${name} = ${measure(key)}`)
+        ].join(", ")}`),
+        ...sketch.cad_connections.map(link => `Collegamento ${link.source} → ${link.target}`)
+      ]
+    : [
+        ...sketch.units.map(unit => `Unità ${unit.tag} (${unit.type})`),
+        ...sketch.connections.map(link => `Collegamento ${link.source}.${link.source_port} → ${link.target}.${link.target_port}`),
+        ...sketch.endpoints.map(end => `${end.kind === "feed" ? "Alimentazione" : "Prodotto"} ${end.tag ?? "(etichetta automatica)"} ${end.kind === "feed" ? "in" : "da"} ${end.unit}.${end.port}`)
+      ];
+  return <div className="jarvis-paper-sketch-contents">
+    <p>Cosa verrà creato in {destination === "cad" ? "CAD" : "Process"}:</p>
+    {lines.length ? lines.map((line, index) => <div key={index}>{line}</div>) : <p role="status">Nulla: lo schizzo non contiene {destination === "cad" ? "parti CAD" : "unità di processo"}.</p>}
+  </div>;
+}
+
 function PaperSketchCard({ initial, processSurface, processRevision, onChanged }: { initial: PaperSketch; processSurface?: SurfaceRef | null; processRevision?: string | null; onChanged?: () => void }) {
   const [shown, setShown] = useState(initial);
   const [destination, setDestination] = useState<"cad" | "process">(initial.confirmed_destination ?? "cad");
@@ -96,15 +120,15 @@ function PaperSketchCard({ initial, processSurface, processRevision, onChanged }
   return <section className="jarvis-cad-sketch-card jarvis-paper-sketch-card" aria-label="Paper sketch interpretation">
     <p><strong>{shown.name}</strong> · vista {shown.view} · revisione <code>{shown.revision.slice(0, 8)}</code></p>
     <p>{shown.draft_note}</p>
-    <img src={`${API_BASE_URL}${shown.preview_url}`} alt={`Anteprima dello schizzo ${shown.name} con dimensioni e connessioni`} style={{ maxWidth: "100%", height: "auto", background: "#fff" }} />
+    <img src={`${API_BASE_URL}${destination === "process" && shown.process_preview_url ? shown.process_preview_url : shown.preview_url}`} alt={`Anteprima dello schizzo ${shown.name} con dimensioni e connessioni`} style={{ maxWidth: "100%", height: "auto", background: "#fff" }} />
     {(shown.missing_cad.length || shown.missing_process.length) ? <p>Le parti incomplete sono mostrate come schema non metrico, con le dimensioni illeggibili segnate da ?.</p> : null}
     <ul>{shown.dimensions.map(dim => <li key={dim.key}>
       <strong>{dim.label}</strong>: {dim.provenance === "unreadable" ? "?" : `${dim.value} ${dim.unit}`} · {provenanceLabel[dim.provenance]}
       {dim.basis ? ` (${dim.basis})` : null}
       {dim.original ? <small> · lettura originale: {dim.original.provenance} {dim.original.value ?? "?"} {dim.original.unit ?? ""}</small> : null}
       <div><NumericInput aria-label={`Correggi ${dim.label}`} value={edits[dim.key]?.value ?? ""}
-        onValueChange={value => setEdits(current => ({ ...current, [dim.key]: { value, unit: current[dim.key]?.unit ?? "mm" } }))} />
-        <input aria-label={`Unità ${dim.label}`} value={edits[dim.key]?.unit ?? "mm"}
+        onValueChange={value => setEdits(current => ({ ...current, [dim.key]: { value, unit: current[dim.key]?.unit ?? dim.unit ?? "mm" } }))} />
+        <input aria-label={`Unità ${dim.label}`} value={edits[dim.key]?.unit ?? dim.unit ?? "mm"}
           onChange={event => setEdits(current => ({ ...current, [dim.key]: { value: current[dim.key]?.value ?? "", unit: event.target.value } }))} />
         <button type="button" disabled={busy || !Number.isFinite(Number(edits[dim.key]?.value)) || !edits[dim.key]?.value || !edits[dim.key]?.unit}
           onClick={() => void act(() => correctPaperSketch(shown, dim.key, Number(edits[dim.key].value), edits[dim.key].unit))}>Correggi</button></div>
@@ -129,6 +153,7 @@ function PaperSketchCard({ initial, processSurface, processRevision, onChanged }
           : "Caricamento base Process…"}
       </p>
     ) : null}
+    <PaperSketchContents sketch={shown} destination={destination} />
     {missing.length ? <p role="status">Dimensioni richieste ancora illeggibili: {missing.join(", ")}</p> : null}
     {shown.handoff_state === "dismissed" ? <p role="status">Interpretazione scartata. Le normali azioni CAD e Process sono di nuovo disponibili.</p> : null}
     {shown.handoff_state === "failed" ? <p role="alert">Creazione bozza interrotta dopo l&apos;avvio della modifica{shown.handoff_error ? `: ${shown.handoff_error}` : ""}. Verifica le bozze esistenti o scarta questo schizzo.</p> : null}

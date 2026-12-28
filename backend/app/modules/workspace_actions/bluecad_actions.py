@@ -421,22 +421,10 @@ def execute_bluecad(workspace_id: str, request: ActionRequest, origin: ActionOri
     return _create_candidate(workspace_id, request.base_revision, transformed, origin, digest)
 
 
-def create_draft_from_sketch(workspace_id: str, sketch_id: str,
-                             confirmation: object | None = None) -> BluecadCandidateRead:
+def create_draft_from_sketch(workspace_id: str, sketch_id: str) -> BluecadCandidateRead:
     metadata = load_sketch_metadata(workspace_id, sketch_id)
     if metadata.get("paper_revision"):
-        from app.modules.ai.paper_sketch import SketchHandoff, handoff
-
-        if confirmation is None:
-            raise ValueError("Paper sketch promotion requires a confirmed revision-bound handoff")
-        request = SketchHandoff.model_validate(confirmation)
-        if request.destination != "cad":
-            raise ValueError("Sketch promotion requires a CAD destination")
-        result = handoff(workspace_id, metadata["paper_thread_id"], request, sketch_id=sketch_id)
-        candidate = get_candidate(workspace_id, result["candidate_id"])
-        if candidate is None:
-            raise ValueError("Confirmed candidate could not be loaded")
-        return candidate
+        raise ValueError("A paper sketch becomes a draft only from its confirmed card in the chat")
     spec = dict(metadata["spec"])
     if "draft" not in spec:
         spec["draft"] = {"note": str(metadata.get("draft_note") or "Draft from sketch")[:400]}
