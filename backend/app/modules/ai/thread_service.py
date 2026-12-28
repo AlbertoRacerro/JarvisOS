@@ -1151,7 +1151,8 @@ def _ensure_hermes_thread_session(worker: HermesSupervisor, *, thread_id: str, w
             raise AIThreadConflictError("Hermes session generation or revision changed")
         connection.commit()
         history = durable_history(connection, thread_id)
-        history += unfinished_turns(connection, thread_id, worker.home, thread_sessions(connection, thread_id))
+        if current is not None:
+            history += unfinished_turns(connection, thread_id, worker.home, thread_sessions(connection, thread_id))
     worker.session = ref
     bind_id = str(uuid4())
     worker._send({"type": "bind", "id": bind_id, "session_ref": ref.model_dump(mode="json"),

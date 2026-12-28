@@ -10,8 +10,9 @@ import json
 import re
 import sqlite3
 from collections.abc import Sequence
-from contextlib import closing
 from pathlib import Path
+
+from app.core.database import open_sqlite_connection
 
 TOTAL_CHARS = 24_000
 RESULT_CHARS = 1_500
@@ -41,7 +42,7 @@ Row = tuple[str, str, str, str]  # role, content, tool call id, tool calls
 
 def _rows(store: Path, session_id: str) -> list[Row]:
     try:
-        with closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=5)) as hermes:
+        with open_sqlite_connection(store, read_only=True) as hermes:
             found = hermes.execute("SELECT role, content, tool_call_id, tool_calls FROM messages WHERE session_id = ? "
                                    "AND active = 1 ORDER BY id DESC LIMIT 600", (session_id,)).fetchall()
     except sqlite3.Error:
