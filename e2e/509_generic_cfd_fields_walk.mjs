@@ -691,14 +691,8 @@ await runProof(
         return { stale_alert: (await staleAlert.innerText()).trim() };
       });
 
-      const allowedHttp = (line) =>
-        /^409 GET \/workspaces\/[^/]+\/design-versions\/[^/]+\/components\/[^/]+\/fluid-domain$/.test(line);
-      const unexpectedHttp = httpErrors.filter((line) => !allowedHttp(line));
-      assert(unexpectedHttp.length === 0, `unexpected HTTP errors: ${JSON.stringify(unexpectedHttp)}`);
-      assert(
-        consoleErrors.length === httpErrors.length && consoleErrors.every((t) => t.startsWith("Failed to load resource")),
-        `unexpected console errors: ${JSON.stringify(consoleErrors)}`,
-      );
+      assert(httpErrors.length === 0, `HTTP errors: ${JSON.stringify(httpErrors)}`);
+      assert(consoleErrors.length === 0, `console errors: ${JSON.stringify(consoleErrors)}`);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

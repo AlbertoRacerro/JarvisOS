@@ -872,13 +872,26 @@ def _current_geometry_digest(connection, workspace_id: str, component_id: str) -
     return (domain.geometry_digest if domain else None), why
 
 
-@router.get("/{component_id}/fluid-domain", response_model=FluidDomain)
-def component_fluid_domain(project_id: str, version_id: str, component_id: str) -> FluidDomain:
-    """Read-only fluid domain derived from the component's attached geometry; the source for study contracts."""
+class FluidDomainStatus(BaseModel):
+    domain: FluidDomain | None
+    reason: str | None
+
+
+@router.get("/{component_id}/fluid-domain-status", response_model=FluidDomainStatus)
+def component_fluid_domain_status(project_id: str, version_id: str, component_id: str) -> FluidDomainStatus:
+    """Check whether the attached geometry supports a tube study."""
     with open_sqlite_connection() as connection:
         _component(connection, project_id, version_id, component_id)
         domain, why = _current_fluid_domain(connection, _data_workspace_id(connection, project_id, version_id),
                                             component_id)
+    return FluidDomainStatus(domain=domain, reason=why)
+
+
+@router.get("/{component_id}/fluid-domain", response_model=FluidDomain)
+def component_fluid_domain(project_id: str, version_id: str, component_id: str) -> FluidDomain:
+    """Read-only fluid domain derived from the component's attached geometry; the source for study contracts."""
+    status = component_fluid_domain_status(project_id, version_id, component_id)
+    domain, why = status.domain, status.reason
     if domain is None:
         raise HTTPException(409, detail=f"Component tube geometry is unknown ({why}).")
     return domain
