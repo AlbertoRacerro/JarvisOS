@@ -129,10 +129,13 @@ try {
   record("reach_process_from_root_by_visible_controls");
   await shot("process-empty-draft");
 
-  await toolbar.getByRole("button", { name: "Sostanze e termodinamica" }).click();
-  await patched(() => page.getByLabel("Pacchetto termodinamico").selectOption("NRTL"));
-  await patched(() => page.getByRole("group", { name: "Composti" }).getByLabel("Water", { exact: true }).check());
-  await page.getByRole("button", { name: "Chiudi configurazione" }).click();
+  // A new draft with no compounds opens the setup drawer automatically.
+  const setup = page.getByRole("region", { name: "Sostanze e termodinamica" });
+  await patched(() => setup.getByLabel("Pacchetto termodinamico").selectOption("NRTL"));
+  const water = setup.getByRole("checkbox", { name: "Water", exact: true });
+  await patched(() => water.click());
+  await setup.getByRole("checkbox", { name: "Water", exact: true, checked: true }).waitFor();
+  await setup.getByRole("button", { name: "Chiudi configurazione" }).click();
   const palette = page.getByRole("complementary", { name: "Tavolozza" });
   await palette.getByRole("button", { name: "Corrente materiale" }).click();
   await page.locator(".draft-inspector__title h3", { hasText: /\bS1$/ }).waitFor();
