@@ -382,6 +382,7 @@ export type GenericCfdFieldSchema = {
   maximum?: number | null;
   applies_when?: Record<string, unknown>;
   solver_defaults?: Record<string, unknown>;
+  description?: string;
 };
 export type GenericCfdSchema = {
   version: string;

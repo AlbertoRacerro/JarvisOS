@@ -74,6 +74,7 @@ class GenericFlowField:
     minimum: int | float | None = None
     maximum: int | float | None = None
     applies_when: dict[str, Any] | None = None
+    description: str | None = None
 
 
 SETTING_FIELDS: dict[str, GenericFlowField] = {
@@ -263,9 +264,10 @@ _EULER = {"solver_mode": "twoPhaseEulerFoam"}
 def _euler_field(section: str, dictionary: str, default: Any, unit: str, kind: str,
                  domain: str, valid: Check, *, choices: tuple[str, ...] | None = None,
                  minimum: float | int | None = None, maximum: float | int | None = None,
-                 applies_when: dict[str, Any] | None = None) -> GenericFlowField:
+                 applies_when: dict[str, Any] | None = None,
+                 description: str | None = None) -> GenericFlowField:
     return GenericFlowField(section, dictionary, default, unit, kind, domain, valid, choices,
-                            minimum, maximum, applies_when or _EULER)
+                            minimum, maximum, applies_when or _EULER, description)
 
 
 SETTING_FIELDS.update({
@@ -324,6 +326,14 @@ SETTING_FIELDS.update({
     "n_limiter_iterations": _euler_field("transient_numerics", "system/fvSolution", 10, "iterations", "int", "1 to 50", _closed(1, 50), minimum=1, maximum=50),
     # Phase energy is solved although the contract is isothermal; limitTemperature keeps both phase temperatures
     # within operating_temp_k ± the band so a spurious energy excursion cannot drive T.air (and perfectGas rho) negative.
+    "iate_convection_scheme": _euler_field(
+        "transient_numerics", "system/fvSchemes", "upwind", "scheme", "enum", "upwind or vanLeer",
+        lambda v: v in ("upwind", "vanLeer"), choices=("upwind", "vanLeer"),
+        applies_when={**_EULER, "diameter_model": "IATE"},
+        description=("Convection scheme of the bubble-area field kappai.air. upwind never makes it negative but "
+                     "smooths it more (first order); vanLeer, the scheme of the OpenFOAM tutorial, is sharper and "
+                     "can diverge where there is almost no gas."),
+    ),
     "temperature_limiter": _euler_field("transient_numerics", "constant/fvOptions", "limitTemperature", "model", "enum", "limitTemperature or none", lambda v: v in ("limitTemperature", "none"), choices=("limitTemperature", "none")),
     "temperature_limit_band_k": _euler_field("transient_numerics", "constant/fvOptions", 10.0, "K", "real", "0.1 to 100", _closed(.1, 100), minimum=.1, maximum=100, applies_when={**_EULER, "temperature_limiter": "limitTemperature"}),
 })
@@ -657,6 +667,8 @@ def generic_flow_schema(host_readings: HostReadings | None = None, admitted_memo
             entry["maximum"] = spec.maximum
         if spec.applies_when is not None:
             entry["applies_when"] = dict(spec.applies_when)
+        if spec.description is not None:
+            entry["description"] = spec.description
         if name == "outlet_pressure_pa":
             entry["solver_defaults"] = {"twoPhaseEulerFoam": 101325.0}
         if name not in EULER_FIELD_NAMES and name not in _EULER_SHARED and "solver_mode" not in entry.get("applies_when", {}):

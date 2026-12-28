@@ -313,7 +313,9 @@ try {
     assert((await settingControl("Gas & liquid phases", "iate_cwe").inputValue()) === "0.005", "unsaved IATE draft must be preserved");
     await settingControl("Gas & liquid phases", "two_phase_turbulence").selectOption("kEpsilonSato");
     await physicsSetup.getByText(/LaheyKEpsilon Cp 0/).first().waitFor();
-    await physicsSetup.getByText(/div\(phi\.air,kappai\.air\) Gauss vanLeer/).waitFor();
+    const scheme = settingControl("Transient numerics & averaging", "iate_convection_scheme");
+    assert((await scheme.inputValue()) === "upwind", "iate_convection_scheme must default to upwind");
+    await physicsSetup.getByText(/can diverge where there is almost no gas/).waitFor();
     await settingControl("Gas & liquid phases", "gravity_m_s2").fill("-9.81 0 0");
     await settingControl("Transient numerics & averaging", "end_time_s").fill("0.01");
     await settingControl("Transient numerics & averaging", "averaging_start_s").fill("0.005");

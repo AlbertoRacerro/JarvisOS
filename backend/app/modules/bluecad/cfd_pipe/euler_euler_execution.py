@@ -170,7 +170,7 @@ def euler_euler_dictionaries(admission: GenericFlowSettingsAdmission, patches: M
     files["constant/phaseProperties"] = _phase_properties(v, iate_zero_coeff_fallback=iate_zero_coeff_fallback)
     if v["temperature_limiter"] == "limitTemperature":
         files["constant/fvOptions"] = _fv_options(v)
-    files["system/fvSchemes"] = _fv_schemes(v["diameter_model"])
+    files["system/fvSchemes"] = _fv_schemes(v)
     files["system/fvSolution"] = _fv_solution(v)
     files["system/controlDict"] = _control_dict(v)
     files["system/postProcessDict"] = _postprocess_dict(patches)
@@ -295,9 +295,10 @@ def temperature_limit_counts(text: str) -> dict[str, dict[str, Any]]:
     return counts
 
 
-def _fv_schemes(diameter_model: str = "constant") -> str:
+def _fv_schemes(v: Mapping[str, Any]) -> str:
     # Expressions mirror the pinned v2412 RAS/bubbleColumn tutorial (and bubbleColumnIATE for kappai.air).
-    kappai_div = "\n div(phi.air,kappai.air) Gauss vanLeer;" if diameter_model == "IATE" else ""
+    kappai_div = (f"\n div(phi.air,kappai.air) Gauss {v['iate_convection_scheme']};"
+                  if v["diameter_model"] == "IATE" else "")
     return render("dictionary", "system", "fvSchemes", {}) + rf'''ddtSchemes {{ default Euler; }}
 gradSchemes {{ default Gauss linear; }}
 divSchemes {{

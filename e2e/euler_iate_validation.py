@@ -5,11 +5,11 @@ Drives the product chain in-process on a fresh temporary ``JARVISOS_DATA_ROOT``:
   Criterion 2 column sizing / cell budget / transit time, and brief RAS Deen check.
 - Criterion 2: source-off dilatation limit check (`d_out/d_in` vs `(rho_in/rho_out)^(1/6)`
   and `(1/3)` and `1.0`, 0.4% band, refinement GCI).
-- Criterion 3: Deen et al. (2001) bubble column with IATE and tutorial coefficients plus
-  the Spec 507 ordered fallback chain.
+- Criterion 3: Deen et al. (2001) bubble column with IATE and tutorial coefficients; if it
+  fails, one sources-off run as a diagnosis that cannot pass the criterion.
 - Criterion 4: Prades-Mateu et al. (2025) square column at 40 and 100 L/min (0 mg/L),
-  inlet fitting at 0.20 m, 0.70 m prediction, base + fine meshes, control runs, and
-  open-assumption sensitivity runs.
+  inlet fitting at 0.20 m, 0.70 m prediction, base + fine meshes, control runs,
+  open-assumption sensitivity runs, and a shown, non-deciding vanLeer comparison.
 
     PYTHONPATH=backend backend/.venv/bin/python e2e/euler_iate_validation.py <evidence-dir> \\
         --registry <operator registry yaml> [--suite all|preflight|c2|c3|c4] [--processors 1]
@@ -1806,12 +1806,10 @@ def _run_c2(
 
 
 _C3_SOURCES = ("iate_source_wake_entrainment", "iate_source_random_coalescence", "iate_source_turbulent_breakup")
-# Spec 507 Criterion 3 order; the chain stops at the first step that passes.
+# Spec 507 Criterion 3: only the first attempt can pass; the second diagnoses a failure.
 C3_STEPS: tuple[tuple[str, dict[str, Any]], ...] = (
     ("tutorial_defaults", {}),
-    ("fallback_sources_off", dict.fromkeys(_C3_SOURCES, "no")),
-    ("fallback_residual_alpha_1e-4", {**dict.fromkeys(_C3_SOURCES, "yes"), "iate_residual_alpha": 1e-4}),
-    ("fallback_residual_alpha_1e-3", {**dict.fromkeys(_C3_SOURCES, "yes"), "iate_residual_alpha": 1e-3}),
+    ("diagnosis_sources_off", dict.fromkeys(_C3_SOURCES, "no")),
 )
 
 
@@ -1823,7 +1821,7 @@ def _run_c3(
     *,
     budget: SuiteBudget | None = None,
 ) -> dict[str, Any]:
-    """Run Spec 507 Criterion 3: Deen 2001 with IATE + Spec 507 fallback contract."""
+    """Run Spec 507 Criterion 3: Deen 2001 with IATE, plus the sources-off diagnosis on failure."""
     from euler_deen_validation import (
         LIQUID_HEIGHT_M,
         SUPERFICIAL_GAS_M_S,
@@ -1832,20 +1830,10 @@ def _run_c3(
 
     active_budget = _resolve_budget(args, budget)
     history: list[dict[str, Any]] = []
-    third_note = "third fallback step skipped: gas_residual_alpha was already 0.01"
+    scheme = "upwind"
     step = C3_STEPS[0][0]
     comp: dict[str, Any] | None = None
     mesh_id: str | None = None
-
-    def fallback_fields() -> dict[str, Any]:
-        last = history[-1]
-        return {
-            "third_fallback_note": third_note,
-            "run_identifiers": last["run_identifiers"],
-            "failure_reasons": last["failure_reasons"],
-            "observable_errors": last["observable_errors"],
-            "termination": last["termination"],
-        }
 
     with _budget_scope(active_budget):
         try:
@@ -1858,6 +1846,7 @@ def _run_c3(
             base_vals = {
                 "solver_mode": "twoPhaseEulerFoam",
                 "diameter_model": "IATE",
+                "iate_convection_scheme": scheme,
                 "gravity_m_s2": [0.0, 0.0, -9.81],
                 "bubble_diameter_m": 0.004,
                 **CLOSURES,
@@ -1895,17 +1884,7 @@ def _run_c3(
                     )},
                 })
                 if evaluation["passed"]:
-                    out: dict[str, Any] = {
-                        "passed": True,
-                        "partial": False,
-                        "used_step": step,
-                        "run_identifiers": evaluation["run_identifiers"],
-                        "termination": evaluation["termination"],
-                        "history": history,
-                    }
-                    if step != C3_STEPS[0][0]:
-                        out["third_fallback_note"] = third_note
-                    return out
+                    break
         except SuiteBudgetExhausted as exc:
             ctx = exc.active_context if isinstance(exc.active_context, Mapping) else None
             out = {
@@ -1913,12 +1892,12 @@ def _run_c3(
                 "partial": True,
                 "used_step": None,
                 "failed_at": step,
+                "convection_scheme": scheme,
                 "stopped_reason": "suite_budget_exhausted",
                 "error": _sanitize_text(str(exc)),
                 "budget": active_budget.snapshot(),
                 "history": history,
             }
-            out["third_fallback_note"] = third_note
             out["run_identifiers"] = {
                 "run_id": None,
                 "component_id": comp.get("id") if comp else None,
@@ -1939,14 +1918,30 @@ def _run_c3(
                     out["limitations"] = _sanitize_text_list(ctx["limitations"])
             return out
 
-    return {
-        "passed": False,
+    decisive = history[0]
+    passed = decisive["passed"]
+    out = {
+        "passed": passed,
         "partial": False,
-        "used_step": None,
-        "failed_at": history[-1]["step"],
-        **fallback_fields(),
+        "used_step": decisive["step"] if passed else None,
+        "convection_scheme": scheme,
+        "run_identifiers": decisive["run_identifiers"],
+        "termination": decisive["termination"],
         "history": history,
     }
+    if not passed:
+        sources_off_passed = history[-1]["passed"]
+        out.update({
+            "failed_at": decisive["step"],
+            "failure_reasons": decisive["failure_reasons"],
+            "observable_errors": decisive["observable_errors"],
+            "sources_off_passed": sources_off_passed,
+            "diagnosis": (
+                "only the sources-off diagnosis run passed; this is not a pass of criterion 3"
+                if sources_off_passed else "the sources-off diagnosis run also failed"
+            ),
+        })
+    return out
 
 
 def _git_head() -> str:
@@ -2489,6 +2484,7 @@ def _prades_base_settings(
     return {
         "solver_mode": "twoPhaseEulerFoam",
         "diameter_model": "IATE",
+        "iate_convection_scheme": "upwind",
         "gravity_m_s2": [0.0, 0.0, -9.81],
         "bubble_diameter_m": PRADES_DATA.get(int(flow), {}).get("d32_020_mm", 2.5) / 1000.0,
         **CLOSURES,
@@ -3076,6 +3072,54 @@ def _run_c4(
                     }
                     flush_checkpoint()
 
+            # Shown only, run last: neither its result nor its failure can change a verdict.
+            d_upwind = (verdicts[40].get("plane_070_base") or {}).get("central_d32_m")
+            comparison: dict[str, Any] = {
+                "decides": False,
+                "flow": 40,
+                "mesh": "base",
+                "convection_scheme": "vanLeer",
+                "upwind_d32_070_m": d_upwind,
+            }
+            checkpoint_state["scheme_comparison"] = comparison
+            try:
+                fit, p070 = run_fitted_trial(
+                    trial_id="flow_40_sens_convection_vanleer",
+                    flow=40,
+                    role="sensitivity",
+                    variant="convection_vanleer",
+                    component=base_comp,
+                    mesh_id=base_mesh,
+                    settings={**_prades_base_settings(40, args), "iate_convection_scheme": "vanLeer"},
+                    target_020=PRADES_DATA[40]["d32_020_mm"] / 1000.0,
+                    d_slice=0.02,
+                    d_base_070=d_upwind,
+                )
+                d_vanleer = p070["central_d32_m"] if p070 else None
+                comparison.update({
+                    "state": fit["detail"].get("state"),
+                    "run_identifiers": fit["run_identifiers"],
+                    "failure_reasons": fit["failure_reasons"],
+                    "observable_errors": fit["observable_errors"],
+                    "termination": fit["termination"],
+                    "fit_converged": fit["converged"],
+                    "fitted_bubble_diameter_m": fit["bubble_diameter_m"],
+                    "fit_rel_err_020": fit["rel_err_020"],
+                    "plane_070": p070,
+                    "rel_shift_from_upwind": (
+                        abs(d_vanleer - d_upwind) / d_upwind if (d_vanleer is not None and d_upwind) else None
+                    ),
+                })
+            except Exception as exc:  # noqa: BLE001 - a shown run must not discard recorded verdicts
+                comparison["error"] = _sanitize_text(f"{type(exc).__name__}: {exc}")
+                _apply_interruption_context(exc, stopped_reason="failed")
+                comparison["interrupted_trial"] = checkpoint_state["active_trial"]
+                for key in ("active_mesh", "active_run"):
+                    if key in checkpoint_state:
+                        comparison[key] = checkpoint_state.pop(key)
+                checkpoint_state["active_trial"] = None
+            flush_checkpoint()
+
             passed = (
                 set(verdicts.keys()) == {40, 100}
                 and all(v["verdict"] == "pass" for v in verdicts.values())
@@ -3091,6 +3135,7 @@ def _run_c4(
                 **({"resume": resume_record} if resume_record is not None else {}),
                 "flows": verdicts,
                 "other_flows": other_flows,
+                "scheme_comparison": comparison,
                 "completed_trials": completed_trials,
                 "partial": False,
                 "passed": passed,

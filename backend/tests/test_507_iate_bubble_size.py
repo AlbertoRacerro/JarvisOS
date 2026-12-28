@@ -179,6 +179,7 @@ IATE_KEYS = (
     "iate_alpha_max",
     "iate_cti",
     "iate_we_cr",
+    "iate_convection_scheme",
 )
 
 
@@ -285,6 +286,7 @@ def test_iate_settings_admission_bounds_and_cross_rules() -> None:
     assert adm.values["iate_alpha_max"] == 0.75
     assert adm.values["iate_cti"] == 0.085
     assert adm.values["iate_we_cr"] == 6.0
+    assert adm.values["iate_convection_scheme"] == "upwind"
     for key in IATE_KEYS:
         assert adm.sources[key] == "default"
 
@@ -314,6 +316,7 @@ def test_iate_settings_admission_bounds_and_cross_rules() -> None:
         ("iate_cti", 1.5, "SETTING_OUT_OF_DOMAIN"),
         ("iate_we_cr", 0.5, "SETTING_OUT_OF_DOMAIN"),
         ("iate_we_cr", 101.0, "SETTING_OUT_OF_DOMAIN"),
+        ("iate_convection_scheme", "linear", "SETTING_OUT_OF_DOMAIN"),
     ]
     for field, bad_val, code in bad_values:
         with pytest.raises(GenericFlowSettingError, match=code):
@@ -393,7 +396,13 @@ def test_iate_dictionary_rendering_and_non_iate_byte_identity(tmp_path: Path) ->
     assert f"{CUSTOM_PATCHES['enclosure_wall']} {{ type zeroGradient; }}" in kappai_text
     assert f"{CUSTOM_PATCHES['solid_wall']} {{ type zeroGradient; }}" in kappai_text
 
-    assert "div(phi.air,kappai.air) Gauss vanLeer;" in files_on["system/fvSchemes"]
+    assert "div(phi.air,kappai.air) Gauss upwind;" in files_on["system/fvSchemes"]
+    adm_vanleer = _admit_iate(gravity_m_s2=[-9.81, 0, 0], bubble_diameter_m=0.003, iate_convection_scheme="vanLeer")
+    files_vanleer = euler_euler_dictionaries(adm_vanleer, CUSTOM_PATCHES, mesh, areas)
+    assert "div(phi.air,kappai.air) Gauss vanLeer;" in files_vanleer["system/fvSchemes"]
+    assert {name for name in files_on if files_on[name] != files_vanleer[name]} == {"system/fvSchemes"}
+    assert adm_vanleer.sources["iate_convection_scheme"] == "user"
+    assert adm_vanleer.setup_digest != adm_on.setup_digest
     assert '"(U|kappai).*" { solver smoothSolver; smoother symGaussSeidel;' in files_on["system/fvSolution"]
 
     # Partial sources omit disabled source
@@ -691,6 +700,10 @@ def test_schema_consistency_and_deferred_boundary() -> None:
         assert key in EULER_FIELD_NAMES
         entry = schema["settings"][key]
         assert entry["applies_when"] == {"solver_mode": "twoPhaseEulerFoam", "diameter_model": "IATE"}
+    scheme = schema["settings"]["iate_convection_scheme"]
+    assert (scheme["default"], scheme["choices"], scheme["dictionary"]) == (
+        "upwind", ["upwind", "vanLeer"], "system/fvSchemes")
+    assert "almost no gas" in scheme["description"]
     for switch in ("iate_source_wake_entrainment", "iate_source_random_coalescence", "iate_source_turbulent_breakup"):
         assert schema["settings"][switch]["kind"] == "enum"
         assert schema["settings"][switch]["choices"] == ["yes", "no"]

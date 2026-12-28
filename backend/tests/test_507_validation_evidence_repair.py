@@ -196,14 +196,12 @@ def test_c3_and_all_failed_evaluations_preserve_safe_bounded_diagnostics(
     # 1. C3 failure preserves every step's safe bounded metadata and top-level failure details
     c3 = val._run_c3("proj", "ver", "ws", _args())
     assert c3["passed"] is False
-    assert c3["failed_at"] == "fallback_residual_alpha_1e-3"
+    assert c3["failed_at"] == "tutorial_defaults"
     assert c3["used_step"] is None
-    assert [entry["step"] for entry in c3["history"]] == [
-        "tutorial_defaults", "fallback_sources_off",
-        "fallback_residual_alpha_1e-4", "fallback_residual_alpha_1e-3",
-    ]
+    assert c3["sources_off_passed"] is False
+    assert [entry["step"] for entry in c3["history"]] == ["tutorial_defaults", "diagnosis_sources_off"]
     for entry in (c3, *c3["history"]):
-        assert entry["run_identifiers"]["run_id"] in {"run-1", "run-2", "run-3", "run-4"}
+        assert entry["run_identifiers"]["run_id"] in {"run-1", "run-2"}
         assert entry["run_identifiers"]["component_id"] == "comp-c3_deen_iate"
         assert entry["run_identifiers"]["mesh_run_id"] == "mesh-c3_deen_iate"
         assert entry["run_identifiers"]["setup_digest"].startswith("sha256:setup-")
@@ -670,7 +668,7 @@ def test_empty_bubbly_slab_guards_in_rho_c2_and_plane_d32(
     assert res_bad_slice["slab_reason"] == "invalid_slice_thickness"
 
 
-def test_c3_fallback_policy_preserved_and_budget_stop_is_honest(
+def test_c3_sources_off_never_passes_and_budget_stop_is_honest(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     val = _load_iate_val()
@@ -704,7 +702,7 @@ def test_c3_fallback_policy_preserved_and_budget_stop_is_honest(
 
         return _fake
 
-    # 1. Tutorial defaults fail -> fallback_sources_off passes -> C3 passes with step 0 failure reasons kept
+    # 1. Tutorial defaults fail and only the sources-off diagnosis passes -> C3 does not pass
     monkeypatch.setattr(
         val,
         "_run_cfd",
@@ -724,13 +722,18 @@ def test_c3_fallback_policy_preserved_and_budget_stop_is_honest(
         ]),
     )
     c3_ok = val._run_c3("proj", "ver", "ws", _args())
-    assert c3_ok["passed"] is True
-    assert c3_ok["used_step"] == "fallback_sources_off"
+    assert c3_ok["passed"] is False
+    assert c3_ok["used_step"] is None
+    assert c3_ok["sources_off_passed"] is True
+    assert "not a pass of criterion 3" in c3_ok["diagnosis"]
+    assert c3_ok["failure_reasons"] == ["kappai diverged"]
+    assert c3_ok["convection_scheme"] == "upwind"
+    assert val._suite_outcome({"criterion_3": c3_ok}) == "completed_miss"
     assert c3_ok["history"][0]["failure_reasons"] == ["kappai diverged"]
     assert c3_ok["history"][0]["run_identifiers"]["run_id"] == "c3-run-1"
     assert c3_ok["history"][1]["run_identifiers"]["run_id"] == "c3-run-2"
 
-    # 2. Budget runs out after tutorial_defaults fails -> stops honestly before fallback_sources_off
+    # 2. Budget runs out after tutorial_defaults fails -> stops honestly before the diagnosis run
     now[0] = 0.0
     budget = val.SuiteBudget(overall_budget_s=5.0, per_call_ceiling_s=10.0, clock=lambda: now[0])
     monkeypatch.setattr(
@@ -745,20 +748,20 @@ def test_c3_fallback_policy_preserved_and_budget_stop_is_honest(
     assert c3_partial["partial"] is True
     assert c3_partial["stopped_reason"] == "suite_budget_exhausted"
     assert len(c3_partial["history"]) == 1
-    assert c3_partial["failed_at"] == "fallback_sources_off"
+    assert c3_partial["failed_at"] == "diagnosis_sources_off"
     assert c3_partial["history"][0]["failure_reasons"] == ["kappai diverged"]
     assert c3_partial["run_identifiers"]["run_id"] is None
     assert c3_partial["termination"]["state"] == "not_started"
 
 
-def test_c3_budget_stop_during_fallback_reports_active_run(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_c3_budget_stop_during_diagnosis_reports_active_run(monkeypatch: pytest.MonkeyPatch) -> None:
     val = _load_iate_val()
     monkeypatch.setattr(val, "_setup_and_mesh", lambda **_kw: ({"id": "c3-comp"}, "c3-mesh"))
     calls = [0]
 
     def fake_run(**_kw: Any) -> tuple[dict[str, Any], Path]:
         calls[0] += 1
-        if calls[0] == 3:
+        if calls[0] == 2:
             raise val.SuiteBudgetExhausted("budget", active_context={
                 "kind": "cfd", "identifiers": {"run_id": "active-c3"},
                 "failure_reasons": ["budget"], "observable_errors": [],
@@ -773,8 +776,8 @@ def test_c3_budget_stop_during_fallback_reports_active_run(monkeypatch: pytest.M
         "failure_reasons": ["previous failure"], "observable_errors": [], "termination": {"state": "failed"},
     })
     result = val._run_c3("proj", "ver", "ws", _args())
-    assert result["failed_at"] == "fallback_residual_alpha_1e-4"
-    assert [item["step"] for item in result["history"]] == ["tutorial_defaults", "fallback_sources_off"]
+    assert result["failed_at"] == "diagnosis_sources_off"
+    assert [item["step"] for item in result["history"]] == ["tutorial_defaults"]
     assert result["run_identifiers"] == {"run_id": "active-c3"}
     assert result["termination"]["state"] == "cancelled"
 
@@ -1483,7 +1486,7 @@ def test_c4_resume_reuses_matching_runs_without_writing_to_the_source(
     fake = _FakeC4(val, monkeypatch, tmp_path)
     reference = fake.run("whole")
     total = fake.calls
-    assert total == 32
+    assert total == 34  # 16 deciding trials and the vanLeer comparison, two fit iterations each
     assert reference["passed"] is True
     assert reference["outcome"] == "completed_pass"
 
@@ -1620,7 +1623,7 @@ def test_c4_resume_runs_again_whatever_does_not_match_by_digest(
 
     changed = fake.run("third", resume=val.ResumeSource(earlier), args=_args(processors=2))
     assert changed["resume"]["reused_iterations"] == 0
-    assert fake.calls == 32
+    assert fake.calls == 34
     assert changed["resume"]["rerun"][0]["reason"] == "run setup digest differs (settings: processors)"
 
 
@@ -1634,7 +1637,7 @@ def test_c4_resume_requires_retained_fields_even_with_complete_recorded_numbers(
 
     retained = fake.run("second", resume=val.ResumeSource(earlier))
     assert retained["resume"]["reused_iterations"] == 6
-    assert fake.calls == 32 - 6
+    assert fake.calls == 34 - 6
 
     shutil.rmtree(tmp_path / "first/data")
     gone = fake.run("third", resume=val.ResumeSource(earlier))
@@ -1817,16 +1820,17 @@ def test_main_partial_until_complete_outcome_and_resume_usage_errors(
     assert not (tmp_path / "old").exists()
 
 
-def test_c3_fallback_steps_order_and_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_c3_attempt_list_and_only_defaults_can_pass(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     val = _load_iate_val()
     monkeypatch.setattr(val, "_setup_and_mesh", lambda **_kw: ({"id": "comp", "revision": 1}, "mesh"))
     sources = ("iate_source_wake_entrainment", "iate_source_random_coalescence", "iate_source_turbulent_breakup")
-    seen: list[tuple[tuple[str | None, ...], float | None]] = []
-    passing_call = [3]
+    seen: list[tuple[tuple[str | None, ...], str, bool]] = []
+    passing_call = [1]
 
     def fake_run_cfd(**kwargs: Any) -> tuple[dict[str, Any], Path]:
         values = kwargs["values"]
-        seen.append((tuple(values.get(key) for key in sources), values.get("iate_residual_alpha")))
+        seen.append((tuple(values.get(key) for key in sources), values["iate_convection_scheme"],
+                     bool({"iate_residual_alpha", "gas_residual_alpha"} & set(values))))
         return _fake_detail(run_id=f"r{len(seen)}"), tmp_path
 
     monkeypatch.setattr(val, "_run_cfd", fake_run_cfd)
@@ -1835,17 +1839,62 @@ def test_c3_fallback_steps_order_and_settings(monkeypatch: pytest.MonkeyPatch, t
         "final_time_s": 40.0, "obs": {}, "run_identifiers": {"run_id": detail["run_id"]}, "failure_reasons": [],
         "observable_errors": [], "termination": {},
     })
-    off, on = ("no",) * 3, ("yes",) * 3
+    defaults = ((None,) * 3, "upwind", False)
     result = val._run_c3("proj", "ver", "ws", _args())
-    assert seen == [((None,) * 3, None), (off, None), (on, 1e-4)]
+    assert seen == [defaults]
     assert result["passed"] is True
-    assert result["used_step"] == "fallback_residual_alpha_1e-4"
-    assert [entry["passed"] for entry in result["history"]] == [False, False, True]
-    assert result["history"][2]["settings_overrides"]["iate_residual_alpha"] == 1e-4
+    assert result["used_step"] == "tutorial_defaults"
+    assert result["convection_scheme"] == "upwind"
 
-    seen.clear()
-    passing_call[0] = 0
-    failed = val._run_c3("proj", "ver", "ws", _args())
-    assert seen == [((None,) * 3, None), (off, None), (on, 1e-4), (on, 1e-3)]
-    assert failed["passed"] is False
-    assert failed["run_identifiers"] == {"run_id": "r4"}
+    for passing, sources_off_passed in ((2, True), (0, False)):
+        seen.clear()
+        passing_call[0] = passing
+        failed = val._run_c3("proj", "ver", "ws", _args())
+        assert seen == [defaults, (("no",) * 3, "upwind", False)]
+        assert failed["passed"] is False
+        assert failed["used_step"] is None
+        assert failed["sources_off_passed"] is sources_off_passed
+        assert failed["run_identifiers"] == {"run_id": "r1"}
+
+
+@pytest.mark.parametrize("comparison_end", ["runs", "diverges", "raises", "budget"])
+def test_c4_vanleer_comparison_never_decides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, comparison_end: str
+) -> None:
+    val = _load_iate_val()
+    fake = _FakeC4(val, monkeypatch, tmp_path)
+    run_cfd = fake.run_cfd
+    schemes: list[str] = []
+
+    def run(**kwargs: Any) -> tuple[dict[str, Any], Path]:
+        schemes.append(kwargs["values"]["iate_convection_scheme"])
+        if schemes[-1] == "vanLeer":
+            if comparison_end == "raises":
+                raise RuntimeError("solver refused")
+            if comparison_end == "budget":
+                raise val.SuiteBudgetExhausted("budget", active_context={"kind": "generic_flow", "active": False})
+        detail, case = run_cfd(**kwargs)
+        if schemes[-1] == "vanLeer" and comparison_end == "diverges":
+            detail.update(state="failed", status="refused", reasons=["kappai negative"])
+        return detail, case
+
+    monkeypatch.setattr(val, "_run_cfd", run)
+    result = fake.run("cmp")
+
+    first = schemes.index("vanLeer")
+    assert set(schemes[:first]) == {"upwind"} and set(schemes[first:]) == {"vanLeer"}
+    assert result["partial"] is False and result["passed"] is True
+    assert _verdicts(result)[40][0] == "pass" and _verdicts(result)[100][0] == "pass"
+    assert len(result["flows"][40]["sensitivities"]) == 5
+    comparison = result["scheme_comparison"]
+    assert comparison["decides"] is False
+    checkpoint = json.loads((tmp_path / "cmp/evidence/c4_checkpoint.json").read_text(encoding="utf-8"))
+    assert checkpoint["status"] == "completed" and checkpoint["active_trial"] is None
+    if comparison_end == "runs":
+        assert comparison["rel_shift_from_upwind"] == 0.0
+    elif comparison_end == "diverges":
+        assert comparison["failure_reasons"] and comparison["fit_converged"] is False
+    else:
+        assert comparison["error"].startswith(("RuntimeError", "SuiteBudgetExhausted"))
+        assert comparison["interrupted_trial"]["variant"] == "convection_vanleer"
+

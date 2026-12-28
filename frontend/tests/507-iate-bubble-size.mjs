@@ -180,7 +180,21 @@ assert.ok(panel.includes("setDraft(draftAfterSave(schema, result, meshRuns, draf
 assert.ok(panel.includes("effective.diameter_model"));
 assert.ok(panel.includes("Inert in laminar mode"));
 assert.ok(panel.includes("kEpsilonSato"));
-assert.ok(panel.includes("div(phi.air,kappai.air) Gauss vanLeer"));
+assert.equal(panel.includes("div(phi.air,kappai.air) Gauss vanLeer"), false);
+assert.ok(panel.includes("{field.description}"));
+const scheme = {
+  section: "transient_numerics", dictionary: "system/fvSchemes", default: "upwind", kind: "enum",
+  choices: ["upwind", "vanLeer"], applies_when: { solver_mode: "twoPhaseEulerFoam", diameter_model: "IATE" },
+};
+const schemeSchema = { settings: { ...schema.settings, iate_convection_scheme: scheme } };
+let schemeDraft = draftFrom(schemeSchema, undefined, []);
+schemeDraft = editSetting(schemeSchema, schemeDraft, "solver_mode", "twoPhaseEulerFoam");
+schemeDraft = editSetting(schemeSchema, schemeDraft, "diameter_model", "IATE");
+schemeDraft = editSetting(schemeSchema, schemeDraft, "iate_convection_scheme", "vanLeer");
+assert.equal(setupPayload(schemeDraft, schemeSchema).settings.values.iate_convection_scheme, "vanLeer");
+assert.equal(setupPayload(schemeDraft, schemeSchema).settings.sources.iate_convection_scheme, "user");
+schemeDraft = editSetting(schemeSchema, schemeDraft, "diameter_model", "constant");
+assert.equal("iate_convection_scheme" in setupPayload(schemeDraft, schemeSchema).settings.values, false);
 assert.ok(panel.includes("smoothSolver / symGaussSeidel"));
 assert.ok(panel.includes("IATE tracks one mean bubble diameter per cell; this is NOT a bubble size distribution."));
 assert.ok(panel.includes("Bubble diameter histogram"));

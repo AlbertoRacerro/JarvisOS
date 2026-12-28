@@ -268,8 +268,7 @@ function SettingSectionTable({
       {showIateNotes ? (
         <div aria-label="IATE numerics and turbulence notes">
           <p className="draft-hint">
-            Read-only IATE numerics (not yet editable; unvalidated alternatives): kappai.air scheme{" "}
-            <code>div(phi.air,kappai.air) Gauss vanLeer</code>, linear solver{" "}
+            Read-only IATE numerics (not yet editable; unvalidated alternatives): kappai.air linear solver{" "}
             <code>smoothSolver / symGaussSeidel</code>; liquid diameter fixed at <code>1e-4 m</code>; sources fixed to
             wakeEntrainmentCoalescence, randomCoalescence, and turbulentBreakUp.
           </p>
@@ -338,6 +337,9 @@ function SettingSectionTable({
                     )}
                     <ClosureNote regime={regime} name={name} value={enumValue} />
                     <FieldHint name={name} effective={effective} />
+                    {field.description ? (
+                      <small className="draft-hint" style={{ display: "block" }}>{field.description}</small>
+                    ) : null}
                   </td>
                   <td>
                     {valueText(displayDefault) || <Empty />}
