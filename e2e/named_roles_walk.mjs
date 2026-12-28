@@ -55,10 +55,10 @@ try {
     assert(await chooser.getByRole('alert').isVisible(), `${name} unavailable reason missing`);
     assert((await radio.evaluate(el => el.parentElement.innerText)).toLowerCase().includes('unavailable'), `${name} unavailable badge missing`);
     assert((await chooser.getByRole('alert').innerText()).trim().length > 0, `${name} reason empty`);
-    if (name !== 'Isaac') assert(await chooser.getByRole('checkbox', { name: /Sheldon mode/ }).count() === 0, `Sheldon visible for ${name}`);
+    if (name !== 'Isaac') assert(await chooser.getByRole('checkbox', { name: /Sheldon: cerca/ }).count() === 0, `Sheldon visible for ${name}`);
   }
   await chooser.locator('label', { has: page.getByRole('radio', { name: /^Isaac\b/ }) }).click();
-  const sheldon = chooser.getByRole('checkbox', { name: /Sheldon mode/ }); await sheldon.check(); assert(await sheldon.isChecked(), 'Sheldon did not turn on'); await sheldon.uncheck(); assert(!await sheldon.isChecked(), 'Sheldon did not turn off');
+  const sheldon = chooser.getByRole('checkbox', { name: /Sheldon: cerca/ }); await sheldon.check(); assert(await sheldon.isChecked(), 'Sheldon did not turn on'); await sheldon.uncheck(); assert(!await sheldon.isChecked(), 'Sheldon did not turn off');
   await jarvis.getByRole('textbox', { name: 'Message' }).fill('Availability proof');
   assert(await jarvis.locator('button[type=submit].jarvis-send').isDisabled(), 'unavailable role can send');
   await shot('roles-unavailable.png'); summary.checks.push('four roles, purposes, unavailable reasons and disabled send', 'Sheldon toggle only for Isaac');

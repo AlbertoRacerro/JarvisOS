@@ -20,28 +20,28 @@ export function SolverSection({ solver, onApply }: Readonly<{ solver?: SolverSet
   };
   return (
     <fieldset className="draft-fieldset draft-solver" aria-label="Solver">
-      <legend>Settings for the next run</legend>
-      <p className="draft-hint">How the recycle loop is solved. Change a value, press Apply, then Run. Defaults while nothing is set: {SOLVER_DEFAULTS.max_iterations} iterations, damping {SOLVER_DEFAULTS.damping}, {SOLVER_DEFAULTS.wall_s} s.</p>
-      <label className="draft-field"><span>Method</span>
+      <legend>Impostazioni del prossimo calcolo</legend>
+      <p className="draft-hint">Come si risolve il ricircolo. Se non cambi nulla: {SOLVER_DEFAULTS.max_iterations} iterazioni, smorzamento {SOLVER_DEFAULTS.damping}, {SOLVER_DEFAULTS.wall_s} s.</p>
+      <label className="draft-field"><span>Metodo</span>
         <select aria-label="Solver method" value={form.method} onChange={(event) => set({ method: event.target.value })} {...aria("method")}>
           {SOLVER_METHODS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
         </select>{error("method")}</label>
-      <label className="draft-field"><span>Max iterations (1 to 5000)</span>
+      <label className="draft-field"><span>Iterazioni massime (1–5000)</span>
         <NumericInput integer aria-label="Max iterations" min={1} max={5000} value={form.max_iterations}
           onValueChange={(text) => set({ max_iterations: text })} {...aria("max_iterations")} />{error("max_iterations")}</label>
-      <label className="draft-field"><span>Damping (0.05 to 1)</span>
+      <label className="draft-field"><span>Smorzamento (0,05–1)</span>
         <NumericInput aria-label="Damping" min={0.05} max={1} value={form.damping}
           onValueChange={(text) => set({ damping: text })} {...aria("damping")} />{error("damping")}</label>
-      <label className="draft-field"><span>Wall budget, seconds (10 to 600)</span>
+      <label className="draft-field"><span>Tempo massimo, secondi (10–600)</span>
         <NumericInput aria-label="Wall budget seconds" min={10} max={600} value={form.wall_s}
           onValueChange={(text) => set({ wall_s: text })} {...aria("wall_s")} />{error("wall_s")}</label>
-      <label className="draft-field"><span>Seed mode</span>
+      <label className="draft-field"><span>Punto di partenza</span>
         <select aria-label="Seed mode" value={form.seed_mode} onChange={(event) => set({ seed_mode: event.target.value })} {...aria("seed_mode")}>
           {SEED_MODES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
         </select>{error("seed_mode")}</label>
       <details className="draft-solver-advanced">
-        <summary>Advanced tolerances</summary>
-        <p className="draft-hint">Leave blank to keep the default tolerance.</p>
+        <summary>Tolleranze</summary>
+        <p className="draft-hint">Vuoto = tolleranza predefinita.</p>
         {TOLERANCE_FIELDS.map((field) => (
           <label className="draft-field" key={field.key}><span>{field.label}</span>
             <input aria-label={`Tolerance ${field.key}`} type="text" inputMode="decimal" placeholder={`default (${field.low.toExponential(0)} to ${field.high.toExponential(0)})`}
@@ -50,8 +50,8 @@ export function SolverSection({ solver, onApply }: Readonly<{ solver?: SolverSet
         ))}
       </details>
       <div className="draft-solver-actions">
-        <button type="button" onClick={apply}>Apply solver settings</button>
-        <button type="button" onClick={() => void onApply(null)} disabled={solver == null}>Reset to defaults</button>
+        <button type="button" onClick={apply}>Applica</button>
+        <button type="button" onClick={() => void onApply(null)} disabled={solver == null}>Torna ai predefiniti</button>
       </div>
     </fieldset>
   );

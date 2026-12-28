@@ -103,7 +103,7 @@ try {
   page.on("pageerror", (error) => summary.page_errors.push(String(error)));
   await page.goto(`${base}/`, { waitUntil: "networkidle" });
   const tools = page.getByRole("navigation", { name: "Design tools" });
-  if (!await tools.getByRole("link", { name: "BlueCad workbench", exact: true }).isVisible()) await tools.getByText("More Design tools").click();
+  if (!await tools.getByRole("link", { name: "BlueCad workbench", exact: true }).isVisible()) await tools.getByText("Altri strumenti").click();
   await tools.getByRole("link", { name: "BlueCad workbench", exact: true }).click();
   await page.getByRole("heading", { name: "Model workbench" }).waitFor();
   await page.getByRole("button", { name: "FreeCAD", exact: true }).click();
