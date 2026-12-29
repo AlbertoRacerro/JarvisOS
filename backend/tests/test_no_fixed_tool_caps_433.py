@@ -202,6 +202,7 @@ def test_three_consecutive_repeated_calls_trigger_stall_stop() -> None:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
         def call_tool(query: str) -> dict[str, Any]:
+            worker.turn_step_count += 1  # one call a step
             req = urllib.request.Request(
                 f"{worker.base_url}/jarvis/tool",
                 data=json.dumps({"tool_name": "jarvis_retrieval_query", "query": query}).encode(),

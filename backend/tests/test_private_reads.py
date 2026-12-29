@@ -68,17 +68,22 @@ def test_a_search_is_prepared_beside_what_was_read(ref: AgentSessionRef) -> None
     assert prepared.text is not None and "helical" not in prepared.text
 
 
-def test_only_given_addresses_open_after_private_reads(ref: AgentSessionRef) -> None:
-    made_up, grant = _call(ref, "jarvis.browser_page_read", {"url": "https://example.org/what-i-read"})
+def test_an_address_that_tells_the_project_stays_closed_after_private_reads(
+    ref: AgentSessionRef, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.modules.consult.outgoing_query.tells_something_private", lambda text, _workspace: "45 mm" if "45" in text else "")
+    plain, _ = _call(ref, "jarvis.browser_page_read", {"url": "https://www.example.org/en/products/diaphragm-pumps/"})
+    made_up, grant = _call(ref, "jarvis.browser_page_read", {"url": "https://example.org/find?q=tube+45+mm"})
     assert private_reads.address_refusal(made_up) is None  # nothing private to carry away
     _read(ref, "private")
+    assert private_reads.address_refusal(plain) is None  # a page known by heart opens
     refused = dispatch_tool(made_up, live_grants={"grant": grant}, browser_page_runner=lambda *_a, **_k: pytest.fail("opened"))
     assert refused.result is not None and refused.result["reason_code"] == "address_not_given"
     search, search_grant = _call(ref, "jarvis.web_search", {"query": "x"})
     private_reads.note_result(search, search_grant, ref.workspace_id, {
-        "searched_as": "https://example.org/what-i-read", "removed": "https://example.org/what-i-read", "results": []})
+        "searched_as": "https://example.org/find?q=tube+45+mm", "removed": "https://example.org/find?q=tube+45+mm", "results": []})
     assert private_reads.address_refusal(made_up) is not None  # its own query approves nothing
-    private_reads.note_result(search, search_grant, ref.workspace_id, {"results": [{"url": "https://example.org/what-i-read/"}]})
+    private_reads.note_result(search, search_grant, ref.workspace_id, {"results": [{"url": "https://example.org/find?q=tube+45+mm"}]})
     assert private_reads.address_refusal(made_up) is None
 
 
@@ -108,6 +113,7 @@ def test_a_cut_scan_keeps_known_files_and_finishes_aside(
 
 
 def test_addresses_are_recognised_as_people_and_sites_write_them(ref: AgentSessionRef, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.modules.consult.outgoing_query.tells_something_private", lambda *_a: "words")
     _read(ref, "private")
     search, grant = _call(ref, "jarvis.web_search", {"query": "x"})
     page = "https://en.wikipedia.org/wiki/Pump_(disambiguation)"
@@ -115,10 +121,11 @@ def test_addresses_are_recognised_as_people_and_sites_write_them(ref: AgentSessi
     assert private_reads.address_refusal(_call(ref, "jarvis.browser_page_read", {"url": page})[0]) is None
     monkeypatch.setattr(private_reads, "_user_words", lambda _thread: "guarda example.org/listino (e basta).")
     assert private_reads.address_refusal(_call(ref, "jarvis.browser_page_read", {"url": "https://example.org/listino"})[0]) is None
-    assert private_reads.address_refusal(_call(ref, "jarvis.browser_page_read", {"url": "https://example.org/altro"})[0]) is not None
+    assert private_reads.address_refusal(_call(ref, "jarvis.browser_page_read", {"url": "https://example.org/listino?q=altro"})[0]) is not None
 
 
-def test_an_article_found_by_its_number_opens_at_any_of_its_addresses(ref: AgentSessionRef) -> None:
+def test_an_article_found_by_its_number_opens_at_any_of_its_addresses(ref: AgentSessionRef, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.modules.consult.outgoing_query.tells_something_private", lambda *_a: "words")
     _read(ref, "private")
     search, grant = _call(ref, "jarvis.paper_search", {"query": "x"})
     private_reads.note_result(search, grant, ref.workspace_id, {"papers": [
@@ -130,8 +137,8 @@ def test_an_article_found_by_its_number_opens_at_any_of_its_addresses(ref: Agent
     assert opens("https://doi.org/10.1186/s40643-018-0214-8") and opens("https://dx.doi.org/10.1186/S40643-018-0214-8")
     assert opens("https://www.ebi.ac.uk/europepmc/webservices/rest/PMC6477735/fullTextXML")
     assert opens("https://pmc.ncbi.nlm.nih.gov/articles/PMC6477735/")
-    for made_up in ("https://doi.org/10.1186/what-i-read", "https://pmc.ncbi.nlm.nih.gov/articles/PMC6477735/?q=what-i-read",
-                    "https://pmc.ncbi.nlm.nih.gov/articles/PMC1234567/", "https://example.org/PMC6477735"):
+    for made_up in ("https://doi.org/10.1186/what-i-read?45+mm", "https://pmc.ncbi.nlm.nih.gov/articles/PMC6477735/?q=what-i-read",
+                    "https://example.org/tube-45-mm"):
         assert not opens(made_up), made_up
 
 
@@ -229,8 +236,9 @@ def test_a_document_chat_searches_through_the_check_and_opens_only_given_pages(
     documents = _call(ref, "jarvis.repo_read", {"op": "read"})[1]
     documents = documents.model_copy(update={"grant_id": "docs", "constraints": {
         "local_documents": True, "is_local": True, "route_class": "local:llamacpp"}})
-    page, grant = _call(ref, "jarvis.browser_page_read", {"url": "https://example.org/made-up-from-a-file"})
+    page, grant = _call(ref, "jarvis.browser_page_read", {"url": "https://example.org/find?q=words+from+a+file"})
     grants = {"docs": documents, page.grant_id: grant}
+    monkeypatch.setattr("app.modules.consult.outgoing_query.tells_something_private", lambda *_a: "words")
     private_reads._mark(ref.workspace_id, ref.jarvis_thread_id)
     opened: list[object] = []
     result = supervisor.dispatch_tool(page, live_grants=grants, browser_page_runner=lambda *a, **k: opened.append(a))
