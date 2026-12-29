@@ -83,7 +83,7 @@ NOT_IN_LIBRARY = [
 # Filter queries: everything that applies is shown, nothing about other subjects
 EXACT_SETS: list[tuple[str, set[str]]] = [
     ("turbulent nusselt number in a tube", {"nu-dittus-boelter", "nu-gnielinski", "nu-sieder-tate-turbulent", "nu-petukhov",
-                                            "nu-colburn", "nu-hausen-turbulent-entry", "h-from-nusselt"}),
+                                            "nu-colburn", "nu-hausen-turbulent-entry", "h-from-nusselt", "nu-petukhov-plain"}),
     ("laminar friction factor", {"darcy-laminar", "friction-any-regime"}),
     ("helical coil turbulent nusselt", {"nu-helical-schmidt", "nu-helical-mori-nakayama", "nu-helical-xin-ebadian"}),
 ]

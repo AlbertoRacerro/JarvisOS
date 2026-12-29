@@ -18,8 +18,12 @@ entry; a test parses it with sympy and compares it with the function, except whe
 
 - `draft`: found by the local model; kept in the local data folder only and offered as "already found, source X", never as a formula.
 - `reviewed`: the equation was read from an opened source and the worked example is reproduced (recorded checks).
-- `official`: also read by two other fresh contexts and compared numerically with an independent rewrite
-  (`python -m app.modules.engineering_library.review compare <id> <rewrite.py> <function> --who <reader>`, 50+ points over the validity range).
+- `official`: read by two readers in all (the author's own reading is the first, a fresh context is the second) and compared
+  numerically with an independent rewrite by someone else than the author
+  (`python -m app.modules.engineering_library.review compare <id> <rewrite.py> <function> --who <reader> [--tolerance 1e-6]`, 50+ points over
+  the validity range; a looser tolerance, at most 1e-3, is for sources that print rounded constants and is recorded with the check).
+  The checks of the second readers are in `entries/_checks/<id>.json`. An entry whose second reading found a difference, or only a weak
+  or secondary source, stays `reviewed` and says so in its pitfalls.
 
 `tests/test_engineering_library.py` refuses a level the recorded checks do not support. A problem reported on an entry
 shows it as `draft` (from `official`: `reviewed`) until it is rechecked. Drafts, reported problems and the list of searches with no

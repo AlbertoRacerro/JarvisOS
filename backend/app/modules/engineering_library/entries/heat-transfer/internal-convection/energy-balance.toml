@@ -17,7 +17,7 @@ how = "derived by hand from the element energy balance; the closed form is check
 [[entry]]
 id = "tube-outlet-temperature-isothermal-wall"
 title = "Outlet temperature and duty of a tube with an isothermal wall (constant h and cp along the tube)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "law"
 gives = [{ name = "T_out", unit = "K", what = "bulk fluid temperature at the outlet" }, { name = "Qdot", unit = "W", what = "heat taken up by the fluid" }]
@@ -37,7 +37,7 @@ examples = [{ inputs = { h = 1000.0, D = 0.01, L = 1.0, m_dot = 0.01, cp = 4000.
 [[entry]]
 id = "fouled-overall-coefficient"
 title = "Overall coefficient of a tube with a fouling layer (inside surface)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "definition"
 gives = [{ name = "U", unit = "W/(m^2*K)", what = "coefficient including the fouling resistance" }]

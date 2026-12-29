@@ -16,6 +16,7 @@ from tests.engineering_library_requests import EXACT_SETS, INSERT_REQUESTS, NOT_
 
 CATALOG = registry.load()
 ENTRIES = list(CATALOG.entries.values())
+REVIEWED_ONLY = CATALOG.entries["helical-critical-re-schmidt"]  # one reader so far, so it never reaches official
 
 
 def test_there_are_entries_and_problem_types():
@@ -30,7 +31,7 @@ def test_entry_format_and_level_are_supported_by_recorded_checks(entry):
 
 
 def test_a_level_without_the_checks_that_support_it_is_refused():
-    entry = dict(ENTRIES[0])
+    entry = dict(REVIEWED_ONLY)
     assert registry.level_problems({**entry, "checks": []})
     official = {**entry, "level": "official"}
     assert any("two readers" in p for p in registry.level_problems(official))
@@ -43,7 +44,7 @@ def test_a_level_without_the_checks_that_support_it_is_refused():
 
 
 def test_official_needs_two_readers_and_an_independent_rewrite_compared():
-    entry = dict(ENTRIES[0])
+    entry = dict(REVIEWED_ONLY)
     checks = [c for c in entry["checks"] if c["kind"] != "source_read"] + [
         {"kind": "source_read", "who": "reader-b", "when": "2026-12-29", "how": "read the source cold"},
         {"kind": "source_read", "who": "reader-c", "when": "2026-12-29", "how": "read the source cold"}]
@@ -55,11 +56,26 @@ def test_official_needs_two_readers_and_an_independent_rewrite_compared():
     assert registry.level_problems({**official, "checks": checks + [{**compared, "points": 10}]})
 
 
-def test_a_reported_problem_demotes_the_entry():
-    entry = CATALOG.entries["blasius"]
-    assert registry.effective_level(entry, []) == "reviewed"
-    assert registry.effective_level(entry, [{"id": "blasius", "text": "wrong exponent"}]) == "draft"
+def test_the_authors_reading_counts_as_the_first_of_the_two_readers_of_an_official_entry():
+    entry = dict(REVIEWED_ONLY)
+    own = [c for c in entry["checks"] if c["kind"] == "source_read"][0]
+    second = {"kind": "source_read", "who": "reader-b", "when": "2026-12-29", "how": "read the source cold"}
+    compared = {"kind": "independent_rewrite_compared", "who": "reader-b", "when": "2026-12-29",
+                "how": "rewritten from source and name only", "points": 60, "max_rel_diff": 1e-9, "tolerance": 1e-6}
+    rest = [c for c in entry["checks"] if c["kind"] != "independent_rewrite_compared"]
     official = {**entry, "level": "official"}
+    assert registry.level_problems({**official, "checks": [*rest, second, compared]}) == []
+    assert any("two readers" in p for p in registry.level_problems({**official, "checks": [*rest, compared]}))
+    assert any("independent rewrite" in p for p in registry.level_problems({**official, "checks": [*rest, second]}))
+    assert own["who"] == entry["author"]
+
+
+def test_a_reported_problem_demotes_the_entry():
+    entry = CATALOG.entries["nu-petukhov"]
+    assert registry.effective_level(entry, []) == "reviewed"
+    assert registry.effective_level(entry, [{"id": "nu-petukhov", "text": "wrong exponent"}]) == "draft"
+    official = CATALOG.entries["blasius"]
+    assert registry.effective_level(official, []) == "official"
     assert registry.effective_level(official, [{"id": "blasius"}]) == "reviewed"
 
 
@@ -232,9 +248,9 @@ def test_drafts_are_only_reported_as_already_found(tmp_path: Path):
 
 
 def test_a_reported_problem_takes_the_entry_off_the_formula_list(tmp_path: Path):
-    local.report_problem(tmp_path, "blasius", "exponent looks wrong")
-    answer = lib.find("blasius smooth pipe", local_dir=tmp_path)
-    assert "blasius" not in _ids(answer)
+    local.report_problem(tmp_path, "nu-petukhov", "exponent looks wrong")
+    answer = lib.find("petukhov kirillov popov nusselt", local_dir=tmp_path)
+    assert "nu-petukhov" not in _ids(answer)
     assert any(d["level"] == "draft" for d in answer["drafts_found"])
 
 
@@ -276,7 +292,7 @@ def test_the_tool_finds_uses_browses_records_and_refuses_bad_arguments(isolated_
     assert card["kind"] == "formula" and card["example"]["origin"]
     tree, _ = dispatch_formulas_tool(_call({"branch": "heat-transfer"}))
     assert tree["sub_branches"]
-    reported, _ = dispatch_formulas_tool(_call({"id": "blasius", "report": "check the exponent"}))
+    reported, _ = dispatch_formulas_tool(_call({"id": "nu-petukhov", "report": "check the exponent"}))
     assert reported["level"] == "draft"
     saved, _ = dispatch_formulas_tool(_call({"draft": {"title": "X correlation", "source": "Y 1999"}}))
     assert "saved" in saved

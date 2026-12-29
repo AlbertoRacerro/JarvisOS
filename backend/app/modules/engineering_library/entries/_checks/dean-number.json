@@ -1,0 +1,17 @@
+[
+ {
+  "kind": "source_read",
+  "who": "second reader (fresh context, seconda lettura 2026-12-29)",
+  "when": "2026-12-29",
+  "how": "equation and range read on Wikipedia, Dean number; result in seconda-lettura esito.md (agrees with the function)"
+ },
+ {
+  "kind": "independent_rewrite_compared",
+  "who": "second reader (fresh context, seconda lettura 2026-12-29)",
+  "when": "2026-12-29",
+  "how": "independent rewrite written from the sources only (seconda-lettura second.py) and compared at 60 points over the validity range",
+  "points": 60,
+  "max_rel_diff": 0.0,
+  "tolerance": 1e-06
+ }
+]
