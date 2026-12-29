@@ -1,8 +1,8 @@
 """Run a command that may change files so that everything it did to them can be taken back.
 
 The command works on a layer laid over the disk: it sees every file and changes only the layer. When it ends, what it
-changed is moved to its place and the originals are set aside, also those it deleted. Moving is a rename on the same disk:
-a folder of any size takes no time and no room. Taking back is the same in the other direction.
+changed is moved to its place and the originals are set aside, also those it deleted. Deleting takes no time and no room,
+whatever the size. A file it renames is copied by the layer, so a plain `mv` does not go through it (`plain_move`).
 """
 from __future__ import annotations
 
@@ -12,11 +12,12 @@ import filecmp
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
-import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -36,6 +37,57 @@ _DIFF_FILES = 20
 _DIFF_FILE_BYTES = 200_000
 
 
+# Runs a command and does not end before everything it started has ended, also what went to live on its own: whoever still
+# wrote on a layer already moved in place would lose its work, and git tidying up in the background would break a repository.
+_UNTIL_THE_LAST = """
+import ctypes, os, signal, sys, time
+ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # orphans come to this process
+report, main = sys.argv[1], os.fork()
+if not main:
+    os.execvp(sys.argv[2], sys.argv[2:])
+def others():
+    parents, names = {}, {}
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            try:
+                line = open(f"/proc/{name}/stat").read()
+            except OSError:
+                continue
+            rest = line.rpartition(")")[2].split()
+            if rest[0] != "Z":
+                parents[int(name)], names[int(name)] = int(rest[1]), line.partition("(")[2].rpartition(")")[0]
+    mine, grew = {os.getpid()}, True
+    while grew:
+        new = {pid for pid, parent in parents.items() if parent in mine} - mine
+        mine, grew = mine | new, bool(new)
+    return {pid: names.get(pid, "") for pid in mine - {os.getpid()}}
+def end():
+    while left := others():
+        for pid in left:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        time.sleep(0.02)
+def stop(*_):
+    end()
+    os._exit(137)
+signal.signal(signal.SIGTERM, stop)
+while True:
+    pid, status = os.wait()
+    if pid == main:
+        break
+until = time.time() + 2
+while (left := others()) and time.time() < until:
+    time.sleep(0.05)
+if left:
+    with open(report, "w") as file:
+        file.write(", ".join(sorted(set(left.values()))[:5]))
+    end()
+os._exit(os.waitstatus_to_exitcode(status) % 256)
+"""
+
+
 class LayerUnavailable(RuntimeError):
     """The layer could not be laid: nothing ran."""
 
@@ -52,6 +104,7 @@ class UndoableRun:
     stderr: str
     steps: list[dict[str, Any]] = field(default_factory=list)
     left: list[tuple[str, str]] = field(default_factory=list)  # files not touched, and where the command's version is
+    ended: str = ""  # programs it had left running
 
 
 def _layers() -> list[Path]:
@@ -95,7 +148,7 @@ def run_undoable(argv: list[str], *, cwd: Path, env: dict[str, str], timeout_s: 
         inner = [argv[0], "--unshare-user", "--uid", str(os.getuid()), "--gid", str(os.getgid()), *argv[1:]]
         script.append("exec " + shlex.join(inner))
         started = time.time_ns()
-        code, timed_out, out, err = _run(["unshare", "--user", "--map-root-user", "--mount", "bash", "-c", "\n".join(script)],
+        code, timed_out, out, err = _run([sys.executable, "-I", "-S", "-c", _UNTIL_THE_LAST, str(stage / "ended"), "unshare", "--user", "--map-root-user", "--mount", "bash", "-c", "\n".join(script)],
                                          env=env, timeout_s=timeout_s)
         if not (stage / "laid").exists():
             raise LayerUnavailable(err.strip()[-300:] or "the layer could not be laid over the disk")
@@ -104,10 +157,51 @@ def run_undoable(argv: list[str], *, cwd: Path, env: dict[str, str], timeout_s: 
                   for step in _wanted(stage / f"up{index}", layer, _aside(layer, run))]
         steps, left = _put_in_place(wanted, started)
         still_needed = any(Path(kept).is_relative_to(stage) for _path, kept in left)
-        return UndoableRun(code, timed_out, out, err, steps, left)
+        ended = (stage / "ended").read_text(encoding="utf-8") if (stage / "ended").exists() else ""
+        return UndoableRun(code, timed_out, out, err, steps, left, ended)
     finally:
         if not still_needed:
             _remove_stage(stage)
+
+
+def not_covered(command: str, cwd: Path) -> list[str]:
+    """Places the command names or works in, where what it does cannot be taken back."""
+    home = Path.home()
+    said = re.sub(r"(?<![\w/])~(?=/)|\$HOME\b|\$\{HOME\}", str(home), command)
+    places = [*_live_folders(), Path("/tmp"), Path("/var/tmp"), Path("/opt"), Path("/srv")]
+    named = [place for place in places
+             if cwd.is_relative_to(place) or re.search(rf"(?<![\w/.-]){re.escape(str(place))}(?![\w.-])", said)
+             or (place.is_relative_to(cwd) and cwd != Path("/")
+                 and re.search(rf"(?<![\w/.-])(?:\./)?{re.escape(str(place.relative_to(cwd)))}(?![\w.-])", said))]
+    return [str(place).replace(str(home), "~", 1) for place in named]
+
+
+def plain_move(command: str, cwd: Path, kept_out: list[Path]) -> UndoableRun | None:
+    """`mv a b` alone, on one disk and over nothing: a rename, at any size. None when it is anything else."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    words = [word for word in words if word not in {"-v", "-n", "-i", "-f", "--"}]
+    if len(words) != 3 or words[0] != "mv" or re.search(r"[;&|<>$`*?\[{\n\\!#]", command):
+        return None
+    home = Path.home()
+    places = [cwd / (home / word[2:] if word.startswith("~/") else word) for word in words[1:]]
+    if any(word.startswith(("-", "~")) and not word.startswith("~/") for word in words[1:]) or places[0].name in {"", ".", ".."}:
+        return None
+    source, target = places[0].parent.resolve() / places[0].name, places[1]
+    target = target.resolve() / source.name if target.is_dir() else target.parent.resolve() / target.name
+    layer = next((layer for layer in _layers() if source.is_relative_to(layer) and target.is_relative_to(layer)), None)
+    apart = [*kept_out, *_live_folders()]
+    if layer is None or source == layer or not os.path.lexists(source) or os.path.lexists(target) or not target.parent.is_dir() \
+            or target.is_relative_to(source) \
+            or any(one.is_relative_to(place) or place.is_relative_to(one) for one in (source, target) for place in apart):
+        return None
+    try:
+        os.rename(source, target)
+    except OSError:
+        return None  # on the layer, where it is told why
+    return UndoableRun(0, False, "", "", [{"kind": "moved", "path": str(target), "aside": str(source)}])
 
 
 def _run(argv: list[str], *, env: dict[str, str], timeout_s: float) -> tuple[int, bool, str, str]:
@@ -117,13 +211,9 @@ def _run(argv: list[str], *, env: dict[str, str], timeout_s: float) -> tuple[int
         out, err = process.communicate(timeout=timeout_s)
         timed_out = False
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
+        process.terminate()  # it ends all the others first
         out, err = process.communicate()
         timed_out = True
-    try:  # nothing it started goes on writing to a layer that is about to be moved
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
     return (-1 if timed_out else process.returncode, timed_out, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
 
 
@@ -144,10 +234,10 @@ def _wanted(up: Path, real: Path, aside: Path) -> list[dict[str, Any]]:
     """What the layer changed under `real`, as moves still to be made."""
     steps: list[dict[str, Any]] = []
     for entry in sorted(os.scandir(up), key=lambda item: item.name):
-        if entry.name in _LEFTOVERS:
-            continue
         source, target, keep = Path(entry.path), real / entry.name, aside / entry.name
         info = entry.stat(follow_symlinks=False)
+        if entry.name in _LEFTOVERS and not stat.S_ISCHR(info.st_mode):
+            continue
         exists = os.path.lexists(target)
         if stat.S_ISCHR(info.st_mode) and info.st_rdev == 0:  # how a layer writes "deleted"
             if exists:
@@ -366,10 +456,12 @@ def take_back(steps: list[dict[str, Any]]) -> None:
     later = []
     for step in steps:
         path = Path(step["path"])
-        if step["kind"] == "removed" and os.path.lexists(path):
+        if step["kind"] == "removed" and os.path.lexists(path) or step["kind"] == "moved" and os.path.lexists(step["aside"]):
             later.append(step["path"])
         elif step["kind"] in {"created", "changed"} and os.path.lexists(path) and _looks(path) != step["looks"]:
             later.append(step["path"])
+        if step["kind"] == "moved" and not os.path.lexists(path):
+            raise FileNotFoundError(errno.ENOENT, "no longer there", step["path"])
         if step["kind"] in {"removed", "changed"} and not os.path.lexists(step["aside"]):
             raise FileNotFoundError(errno.ENOENT, "the original is no longer kept", step["path"])
     if later:
@@ -383,6 +475,9 @@ def take_back(steps: list[dict[str, Any]]) -> None:
                     moves.mode(path, step["before"])
                 continue
             kept = Path(step["aside"])
+            if step["kind"] == "moved":
+                moves.move(path, kept)
+                continue
             if step["kind"] != "removed" and os.path.lexists(path):
                 moves.move(path, kept.with_name(f"{kept.name}.after"))
             if step["kind"] != "created":
@@ -428,8 +523,9 @@ def forget_old(days: int = KEPT_DAYS) -> None:
 def tell_changes(steps: list[dict[str, Any]]) -> tuple[list[str], list[tuple[str, str]]]:
     """One line for each file touched, and the difference for those that can be read."""
     home = str(Path.home())
-    signs = {"created": "+", "changed": "~", "removed": "−", "mode": "~"}
-    lines = [f"{signs[step['kind']]} {str(step['path']).replace(home, '~', 1)}" for step in steps[:_SHOWN_FILES]]
+    signs = {"created": "+", "changed": "~", "removed": "−", "mode": "~", "moved": "→"}
+    lines = [f"{signs[step['kind']]} {str(step['path']).replace(home, '~', 1)}"
+             + (f" (era {str(step['aside']).replace(home, '~', 1)})" if step["kind"] == "moved" else "") for step in steps[:_SHOWN_FILES]]
     if len(steps) > _SHOWN_FILES:
         lines.append(f"… and {len(steps) - _SHOWN_FILES} more")
     differences = []
@@ -437,7 +533,7 @@ def tell_changes(steps: list[dict[str, Any]]) -> tuple[list[str], list[tuple[str
         name = str(step["path"]).replace(home, "~", 1)
         before = "" if step["kind"] == "created" else _text(Path(step.get("aside", "")))
         after = "" if step["kind"] == "removed" else _text(Path(step["path"]))
-        if step["kind"] == "mode" or before is None or after is None or before == after:
+        if step["kind"] in {"mode", "moved"} or before is None or after is None or before == after:
             continue
         differences.append((name, "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), f"{name} (prima)",
                                                                  f"{name} (dopo)", lineterm=""))))

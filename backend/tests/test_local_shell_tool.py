@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -32,7 +33,7 @@ from app.modules.workspaces.service import create_workspace
 
 def _sandbox_works() -> bool:
     try:
-        return subprocess.run(lsa.sandbox_argv("true"), capture_output=True, timeout=20, check=False).returncode == 0
+        return subprocess.run(lsa.sandbox_argv(), capture_output=True, timeout=20, check=False).returncode == 0
     except (RuntimeError, OSError, subprocess.TimeoutExpired):
         return False
 
@@ -40,7 +41,7 @@ def _sandbox_works() -> bool:
 @functools.cache
 def _layer_works() -> bool:
     try:
-        return lsa.run_undoable(lsa.sandbox_argv("true"), cwd=Path("/tmp"), env=lsa.clean_shell_env(), timeout_s=20).returncode == 0
+        return lsa.run_undoable(lsa.sandbox_argv(), cwd=Path("/tmp"), env=lsa.clean_shell_env(), timeout_s=20).returncode == 0
     except (RuntimeError, OSError):
         return False
 
@@ -49,7 +50,7 @@ def _layer_works() -> bool:
 def _plain_shell_without_bubblewrap(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
     """Hosts that cannot build the sandbox still test everything but the barrier itself."""
     if "real_sandbox" not in request.keywords and not _sandbox_works():
-        monkeypatch.setattr(lsa, "sandbox_argv", lambda command: ["bash", "-c", command])
+        monkeypatch.setattr(lsa, "sandbox_argv", lambda **_: ["bash", "-c", 'eval "$JARVIS_COMMAND"'])
     if "real_sandbox" not in request.keywords and not _layer_works():
         monkeypatch.setattr(lsa, "run_undoable", lambda argv, **kwargs: lsa._run_directly(argv, **kwargs))
 
@@ -388,7 +389,7 @@ def test_nothing_is_lost_on_the_way(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     assert _files(home) == before and (home / "cache").stat().st_mode & 0o777 == 0o555
 
     # Options that write, and commands that stop programs, are on the layer like the others.
-    for command in ("sed -Ei s/0/1/ f", "pkill -x no-such-program; rm -f f", "rm -f f & wait", "sort -o f f /dev/null; echo 2 >> f"):
+    for command in ("sed -Ei s/0/1/ f", "pkill -f no-such-program; rm -f f", "rm -f f & wait", "sort -o f f /dev/null; echo 2 >> f"):
         done = run(command)
         assert _files(home) != before, command
         undo(done)
@@ -402,6 +403,33 @@ def test_nothing_is_lost_on_the_way(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     assert (home / "f").read_text() == "0\na\n"
     undo(first)
     assert _files(home) == before
+
+    # What a script leaves running is ended and told, and git does not tidy up behind the back of the layer.
+    (home / "start.sh").write_text("nohup setsid bash -c 'sleep 60; echo late > late' >/dev/null 2>&1 &\necho started\n")
+    done = run("bash start.sh")
+    assert done["stdout"] == "started\n" and "sleep" in done["stderr"] and "nohup" in done["stderr"]
+    (home / "start.sh").unlink()
+    done = run("git init -q r && cd r && git config user.email a@b.c && git config user.name a && git config gc.auto 50 && "
+               "for i in $(seq 200); do echo $i > $i; done && git add -A && git commit -qm x && git add -A; git fsck")
+    assert done["exit_code"] == 0, done
+    checked = subprocess.run(["git", "-C", str(home / "r"), "fsck", "--full"], capture_output=True, text=True, check=False)
+    assert checked.returncode == 0, checked.stderr
+    undo(done)
+
+    # A plain move is a rename, whatever the size, and what programs make again is deleted when asked.
+    number = (home / "cache").stat().st_ino
+    done = run("mv cache other")
+    assert done["files_changed"] == ["→ ~/other (era ~/cache)"] and (home / "other").stat().st_ino == number
+    undo(done)
+    (home / "__pycache__").mkdir()
+    done = run("rm -rf __pycache__")
+    assert not (home / "__pycache__").exists()
+    assert _files(home) == before
+
+    # Where the undo does not reach, the answer says so.
+    data = next(tmp_path.rglob("command_undo")).parent
+    assert "Undo does not reach" in run(f"echo x > {data}/x.txt; echo 3 > new.txt")["stderr"]
+    (home / "new.txt").unlink()
 
     # An original that is no longer kept stops the undo before anything moves.
     done = run("echo a >> f")
@@ -511,9 +539,19 @@ def test_private_words_do_not_leave_inside_a_command(monkeypatch: pytest.MonkeyP
     assert "four tubes" in internet_run.what_must_not_leave(said, "ws")  # type: ignore[operator]
     assert "did not answer" in internet_run.what_must_not_leave(said, "ws")  # type: ignore[operator]
     assert internet_run.what_must_not_leave(said, "ws") is None and len(asked) == 3
+    for command in ("curl -G https://duckduckgo.com/html --data-urlencode 'q=floating tubular thing'",
+                    "curl -d 'client=Rossi&offer=48000' https://example.org/f", "curl https://example.org/ -F bore=0.0375 -F tubes=4",
+                    "python3 -c 'print(1)'", "curl -XPOST -dq=1 https://example.org"):
+        assert internet_run._says_something(command), command
     for command in ("git clone https://github.com/a/b && ls b", "pip download numpy==2.1.0", "curl -sL https://example.org/a.pdf -o a.pdf"):
         assert internet_run.what_must_not_leave(command, "ws") is None
     assert len(asked) == 3
+    # The verdict counts even when no words are named.
+    monkeypatch.undo()
+    monkeypatch.setattr(outgoing_query, "_private_sheets", lambda _ws: "a sheet")
+    monkeypatch.setattr(outgoing_query, "run_ai_task", lambda **_: SimpleNamespace(
+        response=SimpleNamespace(text='{"tells_the_design": true, "changes": []}')))
+    assert outgoing_query.tells_something_private("curl -d a=1 https://example.org", None) == "its design"
 
 
 @pytest.mark.real_sandbox
@@ -550,7 +588,7 @@ def test_what_runs_outside_later_is_read_only_inside(monkeypatch: pytest.MonkeyP
     (tmp_path / ".bashrc").write_text("", encoding="utf-8")
     (tmp_path / "src" / "JarvisOS" / ".git" / "hooks").mkdir(parents=True)
     (tmp_path / "src" / "worktrees").mkdir()
-    arguments = lsa.sandbox_argv("true") if lsa.shutil.which("bwrap") else lsa._private_places()
+    arguments = lsa.sandbox_argv() if lsa.shutil.which("bwrap") else lsa._private_places()
     pairs = [arguments[index:index + 2] for index in range(len(arguments) - 1)]
     for name in (".bashrc", "src/JarvisOS", "src/JarvisOS/.git/hooks"):
         assert ["--ro-bind", str(tmp_path / name)] in pairs

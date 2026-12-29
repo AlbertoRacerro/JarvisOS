@@ -134,6 +134,7 @@ class OutgoingQuery:
 
     text: str | None
     removed: str = ""
+    told_the_design: bool = False  # the verdict, also when no words were named or found
 
 
 def _round(number: str) -> str:
@@ -389,11 +390,14 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
         safe = soften(text)
         if safe != text or text != before:
             done.append("numbers made less precise")
-        return OutgoingQuery(safe if _TOKEN.search(safe) else None, "; ".join(done))
+        return OutgoingQuery(safe if _TOKEN.search(safe) else None, "; ".join(done),
+                             bool(show_sheet and answer.get("tells_the_design", True)))
     return OutgoingQuery(None)
 
 
 def tells_something_private(command: str, workspace_id: str | None) -> str | None:
     """What a command would tell of the project: nothing (""), or its words. None when the check did not answer."""
     checked = prepare_outgoing_query(command, workspace_id, instructions=_COMMAND_INSTRUCTIONS, soften=lambda text: text)
-    return checked.removed or (None if checked.text is None else "")
+    if checked.text is None and not checked.removed:
+        return None
+    return checked.removed or ("its design" if checked.told_the_design else "")

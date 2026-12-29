@@ -21,7 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from app.modules.workspace_actions.undoable_run import UndoableRun, created_step
+from app.modules.workspace_actions.undoable_run import UndoableRun, _move, created_step
 
 _FOLDER = "Scaricati-Jarvis"
 _PORT = 3128
@@ -88,8 +88,17 @@ _WORDS_RE = re.compile(r"[^\W\d_]{3,}")
 _TEXT_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1(.*?)^\s*\2\s*$|'([^']*)'|\"((?:\\.|[^\"\\])*)\"", re.S | re.M)
 
 
+# What sends more than an address: a body, a form, a header, or code of its own.
+_SENDS_RE = re.compile(
+    r"(?:^|\s)(?:--(?:data|form|json|post|upload|url-query|header|user-agent|referer|cookie|body|method|request)\S*"
+    r"|-[a-zA-Z]*[dFTHAebXG](?=[\s'\"=@]|$)|-[dF]\S+|-[ce]\s|-(?=\s|$))|<<|\|\s*(?:curl|wget|nc|python3?|node)\b")
+_READS_ONLY_RE = re.compile(r"\s*(?:git\s+(?:clone|ls-remote)|pip3?\s+(?:download|index)|npm\s+(?:view|pack))\b[^\n;&|<>]*$")
+
+
 def _says_something(command: str) -> bool:
-    """Whether it carries sentences or quantities. Fetching, cloning and installing carry names and addresses only."""
+    """Whether it carries words or quantities. Fetching, cloning and installing carry names and addresses only."""
+    if _SENDS_RE.search(command) and not _READS_ONLY_RE.match(command):
+        return True
     from app.modules.consult.outgoing_query import has_quantity, search_words_in
 
     if has_quantity(command) or any(search_words_in(url) for url in _URL_RE.findall(command)):
@@ -217,15 +226,25 @@ def way_out_folder() -> Path:
     return folder
 
 
+def _new_folder(parent: Path) -> Path:
+    """Made at once, so that two commands started together do not choose the same one."""
+    parent.mkdir(exist_ok=True)
+    name = time.strftime("%Y%m%d-%H%M%S")
+    while True:
+        try:
+            (parent / name).mkdir()
+            return parent / name
+        except FileExistsError:
+            name += "b"
+
+
 def run_on_internet(command: str, *, env: dict[str, str], timeout_s: float,
                     connect: Callable[[str, int], socket.socket] = _connect) -> tuple[UndoableRun, Path]:
     """The run and the folder where it worked. An empty folder is not left behind."""
     bwrap = shutil.which("bwrap")
     if not bwrap:
         raise RuntimeError("bubblewrap is missing: a command cannot reach the internet safely")
-    folder = Path.home() / _FOLDER / time.strftime("%Y%m%d-%H%M%S")
-    while folder.exists():
-        folder = folder.with_name(f"{folder.name}b")
+    folder = _new_folder(Path.home() / _FOLDER)
     stage = Path(tempfile.mkdtemp(dir=way_out_folder()))
     work, way = stage / "work", stage / "way"
     work.mkdir()
@@ -263,11 +282,13 @@ def run_on_internet(command: str, *, env: dict[str, str], timeout_s: float,
             out, err = process.communicate()
             timed_out = True
         if any(work.iterdir()):
-            folder.parent.mkdir(exist_ok=True)
-            shutil.move(work, folder)
+            _move(work, folder.with_name(f".{folder.name}"))
+            os.rename(folder.with_name(f".{folder.name}"), folder)  # onto the empty one kept for it
     finally:
         proxy.close()
         shutil.rmtree(stage, ignore_errors=True)
+        if not any(folder.iterdir()):
+            folder.rmdir()
     steps = [created_step(folder)] if folder.exists() else []
     return UndoableRun(-1 if timed_out else process.returncode, timed_out, out.decode("utf-8", "replace"),
                        err.decode("utf-8", "replace"), steps), folder

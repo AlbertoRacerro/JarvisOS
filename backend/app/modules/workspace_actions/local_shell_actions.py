@@ -34,6 +34,8 @@ from app.modules.workspace_actions.undoable_run import (
     UndoableRun,
     forget_old,
     load_steps,
+    not_covered,
+    plain_move,
     run_undoable,
     save_steps,
     take_back,
@@ -177,6 +179,9 @@ def clean_shell_env(base: dict[str, str] | None = None) -> dict[str, str]:
             path_parts.insert(0, b)
     env["PATH"] = ":".join(path_parts)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    # Git tidies up before it ends, not in a process that goes on writing afterwards.
+    env.update({"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "gc.autoDetach", "GIT_CONFIG_VALUE_0": "false",
+                "GIT_CONFIG_KEY_1": "maintenance.autoDetach", "GIT_CONFIG_VALUE_1": "false"})
     env.setdefault("PAGER", "cat")
     env.setdefault("SYSTEMD_PAGER", "cat")
     return env
@@ -363,6 +368,12 @@ def places_run_outside() -> list[Path]:
     return [place for place in places if place.exists()]
 
 
+def _kept_out() -> list[Path]:
+    """What no command moves: the credentials, and what runs outside later."""
+    home = Path.home()
+    return [*places_run_outside(), *((home / name).resolve() for name in (*_HIDDEN_FOLDERS, *_HIDDEN_FILES) if (home / name).exists())]
+
+
 def _private_places() -> list[str]:
     """bwrap arguments that hide the ways out and the credentials, and protect what would run outside later."""
     home = Path.home()
@@ -389,14 +400,18 @@ def _private_places() -> list[str]:
     return args
 
 
-def sandbox_argv(command: str, *, only_reading: bool = False) -> list[str]:
-    """The command with the whole computer at hand and no way out."""
+# Told in a variable and not as an argument, or `pkill -f name` and `pgrep -f name` find themselves.
+_COMMAND_VARIABLE = "JARVIS_COMMAND"
+
+
+def sandbox_argv(*, only_reading: bool = False) -> list[str]:
+    """Runs the command in `_COMMAND_VARIABLE` with the whole computer at hand and no way out."""
     bwrap = shutil.which("bwrap")
     if not bwrap:
         raise RuntimeError("Isolamento di rete (bubblewrap) non disponibile su questo host.")
     whole = ["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--bind", "/tmp", "/tmp"] if only_reading else ["--dev-bind", "/", "/"]
     return [bwrap, *whole, "--unshare-net", "--die-with-parent", *_private_places(),
-            "--", "bash", "-lc", command]
+            "--", "bash", "-lc", f'c=${_COMMAND_VARIABLE}; unset {_COMMAND_VARIABLE}; eval "$c"']
 
 
 def service_argv(command: str) -> list[str] | None:
@@ -441,7 +456,7 @@ def service_argv(command: str) -> list[str] | None:
 def execute_shell_command(command: str, *, cwd: Path, timeout_s: int = DEFAULT_TIMEOUT_S,
                           internet: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """What the command answered, and the moves that take back what it did to the files."""
-    env = clean_shell_env()
+    env = {**clean_shell_env(), _COMMAND_VARIABLE: command}
     limit = max(1, min(int(timeout_s), MAX_TIMEOUT_S))
     told: list[str] = []
     kind, _reason = classify_shell_command(command)
@@ -452,18 +467,23 @@ def execute_shell_command(command: str, *, cwd: Path, timeout_s: int = DEFAULT_T
             told.append(f"[what it wrote is in {cwd}]")
         if run.returncode != 0 and re.search(r"(?i)no such file|not a git repository|not found|cannot access", run.stderr):
             told.append("[with network=true the command starts in a new empty folder and sees no file of this computer]")
+    elif direct is None and (moved := plain_move(command, cwd, _kept_out())) is not None:
+        run = moved
     elif direct is None and not goes_on_alone(command):
         try:
-            run = run_undoable(sandbox_argv(command), cwd=cwd, env=env, timeout_s=limit)
+            run = run_undoable(sandbox_argv(), cwd=cwd, env=env, timeout_s=limit)
         except LayerUnavailable:
             if kind != "read_only":
                 raise
-            run = _run_directly(sandbox_argv(command, only_reading=True), cwd=cwd, env=env, timeout_s=limit)
+            run = _run_directly(sandbox_argv(only_reading=True), cwd=cwd, env=env, timeout_s=limit)
+        if run.ended:
+            told.append(f"[{run.ended} was still running at the end and was stopped: what must go on is started with nohup … > log "
+                        "2>&1 & on the command line itself]")
         for path, kept in run.left:
             told.append(f"[{path} was being written or used by another program and stays as it was"
                         + (f"; this command's version is in {kept}]" if kept else "]"))
     else:
-        run = _run_directly(direct or sandbox_argv(command), cwd=cwd, env=env, timeout_s=limit)
+        run = _run_directly(direct or sandbox_argv(), cwd=cwd, env=env, timeout_s=limit)
         if direct is None:
             told.append("[it leaves a program running, so what it did to files cannot be taken back with Undo]")
     if run.timed_out:
@@ -476,6 +496,9 @@ def execute_shell_command(command: str, *, cwd: Path, timeout_s: int = DEFAULT_T
                     "code is changed in a worktree under ~/src/worktrees]")
     if not internet and run.returncode != 0 and _NO_NETWORK_RE.search(raw):
         told.append("[this command had no network: the same command with network=true reaches the internet]")
+    outside = not_covered(command, cwd) if kind == "changes" and direct is None and not internet else []
+    if outside and run.steps:
+        told.append(f"[Undo does not reach what it changed in {', '.join(outside)}]")
     stdout, out_trunc = redact_shell_output(run.stdout, MAX_STDOUT_CHARS)
     stderr, err_trunc = redact_shell_output(run.stderr, MAX_STDERR_CHARS)
     return {
@@ -488,6 +511,7 @@ def execute_shell_command(command: str, *, cwd: Path, timeout_s: int = DEFAULT_T
         "cwd": cwd.as_posix(),
         "network_isolated": not internet,
         "classification": kind,
+        "not_undoable": outside,
     }, run.steps
 
 
@@ -554,6 +578,8 @@ def submit_local_shell(workspace_id: str, request: ActionRequest, origin: Action
     changes = [ChangeLine(label=result["cwd"], before=None, after=_shown(action, Path(result["cwd"]), result))]
     if lines:
         changes.append(ChangeLine(label="File toccati", before=None, after="\n".join(lines)))
+    if result["not_undoable"]:
+        changes.append(ChangeLine(label="Fuori dall'annulla", before=None, after="\n".join(result["not_undoable"])))
     changes += [ChangeLine(label=name, before=None, after=text[:20_000]) for name, text in differences]
     outcome = _outcome(
         workspace_id, request, origin, "applied", "immediate",

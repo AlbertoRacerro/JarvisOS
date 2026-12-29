@@ -414,8 +414,8 @@ def test_supervisor_tool_evidence_collection_and_cleanup() -> None:
         "id": "tool-call-1",
         "session_ref": SESSION.model_dump(mode="json"),
         "arguments": {
-            "tool_name": "jarvis_bench_run",
-            "evaluator_id": "bluecad.solid",
+            "tool_name": "jarvis_bench_read",
+            "op": "show",
             "grant_id": "grant-1",
             "run_id": "run-geo-01",
         },
