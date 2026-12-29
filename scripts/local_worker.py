@@ -662,6 +662,7 @@ def run_worker(
         "worker": model_key,
         "model": cfg["model"],
         "pid": os.getpid(),
+        "task": next((ln.lstrip("# ").strip()[:80] for ln in task_text.splitlines() if ln.strip()), ""),  # for the status light
         "step": 0,
         "max_steps": max_steps,
         "state": "running",
@@ -803,6 +804,15 @@ def run_worker(
     return result
 
 
+def be_gentle() -> None:
+    """The PC stays usable while the worker and its checks run: lowest CPU and disk priority, at most half the cores.
+    Children inherit all three."""
+    os.nice(19)
+    cores = sorted(os.sched_getaffinity(0))
+    os.sched_setaffinity(0, cores[: max(1, len(cores) // 2)])
+    subprocess.run(["ionice", "-c", "3", "-p", str(os.getpid())], capture_output=True, check=False)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Bounded local LLM delegated worker (Qwen4 / Mistral Nano).")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -833,6 +843,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(out, indent=2))
         return 0 if any(v.get("ready") for v in out.values()) else 3
 
+    be_gentle()
     try:
         res = run_worker(
             task_file=args.task_file,

@@ -1,4 +1,4 @@
-"""While the user is away, the local model the supervisor asked for takes the card; the chat's model returns with the user.
+"""While the chat is quiet, the local model the supervisor asked for takes the card; the chat's model returns with the next message.
 
 The supervisor's router leaves a request when a simple task would have gone to a local model that is not loaded. The
 stored model choice is never changed: a restart, or the user picking a model, ends the loan.
@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import logging
-import subprocess
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -19,7 +18,7 @@ from app.modules.local_ai.runtime import model_registry as registry
 
 logger = logging.getLogger(__name__)
 
-AWAY_S = 600  # nobody at the keyboard or in the chat for this long; a locked screen counts at once
+AWAY_S = 600  # no chat turn running or sent for this long; the keyboard does not matter (reading PDFs is not the chat)
 REQUEST_S = 1800  # a request older than this is no longer needed
 START_S = 420  # a model that is not ready by then goes back
 RETRY_S = 3600
@@ -27,17 +26,7 @@ CHECKPOINT_S = 60  # how long the user waits, at most, for the worker to finish 
 REPLY_S = 300  # and for a reply the lent model is writing in the chat
 BACK_REASON = "maintainer_back"
 
-_POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
-_LAST_INPUT = r"""$ErrorActionPreference = 'Stop'
-if (Get-Process LogonUI -ErrorAction SilentlyContinue) { 'locked'; exit 0 }
-Add-Type -Namespace W -Name U -MemberDefinition '[StructLayout(LayoutKind.Sequential)] public struct L { public uint s; public uint t; } [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref L l);'
-$l = New-Object W.U+L; $l.s = 8
-if (-not [W.U]::GetLastInputInfo([ref]$l)) { exit 1 }
-$ms = ([long][Environment]::TickCount -band 0xffffffffL) - [long]$l.t
-if ($ms -lt 0) { $ms += 0x100000000L }
-[math]::Floor($ms / 1000)"""
-
-_NO_LOAN: dict[str, Any] = {"id": None, "since": 0.0, "ready": False, "leaving": None, "back": 0, "blind": 0, "silent": 0}
+_NO_LOAN: dict[str, Any] = {"id": None, "since": 0.0, "ready": False, "leaving": None, "back": 0, "silent": 0}
 _loan: dict[str, Any] = {**_NO_LOAN, "failed_at": None}
 
 
@@ -56,19 +45,6 @@ def _keep(**changes: Any) -> None:
         registry._write_pause_file(loan_path(), {key: _loan[key] for key in ("id", "since", "ready", "leaving")})
     else:
         loan_path().unlink(missing_ok=True)
-
-
-def seconds_without_input() -> float | None:
-    """Seconds since the last key or mouse movement in Windows; None when it cannot be read (then nobody is away)."""
-    from app.modules.ai.local_file_open_routes import _live_wsl_interop_env
-
-    try:
-        out = subprocess.run([_POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", _LAST_INPUT],
-                             env=_live_wsl_interop_env(), capture_output=True, text=True, timeout=20, check=False)
-        text = out.stdout.strip()
-        return float("inf") if text == "locked" else float(text) if out.returncode == 0 else None
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
 
 
 def seconds_without_chat() -> float:
@@ -196,7 +172,6 @@ def _bring_back(home: Any, active: str | None, now: float, chat_s: float) -> str
 def tick(
     *,
     now: Callable[[], float] = time.time,
-    no_input: Callable[[], float | None] = seconds_without_input,
     no_chat: Callable[[], float] = seconds_without_chat,
     card_is_free: Callable[[], bool] = _card_is_free,
 ) -> str:
@@ -210,15 +185,15 @@ def tick(
     if not on_loan():
         wanted = requested_model()
         target = next((e for e in entries if e.runtime == "strata" and e.served_model == wanted), None) if wanted else None
-        if (target is None or home.runtime != "strata" or target.id == home.id or active not in (None, home.id) or _user_paused()
-                or registry._read_active_local_worker()):
+        # The model asked for may be the one the chat already has loaded: then nothing is swapped, the worker uses it.
+        if (target is None or home.runtime != "strata" or home.served_model == wanted or target.id == home.id
+                or active not in (None, home.id) or _user_paused() or registry._read_active_local_worker()):
             return "idle"
         if _loan["failed_at"] is not None and now() - _loan["failed_at"] < RETRY_S:
             return "idle"
-        away = no_input()
-        if away is None or away < AWAY_S or no_chat() < AWAY_S or not card_is_free() or _user_paused():
+        if no_chat() < AWAY_S or not card_is_free() or _user_paused():
             return "present"
-        logger.info("Nobody at the computer: %s takes the card for the supervisor", target.id)
+        logger.info("The chat is quiet: %s takes the card for the supervisor", target.id)
         _keep(**{**_NO_LOAN, "id": target.id, "since": now()})
         try:
             _switch_to(target.id)
@@ -247,18 +222,15 @@ def tick(
             _keep(ready=True)
     else:
         _loan["silent"] += 1
-    away, chat_s = no_input(), no_chat()
-    # Windows sometimes does not say; only a long silence counts as somebody being there.
-    _loan["blind"] = _loan["blind"] + 1 if away is None else 0
-    here = (away is not None and away < 60) or chat_s < 60 or _loan["blind"] >= 8
-    _loan["back"] = _loan["back"] + 1 if here else 0
+    chat_s = no_chat()
+    _loan["back"] = _loan["back"] + 1 if chat_s < 60 else 0
 
     failed = _loan["silent"] >= 4 if _loan["ready"] else now() - _loan["since"] > START_S
     if failed:
         logger.warning("%s does not answer; the chat's model comes back", _loan["id"])
         _keep(leaving=now(), failed_at=now())
     elif _loan["back"] >= 2 or not (registry._read_active_local_worker() or requested_model() or not _loan["ready"]):
-        _keep(leaving=now())  # two looks: one touch of the mouse is not a return
+        _keep(leaving=now())  # two looks, so one stray read of the chat is not a return
     else:
         return "lent"
     done = _bring_back(home, active, now(), chat_s)

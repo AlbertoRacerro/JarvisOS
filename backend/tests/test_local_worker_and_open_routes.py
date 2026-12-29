@@ -409,3 +409,49 @@ def test_worker_routing_asks_for_the_first_local_model_that_suits(tmp_path: Path
         wr.ask_for_local_model(decision)
         assert json.loads(wanted.read_text(encoding="utf-8"))["model"] == "local-nano-served"
         wanted.unlink()
+
+
+def test_the_status_says_who_uses_the_model_for_the_light(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.local_ai.runtime import away_worker, model_registry
+
+    active_path = tmp_path / "local-worker-active.json"
+    monkeypatch.setenv("JARVISOS_LOCAL_WORKERS_PAUSE_FILE", str(tmp_path / "local-workers-pause.json"))
+    monkeypatch.setenv("JARVISOS_LOCAL_WORKER_ACTIVE_FILE", str(active_path))
+    monkeypatch.setattr(model_registry, "list_models", lambda: {"registry_present": True, "models": [], "active_id": None})
+    chat = {"seconds": 9999.0}
+    monkeypatch.setattr(away_worker, "seconds_without_chat", lambda: chat["seconds"])
+    monkeypatch.setitem(away_worker._loan, "id", None)
+
+    free = model_registry.get_local_worker_pause_status()
+    assert free["supervisor_using_model"] is False and free["chat_answering"] is False
+
+    active_path.write_text(json.dumps({"worker": "w", "model": "m", "task": "Fix it", "pid": os.getpid(), "step": 3,
+                                      "max_steps": 18, "state": "running"}), encoding="utf-8")
+    busy = model_registry.get_local_worker_pause_status()
+    assert busy["supervisor_using_model"] is True and busy["active_worker"]["task"] == "Fix it"
+
+    active_path.unlink()
+    monkeypatch.setitem(away_worker._loan, "id", "nano")  # lent, between two steps
+    assert model_registry.get_local_worker_pause_status()["supervisor_using_model"] is True
+    monkeypatch.setitem(away_worker._loan, "id", None)
+
+    chat["seconds"] = 0.0
+    assert model_registry.get_local_worker_pause_status()["chat_answering"] is True
+
+    def unreadable() -> float:
+        raise OSError("no database")
+
+    monkeypatch.setattr(away_worker, "seconds_without_chat", unreadable)
+    assert model_registry.get_local_worker_pause_status()["chat_answering"] is None
+
+
+def test_the_worker_and_its_checks_run_gently(monkeypatch: pytest.MonkeyPatch) -> None:
+    lw = _load_script("local_worker")
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(os, "nice", lambda n: seen.__setitem__("nice", n))
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(8)))
+    monkeypatch.setattr(os, "sched_setaffinity", lambda _pid, cores: seen.__setitem__("cores", set(cores)))
+    monkeypatch.setattr(subprocess, "run", lambda argv, **_k: seen.__setitem__("ionice", argv))
+    lw.be_gentle()
+    assert seen["nice"] == 19 and seen["cores"] == {0, 1, 2, 3} and seen["ionice"][:3] == ["ionice", "-c", "3"]
+

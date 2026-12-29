@@ -1237,6 +1237,11 @@ button.jarvis-way:hover { color: var(--color-text-primary); border-color: curren
 .jarvis-hud__worker-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--color-border-default); background: var(--color-surface-subtle, rgba(128, 128, 128, 0.08)); color: var(--color-text-secondary); font-size: 11px; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .jarvis-hud__worker-btn:hover:not(:disabled) { border-color: var(--color-accent-primary, currentColor); color: var(--color-text-primary); }
 .jarvis-hud__worker-btn.is-checkpointing { background: rgba(212, 167, 44, 0.18); border-color: rgba(212, 167, 44, 0.55); color: #9a6700; font-weight: 600; }
+/* Fixed size, so the button never changes width with the state. */
+.jarvis-hud__gpu-light { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--color-status-neutral-text); }
+.jarvis-hud__gpu-light[data-state="busy"] { background: var(--color-status-danger-text); }
+.jarvis-hud__gpu-light[data-state="chat"] { background: var(--color-status-warning-text); }
+.jarvis-hud__gpu-light[data-state="free"] { background: var(--color-status-success-text); }
 .jarvis-hud__worker-btn.is-paused { background: rgba(34, 160, 82, 0.16); border-color: rgba(34, 160, 82, 0.5); color: #1a7f37; font-weight: 600; }
 .jarvis-hud__vram-btn { padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(37, 99, 235, 0.45); background: rgba(37, 99, 235, 0.10); color: #1d4ed8; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .jarvis-hud__vram-btn:hover:not(:disabled) { background: rgba(37, 99, 235, 0.18); }
