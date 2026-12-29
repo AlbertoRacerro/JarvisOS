@@ -1,0 +1,91 @@
+# Free convection on the outside of bodies (ht 1.2.0, MIT).
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Natural convection: horizontal cylinder and vertical plate"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "equations read in the docstrings of the ht 1.2.0 functions named in each source; worked examples are the docstring values or arithmetic by hand"
+
+[[entry]]
+id = "rayleigh-grashof-number"
+title = "Rayleigh and Grashof numbers of natural convection, Ra = g beta dT L^3 Pr/nu^2"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "Ra_L", unit = "1", what = "Rayleigh number" }, { name = "Gr_L", unit = "1", what = "Grashof number, Ra/Pr" }]
+filters = { quantity = ["dimensionless"] }
+equation = "Ra_L = 9.80665 beta_exp dT_film L_c^3 Pr/nu^2 ; Gr_L = 9.80665 beta_exp dT_film L_c^3/nu^2"
+function = "external.rayleigh"
+inputs = [{ symbol = "beta_exp", unit = "1/K", def = "" }, { symbol = "dT_film", unit = "K", def = "" }, { symbol = "L_c", unit = "m", def = "" }, { symbol = "nu", unit = "m^2/s", def = "" }, { symbol = "Pr", unit = "1", def = "" }]
+requires = [{ on = "beta_exp", min = 1e-09, note = "must be positive" }, { on = "dT_film", min = 1e-09, note = "must be positive" }, { on = "L_c", min = 1e-09, note = "must be positive" }, { on = "nu", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact by definition"
+words_en = "Rayleigh number Grashof number natural convection free convection buoyancy g beta delta T L cubed"
+words_it = "numero di Rayleigh numero di Grashof convezione naturale convezione libera galleggiamento g beta delta T L al cubo"
+pitfalls = "Properties at the film temperature; for a gas beta = 1/T (absolute); L_c is the height of a vertical plate or the DIAMETER of a horizontal cylinder."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "definition of the Grashof and Rayleigh numbers", opened = true, via = "definition (textbook), derived by hand" },
+]
+examples = [
+  { inputs = { beta_exp = 0.0034, dT_film = 20.0, L_c = 0.5, nu = 1.5e-05, Pr = 0.7 }, expect = { Ra_L = 259331411.11111107, Gr_L = 370473444.4444444 }, tol = 1e-09, kind = "by-hand", origin = "by hand with plain arithmetic" },
+]
+
+[[entry]]
+id = "nu-churchill-chu-horizontal-cylinder"
+title = "Nusselt number, natural convection from an isothermal horizontal cylinder, Churchill-Chu"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "mean Nusselt number on the cylinder diameter" }]
+filters = { quantity = ["nusselt"], geometry = ["external-cylinder"] }
+equation = "Nu = (0.60 + 0.387 Ra_L^(1/6)/(1 + (0.559/Pr)^(9/16))^(8/27))^2"
+function = "external.nu_churchill_chu_cylinder"
+inputs = [{ symbol = "Ra_L", unit = "1", def = "Here Ra based on the cylinder DIAMETER." }, { symbol = "Pr", unit = "1", def = "" }]
+requires = [{ on = "Ra_L", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "Ra_L", min = 1e-05, max = 1000000000000.0, note = "lower limit from the authors; upper limit 1e12 from Bergman (as quoted in ht)" }]
+accuracy = "Within about 10-15 % of data over the whole range"
+words_en = "Nusselt natural convection horizontal cylinder Churchill Chu free convection pipe tube outside isothermal buoyancy"
+words_it = "Nusselt convezione naturale cilindro orizzontale Churchill Chu convezione libera tubo esterno isotermo galleggiamento"
+pitfalls = "Isothermal surface; film temperature properties; the characteristic length is the DIAMETER; one smooth expression for laminar and turbulent."
+source = [
+  { author = "Churchill and Chu", year = 1975, title = "Correlating equations for laminar and turbulent free convection from a horizontal cylinder", ref = "Int. J. Heat Mass Transfer 18(9):1049-1053, doi:10.1016/0017-9310(75)90222-7", eq = "Nu_D = (0.60 + ...)^2 as printed", opened = true, via = "equation and example as printed in the ht 1.2.0 docstring of Nu_horizontal_cylinder_Churchill_Chu" },
+  { author = "Bergman, Lavine, Incropera and DeWitt", year = 2011, title = "Introduction to Heat Transfer, 6th ed.", ref = "Wiley (book), as cited in the ht 1.2.0 docstring", eq = "Example 9.2", opened = true, via = "same docstring: matches Example 9.2" },
+]
+examples = [
+  { inputs = { Ra_L = 1814699999.9999998, Pr = 0.69 }, expect = { Nu = 139.13493970073597 }, tol = 1e-06, kind = "published", origin = "ht docstring example Nu_horizontal_cylinder_Churchill_Chu(Pr=0.69, Gr=2.63E9), Ra = Gr Pr, matches Bergman example 9.2" },
+]
+
+[[entry]]
+id = "nu-churchill-chu-vertical-plate"
+title = "Nusselt number, natural convection from an isothermal vertical plate, Churchill-Chu (all Ra)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "mean Nusselt number on the plate height" }]
+filters = { quantity = ["nusselt"], geometry = ["flat-plate"] }
+equation = "Nu = (0.825 + 0.387 Ra_L^(1/6)/(1 + (0.492/Pr)^(9/16))^(8/27))^2"
+function = "external.nu_churchill_chu_plate"
+inputs = [{ symbol = "Ra_L", unit = "1", def = "Here Ra based on the plate HEIGHT." }, { symbol = "Pr", unit = "1", def = "" }]
+requires = [{ on = "Ra_L", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Within about 10-15 % of data over the whole range"
+words_en = "Nusselt natural convection vertical plate flat wall Churchill Chu free convection isothermal buoyancy laminar turbulent"
+words_it = "Nusselt convezione naturale lastra verticale parete piana Churchill Chu convezione libera isotermo galleggiamento laminare turbolento"
+pitfalls = "Isothermal plate; film temperature properties; the characteristic length is the HEIGHT; can be used for a vertical cylinder if D/L >= 35/Gr^(1/4); a smoother laminar-only form (0.68 + ...) exists for Ra below 1e9."
+source = [
+  { author = "Churchill and Chu", year = 1975, title = "Correlating equations for laminar and turbulent free convection from a vertical plate", ref = "Int. J. Heat Mass Transfer 18(11):1323-1329, doi:10.1016/0017-9310(75)90243-4", eq = "Nu_L = (0.825 + ...)^2 as printed", opened = true, via = "equation and example as printed in the ht 1.2.0 docstring of Nu_vertical_plate_Churchill" },
+  { author = "Bergman, Lavine, Incropera and DeWitt", year = 2011, title = "Introduction to Heat Transfer, 6th ed.", ref = "Wiley (book), as cited in the ht 1.2.0 docstring", eq = "Example 9.2", opened = true, via = "same docstring: matches Example 9.2" },
+]
+examples = [
+  { inputs = { Ra_L = 1814699999.9999998, Pr = 0.69 }, expect = { Nu = 147.16185223770603 }, tol = 1e-06, kind = "published", origin = "ht docstring example Nu_vertical_plate_Churchill(Pr=0.69, Gr=2.63E9), Ra = Gr Pr" },
+]

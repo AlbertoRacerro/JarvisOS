@@ -1,0 +1,89 @@
+# Torsion of circular shafts.
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Torsion of round shafts"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "textbook identities derived by hand; worked examples are arithmetic by hand; no book page was opened"
+
+[[entry]]
+id = "torsion-round-shaft-stress"
+title = "Shear stress in a round shaft under torque, tau = T r/J (solid or hollow)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "tau_max", unit = "Pa", what = "maximum shear stress at the outer surface" }, { name = "J", unit = "m^4", what = "polar second moment of area" }]
+filters = { quantity = ["stress", "torsion"], geometry = ["shaft"] }
+equation = "tau_max = 16 Tq Do/(pi (Do^4 - Dbore^4))"
+function = "mechanics.torsion_stress"
+inputs = [{ symbol = "Tq", unit = "N*m", def = "" }, { symbol = "Do", unit = "m", def = "" }, { symbol = "Dbore", unit = "m", def = "0 (assumed) for a solid shaft.", default = 0.0 }]
+requires = [{ on = "Tq", min = 1e-09, note = "must be positive" }, { on = "Do", min = 1e-09, note = "must be positive" }, { on = "Dbore", min = 0.0, note = "the bore cannot be negative" }]
+ranges = []
+accuracy = "Exact for a circular section in the elastic range, away from keyways, steps and the ends"
+words_en = "torsion round shaft shear stress torque polar moment hollow solid circular tau T r over J"
+words_it = "torsione albero circolare tensione tangenziale coppia momento polare cavo pieno tau T r su J"
+pitfalls = "ONLY circular sections (others warp); stress concentrations at keyways and shoulders add a factor; combine with bending using von Mises."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "tau = T r/J with J = pi (Do^4 - Di^4)/32 for a circular section", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { Tq = 500.0, Do = 0.04, Dbore = 0.0 }, expect = { tau_max = 39788735.77297383, J = 2.5132741228718345e-07 }, tol = 1e-09, kind = "exact", origin = "16 x 500/(pi x 0.04^3) by hand" },
+]
+
+[[entry]]
+id = "torsion-round-shaft-twist"
+title = "Angle of twist of a round shaft, phi = T L/(G J)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "phi", unit = "rad", what = "angle of twist over the length" }, { name = "phi_deg", unit = "deg", what = "the same in degrees" }]
+filters = { quantity = ["torsion"], geometry = ["shaft"] }
+equation = "phi = 32 Tq Lb/(pi G (Do^4 - Dbore^4))"
+function = "mechanics.twist_angle"
+inputs = [{ symbol = "Tq", unit = "N*m", def = "" }, { symbol = "Lb", unit = "m", def = "Here the length of the shaft under the torque." }, { symbol = "G", unit = "Pa", def = "" }, { symbol = "Do", unit = "m", def = "" }, { symbol = "Dbore", unit = "m", def = "0 (assumed) for a solid shaft.", default = 0.0 }]
+requires = [{ on = "Tq", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "G", min = 1e-09, note = "must be positive" }, { on = "Do", min = 1e-09, note = "must be positive" }, { on = "Dbore", min = 0.0, note = "the bore cannot be negative" }]
+ranges = []
+accuracy = "Exact for a uniform circular shaft in the elastic range"
+words_en = "angle of twist round shaft torsion stiffness torque length shear modulus G polar moment"
+words_it = "angolo di torsione albero circolare rigidezza torsionale coppia lunghezza modulo di taglio G momento polare"
+pitfalls = "Circular sections only; G is the shear modulus (about E/2.6 for steel); the angle is in radians."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "phi = T L/(G J) from the shear strain gamma = r dphi/dx", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { Tq = 500.0, Lb = 1.0, G = 80000000000.0, Do = 0.04, Dbore = 0.0 }, expect = { phi = 0.024867959858108645, phi_deg = 1.424829144970375 }, tol = 1e-09, kind = "exact", origin = "by hand" },
+]
+
+[[entry]]
+id = "shaft-torque-from-power"
+title = "Torque transmitted by a shaft from power and speed, T = P/(2 pi N)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "Tq", unit = "N*m", what = "torque" }]
+filters = { quantity = ["torsion", "power"], geometry = ["shaft"] }
+equation = "Tq = Pw/(2 pi N)"
+function = "mechanics.shaft_torque"
+inputs = [{ symbol = "Pw", unit = "W", def = "" }, { symbol = "N", unit = "1/s", def = "" }]
+requires = [{ on = "Pw", min = 1e-09, note = "must be positive" }, { on = "N", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact"
+words_en = "shaft torque from power and rotational speed motor kW rpm"
+words_it = "coppia trasmessa da un albero da potenza e velocita motore kW giri al minuto"
+pitfalls = "N in revolutions per SECOND (rpm/60); torque in N m."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "P = torque x angular speed", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { Pw = 7500.0, N = 25.0 }, expect = { Tq = 47.7464829275686 }, tol = 1e-09, kind = "exact", origin = "7500/(2 pi x 25) = 47.746 N m by hand" },
+]

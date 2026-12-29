@@ -1,0 +1,111 @@
+# Equivalent stress and thermal expansion.
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Combined stress (von Mises) and thermal stress"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "textbook identities derived by hand; worked examples are arithmetic by hand; no book page was opened"
+
+[[entry]]
+id = "von-mises-plane-stress"
+title = "Von Mises equivalent stress, plane stress (sigma_x, sigma_y, tau_xy)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "sigma_vm", unit = "Pa", what = "von Mises equivalent stress" }]
+filters = { quantity = ["stress", "von-mises"], geometry = ["solid"] }
+equation = "sigma_vm = sqrt(sigma_x^2 - sigma_x sigma_y + sigma_y^2 + 3 tau_xy^2)"
+function = "mechanics.von_mises_plane"
+inputs = [{ symbol = "sigma_x", unit = "Pa", def = "" }, { symbol = "sigma_y", unit = "Pa", def = "" }, { symbol = "tau_xy", unit = "Pa", def = "" }]
+ranges = []
+accuracy = "Exact definition of the distortion-energy equivalent stress"
+words_en = "von Mises equivalent stress plane stress yield criterion distortion energy combined bending torsion"
+words_it = "tensione equivalente di von Mises stato piano di tensione criterio di snervamento energia di distorsione flessione e torsione combinate"
+pitfalls = "Compare with the yield strength divided by the safety factor; tension positive; for a shaft with bending and torsion use sigma_y = 0."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "von Mises (distortion energy) yield criterion for a plane stress state", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { sigma_x = 100000000.0, sigma_y = 0.0, tau_xy = 50000000.0 }, expect = { sigma_vm = 132287565.55322953 }, tol = 1e-09, kind = "exact", origin = "sqrt(100^2 + 3 x 50^2) MPa = 132.29 MPa by hand" },
+]
+
+[[entry]]
+id = "von-mises-principal"
+title = "Von Mises equivalent stress from the three principal stresses"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "sigma_vm", unit = "Pa", what = "von Mises equivalent stress" }]
+filters = { quantity = ["stress", "von-mises"], geometry = ["solid"] }
+equation = "sigma_vm = sqrt(((sigma_1 - sigma_2)^2 + (sigma_2 - sigma_3)^2 + (sigma_3 - sigma_1)^2)/2)"
+function = "mechanics.von_mises_principal"
+inputs = [{ symbol = "sigma_1", unit = "Pa", def = "" }, { symbol = "sigma_2", unit = "Pa", def = "" }, { symbol = "sigma_3", unit = "Pa", def = "" }]
+ranges = []
+accuracy = "Exact definition"
+words_en = "von Mises equivalent stress principal stresses three dimensional yield criterion distortion energy triaxial"
+words_it = "tensione equivalente di von Mises tensioni principali stato triassiale criterio di snervamento energia di distorsione"
+pitfalls = "Principal stresses, tension positive; a hydrostatic stress adds nothing to it."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "von Mises criterion in principal stresses", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { sigma_1 = 120000000.0, sigma_2 = 40000000.0, sigma_3 = -20000000.0 }, expect = { sigma_vm = 121655250.60596439 }, tol = 1e-09, kind = "exact", origin = "by hand" },
+]
+
+[[entry]]
+id = "thermal-stress-restrained-bar"
+title = "Thermal stress of a fully restrained bar, sigma = -E alpha dT"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "sigma_th", unit = "Pa", what = "axial stress (negative = compression when heated)" }]
+filters = { quantity = ["stress", "thermal-stress"], geometry = ["solid"] }
+equation = "sigma_th = -E alpha_exp dT_th"
+function = "mechanics.thermal_stress"
+inputs = [{ symbol = "E", unit = "Pa", def = "" }, { symbol = "alpha_exp", unit = "1/K", def = "" }, { symbol = "dT_th", unit = "K", def = "" }]
+requires = [{ on = "E", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact for a fully rigid restraint and uniform temperature, elastic range"
+words_en = "thermal stress restrained bar constrained expansion fixed ends heating compression E alpha delta T"
+words_it = "sforzo termico barra vincolata dilatazione impedita estremi fissi riscaldamento compressione E alfa delta T tensione termica"
+pitfalls = "Fully rigid restraint assumed (real supports give less); stops at yield or buckling of a slender bar; the temperature must be uniform."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "zero total strain: sigma/E + alpha dT = 0", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { E = 200000000000.0, alpha_exp = 1.2e-05, dT_th = 50.0 }, expect = { sigma_th = -120000000.0 }, tol = 1e-09, kind = "exact", origin = "-200e9 x 12e-6 x 50 = -120 MPa by hand" },
+]
+
+[[entry]]
+id = "thermal-expansion-free-bar"
+title = "Free thermal expansion of a bar, dL = alpha L dT"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "dL_th", unit = "m", what = "change in length" }]
+filters = { quantity = ["thermal-stress"], geometry = ["solid"] }
+equation = "dL_th = alpha_exp Lb dT_th"
+function = "mechanics.thermal_expansion"
+inputs = [{ symbol = "alpha_exp", unit = "1/K", def = "" }, { symbol = "Lb", unit = "m", def = "Here the length of the bar." }, { symbol = "dT_th", unit = "K", def = "" }]
+requires = [{ on = "Lb", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact for small strains and a constant alpha"
+words_en = "thermal expansion bar pipe length change heating alpha delta T free expansion"
+words_it = "dilatazione termica barra tubo variazione di lunghezza riscaldamento alfa delta T dilatazione libera"
+pitfalls = "Mean alpha over the temperature range; for large temperature spans alpha changes."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "definition of the linear thermal expansion coefficient", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { alpha_exp = 1.2e-05, Lb = 10.0, dT_th = 80.0 }, expect = { dL_th = 0.009600000000000001 }, tol = 1e-09, kind = "exact", origin = "12e-6 x 10 x 80 = 9.6 mm by hand" },
+]

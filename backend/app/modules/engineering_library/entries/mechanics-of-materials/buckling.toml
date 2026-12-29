@@ -1,0 +1,65 @@
+# Elastic buckling of slender columns.
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Column buckling (Euler)"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "textbook identities derived by hand (Euler's equation, end-condition factors; the fixed-pinned factor from the root of tan x = x computed with mpmath); worked examples are arithmetic by hand; no book page was opened"
+
+[[entry]]
+id = "euler-critical-load"
+title = "Euler buckling load of a slender column, P_cr = pi^2 E I/(K_eff L)^2"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "P_cr", unit = "N", what = "critical axial load" }]
+filters = { quantity = ["buckling", "stress"], geometry = ["column"] }
+equation = "P_cr = pi^2 E I/(K_eff Lb)^2"
+function = "mechanics.euler_load"
+inputs = [{ symbol = "E", unit = "Pa", def = "" }, { symbol = "I", unit = "m^4", def = "Smallest second moment of area of the section (the weak axis buckles first)." }, { symbol = "Lb", unit = "m", def = "Here the unsupported length of the column." }, { symbol = "K_eff", unit = "1", def = "K_eff: 1 pinned-pinned, 2 fixed-free (cantilever), 0.699 fixed-pinned, 0.5 fixed-fixed; the 0.699 is pi divided by the first root 4.4934 of tan x = x." }]
+requires = [{ on = "E", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "K_eff", min = 1e-09, note = "must be positive" }, { on = "K_eff", min = 0.4, max = 2.5, note = "effective length factors lie between 0.5 and 2 (up to 2.1 for sway cases)" }]
+ranges = []
+accuracy = "Exact for an ideal slender elastic column; real columns buckle lower (imperfections, eccentricity): apply a safety factor"
+words_en = "Euler buckling critical load column slender pinned fixed free end conditions effective length K factor compression"
+words_it = "carico critico di Eulero instabilita colonna snella incernierata incastrata condizioni di vincolo lunghezza efficace compressione"
+pitfalls = "K_eff: 1 pinned-pinned, 2 fixed-free (cantilever), 0.699 fixed-pinned, 0.5 fixed-fixed; the 0.699 is pi divided by the first root 4.4934 of tan x = x. Valid only above the slenderness limit (about sqrt(2 pi^2 E/yield), 90-120 for steel); stockier columns fail by yielding or inelastic buckling (Johnson)."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "Euler's solution of E I y'''' + P y'' = 0 for the four end conditions", opened = true, via = "textbook identity; the fixed-pinned factor was computed here from the root of tan x = x" },
+]
+examples = [
+  { inputs = { E = 200000000000.0, I = 8e-06, Lb = 3.0, K_eff = 1.0 }, expect = { P_cr = 1754596.3379714412 }, tol = 1e-09, kind = "exact", origin = "pi^2 x 200e9 x 8e-6/3^2 by hand" },
+]
+
+[[entry]]
+id = "euler-critical-stress"
+title = "Euler critical stress of a slender column, sigma_cr = pi^2 E/(K L/r)^2"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "sigma_cr", unit = "Pa", what = "critical stress" }]
+filters = { quantity = ["buckling", "stress"], geometry = ["column"] }
+equation = "sigma_cr = pi^2 E/lam_slender^2"
+function = "mechanics.euler_stress"
+inputs = [{ symbol = "E", unit = "Pa", def = "" }, { symbol = "lam_slender", unit = "1", def = "" }]
+requires = [{ on = "E", min = 1e-09, note = "must be positive" }, { on = "lam_slender", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact for an ideal slender elastic column"
+words_en = "Euler critical stress buckling slenderness ratio K L over r column radius of gyration"
+words_it = "tensione critica di Eulero instabilita snellezza K L su r colonna raggio di inerzia"
+pitfalls = "lam_slender = K_eff L/r with r = sqrt(I/A); valid only above the transition slenderness; below it the column yields first."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "Euler load divided by the area, with r^2 = I/A", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { E = 200000000000.0, lam_slender = 100.0 }, expect = { sigma_cr = 197392088.02178717 }, tol = 1e-09, kind = "exact", origin = "pi^2 x 200e9/100^2 by hand" },
+]

@@ -12,7 +12,7 @@ import pytest
 
 from app.modules import engineering_library as lib
 from app.modules.engineering_library import equation_check, evaluate, local, registry
-from tests.engineering_library_requests import EXACT_SETS, INSERT_REQUESTS, NOT_IN_LIBRARY, REQUESTS
+from tests.engineering_library_requests import EXACT_SETS, INSERT_REQUESTS, NEW_AREA_REQUESTS, NOT_IN_LIBRARY, REQUESTS
 
 CATALOG = registry.load()
 ENTRIES = list(CATALOG.entries.values())
@@ -156,6 +156,23 @@ def test_retrieval_of_the_inserts_and_the_coil_words():
     misses = [(r, sorted(w), _ids(lib.find(r))[:3]) for r, w in INSERT_REQUESTS if not w & set(_ids(lib.find(r))[:3])]
     print(f"\ninsert retrieval: {len(INSERT_REQUESTS) - len(misses)}/{len(INSERT_REQUESTS)}")
     assert len(INSERT_REQUESTS) >= 15 and not misses, misses
+
+
+def test_retrieval_of_fittings_pumps_stirred_vessels_mechanics_and_external_convection():
+    misses = [(r, sorted(w), _ids(lib.find(r))[:3]) for r, w in NEW_AREA_REQUESTS if not w & set(_ids(lib.find(r))[:3])]
+    print(f"\nnew-area retrieval: {len(NEW_AREA_REQUESTS) - len(misses)}/{len(NEW_AREA_REQUESTS)}")
+    assert len(NEW_AREA_REQUESTS) >= 30 and len(misses) <= 0.1 * len(NEW_AREA_REQUESTS), misses
+
+
+def test_a_wide_request_in_a_new_area_answers_with_branches_and_counts_not_a_cut_list():
+    answer = lib.find("stirred tank")
+    assert answer.get("branches") or answer["found"] <= lib.search.BROAD, answer.get("found")
+    assert not (answer["found"] > answer["shown"] and not answer.get("branches"))
+
+
+def test_the_subjects_line_groups_by_area_and_stays_short():
+    line = "; ".join(lib.subjects())
+    assert "mechanics of materials (" in line and "stirred tanks (" in line and len(line) < 300, line
 
 
 def test_coil_alone_shows_both_groups_and_says_so():

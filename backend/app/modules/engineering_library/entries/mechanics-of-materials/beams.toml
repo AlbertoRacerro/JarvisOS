@@ -1,0 +1,185 @@
+# Standard beam cases (Euler-Bernoulli); each verified by integrating E I y'' = M(x) with sympy.
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Beams: bending stress and deflection of the standard load cases"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "formulas derived by integrating E I y'' = M(x) with the boundary conditions of each case (sympy: deflection and moment agree exactly); worked examples are arithmetic by hand; the standard beam tables were not opened"
+
+[[entry]]
+id = "beam-bending-stress-flexure"
+title = "Bending stress of a beam from the moment, sigma = M c / I (flexure formula)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "sigma", unit = "Pa", what = "normal stress at distance c from the neutral axis" }]
+filters = { quantity = ["stress"], geometry = ["beam"] }
+equation = "sigma = M c / I"
+function = "mechanics.bending_stress"
+inputs = [{ symbol = "M", unit = "N*m", def = "" }, { symbol = "c", unit = "m", def = "" }, { symbol = "I", unit = "m^4", def = "" }]
+requires = [{ on = "c", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact for a straight elastic prismatic beam away from loads and supports"
+words_en = "bending stress flexure formula Navier sigma M c over I beam moment section modulus"
+words_it = "tensione di flessione formula di Navier sigma M c diviso I trave momento modulo di resistenza"
+pitfalls = "c is the distance to the fibre wanted: the maximum stress is at the extreme fibre, c = half the depth for a symmetric section; stress concentrations at holes and supports are not included."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "flexure formula sigma = M c/I of Euler-Bernoulli beam theory", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { M = 2000.0, c = 0.05, I = 8e-06 }, expect = { sigma = 12500000.0 }, tol = 1e-09, kind = "exact", origin = "2000 x 0.05/8e-6 = 1.25e7 Pa by hand" },
+]
+
+[[entry]]
+id = "beam-cantilever-point-end"
+title = "Cantilever beam with a point load at the free end: deflection and maximum moment"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "delta_max", unit = "m", what = "maximum deflection" }, { name = "M_max", unit = "N*m", what = "maximum bending moment (absolute value)" }, { name = "V_max", unit = "N", what = "maximum shear force (absolute value)" }, { name = "sigma_max", unit = "Pa", what = "maximum bending stress M_max c/I, only when c is given" }]
+filters = { quantity = ["deflection", "stress"], geometry = ["beam"] }
+equation = "delta_max = F Lb^3/(3 E I) ; M_max = F Lb"
+function = "mechanics.cantilever_point"
+inputs = [{ symbol = "F", unit = "N", def = "" }, { symbol = "Lb", unit = "m", def = "" }, { symbol = "E", unit = "Pa", def = "" }, { symbol = "I", unit = "m^4", def = "" }, { symbol = "c", unit = "m", def = "Distance from the neutral axis to the extreme fibre (half the depth for a symmetric section).", optional = true }]
+requires = [{ on = "F", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "E", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact for small deflections of a prismatic elastic beam (shear deformation neglected, fine for L/depth above about 10)"
+words_en = "cantilever beam point load free end tip deflection maximum bending moment fixed support mensola"
+words_it = "trave a mensola carico concentrato in punta freccia massima momento flettente massimo incastro"
+pitfalls = "Small deflection, linear elastic, prismatic beam; I is about the bending axis; consistent units (SI). Maximum deflection and moment are at the free end / fixed end respectively; F is the load in N."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Euler-Bernoulli beam, E I y'' = M(x), integrated with the boundary conditions", ref = "backend/app/modules/engineering_library", eq = "delta_max = F Lb^3/(3 E I); M_max = F Lb", opened = true, via = "textbook identity; integration repeated with sympy (maximum deflection and maximum moment agree exactly); the standard beam tables were not opened" },
+]
+examples = [
+  { inputs = { F = 1000.0, Lb = 2.0, E = 200000000000.0, I = 8e-06, c = 0.05 }, expect = { delta_max = 0.0016666666666666668, M_max = 2000.0, V_max = 1000.0, sigma_max = 12500000.0 }, tol = 1e-09, kind = "by-hand", origin = "evaluated by hand with plain arithmetic" },
+]
+
+[[entry]]
+id = "beam-cantilever-udl"
+title = "Cantilever beam with a uniformly distributed load: deflection and maximum moment"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "delta_max", unit = "m", what = "maximum deflection" }, { name = "M_max", unit = "N*m", what = "maximum bending moment (absolute value)" }, { name = "V_max", unit = "N", what = "maximum shear force (absolute value)" }, { name = "sigma_max", unit = "Pa", what = "maximum bending stress M_max c/I, only when c is given" }]
+filters = { quantity = ["deflection", "stress"], geometry = ["beam"] }
+equation = "delta_max = w Lb^4/(8 E I) ; M_max = w Lb^2/2"
+function = "mechanics.cantilever_udl"
+inputs = [{ symbol = "w", unit = "N/m", def = "" }, { symbol = "Lb", unit = "m", def = "" }, { symbol = "E", unit = "Pa", def = "" }, { symbol = "I", unit = "m^4", def = "" }, { symbol = "c", unit = "m", def = "Distance from the neutral axis to the extreme fibre (half the depth for a symmetric section).", optional = true }]
+requires = [{ on = "w", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "E", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact for small deflections of a prismatic elastic beam (shear deformation neglected, fine for L/depth above about 10)"
+words_en = "cantilever beam uniform distributed load UDL deflection maximum bending moment fixed support mensola"
+words_it = "trave a mensola carico uniformemente distribuito freccia massima momento flettente massimo incastro"
+pitfalls = "Small deflection, linear elastic, prismatic beam; I is about the bending axis; consistent units (SI). w is the load per unit length in N/m (not the total load)."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Euler-Bernoulli beam, E I y'' = M(x), integrated with the boundary conditions", ref = "backend/app/modules/engineering_library", eq = "delta_max = w Lb^4/(8 E I); M_max = w Lb^2/2", opened = true, via = "textbook identity; integration repeated with sympy (maximum deflection and maximum moment agree exactly); the standard beam tables were not opened" },
+]
+examples = [
+  { inputs = { w = 500.0, Lb = 2.0, E = 200000000000.0, I = 8e-06, c = 0.05 }, expect = { delta_max = 0.000625, M_max = 1000.0, V_max = 1000.0, sigma_max = 6250000.0 }, tol = 1e-09, kind = "by-hand", origin = "evaluated by hand with plain arithmetic" },
+]
+
+[[entry]]
+id = "beam-simply-supported-point-center"
+title = "Simply supported beam with a point load at midspan: deflection and maximum moment"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "delta_max", unit = "m", what = "maximum deflection" }, { name = "M_max", unit = "N*m", what = "maximum bending moment (absolute value)" }, { name = "V_max", unit = "N", what = "maximum shear force (absolute value)" }, { name = "sigma_max", unit = "Pa", what = "maximum bending stress M_max c/I, only when c is given" }]
+filters = { quantity = ["deflection", "stress"], geometry = ["beam"] }
+equation = "delta_max = F Lb^3/(48 E I) ; M_max = F Lb/4"
+function = "mechanics.simply_supported_point"
+inputs = [{ symbol = "F", unit = "N", def = "" }, { symbol = "Lb", unit = "m", def = "" }, { symbol = "E", unit = "Pa", def = "" }, { symbol = "I", unit = "m^4", def = "" }, { symbol = "c", unit = "m", def = "Distance from the neutral axis to the extreme fibre (half the depth for a symmetric section).", optional = true }]
+requires = [{ on = "F", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "E", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact for small deflections of a prismatic elastic beam (shear deformation neglected, fine for L/depth above about 10)"
+words_en = "simply supported beam point load centre midspan deflection maximum bending moment supported at both ends trave appoggiata"
+words_it = "trave appoggiata agli estremi carico concentrato in mezzeria freccia massima momento flettente massimo"
+pitfalls = "Small deflection, linear elastic, prismatic beam; I is about the bending axis; consistent units (SI). Load at the centre; for another position the maximum deflection is smaller than this and not at midspan."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Euler-Bernoulli beam, E I y'' = M(x), integrated with the boundary conditions", ref = "backend/app/modules/engineering_library", eq = "delta_max = F Lb^3/(48 E I); M_max = F Lb/4", opened = true, via = "textbook identity; integration repeated with sympy (maximum deflection and maximum moment agree exactly); the standard beam tables were not opened" },
+]
+examples = [
+  { inputs = { F = 1000.0, Lb = 2.0, E = 200000000000.0, I = 8e-06, c = 0.05 }, expect = { delta_max = 0.00010416666666666667, M_max = 500.0, V_max = 500.0, sigma_max = 3125000.0 }, tol = 1e-09, kind = "by-hand", origin = "evaluated by hand with plain arithmetic" },
+]
+
+[[entry]]
+id = "beam-simply-supported-udl"
+title = "Simply supported beam with a uniformly distributed load: deflection and maximum moment"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "delta_max", unit = "m", what = "maximum deflection" }, { name = "M_max", unit = "N*m", what = "maximum bending moment (absolute value)" }, { name = "V_max", unit = "N", what = "maximum shear force (absolute value)" }, { name = "sigma_max", unit = "Pa", what = "maximum bending stress M_max c/I, only when c is given" }]
+filters = { quantity = ["deflection", "stress"], geometry = ["beam"] }
+equation = "delta_max = 5 w Lb^4/(384 E I) ; M_max = w Lb^2/8"
+function = "mechanics.simply_supported_udl"
+inputs = [{ symbol = "w", unit = "N/m", def = "" }, { symbol = "Lb", unit = "m", def = "" }, { symbol = "E", unit = "Pa", def = "" }, { symbol = "I", unit = "m^4", def = "" }, { symbol = "c", unit = "m", def = "Distance from the neutral axis to the extreme fibre (half the depth for a symmetric section).", optional = true }]
+requires = [{ on = "w", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "E", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact for small deflections of a prismatic elastic beam (shear deformation neglected, fine for L/depth above about 10)"
+words_en = "simply supported beam uniform distributed load UDL deflection maximum bending moment supported at both ends trave appoggiata"
+words_it = "trave appoggiata agli estremi carico uniformemente distribuito freccia massima momento flettente massimo"
+pitfalls = "Small deflection, linear elastic, prismatic beam; I is about the bending axis; consistent units (SI). w in N/m; the maximum moment is at midspan."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Euler-Bernoulli beam, E I y'' = M(x), integrated with the boundary conditions", ref = "backend/app/modules/engineering_library", eq = "delta_max = 5 w Lb^4/(384 E I); M_max = w Lb^2/8", opened = true, via = "textbook identity; integration repeated with sympy (maximum deflection and maximum moment agree exactly); the standard beam tables were not opened" },
+]
+examples = [
+  { inputs = { w = 500.0, Lb = 2.0, E = 200000000000.0, I = 8e-06, c = 0.05 }, expect = { delta_max = 6.510416666666667e-05, M_max = 250.0, V_max = 500.0, sigma_max = 1562500.0 }, tol = 1e-09, kind = "by-hand", origin = "evaluated by hand with plain arithmetic" },
+]
+
+[[entry]]
+id = "beam-fixed-fixed-point-center"
+title = "Fixed-fixed beam (both ends clamped) with a point load at midspan: deflection and maximum moment"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "delta_max", unit = "m", what = "maximum deflection" }, { name = "M_max", unit = "N*m", what = "maximum bending moment (absolute value)" }, { name = "V_max", unit = "N", what = "maximum shear force (absolute value)" }, { name = "sigma_max", unit = "Pa", what = "maximum bending stress M_max c/I, only when c is given" }]
+filters = { quantity = ["deflection", "stress"], geometry = ["beam"] }
+equation = "delta_max = F Lb^3/(192 E I) ; M_max = F Lb/8"
+function = "mechanics.fixed_fixed_point"
+inputs = [{ symbol = "F", unit = "N", def = "" }, { symbol = "Lb", unit = "m", def = "" }, { symbol = "E", unit = "Pa", def = "" }, { symbol = "I", unit = "m^4", def = "" }, { symbol = "c", unit = "m", def = "Distance from the neutral axis to the extreme fibre (half the depth for a symmetric section).", optional = true }]
+requires = [{ on = "F", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "E", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact for small deflections of a prismatic elastic beam (shear deformation neglected, fine for L/depth above about 10)"
+words_en = "fixed fixed beam clamped both ends built in point load centre midspan deflection maximum bending moment trave doppiamente incastrata"
+words_it = "trave doppiamente incastrata carico concentrato in mezzeria freccia massima momento flettente massimo"
+pitfalls = "Small deflection, linear elastic, prismatic beam; I is about the bending axis; consistent units (SI). The moment is F Lb/8 both at the ends (hogging) and at the centre (sagging); perfectly rigid clamps assumed."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Euler-Bernoulli beam, E I y'' = M(x), integrated with the boundary conditions", ref = "backend/app/modules/engineering_library", eq = "delta_max = F Lb^3/(192 E I); M_max = F Lb/8", opened = true, via = "textbook identity; integration repeated with sympy (maximum deflection and maximum moment agree exactly); the standard beam tables were not opened" },
+]
+examples = [
+  { inputs = { F = 1000.0, Lb = 2.0, E = 200000000000.0, I = 8e-06, c = 0.05 }, expect = { delta_max = 2.604166666666667e-05, M_max = 250.0, V_max = 500.0, sigma_max = 1562500.0 }, tol = 1e-09, kind = "by-hand", origin = "evaluated by hand with plain arithmetic" },
+]
+
+[[entry]]
+id = "beam-fixed-fixed-udl"
+title = "Fixed-fixed beam (both ends clamped) with a uniformly distributed load: deflection and maximum moment"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "delta_max", unit = "m", what = "maximum deflection" }, { name = "M_max", unit = "N*m", what = "maximum bending moment (absolute value)" }, { name = "V_max", unit = "N", what = "maximum shear force (absolute value)" }, { name = "sigma_max", unit = "Pa", what = "maximum bending stress M_max c/I, only when c is given" }]
+filters = { quantity = ["deflection", "stress"], geometry = ["beam"] }
+equation = "delta_max = w Lb^4/(384 E I) ; M_max = w Lb^2/12"
+function = "mechanics.fixed_fixed_udl"
+inputs = [{ symbol = "w", unit = "N/m", def = "" }, { symbol = "Lb", unit = "m", def = "" }, { symbol = "E", unit = "Pa", def = "" }, { symbol = "I", unit = "m^4", def = "" }, { symbol = "c", unit = "m", def = "Distance from the neutral axis to the extreme fibre (half the depth for a symmetric section).", optional = true }]
+requires = [{ on = "w", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "E", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact for small deflections of a prismatic elastic beam (shear deformation neglected, fine for L/depth above about 10)"
+words_en = "fixed fixed beam clamped both ends built in uniform distributed load UDL deflection maximum bending moment trave doppiamente incastrata"
+words_it = "trave doppiamente incastrata carico uniformemente distribuito freccia massima momento flettente massimo"
+pitfalls = "Small deflection, linear elastic, prismatic beam; I is about the bending axis; consistent units (SI). Maximum moment w Lb^2/12 is at the ends (hogging); at midspan it is w Lb^2/24."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Euler-Bernoulli beam, E I y'' = M(x), integrated with the boundary conditions", ref = "backend/app/modules/engineering_library", eq = "delta_max = w Lb^4/(384 E I); M_max = w Lb^2/12", opened = true, via = "textbook identity; integration repeated with sympy (maximum deflection and maximum moment agree exactly); the standard beam tables were not opened" },
+]
+examples = [
+  { inputs = { w = 500.0, Lb = 2.0, E = 200000000000.0, I = 8e-06, c = 0.05 }, expect = { delta_max = 1.3020833333333334e-05, M_max = 166.66666666666666, V_max = 500.0, sigma_max = 1041666.6666666667 }, tol = 1e-09, kind = "by-hand", origin = "evaluated by hand with plain arithmetic" },
+]

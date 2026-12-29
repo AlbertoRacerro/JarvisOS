@@ -1,0 +1,185 @@
+# Local (minor) losses of pipe fittings. Most entries wrap fluids 1.3.1 (MIT).
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Local losses: loss coefficient, entrances, exit and changes of section"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "equations read in the docstrings of the fluids 1.3.1 functions named in each source, or derived by hand; worked examples are the docstring values or arithmetic by hand; the books themselves were not opened"
+
+[[entry]]
+id = "minor-loss-pressure-drop"
+title = "Pressure drop and head loss of a fitting from its loss coefficient K (dP = K rho u^2/2)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "dP", unit = "Pa", what = "pressure loss across the fitting" }, { name = "h_loss", unit = "m", what = "the same loss as head of the flowing liquid" }]
+filters = { quantity = ["loss-coefficient", "pressure-drop"], geometry = ["circular-tube"] }
+equation = "dP = K rho u^2/2 ; h_loss = K u^2/(2 g)"
+function = "losses.minor_loss"
+inputs = [{ symbol = "K", unit = "1", def = "" }, { symbol = "rho", unit = "kg/m^3", def = "" }, { symbol = "u", unit = "m/s", def = "" }]
+requires = [{ on = "rho", min = 1e-09, note = "must be positive" }, { on = "K", min = 0.0, note = "a loss coefficient cannot be negative" }]
+ranges = []
+accuracy = "Exact by definition of K; the uncertainty is that of K"
+words_en = "minor loss local loss fitting valve bend elbow K factor resistance coefficient pressure drop head loss velocity head"
+words_it = "perdita di carico localizzata concentrata raccordo valvola curva gomito coefficiente K resistenza perdita di pressione altezza cinetica"
+pitfalls = "K is tied to ONE velocity: use the velocity the entry of the fitting names (the smaller pipe for a change of section). Add the friction of the straight pipe separately."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "definition of the loss coefficient: dP = K rho u^2/2", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { K = 0.5, rho = 1000.0, u = 2.0 }, expect = { dP = 1000.0, h_loss = 0.10197162129779283 }, tol = 1e-09, kind = "exact", origin = "0.5 x 1000 x 4/2 = 1000 Pa and 0.5 x 4/(2 x 9.80665) by hand" },
+]
+
+[[entry]]
+id = "equivalent-length-from-k"
+title = "Equivalent length of straight pipe for a fitting, L_eq = K D / f_D"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "L_eq", unit = "m", what = "length of straight pipe of the same diameter with the same loss as the fitting" }]
+filters = { quantity = ["loss-coefficient", "pressure-drop"], geometry = ["circular-tube"] }
+equation = "L_eq = K D / f_D"
+function = "losses.equivalent_length"
+inputs = [{ symbol = "K", unit = "1", def = "" }, { symbol = "D", unit = "m", def = "" }, { symbol = "f_D", unit = "1", def = "Friction factor of the straight pipe in the same flow." }]
+requires = [{ on = "K", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "f_D", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact by definition; only as good as the friction factor chosen"
+words_en = "equivalent length fitting L/D straight pipe equal loss K D over f"
+words_it = "lunghezza equivalente raccordo valvola tubo rettilineo stessa perdita L/D K diviso fattore di attrito"
+pitfalls = "The equivalent length depends on the friction factor, so it changes with Re and roughness; K itself does not (it is the better number to keep)."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "L_eq = K D/f_D from K rho u^2/2 = f_D (L_eq/D) rho u^2/2", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { K = 0.5, D = 0.05, f_D = 0.02 }, expect = { L_eq = 1.25 }, tol = 1e-09, kind = "exact", origin = "0.5 x 0.05/0.02 = 1.25 m by hand" },
+]
+
+[[entry]]
+id = "k-exit-pipe-to-tank"
+title = "Loss coefficient K of a pipe exit into a tank or the atmosphere (K = 1)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "K", unit = "1", what = "loss coefficient on the pipe velocity" }]
+filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
+equation = "K = 1"
+function = "losses.k_exit"
+inputs = []
+ranges = []
+accuracy = "Exact for the loss of the whole kinetic energy; measured values are 1.04-1.10 turbulent and up to 2 laminar (fluids note)"
+words_en = "exit loss pipe discharge into tank reservoir atmosphere kinetic energy lost K equal 1 outlet"
+words_it = "perdita allo sbocco uscita del tubo in serbatoio atmosfera energia cinetica persa K uguale a 1 scarico"
+pitfalls = "All the kinetic energy of the pipe flow is lost in the receiving volume, so K = 1 on the pipe velocity whatever the pipe shape; laminar flow can be about 2."
+source = [
+  { author = "Rennels and Hudson", year = 2012, title = "Pipe Flow: A Practical and Comprehensive Guide", ref = "Wiley (book), as cited in the fluids 1.3.1 docstring", eq = "K = 1 for a flush-mounted exit", opened = true, via = "equation and note as printed in the fluids 1.3.1 docstring of exit_normal" },
+]
+examples = [
+  { inputs = {  }, expect = { K = 1.0 }, tol = 1e-12, kind = "exact", origin = "fluids docstring example exit_normal() = 1.0" },
+]
+
+[[entry]]
+id = "k-entrance-sharp"
+title = "Loss coefficient K of a sharp-edged pipe entrance from a tank (0.5)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "K", unit = "1", what = "loss coefficient on the pipe velocity, Crane/Idelchik/Blevins value" }, { name = "K_rennels", unit = "1", what = "the more recent Rennels value" }]
+filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
+equation = "K = 0.5"
+function = "losses.k_entrance_sharp"
+inputs = []
+ranges = []
+accuracy = "Four sources give 0.5, Miller 0.51, Rennels 0.57; use 0.5 unless a conservative value is wanted"
+words_en = "entrance sharp edged pipe from tank reservoir inlet loss coefficient K 0.5 flush mounted"
+words_it = "imbocco a spigolo vivo tubo da serbatoio perdita di ingresso coefficiente K 0.5 raso parete"
+pitfalls = "Sharp-edged and flush with the tank wall; a pipe protruding into the tank (re-entrant) is worse (K about 0.78) and a rounded entrance much better."
+source = [
+  { author = "Rennels and Hudson", year = 2012, title = "Pipe Flow: A Practical and Comprehensive Guide", ref = "Wiley (book), as cited in the fluids 1.3.1 docstring", eq = "K = 0.57 (Rennels), 0.5 (Swamee, Blevins, Idelchik, Crane), about 0.51 (Miller)", opened = true, via = "fluids 1.3.1 docstring of entrance_sharp, which lists the six sources" },
+  { author = "Crane Co.", year = 2009, title = "Flow of Fluids Through Valves, Fittings, and Pipe (TP 410M)", ref = "Crane (book), as cited in the fluids 1.3.1 docstring", eq = "K = 0.5", opened = true, via = "same docstring" },
+]
+examples = [
+  { inputs = {  }, expect = { K = 0.5, K_rennels = 0.57 }, tol = 1e-12, kind = "published", origin = "fluids docstring: 0.5 for Crane/Swamee/Blevins/Idelchik, 0.57 for Rennels" },
+]
+
+[[entry]]
+id = "k-entrance-rounded"
+title = "Loss coefficient K of a rounded pipe entrance, Rennels (r = radius of the rounding)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "K", unit = "1", what = "loss coefficient on the pipe velocity" }]
+filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
+equation = "K = 0.0696 (1 - 0.569 r_round/D) lam^2 + (lam - 1)^2 ; lam = 1 + 0.622 (1 - 0.30 sqrt(r_round/D) - 0.70 r_round/D)^4"
+function = "losses.k_entrance_rounded"
+inputs = [{ symbol = "D", unit = "m", def = "" }, { symbol = "r_round", unit = "m", def = "" }]
+requires = [{ on = "D", min = 1e-09, note = "must be positive" }, { on = "r_round", min = 0.0, note = "the radius cannot be negative" }]
+ranges = []
+accuracy = "Rennels' fit to data; other methods in the same docstring (Swamee, Idelchik, Miller, Crane, Harris) differ by 0.02-0.07"
+words_en = "entrance rounded bell mouth radius pipe inlet loss coefficient K Rennels smooth inlet"
+words_it = "imbocco arrotondato raccordato raggio ingresso tubo coefficiente di perdita K Rennels bocca a campana"
+pitfalls = "r_round is the radius of the rounding and D the inside diameter; the value tends to 0.03 for r/D of 1 or more (fluids holds it there), and to 0.57 for r -> 0."
+source = [
+  { author = "Rennels and Hudson", year = 2012, title = "Pipe Flow: A Practical and Comprehensive Guide", ref = "Wiley (book), as cited in the fluids 1.3.1 docstring", eq = "K = 0.0696 (1 - 0.569 r/d) lam^2 + (lam - 1)^2, lam = 1 + 0.622 (1 - 0.30 sqrt(r/d) - 0.70 r/d)^4", opened = true, via = "equation as printed in the fluids 1.3.1 docstring of entrance_rounded" },
+]
+examples = [
+  { inputs = { D = 0.1, r_round = 0.01 }, expect = { K = 0.20291036655281347 }, tol = 1e-09, kind = "by-hand", origin = "r/D = 0.1 in the Rennels equation, evaluated by hand with plain arithmetic" },
+]
+
+[[entry]]
+id = "k-sudden-expansion"
+title = "Loss coefficient K of a sudden expansion (Borda-Carnot), on the velocity of the SMALL pipe"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "K", unit = "1", what = "loss coefficient on the velocity in the smaller pipe" }]
+filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
+equation = "K = (1 - (D_small/D_large)^2)^2"
+function = "losses.k_sudden_expansion"
+inputs = [{ symbol = "D_small", unit = "m", def = "" }, { symbol = "D_large", unit = "m", def = "" }]
+requires = [{ on = "D_small", min = 1e-09, note = "must be positive" }, { on = "D_large", min = 1e-09, note = "must be positive" }, { on = "D_large", min = 1e-09, note = "the large pipe must be larger than the small one" }]
+ranges = []
+accuracy = "Highly accurate for turbulent flow (fluids note); laminar flow loses more (Hooper form)"
+words_en = "sudden expansion abrupt enlargement area increase Borda Carnot loss coefficient K pipe diameter change"
+words_it = "allargamento brusco di sezione espansione improvvisa Borda Carnot coefficiente di perdita K cambio di diametro tubo"
+pitfalls = "K refers to the velocity in the SMALL pipe; on the large-pipe velocity multiply by (D_large/D_small)^-4. Turbulent flow; the pressure rise by deceleration is a separate (Bernoulli) term."
+source = [
+  { author = "Rennels and Hudson", year = 2012, title = "Pipe Flow: A Practical and Comprehensive Guide", ref = "Wiley (book), as cited in the fluids 1.3.1 docstring", eq = "K = (1 - beta^2)^2, beta = d1/d2", opened = true, via = "equation as printed in the fluids 1.3.1 docstring of diffuser_sharp (method Rennels)" },
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "momentum balance across the sudden expansion plus Bernoulli on the small-pipe velocity", opened = true, via = "textbook identity (Borda-Carnot), derived by hand" },
+]
+examples = [
+  { inputs = { D_small = 0.5, D_large = 1.0 }, expect = { K = 0.5625 }, tol = 1e-09, kind = "published", origin = "fluids docstring example diffuser_sharp(Di1=.5, Di2=1) = 0.5625; also (1 - 0.25)^2 by hand" },
+]
+
+[[entry]]
+id = "k-sudden-contraction"
+title = "Loss coefficient K of a sudden (sharp-edged) contraction, Rennels, on the velocity of the SMALL pipe"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "K", unit = "1", what = "loss coefficient on the velocity in the smaller (downstream) pipe" }]
+filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
+equation = "K = 0.0696 (1 - beta^5) lam^2 + (lam - 1)^2 ; lam = 1 + 0.622 (1 - 0.215 beta^2 - 0.785 beta^5) ; beta = D_small/D_large"
+function = "losses.k_sudden_contraction"
+inputs = [{ symbol = "D_small", unit = "m", def = "" }, { symbol = "D_large", unit = "m", def = "" }]
+requires = [{ on = "D_small", min = 1e-09, note = "must be positive" }, { on = "D_large", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Turbulent fit; a value of 0.5 is often used in practice (fluids note); laminar flow loses more (Hooper form)"
+words_en = "sudden contraction abrupt reduction area decrease reducer pipe diameter change loss coefficient K Rennels vena contracta"
+words_it = "restringimento brusco contrazione improvvisa riduzione di sezione riduttore coefficiente di perdita K Rennels vena contratta"
+pitfalls = "K refers to the velocity in the SMALL (downstream) pipe. Not the same as the expansion: contraction losses are smaller. Turbulent flow."
+source = [
+  { author = "Rennels and Hudson", year = 2012, title = "Pipe Flow: A Practical and Comprehensive Guide", ref = "Wiley (book), as cited in the fluids 1.3.1 docstring", eq = "K = 0.0696 (1 - beta^5) lam^2 + (lam - 1)^2, lam = 1 + 0.622 (1 - 0.215 beta^2 - 0.785 beta^5)", opened = true, via = "equation as printed in the fluids 1.3.1 docstring of contraction_sharp (method Rennels)" },
+]
+examples = [
+  { inputs = { D_small = 0.4, D_large = 1.0 }, expect = { K = 0.5301269161 }, tol = 1e-08, kind = "published", origin = "fluids docstring example contraction_sharp(Di1=1, Di2=0.4) = 0.5301269161" },
+]

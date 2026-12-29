@@ -1,0 +1,161 @@
+# Pump duty calculations (energy balance, definitions and dimensional analysis).
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Pumps: NPSH, power, affinity laws and cavitation number"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "equations are textbook identities derived by hand (energy balance, definitions, dimensional analysis); worked examples are arithmetic by hand; no book page was opened"
+
+[[entry]]
+id = "npsh-available"
+title = "Net positive suction head available (NPSHa) at a pump inlet from the suction vessel"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "NPSH_a", unit = "m", what = "net positive suction head available, metres of liquid" }]
+filters = { quantity = ["npsh", "cavitation"] }
+equation = "NPSH_a = (P - p_v)/(rho g) + h_s - h_f"
+function = "losses.npsh_available"
+inputs = [{ symbol = "P", unit = "Pa", def = "Absolute pressure on the free liquid surface of the suction vessel (101325 Pa for an open tank at sea level)." }, { symbol = "p_v", unit = "Pa", def = "" }, { symbol = "rho", unit = "kg/m^3", def = "" }, { symbol = "h_s", unit = "m", def = "" }, { symbol = "h_f", unit = "m", def = "Assumed 0 if not given: add the pipe friction and fitting losses of the suction line.", default = 0.0 }]
+requires = [{ on = "rho", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact energy balance; the uncertainty is in h_f and in p_v at the true liquid temperature"
+words_en = "NPSH available net positive suction head pump suction cavitation margin vapour pressure tank above below pump"
+words_it = "NPSH disponibile battente netto positivo all'aspirazione pompa cavitazione margine tensione di vapore serbatoio sopra sotto la pompa"
+pitfalls = "Pressures are ABSOLUTE; h_s is positive when the liquid surface is ABOVE the pump inlet; p_v is at the pumping temperature (it rises steeply with temperature); compare with NPSH required at the duty point plus a margin."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "Bernoulli from the free surface to the pump inlet, minus the vapour pressure head", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { P = 101325.0, p_v = 2339.0, rho = 998.0, h_s = 2.0, h_f = 0.5 }, expect = { NPSH_a = 11.613990887558439 }, tol = 1e-09, kind = "by-hand", origin = "(101325 - 2339)/(998 x 9.80665) + 2 - 0.5 by hand" },
+]
+
+[[entry]]
+id = "pump-power"
+title = "Pump hydraulic power and shaft power from flow, head and efficiency"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "P_hyd", unit = "W", what = "hydraulic power given to the liquid, rho g Q H" }, { name = "P_shaft", unit = "W", what = "shaft power, only when the efficiency eta is given" }]
+filters = { quantity = ["pump-power", "power"] }
+equation = "P_hyd = rho g Q H_head ; P_shaft = rho g Q H_head/eta"
+function = "losses.pump_power"
+inputs = [{ symbol = "rho", unit = "kg/m^3", def = "" }, { symbol = "Q", unit = "m^3/s", def = "" }, { symbol = "H_head", unit = "m", def = "" }, { symbol = "eta", unit = "1", def = "Pump efficiency as a fraction (0.7 for 70 %).", optional = true }]
+requires = [{ on = "rho", min = 1e-09, note = "must be positive" }, { on = "Q", min = 1e-09, note = "must be positive" }, { on = "H_head", min = 1e-09, note = "must be positive" }, { on = "eta", min = 1e-09, max = 1.0, note = "an efficiency is between 0 and 1" }]
+ranges = []
+accuracy = "Exact by definition; eta is the weak number (read it from the pump curve at the duty point)"
+words_en = "pump power hydraulic shaft absorbed power flow head efficiency motor sizing kW"
+words_it = "potenza pompa idraulica all'albero assorbita portata prevalenza rendimento motore dimensionamento kW"
+pitfalls = "Head H is the TOTAL head the pump adds (metres of liquid); eta is the pump alone; the motor and drive losses come on top (electrical power = P_shaft/eta_motor)."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "definition: power = weight flow x head, efficiency as the ratio of hydraulic to shaft power", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { rho = 998.0, Q = 0.01, H_head = 20.0, eta = 0.7 }, expect = { P_hyd = 1957.4073399999997, P_shaft = 2796.2961999999998 }, tol = 1e-09, kind = "by-hand", origin = "998 x 9.80665 x 0.01 x 20 = 1957.4 W hydraulic, divided by 0.7" },
+]
+
+[[entry]]
+id = "pump-affinity-speed"
+title = "Pump affinity laws for a change of speed (same pump): Q ~ N, H ~ N^2, P ~ N^3"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "Q_2", unit = "m^3/s", what = "flow at the new speed" }, { name = "H_2", unit = "m", what = "head at the new speed" }, { name = "P_2", unit = "W", what = "power at the new speed, only when the power is given" }]
+filters = { quantity = ["pump-power", "affinity"] }
+equation = "Q_2 = Q N_2/N ; H_2 = H_head (N_2/N)^2 ; P_2 = Pw (N_2/N)^3"
+function = "losses.affinity_speed"
+inputs = [{ symbol = "Q", unit = "m^3/s", def = "" }, { symbol = "H_head", unit = "m", def = "" }, { symbol = "N", unit = "1/s", def = "" }, { symbol = "N_2", unit = "1/s", def = "" }, { symbol = "Pw", unit = "W", def = "Power at the original speed.", optional = true }]
+requires = [{ on = "N", min = 1e-09, note = "must be positive" }, { on = "N_2", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Good for speed changes of a few tens of percent at constant efficiency; efficiency drops at large changes"
+words_en = "pump affinity laws speed change variable frequency drive flow head power cube law similarity VFD"
+words_it = "leggi di affinita pompa variazione di velocita inverter portata prevalenza potenza legge cubica similitudine"
+pitfalls = "Same pump, same fluid; the system curve does not move with speed, so the NEW duty point is where the new pump curve meets it, not simply Q x N2/N1 on the old system; N in rev/s, any consistent unit for the ratio."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "dimensional analysis of a pump at fixed diameter: Q ~ N, g H ~ N^2, P ~ N^3", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { Q = 0.02, H_head = 30.0, N = 25.0, N_2 = 30.0, Pw = 8000.0 }, expect = { Q_2 = 0.024, H_2 = 43.2, P_2 = 13824.0 }, tol = 1e-09, kind = "exact", origin = "ratio 1.2: 0.02 x 1.2, 30 x 1.44, 8000 x 1.728 by hand" },
+]
+
+[[entry]]
+id = "pump-affinity-diameter"
+title = "Pump similarity laws for speed and impeller diameter (geometrically similar pumps): Q ~ N D^3, H ~ N^2 D^2, P ~ N^3 D^5"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "Q_2", unit = "m^3/s", what = "flow of the similar pump" }, { name = "H_2", unit = "m", what = "head of the similar pump" }, { name = "P_2", unit = "W", what = "power of the similar pump, only when the power is given" }]
+filters = { quantity = ["pump-power", "affinity"] }
+equation = "Q_2 = Q (N_2/N) (Di_2/Di)^3 ; H_2 = H_head (N_2/N)^2 (Di_2/Di)^2 ; P_2 = Pw (N_2/N)^3 (Di_2/Di)^5"
+function = "losses.affinity_similar"
+inputs = [{ symbol = "Q", unit = "m^3/s", def = "" }, { symbol = "H_head", unit = "m", def = "" }, { symbol = "N", unit = "1/s", def = "" }, { symbol = "N_2", unit = "1/s", def = "" }, { symbol = "Di", unit = "m", def = "" }, { symbol = "Di_2", unit = "m", def = "" }, { symbol = "Pw", unit = "W", def = "Power of the original pump.", optional = true }]
+requires = [{ on = "N", min = 1e-09, note = "must be positive" }, { on = "N_2", min = 1e-09, note = "must be positive" }, { on = "Di", min = 1e-09, note = "must be positive" }, { on = "Di_2", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact for true geometric similarity at equal efficiency; scale effects make large pumps slightly more efficient"
+words_en = "pump similarity laws impeller diameter change scale up geometrically similar flow head power D cubed"
+words_it = "leggi di similitudine pompa diametro della girante cambio di diametro scala portata prevalenza potenza D alla quinta"
+pitfalls = "Needs a whole geometrically similar pump (all lengths scaled). Trimming the impeller of an existing casing does NOT follow these exponents exactly (the rule of thumb Q ~ D, H ~ D^2, P ~ D^3 is approximate and not verified here)."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "dimensional analysis: Q = psi N D^3, g H = phi N^2 D^2, P = lambda rho N^3 D^5", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { Q = 0.02, H_head = 30.0, N = 25.0, N_2 = 25.0, Di = 0.2, Di_2 = 0.25, Pw = 8000.0 }, expect = { Q_2 = 0.0390625, H_2 = 46.875, P_2 = 24414.0625 }, tol = 1e-09, kind = "exact", origin = "ratio 1.25 on the diameter at the same speed: 1.953125, 1.5625, 3.0517578125 by hand" },
+]
+
+[[entry]]
+id = "thoma-cavitation-number-pump"
+title = "Thoma cavitation number of a pump, sigma = NPSH_a / H"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "sigma_T", unit = "1", what = "Thoma number: available NPSH over the pump head" }]
+filters = { quantity = ["cavitation", "npsh"] }
+equation = "sigma_T = NPSH_a / H_head"
+function = "losses.thoma"
+inputs = [{ symbol = "NPSH_a", unit = "m", def = "" }, { symbol = "H_head", unit = "m", def = "" }]
+requires = [{ on = "NPSH_a", min = 1e-09, note = "must be positive" }, { on = "H_head", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact by definition; compare with the critical value of the pump (from its NPSH required curve)"
+words_en = "Thoma cavitation number sigma pump NPSH over head cavitation index critical sigma"
+words_it = "numero di Thoma cavitazione pompa sigma NPSH diviso prevalenza indice di cavitazione sigma critico"
+pitfalls = "The pump cavitates when sigma_T falls below the critical value of that pump at that duty point (NPSH_r/H); it is not a universal number."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "definition of the Thoma number", opened = true, via = "definition (textbook), derived by hand" },
+]
+examples = [
+  { inputs = { NPSH_a = 8.0, H_head = 40.0 }, expect = { sigma_T = 0.2 }, tol = 1e-12, kind = "exact", origin = "8/40 = 0.2 by hand" },
+]
+
+[[entry]]
+id = "cavitation-number-flow"
+title = "Cavitation number of a flow, sigma = (P - p_v)/(rho u^2/2)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "sigma_c", unit = "1", what = "cavitation number of the flow" }]
+filters = { quantity = ["cavitation"] }
+equation = "sigma_c = (P - p_v)/(0.5 rho u^2)"
+function = "losses.cavitation_number"
+inputs = [{ symbol = "P", unit = "Pa", def = "" }, { symbol = "p_v", unit = "Pa", def = "" }, { symbol = "rho", unit = "kg/m^3", def = "" }, { symbol = "u", unit = "m/s", def = "" }]
+requires = [{ on = "rho", min = 1e-09, note = "must be positive" }, { on = "u", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact by definition; the inception value of sigma depends on the body or valve"
+words_en = "cavitation number sigma flow valve orifice hydrofoil inception vapour pressure dynamic head"
+words_it = "numero di cavitazione sigma flusso valvola orifizio idrofoglio inizio cavitazione tensione di vapore pressione dinamica"
+pitfalls = "P is the ABSOLUTE reference pressure of the flow and u the reference velocity named by the source of the inception value you compare with."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "definition of the cavitation number", opened = true, via = "definition (textbook), derived by hand" },
+]
+examples = [
+  { inputs = { P = 200000.0, p_v = 2339.0, rho = 998.0, u = 10.0 }, expect = { sigma_c = 3.961142284569138 }, tol = 1e-09, kind = "by-hand", origin = "(200000 - 2339)/(0.5 x 998 x 100) by hand" },
+]

@@ -73,10 +73,53 @@ INSERT_REQUESTS: list[tuple[str, set[str]]] = [
     ("thin fin efficiency tanh", {"fin-efficiency-thin-strip"}),
 ]
 
+# Fluid fittings, pumps, stirred vessels, mechanics of materials, external convection and radiation: written BEFORE the
+# search rules were touched for these areas (first-run result is in the pull request); at least one id in the first 3.
+NEW_AREA_REQUESTS: list[tuple[str, set[str]]] = [
+    ("perdita di carico localizzata in una curva a 90 gradi", {"k-bend-rounded-rennels", "k-bend-rounded-crane"}),
+    ("loss coefficient of a sudden expansion in a pipe", {"k-sudden-expansion"}),
+    ("allargamento brusco di sezione, quanto vale la perdita", {"k-sudden-expansion"}),
+    ("K for a sharp edged pipe entrance from a tank", {"k-entrance-sharp"}),
+    ("coefficiente di perdita allo sbocco di un tubo in un serbatoio", {"k-exit-pipe-to-tank"}),
+    ("restringimento brusco da 100 a 50 mm, quanto vale K", {"k-sudden-contraction"}),
+    ("resistance coefficient of a gate valve fully open", {"k-valve-gate-open-crane"}),
+    ("valvola a globo, K equivalente", {"k-valve-globe-open-crane"}),
+    ("minor losses in a piping system, pressure drop from K", {"minor-loss-pressure-drop"}),
+    ("NPSH disponibile all'aspirazione della pompa", {"npsh-available"}),
+    ("will my pump cavitate? water at 60 C, tank 2 m above the pump", {"npsh-available", "thoma-cavitation-number-pump"}),
+    ("potenza assorbita da una pompa con rendimento 70%", {"pump-power"}),
+    ("pump affinity laws: flow and head when the speed changes", {"pump-affinity-speed"}),
+    ("leggi di similitudine della pompa, cambio il diametro della girante", {"pump-affinity-diameter"}),
+    ("cavitation number sigma", {"thoma-cavitation-number-pump", "cavitation-number-flow"}),
+    ("potenza di agitazione con turbina Rushton", {"power-number-turbulent-rushton", "impeller-power-from-power-number"}),
+    ("Reynolds della girante in un serbatoio agitato", {"impeller-reynolds"}),
+    ("velocita periferica della girante", {"impeller-tip-speed"}),
+    ("minimum stirring speed to suspend solids, Zwietering", {"njs-zwietering"}),
+    ("velocita minima per tenere in sospensione i solidi nel reattore agitato", {"njs-zwietering"}),
+    ("shear rate medio con agitatore, fluido non newtoniano, Metzner Otto", {"shear-rate-metzner-otto", "impeller-reynolds-power-law"}),
+    ("quanto tempo ci mette a miscelarsi un serbatoio agitato", {"blend-time-turbulent"}),
+    ("freccia massima di una trave a mensola con carico in punta", {"beam-cantilever-point-end"}),
+    ("deflection of a simply supported beam under uniform load", {"beam-simply-supported-udl"}),
+    ("momento di inerzia di una sezione rettangolare", {"section-rectangle"}),
+    ("second moment of area of a hollow tube", {"section-hollow-circle"}),
+    ("carico critico di Eulero di una colonna incernierata", {"euler-critical-load"}),
+    ("tensione circonferenziale in un tubo in pressione a parete sottile", {"thin-wall-cylinder-stress"}),
+    ("von Mises equivalent stress", {"von-mises-plane-stress", "von-mises-principal"}),
+    ("natural convection from a horizontal cylinder", {"nu-churchill-chu-horizontal-cylinder"}),
+    ("sforzo termico in una barra vincolata alle estremita", {"thermal-stress-restrained-bar"}),
+    ("tensione tangenziale in un albero cavo a torsione", {"torsion-round-shaft-stress"}),
+    ("Nusselt per un cilindro in flusso trasversale, Churchill Bernstein", {"nu-churchill-bernstein-cylinder"}),
+    ("convezione naturale su una lastra verticale", {"nu-churchill-chu-vertical-plate"}),
+    ("radiative heat loss of a hot pipe in a big room", {"radiation-small-body-in-surroundings"}),
+    ("raggio critico di isolamento", {"critical-insulation-radius-cylinder"}),
+    ("heat flow through a pipe wall, conduction", {"conduction-cylinder-wall"}),
+    ("stress in a thick walled cylinder under internal pressure, Lame", {"thick-wall-cylinder-lame"}),
+]
+
 NOT_IN_LIBRARY = [
     "boiling point of ethanol at 2 bar",
     "melting point of aluminium",
-    "deflection of a cantilever beam",
+    "fatigue life of a welded joint",
     "what is the capital of France",
 ]
 

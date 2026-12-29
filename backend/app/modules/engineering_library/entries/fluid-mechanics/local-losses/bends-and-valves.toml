@@ -1,0 +1,191 @@
+# Loss coefficients of bends and fully open valves (fluids 1.3.1, MIT).
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Local losses: bends and valves"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "equations read in the docstrings of the fluids 1.3.1 functions named in each source; worked examples are the docstring values or arithmetic by hand; the Crane and Rennels books themselves were not opened"
+
+[[entry]]
+id = "k-bend-rounded-rennels"
+title = "Loss coefficient K of a rounded bend (elbow), Rennels, any angle and radius"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "K", unit = "1", what = "loss coefficient of the bend, including its wall friction, on the pipe velocity" }]
+filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
+equation = "K = f_D alpha r/D + (0.10 + 2.4 f_D) sin(alpha/2) + 6.6 f_D (sqrt(sin(alpha/2)) + sin(alpha/2))/(r/D)^(4 alpha/pi)  (f_D from Re, smooth pipe)"
+equation_check = "reader"
+equation_check_note = "uses the friction factor of the pipe computed from Re inside the function (Colebrook, smooth)"
+function = "losses.k_bend_rennels"
+inputs = [{ symbol = "D", unit = "m", def = "" }, { symbol = "r_bend", unit = "m", def = "" }, { symbol = "bend_angle", unit = "deg", def = "" }, { symbol = "Re", unit = "1", def = "" }]
+requires = [{ on = "D", min = 1e-09, note = "must be positive" }, { on = "r_bend", min = 1e-09, note = "must be positive" }, { on = "Re", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "bend_angle", min = 0, max = 180, note = "Rennels developed it for 0-180 degrees" }]
+accuracy = "Fit to data, smooth pipe; Rennels is the basis of the fluids default, other methods (Ito, Miller, Crane) differ by tens of percent"
+words_en = "bend elbow rounded pipe 90 degrees angle radius of curvature loss coefficient K Rennels curve gomito"
+words_it = "curva gomito piegatura tubo 90 gradi angolo raggio di curvatura coefficiente di perdita K Rennels perdita localizzata"
+pitfalls = "bend_angle in DEGREES; r_bend is to the centreline; r_bend/D from 0.5 up; the K includes the friction of the bend as if straight, so do not count that length twice; smooth wall only."
+source = [
+  { author = "Rennels and Hudson", year = 2012, title = "Pipe Flow: A Practical and Comprehensive Guide", ref = "Wiley (book), as cited in the fluids 1.3.1 docstring", eq = "K = f alpha r/d + (0.10 + 2.4 f) sin(alpha/2) + 6.6 f (sqrt(sin(alpha/2)) + sin(alpha/2))/(r/d)^(4 alpha/pi)", opened = true, via = "equation as printed in the fluids 1.3.1 docstring of bend_rounded; f from Re (smooth) is computed there" },
+]
+examples = [
+  { inputs = { D = 4.02, r_bend = 20.0, bend_angle = 30.0, Re = 100000.0 }, expect = { K = 0.11519070808085191 }, tol = 1e-09, kind = "published", origin = "fluids docstring example bend_rounded(Di=4.020, rc=4.0*5, angle=30, Re=1E5)" },
+]
+
+[[entry]]
+id = "k-bend-rounded-crane"
+title = "Loss coefficient K of a rounded bend (elbow), Crane TP 410M interpolation"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "data"
+gives = [{ name = "K", unit = "1", what = "loss coefficient on the pipe velocity" }]
+filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
+equation = "K = Crane table of the multiplier of f_T against r/D, interpolated and extended to other angles (Chebyshev fit in fluids)"
+equation_check = "reader"
+equation_check_note = "tabulated data interpolated inside the function; no closed formula"
+function = "losses.k_bend_crane"
+inputs = [{ symbol = "D", unit = "m", def = "" }, { symbol = "r_bend", unit = "m", def = "" }, { symbol = "bend_angle", unit = "deg", def = "" }]
+requires = [{ on = "D", min = 1e-09, note = "must be positive" }, { on = "r_bend", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "bend_angle", min = 0, max = 180, note = "angles beyond 180 are not covered" }]
+accuracy = "Interpolation of tabulated values; the fluids note says it may or may not match other methods"
+words_en = "bend elbow rounded Crane TP 410 loss coefficient K radius of curvature angle 45 90 180 curva gomito"
+words_it = "curva gomito Crane TP 410 coefficiente di perdita K raggio di curvatura angolo 45 90 180 perdita localizzata"
+pitfalls = "bend_angle in DEGREES; the table is for turbulent flow in commercial steel; the angle extension is a fit, not a Crane value."
+source = [
+  { author = "Crane Co.", year = 2009, title = "Flow of Fluids Through Valves, Fittings, and Pipe (TP 410M)", ref = "Crane (book), as cited in the fluids 1.3.1 docstring", eq = "K from the table of friction-factor multipliers against r/d", opened = true, via = "as implemented and described in the fluids 1.3.1 docstring of bend_rounded_Crane" },
+]
+examples = [
+  { inputs = { D = 0.402, r_bend = 2.0, bend_angle = 30.0 }, expect = { K = 0.09321910015613409 }, tol = 1e-09, kind = "published", origin = "fluids docstring example bend_rounded_Crane(Di=.4020, rc=.4*5, angle=30)" },
+]
+
+[[entry]]
+id = "ft-crane-fully-turbulent-friction-factor"
+title = "Crane fully turbulent friction factor f_T of a nominal pipe size (used in the valve K values)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "data"
+gives = [{ name = "f_T", unit = "1", what = "Crane f_T of the size, for K = N f_T of valves and fittings" }]
+filters = { quantity = ["loss-coefficient", "friction-factor"], geometry = ["circular-tube"] }
+equation = "f_T = Crane table value of the nominal size (fitted in fluids)"
+equation_check = "reader"
+equation_check_note = "a fit of tabulated values (fluids ft_Crane), no closed formula"
+function = "losses.ft_crane"
+inputs = [{ symbol = "D", unit = "m", def = "" }]
+requires = [{ on = "D", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Reproduces the rounded table of Crane TP 410M; precise but not a measurement of any real pipe"
+words_en = "Crane f_T fully turbulent friction factor nominal size valve fitting K equals N times f_T"
+words_it = "fattore di attrito Crane f_T completamente turbolento diametro nominale valvola raccordo K uguale N per f_T"
+pitfalls = "Use it ONLY for the K of fittings in Crane's method; it is not the friction factor of the straight pipe."
+source = [
+  { author = "Crane Co.", year = 2009, title = "Flow of Fluids Through Valves, Fittings, and Pipe (TP 410M)", ref = "Crane (book), as cited in the fluids 1.3.1 docstring", eq = "table of f_T by nominal size (TP 410M)", opened = true, via = "as described in the fluids 1.3.1 docstring of ft_Crane, which reproduces the table" },
+]
+examples = [
+  { inputs = { D = 0.1 }, expect = { f_T = 0.01628845962146481 }, tol = 1e-09, kind = "published", origin = "fluids docstring example ft_Crane(.1) = 0.01628845962146481" },
+]
+
+[[entry]]
+id = "k-valve-gate-open-crane"
+title = "Loss coefficient K of a fully open full-bore gate valve, Crane (K = 8 f_T)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "K", unit = "1", what = "loss coefficient on the pipe velocity, valve fully open" }]
+filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
+equation = "K = 8 f_D"
+function = "losses.k_gate_open"
+inputs = [{ symbol = "D", unit = "m", def = "" }, { symbol = "f_D", unit = "1", def = "Fully turbulent friction factor f_T of the nominal size; if not given the Crane table value of D is used.", optional = true }]
+requires = [{ on = "D", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Crane's N x f_T rule; typical scatter between manufacturers is large (tens of percent)"
+words_en = "gate valve fully open full bore loss coefficient K Crane 8 fT wedge disc resistance"
+words_it = "valvola a saracinesca a passaggio pieno completamente aperta coefficiente di perdita K Crane 8 fT resistenza"
+pitfalls = "Fully open and fully turbulent flow only (not valid in laminar flow, where the loss is underestimated); K is on the pipe velocity. f_D here is the Crane f_T of the size, not the friction factor of the actual flow."
+source = [
+  { author = "Crane Co.", year = 2009, title = "Flow of Fluids Through Valves, Fittings, and Pipe (TP 410M)", ref = "Crane (book), as cited in the fluids 1.3.1 docstring", eq = "K = 8 f_T for beta = 1, theta = 0", opened = true, via = "equation as printed in the fluids 1.3.1 docstring; worked example uses its ft_Crane value" },
+]
+examples = [
+  { inputs = { D = 0.1 }, expect = { K = 0.13030767697171847 }, tol = 1e-09, kind = "by-hand", origin = "8 x 0.01628845962146481 (the f_T of D = 0.1 m printed in the fluids docstring of ft_Crane)" },
+]
+
+[[entry]]
+id = "k-valve-globe-open-crane"
+title = "Loss coefficient K of a fully open globe valve, Crane (K = 340 f_T)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "K", unit = "1", what = "loss coefficient on the pipe velocity, valve fully open" }]
+filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
+equation = "K = 340 f_D"
+function = "losses.k_globe_open"
+inputs = [{ symbol = "D", unit = "m", def = "" }, { symbol = "f_D", unit = "1", def = "Fully turbulent friction factor f_T of the nominal size; if not given the Crane table value of D is used.", optional = true }]
+requires = [{ on = "D", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Crane's N x f_T rule; typical scatter between manufacturers is large (tens of percent)"
+words_en = "globe valve fully open loss coefficient K Crane 340 fT stop valve resistance"
+words_it = "valvola a globo completamente aperta coefficiente di perdita K Crane 340 fT valvola di intercettazione resistenza"
+pitfalls = "Fully open and fully turbulent flow only (not valid in laminar flow, where the loss is underestimated); K is on the pipe velocity. f_D here is the Crane f_T of the size, not the friction factor of the actual flow."
+source = [
+  { author = "Crane Co.", year = 2009, title = "Flow of Fluids Through Valves, Fittings, and Pipe (TP 410M)", ref = "Crane (book), as cited in the fluids 1.3.1 docstring", eq = "K = 340 f_T for beta = 1", opened = true, via = "equation as printed in the fluids 1.3.1 docstring; worked example uses its ft_Crane value" },
+]
+examples = [
+  { inputs = { D = 0.1 }, expect = { K = 5.538076271298035 }, tol = 1e-09, kind = "by-hand", origin = "340 x 0.01628845962146481 (the f_T of D = 0.1 m printed in the fluids docstring of ft_Crane)" },
+]
+
+[[entry]]
+id = "k-valve-ball-open-crane"
+title = "Loss coefficient K of a fully open full-bore ball valve, Crane (K = 3 f_T)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "K", unit = "1", what = "loss coefficient on the pipe velocity, valve fully open" }]
+filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
+equation = "K = 3 f_D"
+function = "losses.k_ball_open"
+inputs = [{ symbol = "D", unit = "m", def = "" }, { symbol = "f_D", unit = "1", def = "Fully turbulent friction factor f_T of the nominal size; if not given the Crane table value of D is used.", optional = true }]
+requires = [{ on = "D", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Crane's N x f_T rule; typical scatter between manufacturers is large (tens of percent)"
+words_en = "ball valve fully open full bore loss coefficient K Crane 3 fT resistance"
+words_it = "valvola a sfera completamente aperta passaggio pieno coefficiente di perdita K Crane 3 fT resistenza"
+pitfalls = "Fully open and fully turbulent flow only (not valid in laminar flow, where the loss is underestimated); K is on the pipe velocity. f_D here is the Crane f_T of the size, not the friction factor of the actual flow."
+source = [
+  { author = "Crane Co.", year = 2009, title = "Flow of Fluids Through Valves, Fittings, and Pipe (TP 410M)", ref = "Crane (book), as cited in the fluids 1.3.1 docstring", eq = "K = 3 f_T for beta = 1", opened = true, via = "equation as printed in the fluids 1.3.1 docstring; worked example uses its ft_Crane value" },
+]
+examples = [
+  { inputs = { D = 0.1 }, expect = { K = 0.048865378864394425 }, tol = 1e-09, kind = "by-hand", origin = "3 x 0.01628845962146481 (the f_T of D = 0.1 m printed in the fluids docstring of ft_Crane)" },
+]
+
+[[entry]]
+id = "k-valve-swing-check-crane"
+title = "Loss coefficient K of a swing check valve (non-return), Crane (50 f_T straight, 100 f_T angled)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "K", unit = "1", what = "straight-through swing check valve, N = 50" }, { name = "K_angled", unit = "1", what = "angled swing check valve, N = 100" }]
+filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
+equation = "K = 50 f_D ; K_angled = 100 f_D"
+function = "losses.k_swing_check"
+inputs = [{ symbol = "D", unit = "m", def = "" }, { symbol = "f_D", unit = "1", def = "Fully turbulent friction factor f_T of the nominal size; if not given the Crane table value of D is used.", optional = true }]
+requires = [{ on = "D", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Crane's N x f_T rule; scatter between designs is large"
+words_en = "swing check valve non return valve loss coefficient K Crane 50 fT 100 fT clack valvola di ritegno"
+words_it = "valvola di ritegno a clapet non ritorno coefficiente di perdita K Crane 50 fT 100 fT perdita localizzata"
+pitfalls = "Valve fully open and flow turbulent; below the opening velocity of the valve the loss is much larger. f_D here is Crane's f_T of the size."
+source = [
+  { author = "Crane Co.", year = 2009, title = "Flow of Fluids Through Valves, Fittings, and Pipe (TP 410M)", ref = "Crane (book), as cited in the fluids 1.3.1 docstring", eq = "K = N f_T, N = 100 angled and 50 straight", opened = true, via = "equation as printed in the fluids 1.3.1 docstring of K_swing_check_valve_Crane" },
+]
+examples = [
+  { inputs = { D = 0.1 }, expect = { K = 0.8144229810732404, K_angled = 1.6288459621464808 }, tol = 1e-09, kind = "by-hand", origin = "50 and 100 x 0.01628845962146481 (f_T of 0.1 m, fluids docstring of ft_Crane)" },
+]

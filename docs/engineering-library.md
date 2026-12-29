@@ -45,8 +45,11 @@ Read from the rendered pages 4, 11 and 12; its sections are the checklist of tra
 | Important correlations: heat (tube) | laminar 3.66, turbulent 0.027 Re^0.8 Pr^(1/3) covered, with the entry-region and other tube correlations |
 | Important correlations: species, combined, flow around bodies | missing (branch `mass-transfer` planned, empty) |
 | Drag and friction: Fanning in tubes, laminar, Blasius, McAdams | covered (Darcy convention, 4f) |
-| Drag and friction: drag coefficients, local restrictions, impellers, hydraulic diameters | missing (local restrictions and impellers follow in the next slice) |
-| Microscopic and macroscopic balances; non-stationary transport; radiation; mathematics | missing |
+| Drag and friction: local restrictions (bends, section changes, valves), pumps (NPSH, power, affinity), stirred vessels (power, Reynolds, suspension, shear, blend time) | covered, all `reviewed` |
+| Drag coefficients, hydraulic diameters, conical contractions and diffusers, butterfly valves, laminar blend time | missing |
+| Mechanics of materials: beams, sections, buckling, pressure vessels, shafts, von Mises, thermal stress | covered, all `reviewed` (derived here, no book page opened) |
+| External convection (cylinder crossflow, flat plate, natural convection), radiation of a small body, cylinder-wall conduction, critical radius | covered, all `reviewed` |
+| Microscopic and macroscopic balances; non-stationary transport; mathematics | missing |
 | Properties of materials (water, air, other fluids) | missing (branch `properties` planned, empty) |
 
 ## Inserts and fins
