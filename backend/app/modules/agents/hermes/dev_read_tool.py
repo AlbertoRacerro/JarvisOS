@@ -369,7 +369,10 @@ def _handle_activity(args: dict[str, Any]) -> dict[str, Any]:
 
     Each source describes itself there once, for the screen: a new solver listed there is told here too, to any model."""
     if key := args.get("key"):
-        return {"op": "activity", "key": key, **activity.detail(str(key)).model_dump(exclude_none=True)}
+        found = activity.detail(str(key)).model_dump(exclude_none=True)
+        if found["state"] == "ok" and not found["lines"]:
+            found["lines"] = "its log is still empty"
+        return {"op": "activity", "key": key, **found}
     seen = activity.read()
     ended: dict[tuple[str, str], dict[str, Any]] = {}
     rows = [*seen.rows, *seen.downloads]
