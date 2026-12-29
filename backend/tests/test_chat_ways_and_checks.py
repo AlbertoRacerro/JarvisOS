@@ -22,7 +22,6 @@ from app.modules.agents.hermes.ways import (
     NEEDS,
     WAYS,
     WAYS_EVENT,
-    criticism,
     interaction_ways,
     previous_ways,
     recognise_ways,
@@ -158,15 +157,6 @@ def test_looking_for_something_to_buy_is_work_and_opening_a_screen_is_not() -> N
 def test_quantities_are_seen_with_their_english_names() -> None:
     for text in ("3 metres", "200 litres", "40 watts", "250 euros", "$270", "12 percent", "28 degrees"):
         assert checks._QUANTITY.search(checks._MARKUP.sub("", text)), text
-
-
-def test_a_critic_sees_the_users_words_and_a_silent_one_changes_nothing() -> None:
-    seen: list[dict[str, Any]] = []
-    said = criticism("am I naive?", ["I want a wet cloth on the tank"], "SHEET", runner=_model([" It fails at night. "], seen),
-                     route_class="local:x", workspace_id="w", session="s")
-    assert said == "It fails at night."
-    assert "wet cloth" in seen[0]["user_prompt"] and "SHEET" in seen[0]["user_prompt"]
-    assert criticism("q", [], None, runner=lambda **_: _reply("x", "failed"), route_class=None, workspace_id=None, session="s") is None
 
 
 def test_in_a_conversation_a_short_reply_is_the_answer_and_an_announcement_is_not(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -357,6 +347,7 @@ def test_the_users_question_interrupts_the_check_which_then_starts_again(monkeyp
         free.set()
         time.sleep(0.2)
         assert len(calls) == 1  # nothing is asked while the user waits for an answer
+    assert calls[0]["max_output_tokens"] == checks.BEHIND_TOKENS and calls[0]["metadata"]["keeps_limit"] == "true"
     _wait(interaction.id, "done")
     assert len(calls) == 3
 
@@ -521,6 +512,7 @@ def test_work_behind_the_conversation_waits_for_the_answer_and_starts_again_when
         assert len(calls) == 1 and not replies  # nothing is asked while the user waits
     work.join(5)
     assert len(calls) == 2 and replies[0].status == "success"
+    assert calls[0]["max_output_tokens"] == checks.BEHIND_TOKENS and calls[0]["metadata"]["keeps_limit"] == "true"
 
 
 def test_a_failure_of_its_own_is_not_repeated() -> None:

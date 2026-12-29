@@ -613,6 +613,7 @@ def _submit_hermes_interaction(
             private = is_document_thread(thread_id)
             if private:
                 worker.isolate_documents()
+            worker.active_interaction_id = interaction_id  # Stop works while the worker starts, too
             _ensure_hermes_thread_session(worker, thread_id=thread_id, workspace_id=workspace_id, role_id=payload.role_id)
             blocks = list(context_blocks or [])
             image_kwargs: dict[str, Any] = {"images": images} if images else {}
@@ -936,14 +937,6 @@ def _run_work_turn(
         sheets = method_sheets_text(prompt)
         if sheets:
             blocks.append({"source": "jarvis:method-sheets", "content": sheets})
-        if "challenge" in ways:
-            sheet = next((str(item["content"]) for item in blocks if item.get("source") == PROJECT_SHEET_SOURCE), None)
-            objections = worker.independent_criticism(prompt, sheet)
-            _end_if_stopped(worker, interaction_id)
-            if objections:
-                blocks.append({"source": "jarvis:independent-criticism", "content": (
-                    "Objections by a reader who saw the user's words but none of your answers. Weigh each one: use what "
-                    f"holds, drop what does not.\n{objections}")})
     at_hand = list(ways or ())
     if ways is not None:
         with open_sqlite_connection(read_only=True) as connection:
@@ -1135,6 +1128,7 @@ def _ensure_hermes_thread_session(worker: HermesSupervisor, *, thread_id: str, w
     from app.modules.agents.hermes.roles import get_role
     from app.modules.agents.hermes.supervisor import (
         UPSTREAM_REVISION,
+        WORKER_READY_SECONDS,
         bind_session,
         current_mapping,
         durable_history,
@@ -1162,7 +1156,7 @@ def _ensure_hermes_thread_session(worker: HermesSupervisor, *, thread_id: str, w
     bind_id = str(uuid4())
     worker._send({"type": "bind", "id": bind_id, "session_ref": ref.model_dump(mode="json"),
                   "history": history})
-    if worker._await(bind_id, timeout=30).get("type") != "ack":
+    if worker._await(bind_id, timeout=WORKER_READY_SECONDS).get("type") != "ack":
         raise RuntimeError("Hermes session bind failed")
     worker.last_error = None
 

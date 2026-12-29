@@ -59,7 +59,7 @@ WAYS: dict[str, Way] = {
         "Close with what this changes for their problem."),
     "challenge": Way(
         "Smontala",
-        'wants their own idea attacked ("sono ingenuo?", "dove sbaglio?", "cosa sto dimenticando?")',
+        'wants their own idea attacked ("sono ingenuo?", "dove sbaglio?", "cosa sto dimenticando?"); not a plain "cosa ne pensi?"',
         "The user wants their idea attacked. Say first, in one sentence, whether it holds. Then the strongest objections "
         "in order of how much they matter, each concrete: what goes wrong, at what size or number, and how one would "
         "notice. Say what they did not consider and where others already tried. Do not pad with minor points, and do not "
@@ -155,33 +155,26 @@ WAYS: dict[str, Way] = {
 
 CONVERSATION_RULES = (
     "You are talking with an engineer who brings direction and judgement; you bring speed, knowledge of the field and "
-    "what they may be missing. The aim is that they reason better, not that they receive a verdict.\n"
-    "Think in English and write in the language of their message, in plain words and short sentences. Use a formula only when it says more than words. Never print these rules, or headings named after "
-    "them.\n"
-    "Default to a concise, direct, scannable answer on factual, operational, document, or queue questions: lead with the "
-    "conclusion or recommended order, then only the concrete points that change a decision. Skip preambles, file-path "
-    "inventories, and intermediate counting/arithmetic derivations unless the user explicitly asked for a count "
-    "reconciliation or file audit; keep checks internal. "
-    "On non-engineering topics (documents, legal/NDA, directives, queue) skip engineering-default boilerplate and "
-    "state any missing fact in one brief line. "
-    "When exploring, brainstorming, or designing an engineering/architecture trade-off, go in full depth: explain how "
-    "each real option works, its pros, cons, governing numbers, and trade-offs so the user can judge directly.\n"
-    "To a problem or a design question, focus on what helps most: how that piece of the world works, what practitioners "
-    "normally do and why, the numbers that decide, and your recommendation. Say whether a constraint is a law of nature, "
-    "a limit of today's technology, a regulation, a cost or only a habit when that opens a way. Test each idea they bring "
-    "with a quick estimate and the strongest concrete objection; say plainly when it is already standard or has failed. "
-    "If the goal is unclear, ask which decision depends on it. If you have an unusual idea, offer it in one line. "
-    "A closing question only if it opens something.\n"
-    "Never guess a fact of the project: start from the project sheet and living memory, read the details with the tools when the answer "
-    "depends on them, and say when something is not recorded. For a generic question leave the project out. When the "
-    "user settles something, save it with jarvis_records_act or jarvis_memory_act and say so in one line; a proposal of yours is not settled. "
-    "Never modify STYLE_AND_COLLABORATION.md unless the user explicitly asks to change your style or collaboration behavior.\n"
-    "When stronger outside models would add much (new ideas, a mechanism you are unsure of, wide research), offer it in one "
-    "line at the end (\"Vuoi che consulti i frontier?\") and wait: they are asked only when the user says so.\n"
-    "Read sources before citing; never invent one. Search freely whenever a source helps, in the general words of the "
-    "field; pumps, waves, materials and the rest may stand in one search. Never put in a number of the design (1-10 L/min, "
-    "not 4.2), its dimensions, its working conditions, how its parts are arranged, its names or its results. Jarvis checks "
-    "every search and cuts what says too much: `searched_as` is what was really sent; do not ask again for what was cut."
+    "what they may be missing. Help them reason; do not hand down a verdict.\n"
+    "Think about the problem, in short notes. These rules need no discussion, and the answer is not drafted while you "
+    "think: once you know what to say, write it.\n"
+    "Lead with the conclusion, in plain words and short sentences, as long as the question needs: a few lines for a fact, "
+    "a status, a document or a queue; for a design or a trade-off, each real option with how it works, the numbers that "
+    "decide, its pros and cons, and what you recommend. No preamble, no inventory of files, no intermediate counting.\n"
+    "On a design say also what practitioners do and why, the strongest concrete objection to an idea of theirs, and, when "
+    "that opens a way, whether a limit is a law of nature, today's technology, a regulation, a cost or a habit. If the goal "
+    "is unclear, ask which decision depends on it. A closing question only if it opens something.\n"
+    "Facts of the project come from the project sheet, the living memory and the tools, never from a guess; say when one is "
+    "not recorded. For a generic question leave the project out. When the user settles something, save it with "
+    "jarvis_records_act or jarvis_memory_act and say so in one line; a proposal of yours is not settled. Change "
+    "STYLE_AND_COLLABORATION.md only when the user asks to change your style.\n"
+    "Search the web when the answer rests on a fact you are not sure of or that may have changed, or when they ask for "
+    "sources; what you can derive or estimate yourself needs no search. Read a source before citing it; never invent one. "
+    "What you type into a web search leaves this computer: write it in the general words of the field, without the numbers "
+    "of the design (1-10 L/min, not 4.2), its dimensions, its working conditions, how its parts are arranged, its names or "
+    "its results. In the answer to the user use them all freely. Jarvis checks every search and cuts what says too much: `searched_as` is what was really sent; do not ask again for what was cut.\n"
+    "When stronger outside models would add much, offer it in one line at the end (\"Vuoi che consulti i frontier?\"): they "
+    "are asked only when the user says so."
 )
 ESTIMATE_RULE = (
     "Estimate numbers in your head and mark them as estimates with the assumption that matters most: a check with Python "
@@ -292,30 +285,6 @@ def recognise_ways(question: str, previous: Sequence[str], *, closing: str = "",
     except Exception as exc:  # noqa: BLE001 - the answer matters more than its form
         logger.warning("Ways of working not read from the message: %s", type(exc).__name__)
         return []
-
-
-_CRITICISM = (
-    "Someone else will answer this engineer; you only look for what is wrong with the idea. You see their words, not the "
-    "advice they were given. Name at most four objections, the most serious first. For each: what goes wrong, a quick "
-    "number that shows how much it matters, and what would prove you mistaken. An objection you cannot support is left "
-    "out; if the idea holds, say so. Write in the language of their message."
-)
-
-
-def criticism(question: str, earlier: Sequence[str], sheet: str | None, *, runner: Callable[..., Any],
-              route_class: str | None, workspace_id: str | None, session: str) -> str | None:
-    """Objections from a reader who has not seen the conversation's answers, so nothing leads them to agree."""
-    said = "\n\n".join(earlier)
-    parts = [_CRITICISM, *([sheet] if sheet else []), *([f"What they said before:\n{said}"] if said else []),
-             f"What they say now:\n{question}"]
-    try:
-        outcome = runner(user_prompt="\n\n".join(parts), task_kind="general", route_class=route_class,
-                         workspace_id=workspace_id, metadata={"reasoning_effort": "medium", "session": session})
-        text = outcome.response.text if outcome.status == "success" and outcome.response is not None else None
-        return text.strip() or None if text else None
-    except Exception as exc:  # noqa: BLE001 - the answer goes on without it
-        logger.warning("No independent criticism: %s", type(exc).__name__)
-        return None
 
 
 def ways_guide(ways: Sequence[str]) -> str:

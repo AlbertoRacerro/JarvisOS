@@ -77,7 +77,6 @@ from app.modules.agents.hermes.ways import (
     ENOUGH_SEARCHING_STEPS,
     ESTIMATE_RULE,
     WAYS_EVENT,
-    criticism,
     needs_number_check,
     previous_ways,
     recognise_ways,
@@ -157,6 +156,7 @@ INTERMEDIATE_PROSE_INSTRUCTIONS = (
 logger = logging.getLogger(__name__)
 
 UPSTREAM_REVISION = "a6a705983d77be85fa50121eb5f7768f4f6c321d"
+WORKER_READY_SECONDS = 90  # a busy computer starts it slowly; one that crashed is known at once
 _MAPPING_EVENT = "hermes.session_bound"
 _AGENT_EVENT = "hermes.agent_event"
 _CONTROL_EVENT = "hermes.control"
@@ -2476,7 +2476,11 @@ class HermesSupervisor:
             self.expected_worker_exit = False
             self.responses.clear()
         threading.Thread(target=self._read_worker, args=(self.process,), daemon=True).start()
-        ready = self._await("ready", timeout=30)
+        try:
+            ready = self._await("ready", timeout=WORKER_READY_SECONDS)
+        except RuntimeError:
+            self.process.kill()  # the next message starts a new one instead of waiting for this one
+            raise
         if ready.get("type") != "ready" or ready.get("upstream_revision") != UPSTREAM_REVISION:
             self.process.kill()
             raise RuntimeError("Hermes worker revision/health check failed")
@@ -3156,7 +3160,7 @@ class HermesSupervisor:
             elif self.session != ref:
                 bind_id = str(uuid4())
                 self._send({"type": "bind", "id": bind_id, "session_ref": ref.model_dump(mode="json")})
-                if self._await(bind_id, timeout=30).get("type") != "ack":
+                if self._await(bind_id, timeout=WORKER_READY_SECONDS).get("type") != "ack":
                     raise RuntimeError("Hermes session switch failed")
             if command.kind == "interrupt":
                 self.cancelled.add(ref.hermes_session_id)
@@ -3209,7 +3213,7 @@ class HermesSupervisor:
                                          thread_sessions(connection, old.jarvis_thread_id))]
         self._send({"type": "bind", "id": request_id, "session_ref": self.session.model_dump(mode="json"),
                     "history": history})
-        if self._await(request_id, timeout=30).get("type") != "ack":
+        if self._await(request_id, timeout=WORKER_READY_SECONDS).get("type") != "ack":
             raise RuntimeError("Hermes recovery bind failed")
 
     def selected_turn_route(self) -> str | None:
@@ -3334,18 +3338,6 @@ class HermesSupervisor:
                               on_effort=lambda effort: setattr(self, "read_effort", effort))
         self._record_turn_event(interaction_id, WAYS_EVENT, {"ways": ways})
         return ways
-
-    def independent_criticism(self, prompt: str, sheet: str | None) -> str | None:
-        """What a reader finds wrong who knows the user's words but not what Jarvis answered to them."""
-        assert self.session is not None
-        try:
-            with open_sqlite_connection() as connection:
-                earlier = durable_history(connection, self.session.jarvis_thread_id)
-        except sqlite3.OperationalError:
-            earlier = []
-        return criticism(prompt, [item["content"] for item in earlier if item["role"] == "user"][-4:], sheet,
-                         runner=self.runner, route_class=self.selected_turn_route(),
-                         workspace_id=self.session.workspace_id, session=chat_session(self.session.jarvis_thread_id))
 
     def _show_activity(self, text: str) -> None:
         """What the person waiting reads while no tool runs."""

@@ -32,6 +32,7 @@ NUMBER_CHECK_SOURCE = "jarvis:number-check"
 SESSION = "jarvis-number-check"
 BEHIND_SESSION = "jarvis-bg-capture"  # everything else done behind the conversation
 MAX_INTERRUPTIONS = 8
+BEHIND_TOKENS = 5_000  # nobody sees this work, so nobody can end it: one check once wrote 20,000 tokens in eight minutes
 _QUANTITY = re.compile(
     r"[€$]\s?\d|\d[\d.,]*\s*(?:%|‰|€|°\s?[CF]|(?:[kMGTcdmµμn]?(?:Wh|W|J|Pa|V|A|N|g|m|L|l|mol|Hz|s|bar)|K|t|h|min|rpm|cP|psi|ppm"
     r"|or[ae]|giorn[oi]|minut[oi]|second[oi]|metr[oi]|litr[oi]|grad[oi]|watts?|euros?|dollars?|percent|(?:milli|centi|kilo)?met(?:er|re)s?|lit(?:er|re)s?|degrees?|hours?|days?|minutes?|seconds?)"
@@ -141,6 +142,8 @@ def _abort_current() -> None:
 def when_free(runner: Callable[..., Any]) -> Callable[..., Any]:
     """The same requests, for work nobody waits for: made while no question is being answered, and again if one cut them short."""
     def ask(**request: Any) -> Any:
+        request.setdefault("max_output_tokens", BEHIND_TOKENS)
+        request["metadata"] = {**(request.get("metadata") or {}), "keeps_limit": "true"}
         for _ in range(MAX_INTERRUPTIONS):
             with _state:
                 _state.wait_for(lambda: not _users)
@@ -230,12 +233,15 @@ def _ask(job: _Job, prompt: str, schema: dict[str, object] | None = None, effort
     if _interrupted:
         raise _Interrupted
     outcome = job.runner(user_prompt=prompt, task_kind="general", route_class=job.route_class, workspace_id=job.workspace_id,
-                         metadata={"reasoning_effort": effort, "session": SESSION},
+                         max_output_tokens=BEHIND_TOKENS,
+                         metadata={"reasoning_effort": effort, "session": SESSION, "keeps_limit": "true"},
                          **({"structured_output_schema": schema} if schema else {}))
     if _interrupted:
         raise _Interrupted
     if outcome.status != "success" or outcome.response is None or not outcome.response.text:
         raise RuntimeError("no reply from the model")
+    if outcome.response.finish_reason == "length":
+        raise RuntimeError("the reply was cut at its limit")
     return str(outcome.response.text)
 
 
