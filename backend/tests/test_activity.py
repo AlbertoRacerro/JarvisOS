@@ -162,6 +162,19 @@ def _parse_ok(value: str | None) -> bool:
     return value is not None and NOW - activity._parse(value) < timedelta(hours=24)  # type: ignore[operator]
 
 
+def test_what_still_runs_is_never_pushed_out_by_what_ended_later(control: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def rows(state: activity.State, minutes: list[int]) -> list[activity.ActivityRow]:
+        return [activity.ActivityRow(key=f"{state}:{n}", kind="job", title="Un calcolo", runner="motore locale", started_at=stamp(n),
+                                     ended_at=None, state=state, state_word=state, progress=None, step=None, outcome=None,
+                                     links=[]) for n in minutes]
+
+    monkeypatch.setattr(activity, "SOURCES", (
+        ("jobs", "Calcoli", lambda *_a: rows("running", [600])),
+        ("ai_errors", "Errori", lambda *_a: rows("failed", list(range(1, 80))))))
+    seen = activity.read(NOW)
+    assert len(seen.rows) == activity.MAX_ROWS and seen.rows[-1].key == "running:600" and seen.running == 1
+
+
 def test_failing_source_is_a_group_not_an_error(control: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_dynamic()
     seed_sql()

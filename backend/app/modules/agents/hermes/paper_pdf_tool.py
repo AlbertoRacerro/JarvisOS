@@ -33,6 +33,7 @@ from app.modules.agents.hermes.ip_boundary import (
     check_sensitivity_floor,
     sanitize_text,
 )
+from app.modules.agents.hermes.refusals import note_kept_in
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 from app.modules.memory.pdf_text import PdfTextError, read_pdf_pages
 
@@ -770,6 +771,7 @@ def dispatch_paper_pdf_tool(
     )
     if result.get("error"):
         if result["error"] == "egress_blocked_private_content":
+            note_kept_in(call.call_id, result)
             return None, "egress_pack_blocked"
         if result["error"] in {"invalid_doi", "invalid_pages"}:
             return None, "invalid_arguments"

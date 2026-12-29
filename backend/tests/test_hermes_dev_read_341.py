@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.modules.agents.hermes import broker_mcp
+from app.modules.agents.hermes import broker_mcp, dev_read_tool
 from app.modules.agents.hermes.dev_read_tool import dispatch_dev_read_tool
 from app.modules.agents.hermes.supervisor import (
     _HERMES_DEV_READ_CAPABILITY,
@@ -97,7 +97,8 @@ def test_dev_read_tool_registered_in_allowlists_and_broker() -> None:
     assert schema["additionalProperties"] is False
     assert schema["required"] == ["grant_id", "op"]
     assert set(schema["properties"]["op"]["enum"]) == {
-        "specs", "spec_text", "recent_work", "plan", "supervisor", "directives", "quotas", "runtime_health",
+        "specs", "spec_text", "recent_work", "plan", "supervisor", "activity", "directives", "quotas",
+        "runtime_health",
     }
     assert schema["properties"]["limit"]["minimum"] == 1
     assert schema["properties"]["limit"]["maximum"] == 50
@@ -378,8 +379,8 @@ def test_op_supervisor_scrubs_secrets_and_paths(monkeypatch: pytest.MonkeyPatch)
         "state": "running",
         "mission": "Deploying at /home/example/src/worktrees/k341impl",
         "home_path": str(Path.home() / "secret_dir"),
-        "key": "sk-live-1234567890abcdef1234567890",
-        "safe_value": 42,
+        "problems": ["key sk-live-1234567890abcdef1234567890 at " + str(Path.home() / "secret_dir")],
+        "open_questions": ["42?"],
     }
     monkeypatch.setattr(relay_monitor, "snapshot", lambda: fake_snapshot)
 
@@ -391,7 +392,33 @@ def test_op_supervisor_scrubs_secrets_and_paths(monkeypatch: pytest.MonkeyPatch)
     assert str(Path.home()) not in json.dumps(res)
     # Ensure raw secret is scrubbed
     assert "sk-live-1234567890abcdef1234567890" not in json.dumps(res)
-    assert res["safe_value"] == 42
+    assert "REDACTED_SECRET" in json.dumps(res) and res["open_questions"] == ["42?"]
+
+
+def test_op_supervisor_says_what_it_is_doing_and_not_its_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime.now(UTC)
+    monkeypatch.setattr(relay_monitor, "recent_snapshot", lambda: {
+        "state": "paused", "reason": "maintainer_stop", "problems": [],
+        "turn": {"at": (now - timedelta(minutes=50)).isoformat(), "reason": "Checkpoint written.", "next_step": "Checkpoint written."},
+        "workers": [{"id": "j-1", "label": "long case", "spec": "507", "calculation": True,
+                     "started_at": (now - timedelta(hours=7, minutes=5)).isoformat().replace("+00:00", "Z")}]})
+    monkeypatch.setattr(relay_monitor, "timeline", lambda *_a, **_k: pytest.fail("the terminal of a paused supervisor"))
+
+    res, _ = dispatch_dev_read_tool(_make_call({"op": "supervisor"}), "workspace-test", "err")
+
+    assert res is not None and res["reason"] == "paused by the user" and "problems" not in res
+    assert res["running_now"][0]["running_for"].startswith("7 h ") and "goes on during a pause" in res["running_now"][0]["kind"]
+    assert res["last_report"] == {"ago": "50 min", "text": "Checkpoint written."} and "plan" in res
+
+    said = [{"kind": "message", "text": "I read the queue."}, {"kind": "output", "text": "noise"}]
+    monkeypatch.setattr(relay_monitor, "recent_snapshot", lambda: {
+        "state": "waiting", "workers": [], "wait_kind": "quota", "wait_until": "2026-12-29T08:00:00Z", "waiting_since": now.isoformat()})
+    pages = {None: {"items": [{"kind": "message", "text": "An old one."}] * 6, "cursor": "p2", "more": True},
+             "p2": {"items": said * 4, "cursor": "p3", "more": False}}
+    monkeypatch.setattr(relay_monitor, "timeline", lambda cursor, **_k: pages[cursor])
+    res, _ = dispatch_dev_read_tool(_make_call({"op": "supervisor"}), "workspace-test", "err")
+    assert res is not None and res["waiting_for"] == {"what": "quota", "since_ago": "0 min", "until": "2026-12-29T08:00:00Z"}
+    assert res["said_last"] == ["I read the queue."] * 4
 
 
 def test_op_supervisor_tells_the_last_days_in_one_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -670,9 +697,35 @@ def test_turn_grant_issuance_and_prompt_guidance() -> None:
 
     # Verify guidance mentions grant_id, ops, and instructions to check live state
     assert f"dev_read_grant_id={dev_grant.grant_id}" in text
-    assert "specs, spec_text, recent_work, plan, supervisor, directives, quotas, runtime_health" in text
+    assert "specs, spec_text, recent_work, plan, supervisor, activity, directives, quotas, runtime_health" in text
     assert "Use jarvis_dev_read to inspect live development" in text
 
     # Verify THREAD_AUTHORITY_INSTRUCTIONS instructs using read-only tools before stating no access
     assert "jarvis_dev_read" in context_builder.THREAD_AUTHORITY_INSTRUCTIONS
     assert "jarvis_retrieval_query" in context_builder.THREAD_AUTHORITY_INSTRUCTIONS
+
+
+def test_op_activity_tells_everything_once_and_says_when_there_is_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.coding import activity
+
+    def row(key: str, state: Any, word: str, **more: Any) -> activity.ActivityRow:
+        return activity.ActivityRow(**{"key": key, "kind": "job", "title": f"Calcolo {key[:1]}", "runner": "motore locale", "started_at": None,
+                                       "ended_at": None, "state": state, "state_word": word, "progress": None, "step": None,
+                                       "outcome": None, "links": [], **more})
+
+    def panel(*rows: activity.ActivityRow, groups: Any = ()) -> activity.ActivityRead:
+        return activity.ActivityRead(generated_at="", running=0, rows=list(rows), groups=list(groups), downloads=[], waits=[],
+                                     quota=activity.ActivityQuota(state="ok", pools=[]), downloads_empty="")
+
+    monkeypatch.setattr(activity, "read", lambda: panel(
+        row("a1", "running", "in corso", progress=activity.ActivityProgress(done=3, total=10, unit="s")),
+        row("c1", "unknown", "in attesa di una tua verifica"),
+        *(row(f"b{n}", "failed", "non riuscito") for n in range(40)),
+        groups=[activity.ActivityGroup(id="flows", title="Solutore di impianto", state="non disponibile", reason="x")]))
+    told = dev_read_tool._handle_activity({})
+    assert told["running"] == [{"what": "Calcolo a", "by": "motore locale", "state": "in corso", "progress": "3 of 10 s", "key": "a1"}]
+    assert [(item["key"], item["times"]) for item in told["just_ended"]] == [("b0", 40)]
+    assert [item["key"] for item in told["other"]] == ["c1"]
+    assert told["waiting"] == "nothing is waiting" and told["not_readable_now"] == ["Solutore di impianto"]
+    monkeypatch.setattr(activity, "read", panel)
+    assert dev_read_tool._handle_activity({})["running"] == "nothing is running"

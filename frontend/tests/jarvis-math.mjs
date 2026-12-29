@@ -77,6 +77,25 @@ const srcs = (text) => spans(text).map((m) => m.src);
   assert.ok(!/<script/i.test(renderMathHtml("\\text{<script>alert(1)</script>}", false)), "raw tags in a formula are escaped");
 }
 
+// ---- links and tables of an answer ----------------------------------------------------------------------------
+{
+  const { matchTable, WEB_LINK, webLink } = await import("../src/components/ai/linksAndTables.ts");
+  assert.deepEqual(webLink("Model card", "https://huggingface.co/a/b"), { href: "https://huggingface.co/a/b", shown: "Model card" });
+  assert.equal(webLink("click", "https://evil.example/?d=secret").shown, "https://evil.example/?d=secret", "data in an address is seen");
+  for (const label of ["https://bank.example", "bank.example", "Go to https://bank.example", "https://bank.example:443/x", "github.com/openfoam"])
+    assert.equal(webLink(label, "https://evil.example/").shown, `${label} (evil.example)`, "a label cannot pass for another site");
+  assert.equal(webLink("www.site.example", "https://site.example/a").shown, "www.site.example");
+  assert.equal(webLink("x", "https://me:pw@site.example/").href, null);
+  const found = (text) => { const m = WEB_LINK.exec(text); return m && [m[1], m[2] ?? m[0]]; };
+  assert.deepEqual(found("see [Reynolds](https://en.wikipedia.org/wiki/Reynolds_(number)) now"), ["Reynolds", "https://en.wikipedia.org/wiki/Reynolds_(number)"]);
+  assert.deepEqual(found("at https://site.example/page."), [undefined, "https://site.example/page"]);
+  assert.deepEqual(found("(at https://en.wikipedia.org/wiki/Reynolds_(number))"), [undefined, "https://en.wikipedia.org/wiki/Reynolds_(number)"]);
+  for (const text of ["[x](javascript:alert(1))", "[x](http://site.example)", "[x](data:text/html,1)"]) assert.equal(found(text), null, text);
+  assert.deepEqual(matchTable(["| A | B |", "|---|:-:|", "| 1 | a \\| b |", "after"], 0), { head: ["A", "B"], rows: [["1", "a | b"]], next: 3 });
+  assert.deepEqual(matchTable(["| $|u|$ | `a|b` | c |", "|--|--|--|", "| $5 | $6 | |"], 0), { head: ["$|u|$", "`a|b`", "c"], rows: [["$5", "$6", ""]], next: 3 });
+  assert.equal(matchTable(["| not | a table |", "text"], 0), null);
+}
+
 // ---- source assertions ------------------------------------------------------------------------------------------
 {
   const view = read("src/components/ai/JarvisMessageText.tsx");

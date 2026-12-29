@@ -22,6 +22,7 @@ from app.modules.agents.hermes.ip_boundary import (
     check_sensitivity_floor,
     sanitize_text,
 )
+from app.modules.agents.hermes.refusals import note_kept_in
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 
 EUROPE_PMC_SEARCH_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
@@ -715,6 +716,7 @@ def dispatch_paper_search_tool(
     )
     if result.get("error"):
         if result["error"] == "egress_blocked_private_content":
+            note_kept_in(call.call_id, result)
             return None, "egress_pack_blocked"
         return None, result["error"]
 

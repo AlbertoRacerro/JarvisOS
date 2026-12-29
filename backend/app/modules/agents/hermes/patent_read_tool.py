@@ -25,6 +25,7 @@ from app.modules.agents.hermes.ip_boundary import (
     check_sensitivity_floor,
     sanitize_text,
 )
+from app.modules.agents.hermes.refusals import note_kept_in
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 
 GOOGLE_PATENTS_BASE_URL = "https://patents.google.com/patent"
@@ -598,6 +599,7 @@ def dispatch_patent_read_tool(
     )
     if result.get("error"):
         if result["error"] == "egress_blocked_private_content":
+            note_kept_in(call.call_id, result)
             return None, "egress_pack_blocked"
         return None, result["error"]
 

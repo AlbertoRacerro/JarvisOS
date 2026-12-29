@@ -45,7 +45,9 @@ _DECISION_TOOL = {
 }
 _DEV_READ_TOOL = {
     "name": "jarvis_dev_read",
-    "description": ("Read JarvisOS development, supervisor, quota, or runtime-health state. op=supervisor with days=N "
+    "description": ("Read the state of Jarvis. op=activity: everything that runs, waits or has just ended (supervisor, solvers, scripts, "
+                    "downloads), as the user sees it in Attività; with key, the last lines of one. op=supervisor tells in one call what it "
+                    "is doing now: paused or not, what is running, its last report, its plan. With days=N it "
                     "tells in one call what the supervisor and its agents did day by day: enough for a summary."),
     "inputSchema": {
         "type": "object",
@@ -59,11 +61,13 @@ _DEV_READ_TOOL = {
                     "recent_work",
                     "plan",
                     "supervisor",
+                    "activity",
                     "directives",
                     "quotas",
                     "runtime_health",
                 ],
             },
+            "key": {"type": "string", "maxLength": 160},
             "spec_id": {"type": "string", "maxLength": 16},
             "status": {"type": "string", "maxLength": 32},
             "limit": {"type": "integer", "minimum": 1, "maximum": 50},

@@ -21,6 +21,13 @@ def note_refusal(call_id: str, reason: str | Exception) -> None:
             _reasons.popitem(last=False)
 
 
+def note_kept_in(call_id: str, answer: dict[str, Any]) -> None:
+    """Something that would have left this computer was stopped here: say why, or at least what to change."""
+    note_refusal(call_id, str(answer.get("message") or "") or (
+        "Stopped on this computer: the address or the words hold something private (a name of the project, a file "
+        "path, a key). Nothing was sent. Ask again with general, public words."))
+
+
 def take_refusal(call_id: str) -> str | None:
     return _reasons.pop(call_id, None)
 

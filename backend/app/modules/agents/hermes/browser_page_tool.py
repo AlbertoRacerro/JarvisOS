@@ -36,6 +36,7 @@ from app.modules.agents.hermes.ip_boundary import (
     check_sensitivity_floor,
     sanitize_text,
 )
+from app.modules.agents.hermes.refusals import note_kept_in
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 
 MAX_URL_LENGTH = 1024
@@ -1076,6 +1077,7 @@ def dispatch_browser_page_tool(
     if result.get("error"):
         err = result["error"]
         if err == "egress_blocked_private_content":
+            note_kept_in(call.call_id, result)
             return None, "egress_pack_blocked"
         if err == "private_ip_refused":
             return None, "private_ip_refused"

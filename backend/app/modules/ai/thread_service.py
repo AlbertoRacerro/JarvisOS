@@ -1264,7 +1264,7 @@ def _install_hermes_retrieval_grant(
         issued_at=now, expires_at=now + lifetime,
     )
     worker.live_grants[dev_read_grant_id] = dev_read_grant
-    dev_read_ops = "specs, spec_text, recent_work, plan, supervisor, directives, quotas, runtime_health"
+    dev_read_ops = "specs, spec_text, recent_work, plan, supervisor, activity, directives, quotas, runtime_health"
     repo_read_grant_id = str(uuid4())
     repo_constraints = dict(read_constraints)
     if is_local and is_pc_access_enabled() and role_route != "fake":

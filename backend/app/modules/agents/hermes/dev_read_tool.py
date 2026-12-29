@@ -10,7 +10,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.modules.ai.agent_contracts import StructuredToolCall
-from app.modules.coding import control_room, provider_quota, relay_monitor
+from app.modules.coding import activity, control_room, provider_quota, relay_monitor
 
 _SPEC_ID_RE = re.compile(r"^[0-9]{1,4}[a-z]?$", re.ASCII)
 
@@ -20,6 +20,7 @@ _ALLOWED_OPS = frozenset({
     "recent_work",
     "plan",
     "supervisor",
+    "activity",
     "directives",
     "quotas",
     "runtime_health",
@@ -31,6 +32,7 @@ _OP_ALLOWED_KEYS = {
     "recent_work": {"op", "limit"},
     "plan": {"op"},
     "supervisor": {"op", "days"},
+    "activity": {"op", "key"},
     "directives": {"op", "limit"},
     "quotas": {"op"},
     "runtime_health": {"op"},
@@ -261,6 +263,9 @@ def _ledger_path(repo_root: Path) -> Path | None:
 
 
 _DAY_NOTES, _DAY_NOTE_CHARS, _DAY_MERGES = 7, 420, 40
+_ENDED_ROWS = 12
+_TURN_PAGES = 20
+_REASONS = {"maintainer_stop": "paused by the user"}
 _JOB_ID_RE = re.compile(r"\s?\b[jm]-\d{8}T\d{6}Z-[0-9a-f]{6}\b")
 
 
@@ -306,6 +311,90 @@ def _supervisor_days(days: int, repo_root: Path) -> list[dict[str, Any]]:
     return told
 
 
+def _ago(value: Any) -> str | None:
+    try:
+        minutes = int((datetime.now(UTC) - datetime.fromisoformat(str(value).replace("Z", "+00:00"))).total_seconds() // 60)
+    except (ValueError, TypeError):
+        return None
+    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{max(0, minutes)} min"
+
+
+def _supervisor_now(snap: dict[str, Any], repo_root: Path) -> dict[str, Any]:
+    """What it is doing, in its own words: its terminal, which this gave before, took ten more readings to understand."""
+    told: dict[str, Any] = {"state": snap.get("state"), "reason": _REASONS.get(str(snap.get("reason")), snap.get("reason"))}
+    if snap.get("wait_kind"):
+        told["waiting_for"] = {"what": snap["wait_kind"], "since_ago": _ago(snap.get("waiting_since")), "until": snap.get("wait_until")}
+    workers = [row for row in snap.get("workers") or [] if isinstance(row, dict)]
+    told["running_now"] = [{"what": row.get("label"), "spec": row.get("spec"),
+                            "kind": "long calculation, goes on during a pause" if row.get("calculation") else "worker",
+                            "running_for": _ago(row.get("started_at"))} for row in workers]
+    if isinstance(turn := snap.get("turn"), dict):
+        words = [str(turn[key]) for key in ("reason", "next_step") if turn.get(key)]
+        told["last_report"] = {"ago": _ago(turn.get("at")), "text": " ".join(dict.fromkeys(words))[:900]}
+    if snap.get("state") not in ("paused", "stopped"):
+        try:
+            said: list[str] = []
+            cursor: str | None = None
+            for _page in range(_TURN_PAGES):  # from the start of its turn to now
+                page = relay_monitor.timeline(cursor, start="turn", limit=200)
+                said += [str(item.get("text")) for item in page.get("items") or []
+                         if isinstance(item, dict) and item.get("kind") == "message"]
+                cursor = page.get("cursor")
+                if not page.get("more"):
+                    break
+            told["said_last"] = [str(_scrub_value(text, str(Path.home())))[:400] for text in said[-4:]]
+        except Exception:  # a view of its terminal: without it the rest still tells
+            told["said_last"] = []
+    plan = _scrub_value(_handle_plan(repo_root)["plan"], str(Path.home()))
+    told["plan"] = {"goal": plan.get("goal"), "updated_ago": _ago(plan.get("updated_at")),
+                    "open_steps": [{"state": step.get("state"), "title": step.get("title"), "note": str(step.get("note") or "")[:260]}
+                                   for step in plan.get("steps") or [] if isinstance(step, dict) and step.get("state") != "done"]}
+    told.update({key: snap[key] for key in ("open_questions", "problems", "launch_error") if snap.get(key)})
+    return told
+
+
+def _told_row(row: activity.ActivityRow) -> dict[str, Any]:
+    progress = row.progress
+    told = {
+        "what": row.title, "by": row.runner, "state": row.state_word, "step": row.step,
+        "outcome": row.outcome if row.outcome != row.state_word else None,
+        "progress": f"{progress.done:g} of {progress.total:g} {progress.unit}" if progress else None,
+        "started": _ago(row.started_at), "ended": _ago(row.ended_at), "key": row.key,
+    }
+    return {name: f"{value} ago" if name in ("started", "ended") else value for name, value in told.items() if value is not None}
+
+
+def _handle_activity(args: dict[str, Any]) -> dict[str, Any]:
+    """Everything Jarvis runs, waits for or has just ended, as the user sees it in "Attività".
+
+    Each source describes itself there once, for the screen: a new solver listed there is told here too, to any model."""
+    if key := args.get("key"):
+        return {"op": "activity", "key": key, **activity.detail(str(key)).model_dump(exclude_none=True)}
+    seen = activity.read()
+    ended: dict[tuple[str, str], dict[str, Any]] = {}
+    rows = [*seen.rows, *seen.downloads]
+    for row in rows:  # the newest first: the same thing again is counted, not repeated
+        if row.state not in ("done", "failed"):
+            continue
+        if (same := ended.get((row.title, row.state_word))) is not None:
+            same["times"] = same.get("times", 1) + 1
+        else:
+            ended[(row.title, row.state_word)] = _told_row(row)
+    told = list(ended.values())
+    return {
+        "op": "activity",
+        "running": [_told_row(row) for row in rows if row.state == "running"] or "nothing is running",
+        "waiting": [{"what": wait.title, "who": wait.who, "needs": wait.needs, **({"until": wait.until} if wait.until else {}),
+                     **({"note": wait.note} if wait.note else {})}
+                    for wait in seen.waits] or "nothing is waiting",
+        **({"other": other} if (other := [_told_row(row) for row in rows if row.state == "unknown"]) else {}),
+        "just_ended": told[:_ENDED_ROWS] or "nothing ended lately",
+        **({"older_not_shown": len(told) - _ENDED_ROWS} if len(told) > _ENDED_ROWS else {}),
+        **({"not_readable_now": bad} if (bad := [group.title for group in seen.groups if group.state != "ok"]) else {}),
+        "next": "op=activity with a key gives the last lines of a registered calculation (key job:…).",
+    }
+
+
 def _handle_supervisor(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
     home_str = str(Path.home())
     try:
@@ -318,15 +407,7 @@ def _handle_supervisor(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
         now["working_on"] = [str(row.get("label")) for row in scrubbed.get("workers") or [] if isinstance(row, dict)]
         return {"op": "supervisor", "now": now, "days": _supervisor_days(args["days"], repo_root),
                 "note": "Titles of merged changes and the supervisor's own notes: enough for a summary by theme."}
-    recent_timeline: list[dict[str, Any]] = []
-    try:
-        tl = relay_monitor.timeline(None, start="turn", limit=8)
-        raw_items = tl.get("items") if isinstance(tl, dict) else None
-        if isinstance(raw_items, list):
-            recent_timeline = _scrub_value(raw_items[-8:], home_str)
-    except Exception:
-        recent_timeline = []
-    return {"op": "supervisor", "recent_timeline": recent_timeline, **scrubbed}
+    return {"op": "supervisor", **_supervisor_now(scrubbed, repo_root)}
 
 
 def _handle_directives(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
@@ -567,6 +648,12 @@ def dispatch_dev_read_tool(
 
     if op == "plan":
         return _handle_plan(repo_root), default_error
+
+    if op == "activity":
+        key = raw_args.get("key", "")
+        if not isinstance(key, str) or len(key) > 160:
+            return None, "invalid_arguments"
+        return _scrub_value(_handle_activity(raw_args), str(Path.home())), default_error
 
     if op == "supervisor":
         days = raw_args.get("days", 1)

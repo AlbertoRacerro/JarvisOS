@@ -13,6 +13,8 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from app.modules.ai.readable import said_once
+
 PLAN_HEADER = "[Active turn plan]"
 PROTOCOL_END = 'or {"answer":"<final answer>"}.'
 
@@ -69,7 +71,8 @@ def plain_result(content: str) -> str:
             break
     if isinstance(value, str):
         return note + value
-    return note + (_compact(value) if note or value != _loaded(content) else content)
+    told = said_once(value)
+    return note + (_compact(told) if note or told != _loaded(content) else content)
 
 
 def _native_call(call: dict[str, Any]) -> dict[str, Any]:
