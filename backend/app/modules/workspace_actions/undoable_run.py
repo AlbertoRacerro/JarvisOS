@@ -15,6 +15,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -42,9 +43,11 @@ _DIFF_FILE_BYTES = 200_000
 _UNTIL_THE_LAST = """
 import ctypes, os, signal, sys, time
 ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # orphans come to this process
-report, main = sys.argv[1], os.fork()
+report = os.environ.pop("JARVIS_ENDED")
+os.dup2(os.open("/dev/null", os.O_RDONLY), 0)
+main = os.fork()
 if not main:
-    os.execvp(sys.argv[2], sys.argv[2:])
+    os.execvp(sys.argv[1], sys.argv[1:])
 def others():
     parents, names = {}, {}
     for name in os.listdir("/proc"):
@@ -72,7 +75,9 @@ def end():
 def stop(*_):
     end()
     os._exit(137)
-signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGUSR1, stop)
+for one in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):  # "pkill python" is for others
+    signal.signal(one, signal.SIG_IGN)
 while True:
     pid, status = os.wait()
     if pid == main:
@@ -145,11 +150,12 @@ def run_undoable(argv: list[str], *, cwd: Path, env: dict[str, str], timeout_s: 
                           f"workdir={stage}/work{index},userxattr {layer}")
         script += [f"mount --bind {stage}/live{index} {shlex.quote(str(place))}" for index, place in enumerate(live)]
         script += [f"touch {stage}/laid", f"cd {shlex.quote(str(cwd))}"]
-        inner = [argv[0], "--unshare-user", "--uid", str(os.getuid()), "--gid", str(os.getgid()), *argv[1:]]
+        inner, places = without_places([argv[0], "--unshare-user", "--uid", str(os.getuid()), "--gid", str(os.getgid()), *argv[1:]])
         script.append("exec " + shlex.join(inner))
         started = time.time_ns()
-        code, timed_out, out, err = _run([sys.executable, "-I", "-S", "-c", _UNTIL_THE_LAST, str(stage / "ended"), "unshare", "--user", "--map-root-user", "--mount", "bash", "-c", "\n".join(script)],
-                                         env=env, timeout_s=timeout_s)
+        code, timed_out, out, err = _run(
+            ["unshare", "--user", "--map-root-user", "--mount", "bash", "-c", 's=$JARVIS_LAYER; unset JARVIS_LAYER; eval "$s"'],
+            env={**env, **places, "JARVIS_LAYER": "\n".join(script), "JARVIS_ENDED": str(stage / "ended")}, timeout_s=timeout_s)
         if not (stage / "laid").exists():
             raise LayerUnavailable(err.strip()[-300:] or "the layer could not be laid over the disk")
         run = f"{time.strftime('%Y%m%dT%H%M%S')}-{stage.name.removeprefix('jarvis-run-')}"
@@ -169,10 +175,8 @@ def not_covered(command: str, cwd: Path) -> list[str]:
     home = Path.home()
     said = re.sub(r"(?<![\w/])~(?=/)|\$HOME\b|\$\{HOME\}", str(home), command)
     places = [*_live_folders(), Path("/tmp"), Path("/var/tmp"), Path("/opt"), Path("/srv")]
-    named = [place for place in places
-             if cwd.is_relative_to(place) or re.search(rf"(?<![\w/.-]){re.escape(str(place))}(?![\w.-])", said)
-             or (place.is_relative_to(cwd) and cwd != Path("/")
-                 and re.search(rf"(?<![\w/.-])(?:\./)?{re.escape(str(place.relative_to(cwd)))}(?![\w.-])", said))]
+    words = {Path(os.path.normpath(cwd / word)) for word in re.split(r"[\s'\"=;|&<>()]+", said) if word and not word.startswith("-")}
+    named = [place for place in places if cwd.is_relative_to(place) or any(word.is_relative_to(place) for word in words)]
     return [str(place).replace(str(home), "~", 1) for place in named]
 
 
@@ -185,9 +189,12 @@ def plain_move(command: str, cwd: Path, kept_out: list[Path]) -> UndoableRun | N
     words = [word for word in words if word not in {"-v", "-n", "-i", "-f", "--"}]
     if len(words) != 3 or words[0] != "mv" or re.search(r"[;&|<>$`*?\[{\n\\!#]", command):
         return None
+    if words[1].rstrip("/").split("/")[-1] in {"", ".", ".."}:
+        return None
     home = Path.home()
     places = [cwd / (home / word[2:] if word.startswith("~/") else word) for word in words[1:]]
-    if any(word.startswith(("-", "~")) and not word.startswith("~/") for word in words[1:]) or places[0].name in {"", ".", ".."}:
+    if any(word.startswith(("-", "~")) and not word.startswith("~/") for word in words[1:]) \
+            or words[2].endswith("/") and not places[1].is_dir():
         return None
     source, target = places[0].parent.resolve() / places[0].name, places[1]
     target = target.resolve() / source.name if target.is_dir() else target.parent.resolve() / target.name
@@ -204,22 +211,35 @@ def plain_move(command: str, cwd: Path, kept_out: list[Path]) -> UndoableRun | N
     return UndoableRun(0, False, "", "", [{"kind": "moved", "path": str(target), "aside": str(source)}])
 
 
+def without_places(argv: list[str]) -> tuple[list[str], dict[str, str]]:
+    """The same bubblewrap command with its folders told in a variable: `pkill -f folder` would find it by their names."""
+    if "--" not in argv:
+        return argv, {}
+    end = argv.index("--")
+    start = ('exec 9< <(printf "%s\\n" "$JARVIS_PLACES" | tr "\\n" "\\0"); unset JARVIS_PLACES; '
+             'b=$1; shift; exec "$b" --args 9 -- "$@"')
+    return ["bash", "-c", start, "bash", argv[0], *argv[end + 1:]], {"JARVIS_PLACES": "\n".join(argv[1:end])}
+
+
 def _run(argv: list[str], *, env: dict[str, str], timeout_s: float) -> tuple[int, bool, str, str]:
-    process = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               start_new_session=True)
+    python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else sys.executable
+    process = subprocess.Popen([python, "-I", "-S", "-", *argv], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, start_new_session=True)
     try:
-        out, err = process.communicate(timeout=timeout_s)
+        out, err = process.communicate(_UNTIL_THE_LAST.encode(), timeout=timeout_s)
         timed_out = False
     except subprocess.TimeoutExpired:
-        process.terminate()  # it ends all the others first
+        process.send_signal(signal.SIGUSR1)  # it ends all the others first
         out, err = process.communicate()
         timed_out = True
     return (-1 if timed_out else process.returncode, timed_out, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
 
 
 def _remove_stage(stage: Path) -> None:
-    for folder in stage.glob("work*/work"):  # the layer leaves it without permissions
-        os.chmod(folder, 0o700)
+    for folder, folders, _names in os.walk(stage):  # some come without the permission to delete in them
+        for name in folders:
+            if not (inside := Path(folder) / name).is_symlink():
+                os.chmod(inside, 0o700)
     shutil.rmtree(stage, ignore_errors=True)
 
 
@@ -410,31 +430,48 @@ def _unmark(path: Path) -> None:
         pass
 
 
+def _belongs_to(path: str) -> str:
+    """The files of one repository are true only together: a branch lives in one of two files."""
+    parts = Path(path).parts
+    return str(Path(*parts[: parts.index(".git") + 1])) if ".git" in parts else path
+
+
 def _put_in_place(wanted: list[dict[str, Any]], started: int) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
     """What was moved in place, and what was not: another program wrote it meanwhile, or holds it open."""
     done: list[dict[str, Any]] = []
     left: list[tuple[str, str]] = []
+    together: dict[str, list[dict[str, Any]]] = {}
     # A folder made read-only takes its permissions after what goes in it.
     for step in sorted(wanted, key=lambda step: step["kind"] == "mode"):
-        path, moves, source = Path(step["path"]), _Moves(), Path(step.pop("from", ""))
+        together.setdefault(_belongs_to(step["path"]), []).append(step)
+    for whole, steps in together.items():
+        moves = _Moves()
+        sources = [Path(step.pop("from", "")) for step in steps]
         try:
-            if step["kind"] == "mode":
-                moves.mode(path, step["after"])
-            else:
-                if step["kind"] != "created":
-                    if _changed_since(path, started):
-                        raise FileExistsError(errno.EEXIST, "written meanwhile", str(path))
-                    moves.move(path, Path(step["aside"]))
-                if step["kind"] != "removed":
-                    _clean(source)
-                    moves.move(source, path)
-                    step["looks"] = _looks(path)
+            if any(step["kind"] in {"changed", "removed"} and _changed_since(Path(step["path"]), started) for step in steps):
+                raise FileExistsError(errno.EEXIST, "written meanwhile", whole)
+            for step, source in zip(steps, sources, strict=True):
+                _put(step, source, moves)
         except OSError:
             moves.back()
-            left.append((str(path), _keep_version(source, step)))
+            kept = [_keep_version(source, step) for step, source in zip(steps, sources, strict=True)]
+            left.append((whole, kept[0] if len(steps) == 1 else ""))
             continue
-        done.append(step)
+        done += steps
     return done, left
+
+
+def _put(step: dict[str, Any], source: Path, moves: _Moves) -> None:
+    path = Path(step["path"])
+    if step["kind"] == "mode":
+        moves.mode(path, step["after"])
+        return
+    if step["kind"] != "created":
+        moves.move(path, Path(step["aside"]))
+    if step["kind"] != "removed":
+        _clean(source)
+        moves.move(source, path)
+        step["looks"] = _looks(path)
 
 
 def _keep_version(source: Path, step: dict[str, Any]) -> str:
@@ -458,7 +495,7 @@ def take_back(steps: list[dict[str, Any]]) -> None:
         path = Path(step["path"])
         if step["kind"] == "removed" and os.path.lexists(path) or step["kind"] == "moved" and os.path.lexists(step["aside"]):
             later.append(step["path"])
-        elif step["kind"] in {"created", "changed"} and os.path.lexists(path) and _looks(path) != step["looks"]:
+        elif step["kind"] in {"created", "changed"} and (not os.path.lexists(path) or _looks(path) != step["looks"]):
             later.append(step["path"])
         if step["kind"] == "moved" and not os.path.lexists(path):
             raise FileNotFoundError(errno.ENOENT, "no longer there", step["path"])
@@ -478,7 +515,7 @@ def take_back(steps: list[dict[str, Any]]) -> None:
             if step["kind"] == "moved":
                 moves.move(path, kept)
                 continue
-            if step["kind"] != "removed" and os.path.lexists(path):
+            if step["kind"] != "removed":
                 moves.move(path, kept.with_name(f"{kept.name}.after"))
             if step["kind"] != "created":
                 moves.move(kept, path)
@@ -511,9 +548,11 @@ def load_steps(name: str) -> list[dict[str, Any]]:
 def forget_old(days: int = KEPT_DAYS) -> None:
     """Originals set aside longer ago than a month are let go, like a bin."""
     limit = time.time() - days * 86_400
-    for folder in {_aside(layer, "x").parent for layer in _layers()}:
+    for folder in {Path("/var/tmp"), *(_aside(layer, "x").parent for layer in _layers())}:
         try:
             for entry in os.scandir(folder):
+                if folder == Path("/var/tmp") and not entry.name.startswith("jarvis-run-"):
+                    continue
                 if entry.stat(follow_symlinks=False).st_ctime < limit:
                     shutil.rmtree(entry.path, ignore_errors=True) if entry.is_dir(follow_symlinks=False) else os.unlink(entry.path)
         except OSError:

@@ -40,6 +40,7 @@ from app.modules.workspace_actions.undoable_run import (
     save_steps,
     take_back,
     tell_changes,
+    without_places,
 )
 
 MAX_STDOUT_CHARS = 16_000
@@ -179,9 +180,9 @@ def clean_shell_env(base: dict[str, str] | None = None) -> dict[str, str]:
             path_parts.insert(0, b)
     env["PATH"] = ":".join(path_parts)
     env["GIT_TERMINAL_PROMPT"] = "0"
-    # Git tidies up before it ends, not in a process that goes on writing afterwards.
-    env.update({"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "gc.autoDetach", "GIT_CONFIG_VALUE_0": "false",
-                "GIT_CONFIG_KEY_1": "maintenance.autoDetach", "GIT_CONFIG_VALUE_1": "false"})
+    # Tidying up a whole repository is not part of a commit.
+    env.update({"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "gc.auto", "GIT_CONFIG_VALUE_0": "0",
+                "GIT_CONFIG_KEY_1": "maintenance.auto", "GIT_CONFIG_VALUE_1": "false"})
     env.setdefault("PAGER", "cat")
     env.setdefault("SYSTEMD_PAGER", "cat")
     return env
@@ -371,7 +372,8 @@ def places_run_outside() -> list[Path]:
 def _kept_out() -> list[Path]:
     """What no command moves: the credentials, and what runs outside later."""
     home = Path.home()
-    return [*places_run_outside(), *((home / name).resolve() for name in (*_HIDDEN_FOLDERS, *_HIDDEN_FILES) if (home / name).exists())]
+    outside = places_run_outside()
+    return [*outside, *(place.resolve() for place in outside), *((home / name).resolve() for name in (*_HIDDEN_FOLDERS, *_HIDDEN_FILES) if (home / name).exists())]
 
 
 def _private_places() -> list[str]:
@@ -481,7 +483,7 @@ def execute_shell_command(command: str, *, cwd: Path, timeout_s: int = DEFAULT_T
                         "2>&1 & on the command line itself]")
         for path, kept in run.left:
             told.append(f"[{path} was being written or used by another program and stays as it was"
-                        + (f"; this command's version is in {kept}]" if kept else "]"))
+                        + (f"; this command's version is in {kept}]" if kept else "; what the command did there can be done again]"))
     else:
         run = _run_directly(direct or sandbox_argv(), cwd=cwd, env=env, timeout_s=limit)
         if direct is None:
@@ -525,7 +527,8 @@ def goes_on_alone(command: str) -> bool:
 
 def _run_directly(argv: list[str], *, cwd: Path, env: dict[str, str], timeout_s: int) -> UndoableRun:
     try:
-        done = subprocess.run(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout_s,
+        argv, places = without_places(argv)
+        done = subprocess.run(argv, cwd=str(cwd), env={**env, **places}, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout_s,
                               check=False)
         return UndoableRun(done.returncode, False, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace"))
     except subprocess.TimeoutExpired as exc:

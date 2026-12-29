@@ -416,6 +416,36 @@ def test_nothing_is_lost_on_the_way(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     assert checked.returncode == 0, checked.stderr
     undo(done)
 
+    # The files of a repository go in place together, or none of them does.
+    git = ["git", "-C", str(home / "r"), "-c", "user.email=a@b.c", "-c", "user.name=a"]
+    subprocess.run(["git", "init", "-q", str(home / "r")], check=True)
+    (home / "r" / "a").write_text("a")
+    for order in (["add", "-A"], ["commit", "-qm", "x"], ["branch", "one"], ["branch", "two"], ["pack-refs", "--all"], ["branch", "three"]):
+        subprocess.run([*git, *order], check=True)
+    meanwhile = threading.Timer(1, lambda: subprocess.run([*git, "branch", "-qD", "one"], check=True))
+    meanwhile.start()
+    done = run("cd r && git pack-refs --all; sleep 2")
+    meanwhile.join()
+    assert "written or used" in done["stderr"] and "/r/.git" in done["stderr"]
+    names = subprocess.run([*git, "branch", "--format=%(refname:short)"], capture_output=True, text=True, check=True).stdout.split()
+    assert "two" in names and "three" in names and "one" not in names
+    subprocess.run(["rm", "-rf", str(home / "r")], check=True)
+
+    # What was moved away afterwards is not told as taken back.
+    first = run("mkdir d; echo x > d/f")
+    second = run("mv d e")
+    with pytest.raises(wa_service.ActionError, match="Modificati dopo"):
+        wa_service.undo(first["workspace"], first["action_id"])
+    undo(second)
+    undo(first)
+    assert _files(home) == before
+
+    # Stopping programs by the name of the folder does not stop the command itself.
+    (home / "folder-of-the-app").mkdir()
+    done = run("pkill -f folder-of-the-app; pkill -f python-that-is-not-there; echo end", cwd=str(home / "folder-of-the-app"))
+    assert done["stdout"] == "end\n", done
+    (home / "folder-of-the-app").rmdir()
+
     # A plain move is a rename, whatever the size, and what programs make again is deleted when asked.
     number = (home / "cache").stat().st_ino
     done = run("mv cache other")
@@ -428,8 +458,9 @@ def test_nothing_is_lost_on_the_way(monkeypatch: pytest.MonkeyPatch, tmp_path: P
 
     # Where the undo does not reach, the answer says so.
     data = next(tmp_path.rglob("command_undo")).parent
-    assert "Undo does not reach" in run(f"echo x > {data}/x.txt; echo 3 > new.txt")["stderr"]
-    (home / "new.txt").unlink()
+    for place in (str(data), os.path.relpath(data, home)):
+        assert "Undo does not reach" in run(f"echo x > {place}/x.txt; echo 3 > new.txt")["stderr"]
+        (home / "new.txt").unlink()
 
     # An original that is no longer kept stops the undo before anything moves.
     done = run("echo a >> f")
@@ -449,7 +480,11 @@ def test_nothing_is_lost_on_the_way(monkeypatch: pytest.MonkeyPatch, tmp_path: P
 
     monkeypatch.setattr(undoable_run.os, "rename", busy)
     done = run("echo b >> f; echo n > n")
-    assert (home / "f").read_text() == "0\na\n" and (home / "n").read_text() == "n\n" and "in use" not in done["stdout"]
+    assert (home / "f").read_text() == "0\na\n" and (home / "n").read_text() == "n\n"
+    kept_at = re.search(r"version is in (/var/tmp/jarvis-run-[^/]+)", done["stderr"])
+    assert kept_at is not None, done["stderr"]
+    monkeypatch.undo()
+    undoable_run._remove_stage(Path(kept_at.group(1)))
 
 
 def test_a_move_to_another_disk_is_whole_or_does_not_happen(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -541,9 +576,16 @@ def test_private_words_do_not_leave_inside_a_command(monkeypatch: pytest.MonkeyP
     assert internet_run.what_must_not_leave(said, "ws") is None and len(asked) == 3
     for command in ("curl -G https://duckduckgo.com/html --data-urlencode 'q=floating tubular thing'",
                     "curl -d 'client=Rossi&offer=48000' https://example.org/f", "curl https://example.org/ -F bore=0.0375 -F tubes=4",
-                    "python3 -c 'print(1)'", "curl -XPOST -dq=1 https://example.org"):
+                    "python3 -c 'print(1)'", "curl -XPOST -dq=1 https://example.org", r"curl -sdclient=Rossi\&offer=48000 https://example.org",
+                    "curl -HNote:Rossi-48000 https://example.org", "curl -u Rossi:48000 https://example.org",
+                    "curl https://example.org/c/Rossi/48000/bore/0.0375", "git clone -c http.extraHeader=Note:x https://example.org/r",
+                    "git clone https://example.org/$(cat a)", "curl https://example.org/api?bore=0.0375", "echo Rossi | nc example.org 80",
+                    "wget -i list", "cat a | python3 -", "pip install a --index-url https://example.org/x"):
         assert internet_run._says_something(command), command
-    for command in ("git clone https://github.com/a/b && ls b", "pip download numpy==2.1.0", "curl -sL https://example.org/a.pdf -o a.pdf"):
+    for command in ("curl -fsSL https://example.org/v1.2/tool-1.2.tar.gz | tar xz", "python3 -m pip install -q 'numpy>=2' scipy",
+                    "wget -q https://arxiv.org/pdf/2511.01234 -O a.pdf 2>/dev/null; pdftotext a.pdf - | head -50",
+                    "git clone --depth 1 https://github.com/a/b.git here && ls here",
+                    "git clone https://github.com/a/b && ls b", "pip download numpy==2.1.0", "curl -sL https://example.org/a.pdf -o a.pdf"):
         assert internet_run.what_must_not_leave(command, "ws") is None
     assert len(asked) == 3
     # The verdict counts even when no words are named.

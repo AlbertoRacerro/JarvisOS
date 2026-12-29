@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -88,24 +89,79 @@ _WORDS_RE = re.compile(r"[^\W\d_]{3,}")
 _TEXT_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1(.*?)^\s*\2\s*$|'([^']*)'|\"((?:\\.|[^\"\\])*)\"", re.S | re.M)
 
 
-# What sends more than an address: a body, a form, a header, or code of its own.
-_SENDS_RE = re.compile(
-    r"(?:^|\s)(?:--(?:data|form|json|post|upload|url-query|header|user-agent|referer|cookie|body|method|request)\S*"
-    r"|-[a-zA-Z]*[dFTHAebXG](?=[\s'\"=@]|$)|-[dF]\S+|-[ce]\s|-(?=\s|$))|<<|\|\s*(?:curl|wget|nc|python3?|node)\b")
-_READS_ONLY_RE = re.compile(r"\s*(?:git\s+(?:clone|ls-remote)|pip3?\s+(?:download|index)|npm\s+(?:view|pack))\b[^\n;&|<>]*$")
+_LOCAL = frozenset("ls cat head tail wc grep cd mkdir tar unzip gunzip sha256sum md5sum file sort uniq cut tr true echo printf rm mv "
+                   "jq pdftotext du test sed".split())
+# Commands that only fetch, with the options that add nothing to what leaves: those with a value, then those without.
+_FETCH: tuple[tuple[str, str, str], ...] = (
+    ("curl", r"-[sSLfOIkvig#]*[om]|--(?:output|max-time|connect-timeout|retry|output-dir)",
+     r"-[sSLfOIkvig#]+|--(?:compressed|location|silent|fail|show-error|head|remote-name|create-dirs)"),
+    ("wget", r"-[qcN]*[OPTt]|--(?:timeout|tries)", r"-(?:[qcN]+|nv|nc)|--(?:quiet|no-verbose|show-progress|timeout=\d+|tries=\d+)"),
+    ("git clone", r"--(?:depth|branch|filter)|-b", r"-q|--(?:quiet|single-branch|recursive|recurse-submodules|bare|depth=\d+|filter=[\w:]+)"),
+    ("git ls-remote", r"(?!)", r"-[qht]|--(?:tags|heads|quiet|refs)"),
+    ("pip", r"-[dt]|--(?:target|dest)", r"-[qU]+|--(?:quiet|upgrade|user|no-deps|break-system-packages|no-cache-dir|only-binary=:all:)"),
+    ("npm", r"(?!)", r"-[gDs]|--(?:silent|global|no-audit|no-fund)"),
+)
+_ADDRESS_RE = re.compile(r"(?:https?://)?[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:/[^\s?#@]*)?(?:#[\w-]*)?")
+_PACKAGE_RE = re.compile(r"@?[\w.-]+(?:/[\w.-]+)?(?:\[[\w,]+\])?(?:(?:==|>=|<=|~=|@)[\w.^~]+)?")
 
 
 def _says_something(command: str) -> bool:
-    """Whether it carries words or quantities. Fetching, cloning and installing carry names and addresses only."""
-    if _SENDS_RE.search(command) and not _READS_ONLY_RE.match(command):
+    """False only for fetching from plain addresses and installing by name. Anything else may carry words or numbers."""
+    if re.search(r"[$`\\]|<<", command):
         return True
-    from app.modules.consult.outgoing_query import has_quantity, search_words_in
+    try:
+        reader = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
+        reader.whitespace_split = True
+        words = list(reader)
+    except ValueError:
+        return True
+    part: list[str] = []
+    arrow = False
+    for word in [*words, ";"]:
+        if arrow or re.fullmatch(r"&?[<>]+&?", word):  # where the output goes, here
+            if not arrow and part and part[-1] in {"1", "2"}:
+                part.pop()
+            arrow = not arrow
+            continue
+        if not re.fullmatch(r"[;&|()]+", word):
+            part.append(word)
+            continue
+        if part and part[0] not in _LOCAL and not _only_fetches(part):
+            return True
+        part = []
+    return False
 
-    if has_quantity(command) or any(search_words_in(url) for url in _URL_RE.findall(command)):
-        return True
-    texts = ["".join(part or "" for part in found.groups()[2:]) for found in _TEXT_RE.finditer(command)]
-    texts += [re.sub(r"^\w+://[^/]+", "", word) for word in command.split()]
-    return any(len(_WORDS_RE.findall(text)) >= 5 for text in texts)
+
+def _only_fetches(words: list[str]) -> bool:
+    if words[:3] in (["python3", "-m", "pip"], ["python", "-m", "pip"]):
+        words = words[2:]
+    name = " ".join(words[:2]) if words[0] == "git" else words[0].replace("pip3", "pip")
+    known = next((entry for entry in _FETCH if entry[0] == name), None)
+    if known is None:
+        return False
+    rest = words[2:] if words[0] in {"git", "pip", "pip3", "npm"} else words[1:]
+    if name in {"pip", "npm"} and (words[1:2] or [""])[0] not in {"install", "download", "view", "pack", "ci"}:
+        return False
+    plain: list[str] = []
+    values = iter(rest)
+    for word in values:
+        if not word.startswith("-"):
+            plain.append(word)
+        elif re.fullmatch(known[1], word):
+            next(values, None)
+        elif not re.fullmatch(known[2], word):
+            return False
+    if name == "git clone":
+        plain = plain[:1]  # then comes the name of the folder here
+    return all(_PACKAGE_RE.fullmatch(word) if name in {"pip", "npm"} else _plain_address(word) for word in plain)
+
+
+def _plain_address(word: str) -> bool:
+    if not _ADDRESS_RE.fullmatch(word):
+        return False
+    path = re.sub(r"^(?:https?://)?[^/]+", "", word)
+    numbers = [piece for piece in path.split("/") if re.fullmatch(r"[\d.,-]+", piece)]
+    return len(numbers) < 2 and len(re.findall(r"[^\W\d_]{3,}", path)) < 8
 
 
 def _public_addresses(host: str, port: int) -> list[tuple[Any, ...]]:
