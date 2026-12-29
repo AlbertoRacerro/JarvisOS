@@ -104,7 +104,7 @@ _REPO_READ_TOOL = {
 }
 _KNOWLEDGE_READ_TOOL = {
     "name": "jarvis_knowledge_read",
-    "description": "Read facts. Prefer bench_run/paper_search or dated_research_summary. view engineering_heuristics: usual sizes, common mistakes and when a formula holds (pipes, pumps, heat exchange, mixing, gas transfer); open it before searching the web.",
+    "description": "Read facts. Prefer bench_run/paper_search or dated_research_summary. engineering_heuristics: usual sizes, common mistakes, when a formula holds (pipes, pumps, heat, mixing); look here before the web.",
     "inputSchema": {
         "type": "object",
         "properties": {
