@@ -160,7 +160,7 @@ WORKER_READY_SECONDS = 300  # a computer short of memory starts it slowly, and g
 _MAPPING_EVENT = "hermes.session_bound"
 _AGENT_EVENT = "hermes.agent_event"
 _CONTROL_EVENT = "hermes.control"
-_MAX_FRAME = 2_000_000
+_MAX_FRAME = 16_000_000  # a full 256k-token window as JSON; a longer line would be dropped and its turn would wait for nothing
 _SEED_INTERACTIONS = 20
 _SEED_CHARS = 2 * MAX_USER_PROMPT_CHARS
 # Tool schemas Jarvis admits in a relayed model request. Only the broker tool reaches Jarvis
