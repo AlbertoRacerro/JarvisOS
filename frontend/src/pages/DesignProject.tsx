@@ -672,7 +672,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
       <Studio key={`${active.data_workspace_id}:${workshop.key}`} workspaceId={active.data_workspace_id} navigate={navigate}
         engineeringProperties={engineeringProperties} requestedModelId={workshop.modelId} startWizard={!workshop.modelId} embedded contextLabel={`Design · ${active.label}`}
         onExit={() => { setWorkshop(null); void reload(); }} />
-    </section> : costsMode ? <div className="design-project__body design-project__body--plant">
+    </section> : costsMode ? <div className="design-project__body design-project__body--plant design-project__body--costs">
       {active && versions ? <DesignEconomicsPanel key={active.id} workspaceId={active.data_workspace_id} components={components}
         projectId={projectId} version={active} versions={versions.versions}
         onRoleChange={async (role) => { await perform(() => updateDesignVersion(projectId, active.id, versions.active_version_id, role)); }} /> : <p>Loading the active version…</p>}
