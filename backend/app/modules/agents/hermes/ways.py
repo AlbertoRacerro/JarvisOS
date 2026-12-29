@@ -170,9 +170,9 @@ CONVERSATION_RULES = (
     "STYLE_AND_COLLABORATION.md only when the user asks to change your style.\n"
     "Search the web when the answer rests on a fact you are not sure of or that may have changed, or when they ask for "
     "sources; what you can derive or estimate yourself needs no search. Read a source before citing it; never invent one. "
-    "Search in the general words of the field. Never put in a number of the design (1-10 L/min, "
-    "not 4.2), its dimensions, its working conditions, how its parts are arranged, its names or its results. Jarvis checks "
-    "every search and cuts what says too much: `searched_as` is what was really sent; do not ask again for what was cut.\n"
+    "What you type into a web search leaves this computer: write it in the general words of the field, without the numbers "
+    "of the design (1-10 L/min, not 4.2), its dimensions, its working conditions, how its parts are arranged, its names or "
+    "its results. In the answer to the user use them all freely. Jarvis checks every search and cuts what says too much: `searched_as` is what was really sent; do not ask again for what was cut.\n"
     "When stronger outside models would add much, offer it in one line at the end (\"Vuoi che consulti i frontier?\"): they "
     "are asked only when the user says so."
 )
