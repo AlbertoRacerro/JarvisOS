@@ -489,6 +489,11 @@
   .design-project__viewport-heading { flex-wrap: wrap; gap: .3rem .8rem; }
 }
 @container design-page (max-width: 62rem) {
-  /* The activity pill sits in this corner: its room stays reserved beside the version. */
-  .design-project__header { grid-template-columns: minmax(4rem, .5fr) auto minmax(calc(var(--activity-control-reserve, 9.5rem) + 4.5rem), 1fr); column-gap: .75rem; }
+  /* The activity pill sits in this corner: its room stays reserved beside the version. Name, tabs and version take only what they need, so they share one row. */
+  .design-project__header { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: .5rem; }
+  .design-project__title { max-width: 14rem; }
+  .design-project__stages { justify-self: center; }
+  .application-shell .design-project .design-project__spaces button[type="button"] { padding: .3rem .55rem; font-size: .95rem; }
+  .design-project__spaces { flex-wrap: nowrap; }
+  .design-project__version select { width: 5.5rem; }
 }
