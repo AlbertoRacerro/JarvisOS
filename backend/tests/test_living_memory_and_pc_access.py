@@ -514,6 +514,7 @@ def test_unlocked_document_turn_allows_local_cowork_tools_and_checked_web(
         "mcp__jarvis__jarvis_queue_act",
         "mcp__jarvis__jarvis_web_search",
         "mcp__jarvis__jarvis_browser_page_read",
+        "mcp__jarvis__jarvis_formulas",
     } <= tools
     # Cloud models never see a private document thread.
     for egress_tool in (
@@ -861,3 +862,4 @@ def test_a_conversation_can_read_everything_whatever_its_message_was_understood_
         payload=AIThreadSubmit(request_id=str(uuid4()), prompt="Cosa è cambiato negli ultimi tre giorni?", route_class="hermes:agent"))
     assert [name.removeprefix("mcp__jarvis__jarvis_") for name in offered[-1]][:9] == [
         "python", "shell", "repo_read", "dev_read", "knowledge_read", "memory_read", "records_read", "web_search", "browser_page_read"]
+    assert "mcp__jarvis__jarvis_formulas" in offered[-1]
