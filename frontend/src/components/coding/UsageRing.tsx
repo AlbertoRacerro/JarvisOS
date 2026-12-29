@@ -4,6 +4,7 @@ import AppLink, { type Navigate } from "../../app/AppLink";
 import { readProviderQuotas, type ProviderQuotas, type ProviderQuotaWindow } from "../../api/coding";
 
 const POLL_MS = 180_000;
+const FIRST_READING_RETRY_MS = 10_000;
 const RADIUS = 15;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 const PERIOD: Readonly<Record<string, string>> = { five_hour: "5 ore", weekly: "settimana", frontier: "settimana" };
@@ -38,15 +39,28 @@ export default function UsageRing({ navigate }: Readonly<{ navigate: Navigate }>
   const [data, setData] = useState<ProviderQuotas | null>(null);
   useEffect(() => {
     let active = true;
+    let read = false;
+    let reading = false;
+    let retries = 6;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
-      if (document.visibilityState === "visible") {
-        try { const next = await readProviderQuotas(); if (active) setData(next); } catch { /* the last reading stays; the next one comes by itself */ }
+      if (timer) clearTimeout(timer);
+      if (document.visibilityState === "visible" && !reading) {
+        reading = true;
+        try {
+          const next = await readProviderQuotas();
+          if (active) setData(next);
+          read = tightestQuota(next) !== null;
+        } catch { /* the last reading stays; the next one comes by itself */ }
+        reading = false;
       }
-      if (active) timer = setTimeout(() => void poll(), POLL_MS);
+      if (active) timer = setTimeout(() => void poll(), read || retries-- <= 0 ? POLL_MS : FIRST_READING_RETRY_MS);
     };
+    // Just after a start the first reading may fail, and a page opened behind another reads nothing.
+    const seen = () => { if (!read) void poll(); };
+    document.addEventListener("visibilitychange", seen);
     void poll();
-    return () => { active = false; if (timer) clearTimeout(timer); };
+    return () => { active = false; document.removeEventListener("visibilitychange", seen); if (timer) clearTimeout(timer); };
   }, []);
   return <UsageRingView data={data} navigate={navigate} />;
 }

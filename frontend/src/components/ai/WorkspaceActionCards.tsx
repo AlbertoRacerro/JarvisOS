@@ -7,7 +7,8 @@ import { studioProposalView } from "./studioProposalPresentation";
 type Props = { actions: ActionOutcome[]; onApply(actionId: string): Promise<void>; onDismiss(actionId: string): Promise<void>; onUndo(actionId: string): Promise<void>; technicalDetails?: string | null; technicalInfo?: unknown };
 
 function ColoredDiff({ text }: Readonly<{ text: string }>) {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  // The name of the file is written above already.
+  const lines = text.replace(/\r\n/g, "\n").replace(/^--- .*\n\+\+\+ .*\n/, "").split("\n");
   return (
     <div className="jarvis-diff" role="region" aria-label="Diff colorato">
       {lines.map((line, index) => {
@@ -159,19 +160,29 @@ function CadSketchCard({
 /** "3 comandi · 2 file modificati": what was done, and whether something on the disk is different now. */
 export function doneOnComputer(actions: ActionOutcome[]): string {
   const applied = actions.filter((action) => action.state === "applied");
-  const commands = applied.filter((action) => action.surface === "local_shell").length;
+  const commands = actions.filter((action) => action.surface === "local_shell" && (action.state === "applied" || action.state === "undone")).length;
   const changed = applied.filter((action) => action.undo_available).length;
+  const undone = actions.filter((action) => action.state === "undone").length;
   const parts = [
     commands ? `${commands} ${commands === 1 ? "comando" : "comandi"}` : null,
-    changed ? `${changed} ${changed === 1 ? "modifica annullabile" : "modifiche annullabili"}` : null
+    changed ? `${changed} ${changed === 1 ? "modifica annullabile" : "modifiche annullabili"}` : null,
+    undone ? `${undone} ${undone === 1 ? "annullata" : "annullate"}` : null
   ].filter(Boolean);
-  return parts.length ? parts.join(" · ") : actions.some((action) => action.state === "undone") ? "Modifiche annullate" : "Comandi riscritti";
+  return parts.length ? parts.join(" · ") : "Comandi riscritti";
+}
+
+/** The command itself; how it went is told only when it did not go well. */
+export function rowTitle(action: ActionOutcome): string {
+  const said = actionSummaryText(action);
+  const ended = /^Comando eseguito \(exit (-?\d+)\): ([\s\S]*)$/.exec(said);
+  if (!ended) return said;
+  return ended[1] === "0" ? ended[2] : `Errore ${ended[1]} · ${ended[2]}`;
 }
 
 function DoneRow({ action, busy, error, onUndo }: Readonly<{ action: ActionOutcome; busy: boolean; error: string | null; onUndo(): void }>) {
   const state = action.state === "undone" ? " · annullato" : action.state === "applied" ? "" : " · non eseguito";
   return <div className="jarvis-done-row">
-    <details><summary>{actionSummaryText(action)}{state}</summary>
+    <details><summary>{rowTitle(action)}{state}</summary>
       {action.state !== "applied" && action.reason ? <p>{action.reason}</p> : null}
       {action.changes.map((change, index) => {
         const text = change.after ?? "";
