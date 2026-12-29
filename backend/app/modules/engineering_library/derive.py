@@ -112,6 +112,9 @@ def resolve(known: dict[str, Any] | None) -> Resolution:  # noqa: C901 - one lin
         if "Q" in v and "D" in v and "u" not in v:
             v["u"] = 4.0 * v["Q"] / (math.pi * v["D"] ** 2)
             out.notes.append("u = 4Q/(pi D^2)")
+        if "Q" in v and "rho" in v and "m_dot" not in v:
+            v["m_dot"] = v["rho"] * v["Q"]
+            out.notes.append("m_dot = rho Q")
         if "u" in v and "D" in v and "Q" not in v:
             v["Q"] = v["u"] * math.pi * v["D"] ** 2 / 4.0
         if {"rho", "u", "D", "mu"} <= set(v):

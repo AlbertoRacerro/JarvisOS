@@ -160,7 +160,7 @@ def test_a_broad_request_shows_branches_with_counts_not_a_silent_cut(monkeypatch
 
 
 def test_calculated_answer_with_spread_and_missing_inputs_named():
-    known = {"rho": 998, "u": "1 m/s", "D": "10 mm", "mu": "1e-3 Pa s", "cp": 4180, "k": 0.6}
+    known = {"rho": 998, "u": "2 m/s", "D": "10 mm", "mu": "1e-3 Pa s", "cp": 4180, "k": 0.6}
     answer = lib.find("turbulent nusselt number in a tube", known=known)
     valid = [row for row in answer["entries"] if "value" in row and "outside_range" not in row]
     assert len(valid) >= 3 and answer["spread_among_valid"][0]["quantity"] == "Nu"
