@@ -234,7 +234,7 @@
 .design-costs__meta { margin: .1rem 0 0; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
 .design-costs__profile { display: grid; gap: .15rem; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
 .design-costs__actions { display: flex; flex-wrap: wrap; gap: .5rem; }
-.application-shell .design-project button.design-costs__save[type="button"] { min-height: 2.4rem; min-width: 6rem; border: 0; background: var(--color-accent-primary); color: var(--color-text-on-accent, #fff); font-weight: 700; }
+.application-shell .design-project button.design-costs__save[type="button"] { min-height: 2.4rem; min-width: 6rem; border: 0; background: var(--color-accent-primary); color: var(--color-text-on-accent); font-weight: 700; }
 .application-shell .design-project button.design-costs__save[type="button"]:disabled { opacity: .5; }
 .design-costs__note { margin: 0; font-size: var(--font-size-label); color: var(--color-text-secondary); }
 .design-costs__assistant-banner, .design-costs__preview-banner { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .35rem .7rem; border-radius: .5rem; font-size: var(--font-size-label); }
@@ -275,7 +275,7 @@
 .application-shell .design-project button.design-costs__bar[type="button"] { cursor: pointer; }
 .application-shell .design-project button.design-costs__bar[type="button"]:hover { border-color: var(--color-border-default); background: var(--color-bg-surface-raised); }
 .design-costs__bar-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.design-costs__track { display: block; height: .4rem; border-radius: .2rem; background: var(--color-bg-subtle, rgba(127, 127, 127, .15)); overflow: hidden; }
+.design-costs__track { display: block; height: .4rem; border-radius: .2rem; background: var(--color-bg-subtle); overflow: hidden; }
 .design-costs__track > i { display: block; height: 100%; border-radius: inherit; background: var(--color-accent-primary); }
 .design-costs__bar-meta { display: inline-flex; align-items: center; gap: .4rem; justify-self: end; }
 .application-shell .design-project button.design-costs__warning[type="button"] { display: flex; align-items: center; gap: .5rem; width: 100%; min-height: 0; padding: .3rem .5rem; border: 1px solid transparent; border-radius: .4rem; background: transparent; box-shadow: none; color: inherit; font: inherit; font-size: var(--font-size-label); font-weight: 400; text-align: start; }
