@@ -1,9 +1,8 @@
 """Commands of the local chat (``surface="local_shell"``): each one runs at once, and nothing is asked first.
 
-- What only reads runs as it is.
-- What may change files runs on a layer over the disk (`undoable_run`): the user can take back everything it did to them.
+- It runs on a layer over the disk (`undoable_run`): the user can take back everything it did to files.
 - What needs the internet runs where nothing private is present (`internet_run`).
-- A program started to go on by itself, or a command that stops programs, runs directly: neither can be taken back.
+- A program started to go on by itself runs directly: it would go on writing to a layer already moved in place.
 - The one real barrier is the way out: no command that sees the user's files has the network, the user's service bus, the
   Windows bridge (either would start a program outside, with the network) or the credentials.
 - A few commands that would destroy the system are refused.
@@ -21,7 +20,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from app.modules.ai.sensitivity import deterministic_floor_trigger
-from app.modules.workspace_actions.internet_run import run_on_internet, what_must_not_leave
+from app.modules.workspace_actions.internet_run import run_on_internet, way_out_folder, what_must_not_leave
 from app.modules.workspace_actions.models import (
     ActionOrigin,
     ActionOutcome,
@@ -31,6 +30,7 @@ from app.modules.workspace_actions.models import (
 )
 from app.modules.workspace_actions.undoable_run import (
     ChangedMeanwhile,
+    LayerUnavailable,
     UndoableRun,
     forget_old,
     load_steps,
@@ -116,10 +116,11 @@ _BLOCKED_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)\bchmod\s+-R\s+777\s+/"), "Modifica permessi ricorsiva su root bloccata."),
 )
 
-# Where a command starts: a word inside an argument ("grep kill src") is only read.
+# Where a command starts: a word inside an argument ("grep screen src") is only read.
 _START = r"(?:^|[;&|(\n]\s*|\bsudo\s+|\bxargs\s+(?:-\S+\s+)*)"
-_STOPS_A_PROCESS_RE = re.compile(_START + r"(?:kill|pkill|killall|renice|skill)\b")
-_GOES_ON_ALONE_RE = re.compile(r"(?<![&>\d])&(?![&>\d])|\b(?:nohup|setsid|disown)\b|" + _START + r"(?:tmux|screen)\b")
+_IN_BACKGROUND_RE = re.compile(r"(?<![&>\d])&(?![&>\d])")
+_GOES_ON_ALONE_RE = re.compile(_START + r"(?:setsid|disown|tmux|screen)\b")
+_WAITS_RE = re.compile(_START + r"wait\b")
 _QUOTED_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1.*?^\s*\2\s*$|'[^']*'|\"(?:\\.|[^\"\\])*\"", re.S | re.M)
 
 _FORBIDDEN_IN_READONLY_RE = re.compile(
@@ -365,7 +366,7 @@ def places_run_outside() -> list[Path]:
 def _private_places() -> list[str]:
     """bwrap arguments that hide the ways out and the credentials, and protect what would run outside later."""
     home = Path.home()
-    args: list[str] = []
+    args: list[str] = ["--tmpfs", str(way_out_folder())]
     # /run and the Windows bridge hold the sockets that start programs or resolve names outside; the logs come back.
     for name in ("/run", "/mnt/wslg", "/mnt/wsl", "/tmp/.X11-unix", "/tmp/cc-socks"):
         if Path(name).is_dir():
@@ -388,12 +389,13 @@ def _private_places() -> list[str]:
     return args
 
 
-def sandbox_argv(command: str) -> list[str]:
+def sandbox_argv(command: str, *, only_reading: bool = False) -> list[str]:
     """The command with the whole computer at hand and no way out."""
     bwrap = shutil.which("bwrap")
     if not bwrap:
         raise RuntimeError("Isolamento di rete (bubblewrap) non disponibile su questo host.")
-    return [bwrap, "--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", *_private_places(),
+    whole = ["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--bind", "/tmp", "/tmp"] if only_reading else ["--dev-bind", "/", "/"]
+    return [bwrap, *whole, "--unshare-net", "--die-with-parent", *_private_places(),
             "--", "bash", "-lc", command]
 
 
@@ -450,14 +452,20 @@ def execute_shell_command(command: str, *, cwd: Path, timeout_s: int = DEFAULT_T
             told.append(f"[what it wrote is in {cwd}]")
         if run.returncode != 0 and re.search(r"(?i)no such file|not a git repository|not found|cannot access", run.stderr):
             told.append("[with network=true the command starts in a new empty folder and sees no file of this computer]")
-    elif direct is None and kind == "changes" and not _cannot_be_undone(command):
+    elif direct is None and not goes_on_alone(command):
         try:
             run = run_undoable(sandbox_argv(command), cwd=cwd, env=env, timeout_s=limit)
-        except ChangedMeanwhile as exc:
-            run = UndoableRun(1, False, "", f"Another program wrote {exc} while the command ran, so none of its changes was "
-                                            "kept. Running it again works once that program is done.")
+        except LayerUnavailable:
+            if kind != "read_only":
+                raise
+            run = _run_directly(sandbox_argv(command, only_reading=True), cwd=cwd, env=env, timeout_s=limit)
+        for path, kept in run.left:
+            told.append(f"[{path} was being written or used by another program and stays as it was"
+                        + (f"; this command's version is in {kept}]" if kept else "]"))
     else:
         run = _run_directly(direct or sandbox_argv(command), cwd=cwd, env=env, timeout_s=limit)
+        if direct is None:
+            told.append("[it leaves a program running, so what it did to files cannot be taken back with Undo]")
     if run.timed_out:
         told.append(f"[stopped after {limit} s: timeout_s can be up to {MAX_TIMEOUT_S}, or start it with nohup … > log 2>&1 &]")
     raw = f"{run.stderr}\n{run.stdout}"
@@ -483,10 +491,12 @@ def execute_shell_command(command: str, *, cwd: Path, timeout_s: int = DEFAULT_T
     }, run.steps
 
 
-def _cannot_be_undone(command: str) -> bool:
-    """It stops programs, or leaves one running that would go on writing to a layer already moved in place."""
+def goes_on_alone(command: str) -> bool:
+    """It leaves a program running, which would go on writing to a layer already moved in place."""
     said = _QUOTED_RE.sub(" ", command)
-    return _STOPS_A_PROCESS_RE.search(said) is not None or _GOES_ON_ALONE_RE.search(said) is not None
+    if _GOES_ON_ALONE_RE.search(said):
+        return True
+    return any(not _WAITS_RE.search(said, found.start()) for found in _IN_BACKGROUND_RE.finditer(said))
 
 
 def _run_directly(argv: list[str], *, cwd: Path, env: dict[str, str], timeout_s: int) -> UndoableRun:

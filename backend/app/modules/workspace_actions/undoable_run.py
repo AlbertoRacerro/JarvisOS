@@ -7,7 +7,9 @@ a folder of any size takes no time and no room. Taking back is the same in the o
 from __future__ import annotations
 
 import difflib
+import errno
 import filecmp
+import hashlib
 import json
 import os
 import shlex
@@ -17,6 +19,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -38,7 +41,7 @@ class LayerUnavailable(RuntimeError):
 
 
 class ChangedMeanwhile(RuntimeError):
-    """Something else wrote the same files while the command ran: nothing was moved in place."""
+    """Somebody else wrote the same files afterwards: nothing was taken back."""
 
 
 @dataclass
@@ -48,6 +51,7 @@ class UndoableRun:
     stdout: str
     stderr: str
     steps: list[dict[str, Any]] = field(default_factory=list)
+    left: list[tuple[str, str]] = field(default_factory=list)  # files not touched, and where the command's version is
 
 
 def _layers() -> list[Path]:
@@ -70,15 +74,10 @@ def _aside(layer: Path, run: str) -> Path:
     return layer / _ASIDE_ON_WINDOWS / run
 
 
-def set_aside_place(path: Path) -> Path:
-    """Where `path` goes when it is taken back."""
-    layer = next((layer for layer in _layers() if path.is_relative_to(layer)), path.parent)
-    return _aside(layer, f"{time.strftime('%Y%m%dT%H%M%S')}-{os.urandom(4).hex()}") / path.name
-
-
 def run_undoable(argv: list[str], *, cwd: Path, env: dict[str, str], timeout_s: float) -> UndoableRun:
     """`argv` is a bubblewrap command, and runs once: what it did outside files cannot be tried again by us."""
     stage = Path(tempfile.mkdtemp(prefix="jarvis-run-", dir="/var/tmp"))
+    still_needed = False
     try:
         layers = _layers()
         script = ["set -e"]
@@ -103,12 +102,12 @@ def run_undoable(argv: list[str], *, cwd: Path, env: dict[str, str], timeout_s: 
         run = f"{time.strftime('%Y%m%dT%H%M%S')}-{stage.name.removeprefix('jarvis-run-')}"
         wanted = [step for index, layer in enumerate(layers)
                   for step in _wanted(stage / f"up{index}", layer, _aside(layer, run))]
-        busy = [step["path"] for step in wanted if _changed_since(Path(step["path"]), started, deep=False)]
-        if busy:
-            raise ChangedMeanwhile(", ".join(busy[:3]))
-        return UndoableRun(code, timed_out, out, err, _put_in_place(wanted))
+        steps, left = _put_in_place(wanted, started)
+        still_needed = any(Path(kept).is_relative_to(stage) for _path, kept in left)
+        return UndoableRun(code, timed_out, out, err, steps, left)
     finally:
-        _remove_stage(stage)
+        if not still_needed:
+            _remove_stage(stage)
 
 
 def _run(argv: list[str], *, env: dict[str, str], timeout_s: float) -> tuple[int, bool, str, str]:
@@ -179,24 +178,122 @@ def _same(source: Path, info: os.stat_result, target: Path) -> bool:
             and stat.S_IMODE(info.st_mode) == stat.S_IMODE(there.st_mode) and filecmp.cmp(source, target, shallow=False))
 
 
-def _changed_since(path: Path, moment: int, *, deep: bool) -> bool:
-    try:
-        info = path.lstat()
-    except OSError:
-        return False
-    if not stat.S_ISDIR(info.st_mode):
-        return max(info.st_mtime_ns, info.st_ctime_ns) > moment
-    if not deep:
-        return False
-    return any(_changed_since(Path(folder) / name, moment, deep=False) for folder, _folders, names in os.walk(path) for name in names)
+def _files_in(folder: Path) -> list[Path]:
+    found = []
+    for place, folders, names in os.walk(folder):
+        folders[:] = sorted(name for name in folders if name not in _LEFTOVERS)
+        found += [Path(place) / name for name in sorted(names)]
+        found += [Path(place) / name for name in folders if (Path(place) / name).is_symlink()]
+    return found
+
+
+def _changed_since(path: Path, moment: int) -> bool:
+    """Whether somebody wrote it, or any file in it, after `moment`."""
+    folder = path.is_dir() and not path.is_symlink()
+    for file in _files_in(path) if folder else [path]:
+        try:
+            info = file.lstat()
+        except OSError:
+            continue
+        if max(info.st_mtime_ns, info.st_ctime_ns) > moment:
+            return True
+    return False
+
+
+def _looks(path: Path) -> str:
+    """How a file or a folder is now, to recognise later that nobody touched it. A rename alone does not change it."""
+    seen = hashlib.sha256()
+    windows = path.is_relative_to("/mnt")  # there a file has no number of its own
+    for file in _files_in(path) if path.is_dir() and not path.is_symlink() else [path]:
+        info = file.lstat()
+        seen.update(repr((str(file.relative_to(path)), info.st_size, info.st_mtime_ns, 0 if windows else info.st_ino)).encode())
+    return seen.hexdigest()
+
+
+def created_step(path: Path) -> dict[str, Any]:
+    """Something new made without a layer, as a step that can be taken back."""
+    layer = next((layer for layer in _layers() if path.is_relative_to(layer)), path.parent)
+    aside = _aside(layer, f"{time.strftime('%Y%m%dT%H%M%S')}-{os.urandom(4).hex()}") / path.name
+    return {"kind": "created", "path": str(path), "aside": str(aside), "looks": _looks(path)}
 
 
 def _move(source: Path, target: Path) -> None:
+    """All of it or nothing: a move that fails leaves both places as they were."""
     target.parent.mkdir(parents=True, exist_ok=True)
+    if os.path.lexists(target):
+        raise FileExistsError(errno.EEXIST, "already there", str(target))
     try:
         os.rename(source, target)
-    except OSError:  # another disk
-        shutil.move(str(source), str(target))
+    except OSError as exc:
+        if exc.errno == errno.EXDEV:
+            _move_to_another_disk(source, target)
+        elif exc.errno in {errno.EACCES, errno.EPERM}:
+            _move_what_is_read_only(source, target)
+        else:
+            raise
+
+
+def _move_what_is_read_only(source: Path, target: Path) -> None:
+    """A folder without the permission to write cannot change place, nor can what is in it."""
+    folders = [source.parent, target.parent, *([source] if source.is_dir() and not source.is_symlink() else [])]
+    before = {folder: stat.S_IMODE(folder.stat().st_mode) for folder in dict.fromkeys(folders)}
+    moved = False
+    try:
+        for folder, mode in before.items():
+            os.chmod(folder, mode | stat.S_IRWXU)
+        os.rename(source, target)
+        moved = True
+    finally:
+        for folder, mode in before.items():
+            os.chmod(target if moved and folder == source else folder, mode)
+
+
+def _move_to_another_disk(source: Path, target: Path) -> None:
+    mark = os.urandom(4).hex()
+    copy, gone = target.with_name(f".jarvis-new-{mark}"), source.with_name(f".jarvis-old-{mark}")
+    try:
+        if source.is_dir() and not source.is_symlink():
+            shutil.copytree(source, copy, symlinks=True)
+        else:
+            shutil.copy2(source, copy, follow_symlinks=False)
+        os.rename(copy, target)
+    except (OSError, shutil.Error) as exc:
+        _delete(copy)
+        raise OSError(errno.EIO, f"not copied: {str(exc)[:200]}", str(source)) from exc
+    try:
+        os.rename(source, gone)
+    except OSError:
+        _delete(target)
+        raise
+    _delete(gone)
+
+
+def _delete(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        path.unlink(missing_ok=True)
+
+
+class _Moves:
+    """Moves that belong together: if one fails, those before it are made again in the other direction."""
+
+    def __init__(self) -> None:
+        self._back: list[Callable[[], None]] = []
+
+    def move(self, source: Path, target: Path) -> None:
+        _move(source, target)
+        self._back.append(lambda: _move(target, source))
+
+    def mode(self, path: Path, mode: int) -> None:
+        before = stat.S_IMODE(path.stat().st_mode)
+        os.chmod(path, mode)
+        self._back.append(lambda: os.chmod(path, before))
+
+    def back(self) -> None:
+        for one in reversed(self._back):
+            one()
+        self._back.clear()
 
 
 def _clean(path: Path) -> None:
@@ -223,52 +320,76 @@ def _unmark(path: Path) -> None:
         pass
 
 
-def _put_in_place(wanted: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _put_in_place(wanted: list[dict[str, Any]], started: int) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
+    """What was moved in place, and what was not: another program wrote it meanwhile, or holds it open."""
     done: list[dict[str, Any]] = []
-    try:
-        for step in wanted:
-            path = Path(step["path"])
+    left: list[tuple[str, str]] = []
+    # A folder made read-only takes its permissions after what goes in it.
+    for step in sorted(wanted, key=lambda step: step["kind"] == "mode"):
+        path, moves, source = Path(step["path"]), _Moves(), Path(step.pop("from", ""))
+        try:
             if step["kind"] == "mode":
-                os.chmod(path, step["after"])
+                moves.mode(path, step["after"])
             else:
                 if step["kind"] != "created":
-                    _move(path, Path(step["aside"]))
-                done.append(step)
+                    if _changed_since(path, started):
+                        raise FileExistsError(errno.EEXIST, "written meanwhile", str(path))
+                    moves.move(path, Path(step["aside"]))
                 if step["kind"] != "removed":
-                    source = Path(step.pop("from"))
                     _clean(source)
-                    _move(source, path)
-                continue
-            done.append(step)
-    except OSError:
-        take_back(done, force=True)
-        raise
-    moment = time.time_ns()
-    for step in done:
-        step["at"] = moment
-    return done
-
-
-def take_back(steps: list[dict[str, Any]], *, force: bool = False) -> None:
-    """Every file as it was. What the command had made is set aside too, never destroyed.
-
-    Without `force`, files touched afterwards by somebody else stop it before anything moves."""
-    if not force:
-        later = [step["path"] for step in steps if step["kind"] in {"created", "changed"}
-                 and _changed_since(Path(step["path"]), step["at"], deep=True)]
-        later += [step["path"] for step in steps if step["kind"] == "removed" and os.path.lexists(step["path"])]
-        if later:
-            raise ChangedMeanwhile(", ".join(later[:3]))
-    for step in reversed(steps):
-        path = Path(step["path"])
-        if step["kind"] == "mode":
-            os.chmod(path, step["before"])
+                    moves.move(source, path)
+                    step["looks"] = _looks(path)
+        except OSError:
+            moves.back()
+            left.append((str(path), _keep_version(source, step)))
             continue
-        kept = Path(step["aside"])
-        if step["kind"] != "removed" and os.path.lexists(path):
-            _move(path, kept.with_name(f"{kept.name}.after"))
-        if step["kind"] != "created" and os.path.lexists(kept):
-            _move(kept, path)
+        done.append(step)
+    return done, left
+
+
+def _keep_version(source: Path, step: dict[str, Any]) -> str:
+    if step["kind"] in {"removed", "mode"}:
+        return ""
+    kept = Path(step["aside"])
+    kept = kept.with_name(f"{kept.name}.from-command")
+    try:
+        _move(source, kept)
+    except OSError:
+        return str(source)
+    return str(kept)
+
+
+def take_back(steps: list[dict[str, Any]]) -> None:
+    """Every file as it was, or nothing at all. What the command had made is set aside too, never destroyed.
+
+    Files touched afterwards by somebody else stop it before anything moves, and so does an original no longer kept."""
+    later = []
+    for step in steps:
+        path = Path(step["path"])
+        if step["kind"] == "removed" and os.path.lexists(path):
+            later.append(step["path"])
+        elif step["kind"] in {"created", "changed"} and os.path.lexists(path) and _looks(path) != step["looks"]:
+            later.append(step["path"])
+        if step["kind"] in {"removed", "changed"} and not os.path.lexists(step["aside"]):
+            raise FileNotFoundError(errno.ENOENT, "the original is no longer kept", step["path"])
+    if later:
+        raise ChangedMeanwhile(", ".join(later[:3]))
+    moves = _Moves()
+    try:
+        for step in reversed(steps):
+            path = Path(step["path"])
+            if step["kind"] == "mode":
+                if path.exists():
+                    moves.mode(path, step["before"])
+                continue
+            kept = Path(step["aside"])
+            if step["kind"] != "removed" and os.path.lexists(path):
+                moves.move(path, kept.with_name(f"{kept.name}.after"))
+            if step["kind"] != "created":
+                moves.move(kept, path)
+    except OSError:
+        moves.back()
+        raise
 
 
 def save_steps(steps: list[dict[str, Any]]) -> str:

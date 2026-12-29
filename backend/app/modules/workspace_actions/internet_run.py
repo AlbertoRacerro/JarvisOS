@@ -1,7 +1,7 @@
 """Run a command that needs the internet where there is nothing private to send.
 
 It sees the programs of the computer and one new empty folder: no home, no other disks, no credentials, no running
-programs. Its only way out is a small proxy that reaches public addresses, never this computer or the home network. What
+programs, and no other command sees its folder until it ends. Its only way out is a small proxy that reaches public addresses, never this computer or the home network. What
 it downloads stays in that folder, where every later command can read it.
 """
 from __future__ import annotations
@@ -21,7 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from app.modules.workspace_actions.undoable_run import UndoableRun
+from app.modules.workspace_actions.undoable_run import UndoableRun, created_step
 
 _FOLDER = "Scaricati-Jarvis"
 _PORT = 3128
@@ -58,10 +58,10 @@ while True:
 
 
 def what_must_not_leave(command: str, workspace_id: str | None) -> str | None:
-    """The text of the command leaves too, in its addresses: what in it is private, in words the model can act on."""
+    """All a command can send is its own text: what in it is private, in words the model can act on."""
     from app.core import packs
     from app.modules.agents.hermes.ip_boundary import _KNOWN_SECRET_RE
-    from app.modules.consult.outgoing_query import prepare_outgoing_query, search_words_in
+    from app.modules.consult.outgoing_query import tells_something_private
 
     seen, text = [command], command
     for _ in range(3):
@@ -74,11 +74,29 @@ def what_must_not_leave(command: str, workspace_id: str | None) -> str | None:
             return "The command contains a key or a password, so it did not run. The same command without it works."
         if packs.mentions_pack_term(form) or packs.mentions_pack_term(" ".join(form.split())):
             return "The command names the project, so it did not run. The same command with general words works."
-    for url in _URL_RE.findall(command):
-        asked = search_words_in(url)
-        if asked and prepare_outgoing_query(asked, workspace_id).text != " ".join(asked.split()):
-            return "An address in the command searches for something too close to the project, so it did not run. General words work."
+    if not _says_something(seen[-1]):
+        return None
+    told = tells_something_private(seen[-1], workspace_id)
+    if told is None:
+        return "The check of what leaves this computer did not answer, so the command did not run. It can run again."
+    if told:
+        return f"The command tells something of the project ({told[:200]}), so it did not run. With general words or values it works."
     return None
+
+
+_WORDS_RE = re.compile(r"[^\W\d_]{3,}")
+_TEXT_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1(.*?)^\s*\2\s*$|'([^']*)'|\"((?:\\.|[^\"\\])*)\"", re.S | re.M)
+
+
+def _says_something(command: str) -> bool:
+    """Whether it carries sentences or quantities. Fetching, cloning and installing carry names and addresses only."""
+    from app.modules.consult.outgoing_query import has_quantity, search_words_in
+
+    if has_quantity(command) or any(search_words_in(url) for url in _URL_RE.findall(command)):
+        return True
+    texts = ["".join(part or "" for part in found.groups()[2:]) for found in _TEXT_RE.finditer(command)]
+    texts += [re.sub(r"^\w+://[^/]+", "", word) for word in command.split()]
+    return any(len(_WORDS_RE.findall(text)) >= 5 for text in texts)
 
 
 def _public_addresses(host: str, port: int) -> list[tuple[Any, ...]]:
@@ -190,6 +208,15 @@ class _Proxy:
         self._listener.close()
 
 
+def way_out_folder() -> Path:
+    """Where commands with the internet work. The others see it empty: a file laid here by them would find the way out."""
+    folder = Path("/var/tmp") / f"jarvis-internet-{os.getuid()}"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if folder.is_symlink() or folder.stat().st_uid != os.getuid():
+        raise RuntimeError(f"{folder} belongs to somebody else")
+    return folder
+
+
 def run_on_internet(command: str, *, env: dict[str, str], timeout_s: float,
                     connect: Callable[[str, int], socket.socket] = _connect) -> tuple[UndoableRun, Path]:
     """The run and the folder where it worked. An empty folder is not left behind."""
@@ -199,9 +226,11 @@ def run_on_internet(command: str, *, env: dict[str, str], timeout_s: float,
     folder = Path.home() / _FOLDER / time.strftime("%Y%m%d-%H%M%S")
     while folder.exists():
         folder = folder.with_name(f"{folder.name}b")
-    folder.mkdir(parents=True)
-    stage = Path(tempfile.mkdtemp(prefix="jarvis-net-", dir="/var/tmp"))
-    proxy = _Proxy(stage / "way-out", connect)
+    stage = Path(tempfile.mkdtemp(dir=way_out_folder()))
+    work, way = stage / "work", stage / "way"
+    work.mkdir()
+    way.mkdir()
+    proxy = _Proxy(way / "way-out", connect)
     try:
         argv = [bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--proc", "/proc", "--dev", "/dev",
                 "--tmpfs", "/tmp", "--dir", "/tmp/home"]
@@ -213,8 +242,8 @@ def run_on_internet(command: str, *, env: dict[str, str], timeout_s: float,
         node = Path.home() / ".nvm" / "versions"
         if node.is_dir():
             argv += ["--ro-bind", str(node), str(node)]
-        (stage / "door.py").write_text(_DOOR, encoding="utf-8")
-        argv += ["--ro-bind", str(stage), "/tmp/way", "--bind", str(folder), str(folder), "--chdir", str(folder)]
+        (way / "door.py").write_text(_DOOR, encoding="utf-8")
+        argv += ["--ro-bind", str(way), "/tmp/way", "--bind", str(work), str(folder), "--chdir", str(folder)]
         through = f"http://127.0.0.1:{_PORT}"
         inside = {**{name: value for name, value in env.items() if name in {"PATH", "LANG", "TERM", "TZ"}},
                   "HOME": "/tmp/home", "PYTHONUNBUFFERED": "1", "GIT_TERMINAL_PROMPT": "0", "PAGER": "cat",
@@ -233,15 +262,12 @@ def run_on_internet(command: str, *, env: dict[str, str], timeout_s: float,
             os.killpg(process.pid, signal.SIGKILL)
             out, err = process.communicate()
             timed_out = True
+        if any(work.iterdir()):
+            folder.parent.mkdir(exist_ok=True)
+            shutil.move(work, folder)
     finally:
         proxy.close()
         shutil.rmtree(stage, ignore_errors=True)
-        if not any(folder.iterdir()):
-            folder.rmdir()
-    steps: list[dict[str, Any]] = []
-    if folder.exists():
-        from app.modules.workspace_actions.undoable_run import set_aside_place
-
-        steps = [{"kind": "created", "path": str(folder), "aside": str(set_aside_place(folder)), "at": time.time_ns()}]
+    steps = [created_step(folder)] if folder.exists() else []
     return UndoableRun(-1 if timed_out else process.returncode, timed_out, out.decode("utf-8", "replace"),
                        err.decode("utf-8", "replace"), steps), folder

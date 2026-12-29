@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import functools
+import os
+import re
 import socket
 import subprocess
 import threading
@@ -260,11 +262,12 @@ def test_only_what_would_destroy_the_system_is_refused() -> None:
         assert lsa.classify_shell_command(cmd)[0] == "read_only", cmd
 
 
-def test_a_program_left_running_or_stopped_is_not_run_on_a_layer() -> None:
-    for cmd in ("nohup python3 a.py > log 2>&1 &", "sleep 5 & echo x", "kill 12", "ls; pkill -f x", "setsid x"):
-        assert lsa._cannot_be_undone(cmd), cmd
-    for cmd in ("make 2>&1 | tail", "a && b", "echo 'a & b' > f", "python3 - <<'P'\nprint(3 & 1)\nkill = 2\nP", "x &> out", "grep kill f > g"):
-        assert not lsa._cannot_be_undone(cmd), cmd
+def test_only_a_program_left_running_does_not_run_on_a_layer() -> None:
+    for cmd in ("nohup python3 a.py > log 2>&1 &", "sleep 5 & echo x", "setsid x", "wait; x &"):
+        assert lsa.goes_on_alone(cmd), cmd
+    for cmd in ("make 2>&1 | tail", "a && b", "echo 'a & b' > f", "python3 - <<'P'\nprint(3 & 1)\nkill = 2\nP", "x &> out", "grep screen f > g",
+                "kill 12", "pkill x; rm -f g", "rm -f g & wait", "sort -o a a"):
+        assert not lsa.goes_on_alone(cmd), cmd
 
 
 def test_only_plain_commands_on_installed_services_leave_the_sandbox(
@@ -356,8 +359,91 @@ def test_a_file_written_meanwhile_by_another_program_is_not_overwritten(monkeypa
     writer.start()
     done = run("echo mine >> log; echo x > new; sleep 2")
     writer.join()
-    assert done["exit_code"] == 1 and "Another program wrote" in done["stderr"]
-    assert _files(home) == {"log": "other\n"}
+    # What the other wrote stays, this version is kept beside, and the rest of the work is not lost.
+    assert done["exit_code"] == 0 and "written or used by another program" in done["stderr"]
+    assert _files(home) == {"log": "other\n", "new": "x\n"}
+    kept = re.search(r"version is in ([^\]]+)\]", done["stderr"])
+    assert kept is not None and Path(kept.group(1)).read_text() == "0\nmine\n"
+
+
+@pytest.mark.real_sandbox
+def test_nothing_is_lost_on_the_way(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    if not _layer_works():
+        pytest.skip("this host cannot lay a layer over a folder")
+    from app.modules.workspace_actions import undoable_run
+
+    home = tmp_path / "home"
+    (home / "cache" / "sub").mkdir(parents=True)
+    (home / "cache" / "sub" / "keep.txt").write_text("keep\n")
+    (home / "f").write_text("0\n")
+    (home / "cache").chmod(0o555)
+    run = _chat(monkeypatch, home, tmp_path / "data")
+
+    def undo(done: dict[str, Any]) -> None:
+        assert wa_service.undo(done["workspace"], done["action_id"]).state == "undone"
+
+    # A folder nobody may write in, as package caches are.
+    before = _files(home)
+    undo(run("chmod u+w cache && rm -rf cache"))
+    assert _files(home) == before and (home / "cache").stat().st_mode & 0o777 == 0o555
+
+    # Options that write, and commands that stop programs, are on the layer like the others.
+    for command in ("sed -Ei s/0/1/ f", "pkill -x no-such-program; rm -f f", "rm -f f & wait", "sort -o f f /dev/null; echo 2 >> f"):
+        done = run(command)
+        assert _files(home) != before, command
+        undo(done)
+        assert _files(home) == before, command
+
+    # Two commands on the same file are taken back one after the other, the last one first.
+    first, second = run("echo a >> f"), run("echo b >> f")
+    with pytest.raises(wa_service.ActionError, match="Modificati dopo"):
+        wa_service.undo(first["workspace"], first["action_id"])
+    undo(second)
+    assert (home / "f").read_text() == "0\na\n"
+    undo(first)
+    assert _files(home) == before
+
+    # An original that is no longer kept stops the undo before anything moves.
+    done = run("echo a >> f")
+    for kept in list(tmp_path.rglob("command_undo/*/f")):
+        kept.unlink()
+    with pytest.raises(wa_service.ActionError, match="Non si può più annullare"):
+        wa_service.undo(done["workspace"], done["action_id"])
+    assert (home / "f").read_text() == "0\na\n"
+
+    # What does not fit in its place leaves everything as it was, the command's version included.
+    real = undoable_run.os.rename
+
+    def busy(source: Any, target: Any) -> None:
+        if Path(source).name == "f":
+            raise PermissionError(13, "in use")
+        real(source, target)
+
+    monkeypatch.setattr(undoable_run.os, "rename", busy)
+    done = run("echo b >> f; echo n > n")
+    assert (home / "f").read_text() == "0\na\n" and (home / "n").read_text() == "n\n" and "in use" not in done["stdout"]
+
+
+def test_a_move_to_another_disk_is_whole_or_does_not_happen(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from app.modules.workspace_actions import undoable_run
+
+    tmp_path = tmp_path / "disks"
+    (tmp_path / "a" / "x").mkdir(parents=True)
+    (tmp_path / "a" / "x" / "f").write_text("f\n")
+    real = undoable_run.os.rename
+
+    def two_disks(source: Any, target: Any) -> None:
+        if Path(source).parent != Path(target).parent:
+            raise OSError(18, "another disk")
+        real(source, target)
+
+    monkeypatch.setattr(undoable_run.os, "rename", two_disks)
+    undoable_run._move(tmp_path / "a", tmp_path / "there" / "a")
+    assert _files(tmp_path) == {"there": None, "there/a": None, "there/a/x": None, "there/a/x/f": "f\n"}
+    monkeypatch.setattr(undoable_run.shutil, "copytree", lambda *_a, **_k: (_ for _ in ()).throw(OSError(28, "full")))
+    with pytest.raises(OSError, match="not copied"):
+        undoable_run._move(tmp_path / "there" / "a", tmp_path / "a")
+    assert _files(tmp_path) == {"there": None, "there/a": None, "there/a/x": None, "there/a/x/f": "f\n"}
 
 
 @pytest.mark.real_sandbox
@@ -415,6 +501,20 @@ def test_private_words_do_not_leave_inside_a_command(monkeypatch: pytest.MonkeyP
         assert kept["state"] == "refused" and kept["reason_code"] == "private_content" and "general words" in str(kept["reason"])
     assert not ran
 
+    # Sentences and quantities are read by the check of what leaves; names and addresses alone are not worth it.
+    from app.modules.consult import outgoing_query
+
+    asked: list[str] = []
+    answers: list[str | None] = ["four tubes", None, ""]
+    monkeypatch.setattr(outgoing_query, "tells_something_private", lambda text, _ws: (asked.append(text), answers[len(asked) - 1])[1])
+    said = "curl -G https://example.org/s --data-urlencode 'q=reactor with four tubes of 2 m and a spiral'"
+    assert "four tubes" in internet_run.what_must_not_leave(said, "ws")  # type: ignore[operator]
+    assert "did not answer" in internet_run.what_must_not_leave(said, "ws")  # type: ignore[operator]
+    assert internet_run.what_must_not_leave(said, "ws") is None and len(asked) == 3
+    for command in ("git clone https://github.com/a/b && ls b", "pip download numpy==2.1.0", "curl -sL https://example.org/a.pdf -o a.pdf"):
+        assert internet_run.what_must_not_leave(command, "ws") is None
+    assert len(asked) == 3
+
 
 @pytest.mark.real_sandbox
 def test_nothing_leaves_the_sandbox(tmp_path: Path) -> None:
@@ -431,6 +531,16 @@ def test_nothing_leaves_the_sandbox(tmp_path: Path) -> None:
     assert "OPEN" not in out("timeout 5 resolvectl query example.com >/dev/null 2>&1 && echo OPEN")
     assert out("find /run /mnt/wslg /tmp/.X11-unix -type s 2>/dev/null") == ""
     assert "written" in out("echo written > file && cat file")
+    # Nor does it find the way out of a command that has the internet, running at the same time.
+    door = internet_run.way_out_folder() / f"test-{os.getpid()}"
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(door))
+        listener.listen()
+        try:
+            for path in (door, Path(f"/proc/{os.getpid()}/root") / door.relative_to("/")):
+                assert "OPEN" not in out(f"python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"{path}\"); print(\"OPEN\")'")
+        finally:
+            door.unlink()
     if Path("/mnt/c/Windows/System32/cmd.exe").exists():
         assert "OPEN" not in out("/mnt/c/Windows/System32/cmd.exe /c echo OPEN")
 

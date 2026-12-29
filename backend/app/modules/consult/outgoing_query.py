@@ -72,6 +72,15 @@ _QUERY_SCHEMA: dict[str, object] = {
     **_SCHEMA, "properties": {"tells_the_design": {"type": "boolean"}, **_SCHEMA["properties"]},  # type: ignore[dict-item]
     "required": ["tells_the_design", "changes"],
 }
+_COMMAND_INSTRUCTIONS = (
+    "A command is about to run with the internet, on a computer that holds a private engineering project. It sees no file: "
+    "all it can send out is its own text. Say whether that text tells the project.\n"
+    "`tells_the_design` is true only if the text itself says how the device of this project is made or works, gives its "
+    "sizes, working numbers, results or prices, or holds one of its names, people or places, also inside code, a message or "
+    "data to send. It is false for downloading, installing, cloning, reading a page or a manual, asking a public "
+    "service, a general calculation, a product, a material, a standard: most commands are like this. "
+    "When it is false, `changes` is empty; when it is true, `cut` holds the exact private words and `put` stays empty."
+)
 _QUESTION_INSTRUCTIONS = (
     "A private engineering project asks outside experts a general question. It goes to outside companies, which keep it. "
     "They may know the field, all of it: the kind of plant and where it works (a closed loop, at sea, floating, in waves), "
@@ -230,6 +239,10 @@ def _measures(text: str) -> set[tuple[float, str]]:
             for number in re.findall(_N, match.group(0)[: match.start(6) - match.start()])}
 
 
+def has_quantity(text: str) -> bool:
+    return bool(_measures(text))
+
+
 def _piece(text: str) -> re.Pattern[str] | None:
     """The same words however they are joined: "4,2 L/min" finds "4.2 l/min", "water jets" finds "water-jets"."""
     words = r"[\W_]*".join(map(re.escape, _TOKEN.findall(text)))
@@ -378,3 +391,9 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
             done.append("numbers made less precise")
         return OutgoingQuery(safe if _TOKEN.search(safe) else None, "; ".join(done))
     return OutgoingQuery(None)
+
+
+def tells_something_private(command: str, workspace_id: str | None) -> str | None:
+    """What a command would tell of the project: nothing (""), or its words. None when the check did not answer."""
+    checked = prepare_outgoing_query(command, workspace_id, instructions=_COMMAND_INSTRUCTIONS, soften=lambda text: text)
+    return checked.removed or (None if checked.text is None else "")

@@ -62,7 +62,7 @@ from app.modules.agents.hermes.test_time_compute import (
     score_attempt,
     select_best_attempt,
 )
-from app.modules.agents.hermes.tool_arguments import as_declared, fitted, what_does_not_fit
+from app.modules.agents.hermes.tool_arguments import NotUnderstood, as_declared, fitted, reads_only, what_does_not_fit
 from app.modules.agents.hermes.tool_disclosure import (
     base_tool_name,
     disclosure_index_prompt,
@@ -2951,7 +2951,7 @@ class HermesSupervisor:
             arguments = dict(raw_arguments)
             tool_name = arguments.pop("tool_name", "")
             form = _tool_forms().get(str(tool_name).removeprefix("mcp__jarvis__"))
-            arguments, adjusted = fitted(as_declared(arguments, form), form)
+            arguments, adjusted = fitted(as_declared(arguments, form), form, acts=not reads_only(str(tool_name)))
             capability_id = _TOOL_CAPABILITIES.get(tool_name, "jarvis.context_preview")
 
             # Identical repeated calls never reach here: the shim's /v1/jarvis/tool handler is the only
@@ -3104,6 +3104,12 @@ class HermesSupervisor:
                             given = [item for item in self.turn_evidence_ledger if item.tool_name == "prompt"]
                             read = [item for item in self.turn_evidence_ledger if item.tool_name != "prompt"]
                             self.turn_evidence_ledger = [*given, *read[-max(200, 1000 - len(given)):]]
+        except NotUnderstood as exc:
+            result = StructuredToolResult(
+                call_id=call_id, capability_id=_TOOL_CAPABILITIES.get(tool_name, capability_id),
+                status="refused", error_code="invalid_arguments", completed_at=now,
+            )
+            refusal_note = f"nothing was done: {exc}"
         except (ValueError, KeyError, sqlite3.Error):
             result = StructuredToolResult(
                 call_id=call_id, capability_id=capability_id,

@@ -5,6 +5,7 @@ know: the number becomes one the tool can do, the field is left out, and the ans
 from __future__ import annotations
 
 import ast
+import difflib
 import json
 from typing import Any
 
@@ -32,8 +33,30 @@ def as_declared(value: Any, schema: Any) -> Any:
     return value
 
 
-def fitted(given: dict[str, Any], schema: Any) -> tuple[dict[str, Any], list[str]]:
-    """The call as the tool can take it, and what was changed to get there, in words."""
+# A remark on the call, which says nothing of what to do.
+_REMARKS = frozenset({"reason", "why", "description", "explanation", "comment", "note", "nota", "purpose", "thought", "title"})
+_OTHER_NAMES = {"cwd": ("workdir", "working_dir", "working_directory", "directory", "dir"), "command": ("cmd",),
+                "timeout_s": ("timeout",)}
+
+
+class NotUnderstood(ValueError):
+    """A field of a call that does something: without it the tool would do something else."""
+
+
+def reads_only(tool: str) -> bool:
+    return tool.endswith(("_read", "_search", "_query", "_plan", "_discover", "_preview"))
+
+
+def _meant(key: str, fields: dict[str, Any], given: dict[str, Any]) -> str | None:
+    free = [name for name in fields if name not in given]
+    return next((name for name in free if key in _OTHER_NAMES.get(name, ())), None) \
+        or next(iter(difflib.get_close_matches(key, free, n=1, cutoff=0.85)), None)
+
+
+def fitted(given: dict[str, Any], schema: Any, *, acts: bool = False) -> tuple[dict[str, Any], list[str]]:
+    """The call as the tool can take it, and what was changed to get there, in words.
+
+    A reading answers without a field it does not know; what `acts` waits for the right one."""
     fields = schema.get("properties") if isinstance(schema, dict) else None
     if not isinstance(fields, dict):
         return given, []
@@ -42,8 +65,11 @@ def fitted(given: dict[str, Any], schema: Any) -> tuple[dict[str, Any], list[str
     names = {name.casefold().replace("-", "_"): name for name in fields}
     required = schema.get("required") or []
     for key, value in given.items():
-        name = key if key in fields else names.get(str(key).casefold().replace("-", "_"))
+        plain = str(key).casefold().replace("-", "_")
+        name = key if key in fields else names.get(plain) or _meant(plain, fields, given)
         if name is None:
+            if acts and schema.get("additionalProperties") is False and plain not in _REMARKS:
+                raise NotUnderstood(what_does_not_fit({**dict.fromkeys(required), **given}, {**schema, "required": []}))
             if schema.get("additionalProperties") is False:
                 told.append(f"no field {str(key)[:40]}: left out")
             else:

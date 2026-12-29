@@ -281,7 +281,7 @@ def test_every_declared_field_is_one_the_tool_takes() -> None:
 
 def test_the_form_of_a_call_is_no_reason_to_lose_it() -> None:
     from app.modules.agents.hermes.supervisor import _tool_forms
-    from app.modules.agents.hermes.tool_arguments import as_declared, fitted, what_does_not_fit
+    from app.modules.agents.hermes.tool_arguments import NotUnderstood, as_declared, fitted, what_does_not_fit
 
     forms = _tool_forms()
     for tool, given, fit in (
@@ -292,6 +292,11 @@ def test_the_form_of_a_call_is_no_reason_to_lose_it() -> None:
         read, told = fitted(as_declared(given, forms[tool]), forms[tool])
         assert read == fit
         assert len(told) == len([word for word in ("nota", "900", 99_999) if word in given or word in given.values()])
+    # What does something takes a field by its near name, or waits for the right one: without it, it would do something else.
+    shell = forms["jarvis_shell"]
+    assert fitted({"cmd": "ls", "workdir": "/x", "note": "look"}, shell, acts=True)[0] == {"command": "ls", "cwd": "/x"}
+    with pytest.raises(NotUnderstood, match="no field branch"):
+        fitted({"command": "rm -r build", "branch": "old"}, shell, acts=True)
     # A physical value out of its range is a mistake to tell, never to move.
     form = {"properties": {"latitude": {"type": "number", "minimum": -90, "maximum": 90}}}
     assert fitted({"latitude": 95}, form) == ({"latitude": 95}, []) and "from -90 to 90" in what_does_not_fit({"latitude": 95}, form)
