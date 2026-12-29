@@ -53,6 +53,7 @@ from app.modules.workspace_actions.models import (
     RecordDecisionAction,
     RecordValueAction,
     SetDecisionStateAction,
+    SetRequirementAction,
 )
 
 
@@ -123,7 +124,7 @@ def _redact_action(action: Any) -> Any:
                 "superseded_by": "[redacted]" if isinstance(action.superseded_by, str) else action.superseded_by,
             }
         )
-    if isinstance(action, (RecordValueAction, OpenQuestionAction, CloseQuestionAction)):
+    if isinstance(action, (RecordValueAction, OpenQuestionAction, CloseQuestionAction, SetRequirementAction)):
         return action.model_copy(update={
             key: "[redacted]" for key, value in action if isinstance(value, str) and key not in ("op", "known_as")})
     return action
@@ -352,7 +353,7 @@ def _validate_ledger_fields(
     return clean_reason, clean_reopen, "none", None
 
 
-def _validate_decision_actions(request: ActionRequest) -> list[dict[str, Any]]:
+def _validate_decision_actions(request: ActionRequest, workspace_id: str) -> list[dict[str, Any]]:
     prepared: list[dict[str, Any]] = []
     for idx, action in enumerate(request.actions):
         if isinstance(action, RecordDecisionAction):
@@ -406,6 +407,10 @@ def _validate_decision_actions(request: ActionRequest) -> list[dict[str, Any]]:
             )
         elif isinstance(action, (RecordValueAction, OpenQuestionAction, CloseQuestionAction)):
             prepared.append({"kind": action.op, "action": action, "sup_mode": "none"})
+        elif isinstance(action, SetRequirementAction):
+            from app.modules.workspace_actions.requirement_actions import prepare
+
+            prepared.append({"kind": "set_requirement", "requirement": prepare(workspace_id, action), "sup_mode": "none"})
         else:
             raise _RefusalError("invalid_action", f"Unsupported decisions action: {action.op}")
     return prepared
@@ -720,7 +725,11 @@ def _write_question(
 
 
 def _undo_value_or_question(connection: sqlite3.Connection, workspace_id: str, op: dict[str, Any]) -> None:
-    if op["kind"] == "value_created":
+    if op["kind"].startswith("requirement_"):
+        from app.modules.workspace_actions.requirement_actions import undo
+
+        undo(connection, op)
+    elif op["kind"] == "value_created":
         transition_parameter_in_transaction(connection, op["id"], ParameterLifecycleCommand(
             workspace_id=workspace_id, action="delete", expected_lifecycle_state="active",
             expected_updated_at=op["expected_updated_at"], reason="undone"))
@@ -756,7 +765,7 @@ def submit_decisions(workspace_id: str, request: ActionRequest, origin: ActionOr
             origin,
         )
     try:
-        prepared = _validate_decision_actions(request)
+        prepared = _validate_decision_actions(request, workspace_id)
     except _RefusalError as exc:
         return wa_service._store(
             wa_service._outcome(
@@ -787,6 +796,14 @@ def submit_decisions(workspace_id: str, request: ActionRequest, origin: ActionOr
             summaries: list[str] = []
 
             for idx, item in enumerate(prepared):
+                if item["kind"] == "set_requirement":
+                    from app.modules.workspace_actions.requirement_actions import write
+
+                    undo, change = write(connection, item["requirement"])
+                    undo_ops.append(undo)
+                    changes.append(change)
+                    summaries.append(f"{change.label}: {change.after}")
+                    continue
                 if "action" in item:
                     if item["kind"] == "record_value":
                         undo, change = _write_value(connection, workspace_id, item["action"])

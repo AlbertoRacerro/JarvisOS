@@ -378,6 +378,10 @@ def _write_target(connection: sqlite3.Connection, project_id: str, version_id: s
     if number is None:
         raise HTTPException(409, detail={"code": "number_not_calculated",
                                          "message": "Questo numero non è ancora stato calcolato: un requisito si imposta su un risultato."})
+    return check_target(number, payload)
+
+
+def check_target(number: DesignNumber, payload: RequirementWrite) -> DesignNumber:
     if not math.isfinite(payload.limit):
         raise HTTPException(422, detail={"code": "limit_invalid", "message": "Il limite deve essere un numero."})
     if _converted(number.value, number.unit, payload.unit, _is_difference(number.key)) is None:
@@ -399,6 +403,47 @@ def _columns(number: DesignNumber, payload: RequirementWrite) -> dict[str, Any]:
         ensure_ascii=False)}
 
 
+def find_number(numbers: list[DesignNumber], text: str) -> DesignNumber:
+    """The one calculated number that the words (place and quantity, or its exact key) name; otherwise say what to write."""
+    if not numbers:
+        raise LookupError("Nothing has been calculated yet: a requirement is set on a calculated result.")
+    wanted = text.strip().casefold()
+    found = [item for item in numbers if item.key.casefold() == wanted] or [
+        item for item in numbers if all(word in f"{item.where} {item.label} {item.key}".casefold() for word in wanted.split())]
+    if len(found) == 1:
+        return found[0]
+    names = "; ".join(f"{item.where} · {item.label} [{item.key}]" for item in (found or numbers)[:8])
+    raise LookupError(f"{'Several results match' if found else 'No calculated result matches'} \"{text.strip()[:80]}\": write `number` as "
+                      f"the place and the quantity (for instance \"P-101 pressure drop\") or one exact key. {'Matches' if found else 'Calculated'}: {names}")
+
+
+def active_version(connection: sqlite3.Connection, project_id: str) -> sqlite3.Row | None:
+    return connection.execute("SELECT id, data_workspace_id FROM design_project_versions WHERE project_id = ? AND active = 1",
+                              (project_id,)).fetchone()
+
+
+def create_in_transaction(connection: sqlite3.Connection, project_id: str, number: DesignNumber, payload: RequirementWrite) -> sqlite3.Row:
+    row = create_requirement_in_transaction(connection, project_id, RequirementCreate(
+        statement=_statement(number, payload), rationale=payload.reason or None, status="active", basis_kind="acceptance_criterion",
+        criterion_output_name=number.key, criterion_operator=payload.operator, criterion_expected_value=repr(payload.limit),
+        criterion_expected_unit=payload.unit, criterion_rule_version=RULE))
+    return save_result_requirement_in_transaction(connection, project_id, row["id"], _columns(number, payload), "RequirementSetOnResult")
+
+
+def change_in_transaction(connection: sqlite3.Connection, project_id: str, row: sqlite3.Row, number: DesignNumber,
+                          payload: RequirementWrite) -> sqlite3.Row:
+    return save_result_requirement_in_transaction(connection, project_id, row["id"], {
+        "statement": _statement(number, payload), "rationale": payload.reason or None, "criterion_output_name": number.key,
+        "criterion_operator": payload.operator, "criterion_expected_value": repr(payload.limit),
+        "criterion_expected_unit": payload.unit, **_columns(number, payload)}, "RequirementUpdated")
+
+
+def same_key(connection: sqlite3.Connection, project_id: str, key: str) -> sqlite3.Row | None:
+    """The live requirement already set on this number, if any."""
+    return connection.execute("SELECT * FROM requirements WHERE workspace_id = ? AND criterion_rule_version = ? AND status != 'retired' "
+                              "AND criterion_output_name = ? ORDER BY created_at, id LIMIT 1", (project_id, RULE, key)).fetchone()
+
+
 @router.get("", response_model=DesignRequirements)
 def read_requirements(project_id: str, version_id: str) -> DesignRequirements:
     with open_sqlite_connection(read_only=True) as connection:
@@ -408,12 +453,7 @@ def read_requirements(project_id: str, version_id: str) -> DesignRequirements:
 @router.post("", response_model=DesignRequirements, status_code=201)
 def add_requirement(project_id: str, version_id: str, payload: RequirementWrite) -> DesignRequirements:
     with open_sqlite_connection() as connection:
-        number = _write_target(connection, project_id, version_id, payload)
-        row = create_requirement_in_transaction(connection, project_id, RequirementCreate(
-            statement=_statement(number, payload), rationale=payload.reason or None, status="active", basis_kind="acceptance_criterion",
-            criterion_output_name=number.key, criterion_operator=payload.operator, criterion_expected_value=repr(payload.limit),
-            criterion_expected_unit=payload.unit, criterion_rule_version=RULE))
-        save_result_requirement_in_transaction(connection, project_id, row["id"], _columns(number, payload), "RequirementSetOnResult")
+        create_in_transaction(connection, project_id, _write_target(connection, project_id, version_id, payload), payload)
         connection.commit()
         return read(connection, project_id, version_id)
 
@@ -422,11 +462,7 @@ def add_requirement(project_id: str, version_id: str, payload: RequirementWrite)
 def change_requirement(project_id: str, version_id: str, requirement_id: str, payload: RequirementWrite) -> DesignRequirements:
     with open_sqlite_connection() as connection:
         row = _requirement(connection, project_id, requirement_id)
-        number = _write_target(connection, project_id, version_id, payload)
-        save_result_requirement_in_transaction(connection, project_id, row["id"], {
-            "statement": _statement(number, payload), "rationale": payload.reason or None, "criterion_output_name": number.key,
-            "criterion_operator": payload.operator, "criterion_expected_value": repr(payload.limit),
-            "criterion_expected_unit": payload.unit, **_columns(number, payload)}, "RequirementUpdated")
+        change_in_transaction(connection, project_id, row, _write_target(connection, project_id, version_id, payload), payload)
         connection.commit()
         return read(connection, project_id, version_id)
 
