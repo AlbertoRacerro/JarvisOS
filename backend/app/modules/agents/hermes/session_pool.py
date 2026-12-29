@@ -1,6 +1,7 @@
 """Lazy app-scoped Hermes workers, one bounded session per Jarvis thread."""
 from __future__ import annotations
 
+import logging
 import os
 import threading
 from collections import OrderedDict
@@ -9,6 +10,8 @@ from pathlib import Path
 
 from app.modules.agents.hermes.supervisor import HermesSupervisor
 from app.modules.ai.live_usage import abort_request, chat_session, side_session
+
+logger = logging.getLogger(__name__)
 
 
 class HermesSessionPool:
@@ -21,8 +24,35 @@ class HermesSessionPool:
         self._timers: dict[str, threading.Timer] = {}
         self._locks: dict[str, threading.RLock] = {}
         self._guard = threading.RLock()
+        self._spare: HermesSupervisor | None = None
+        self.keeps_spare = False
 
-    def for_thread(self, thread_id: str) -> HermesSupervisor:
+    def prepare(self) -> None:
+        """Keep one worker loaded and unused: loading Hermes takes 10-40 s, and a new conversation should not wait for it."""
+        with self._guard:
+            self.keeps_spare = True
+            if self._spare is not None and self._spare.is_usable():
+                return
+            self._spare = self.factory()
+            threading.Thread(target=self._load, args=(self._spare,), name="hermes-spare", daemon=True).start()
+
+    def _load(self, worker: HermesSupervisor) -> None:
+        try:
+            worker.start()
+        except Exception as exc:  # noqa: BLE001 - the conversation starts its own, and says what is wrong
+            logger.warning("No Hermes worker in reserve: %s: %s", type(exc).__name__, exc)
+            with self._guard:
+                if self._spare is worker:
+                    self._spare = None
+
+    def _new_worker(self, private: bool) -> HermesSupervisor:
+        """The one in reserve, even while it still loads. A document conversation has a home of its own, so never that one."""
+        if private or self._spare is None:
+            return self.factory()
+        spare, self._spare = self._spare, None
+        return spare if spare.is_usable() else self.factory()
+
+    def for_thread(self, thread_id: str, *, private: bool = False) -> HermesSupervisor:
         with self._guard:
             worker = self._items.get(thread_id)
             if worker is None:
@@ -39,7 +69,7 @@ class HermesSessionPool:
                             break
                     if not evicted:
                         raise RuntimeError("Hermes session capacity is busy")
-                worker = self.factory()
+                worker = self._new_worker(private)
                 self._items[thread_id] = worker
                 self._locks[thread_id] = threading.RLock()
             self._items.move_to_end(thread_id)
@@ -89,6 +119,8 @@ class HermesSessionPool:
             timer.daemon = True
             self._timers[thread_id] = timer
             timer.start()
+            if self.keeps_spare:
+                self.prepare()  # for the next conversation, now that this answer is written
 
     def _idle_stop(self, thread_id: str) -> None:
         # Hold the guard for the whole stop so for_thread cannot hand out a worker

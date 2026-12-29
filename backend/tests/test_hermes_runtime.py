@@ -531,6 +531,59 @@ def test_session_pool_keeps_bounded_per_thread_workers_and_idle_stop() -> None:
     assert pool.status()["state"] == "stopped"
 
 
+class _LoadingWorker:
+    process = None
+    session = None
+
+    def __init__(self) -> None:
+        self.loaded = False
+        self.may_load = threading.Event()
+
+    def start(self) -> None:
+        assert self.may_load.wait(5)
+        self.loaded = True
+
+    def is_usable(self) -> bool:
+        return True
+
+    def status(self) -> dict[str, Any]:
+        return {"state": "running"}
+
+
+def test_a_new_conversation_takes_the_worker_in_reserve_and_another_is_loaded_after_it() -> None:
+    created: list[_LoadingWorker] = []
+
+    def factory() -> _LoadingWorker:
+        created.append(_LoadingWorker())
+        return created[-1]
+
+    pool = HermesSessionPool(factory, idle_seconds=60)  # type: ignore[arg-type]
+    pool.for_thread("a")
+    pool.schedule_idle_stop("a")
+    assert len(created) == 1  # nothing is kept before it is asked for
+    pool.prepare()
+    pool.prepare()
+    assert len(created) == 2
+    assert pool.for_thread("documents", private=True) is created[2]  # it has a home of its own
+    assert pool.for_thread("b") is created[1]  # still loading: the conversation can already be stopped
+    created[1].may_load.set()
+    pool.schedule_idle_stop("b")
+    assert pool.for_thread("c") is created[3] and len(created) == 4
+
+
+def test_a_worker_that_does_not_load_leaves_the_conversation_its_own() -> None:
+    class Broken(_LoadingWorker):
+        def start(self) -> None:
+            raise RuntimeError("no Hermes here")
+
+        def is_usable(self) -> bool:
+            return False
+
+    pool = HermesSessionPool(Broken)  # type: ignore[arg-type]
+    pool.prepare()
+    assert pool.for_thread("thread-a") is not None
+
+
 def test_session_pool_idle_stop_yields_to_a_newer_claim() -> None:
     class Worker:
         process = None

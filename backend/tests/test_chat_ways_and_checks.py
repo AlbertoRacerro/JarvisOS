@@ -519,3 +519,14 @@ def test_a_failure_of_its_own_is_not_repeated() -> None:
     calls: list[Any] = []
     checks.when_free(lambda **request: calls.append(request) or _reply("", status="provider_error"))(user_prompt="note it")
     assert len(calls) == 1
+
+
+def test_every_conversation_has_the_same_things_to_read_with(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(thread_service, "is_pc_access_enabled", lambda: True)
+    monkeypatch.setattr("app.modules.memory.living_memory.is_living_memory_active", lambda: True)
+    everything = thread_service._always_at_hand()
+    assert {"mcp__jarvis__jarvis_dev_read", "mcp__jarvis__jarvis_shell", "mcp__jarvis__jarvis_memory_read"} < set(everything)
+    monkeypatch.setattr(thread_service, "is_pc_access_enabled", lambda: False)
+    monkeypatch.setattr("app.modules.memory.living_memory.is_living_memory_active", lambda: False)
+    # What this computer does not allow is not offered.
+    assert set(everything) - set(thread_service._always_at_hand()) == {"mcp__jarvis__jarvis_shell", "mcp__jarvis__jarvis_memory_read"}

@@ -500,7 +500,7 @@ def test_unlocked_document_turn_allows_local_cowork_tools_and_checked_web(
         return {"status": "failed", "error": "end of test"}
 
     monkeypatch.setattr(worker, "turn", observe)
-    pool = SimpleNamespace(for_thread=lambda _: worker, lock_for=lambda _: nullcontext(), schedule_idle_stop=lambda _: None)
+    pool = SimpleNamespace(for_thread=lambda _, private=False: worker, lock_for=lambda _: nullcontext(), schedule_idle_stop=lambda _: None)
     availability = [{
         "route_class": "hermes:agent",
         "availability": {"runtime_reachable": True},

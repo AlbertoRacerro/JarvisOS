@@ -26,7 +26,14 @@ from app.modules.agents.hermes.number_check import schedule as schedule_number_c
 from app.modules.agents.hermes.private_reads import has_private_reads
 from app.modules.agents.hermes.short_summary import compact_focus
 from app.modules.agents.hermes.take_back_tool import changes_to_take_back
-from app.modules.agents.hermes.ways import NEEDS, WAYS, interaction_follow, interaction_ways, thread_needs
+from app.modules.agents.hermes.ways import (
+    ALWAYS_AT_HAND,
+    NEEDS,
+    WAYS,
+    interaction_follow,
+    interaction_ways,
+    thread_needs,
+)
 from app.modules.ai.agent_contracts import MAX_USER_PROMPT_CHARS
 from app.modules.ai.context_builder import (
     ContextSelectionSpec,
@@ -606,11 +613,11 @@ def _submit_hermes_interaction(
             workspace_id=workspace_id, thread_id=thread_id, interaction_id=interaction_id))
     worker: Any = None
     try:
-        worker = pool.for_thread(thread_id)
+        private = is_document_thread(thread_id)
+        worker = pool.for_thread(thread_id, private=True) if private else pool.for_thread(thread_id)
         lock = pool.lock_for(thread_id)
         with lock, user_turn():
             worker.stop_requested = False
-            private = is_document_thread(thread_id)
             if private:
                 worker.isolate_documents()
             worker.active_interaction_id = interaction_id  # Stop works while the worker starts, too
@@ -942,6 +949,8 @@ def _run_work_turn(
         with open_sqlite_connection(read_only=True) as connection:
             at_hand = list(dict.fromkeys([*thread_needs(connection, thread_id), *ways]))
     tools = _turn_tools(surface_brief.surface, prompt, at_hand)
+    if ways is not None:
+        tools = list(dict.fromkeys([*_always_at_hand(), *tools]))
     if ways is not None and changes_to_take_back(workspace_id, thread_id):
         tools.append("mcp__jarvis__jarvis_take_back")
     workspace = get_workspace(workspace_id)
@@ -1917,6 +1926,13 @@ def _turn_tools(surface: str, question: str = "", ways: Sequence[str] = ()) -> l
         names = [*names[:3 if surface in {"process", "bluecad", "studio", "versions"} else 1], *needed]
         return [prefix + name for name in dict.fromkeys(names)]
     return [prefix + name for name in names[:7]]
+
+
+def _always_at_hand() -> list[str]:
+    from app.modules.memory.living_memory import is_living_memory_active
+
+    absent = {*(() if is_pc_access_enabled() else ("shell",)), *(() if is_living_memory_active() else ("memory_read",))}
+    return [f"mcp__jarvis__jarvis_{name}" for name in ALWAYS_AT_HAND if name not in absent]
 
 
 def _derive_surface_brief(workspace_id: str, ref: Any) -> Any:

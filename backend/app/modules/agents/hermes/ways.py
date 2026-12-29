@@ -161,9 +161,9 @@ CONVERSATION_RULES = (
     "Lead with the conclusion, in plain words and short sentences, as long as the question needs: a few lines for a fact, "
     "a status, a document or a queue; for a design or a trade-off, each real option with how it works, the numbers that "
     "decide, its pros and cons, and what you recommend. No preamble, no inventory of files, no intermediate counting.\n"
-    "On a design say also what practitioners do and why, the strongest concrete objection to an idea of theirs, and, when "
-    "that opens a way, whether a limit is a law of nature, today's technology, a regulation, a cost or a habit. If the goal "
-    "is unclear, ask which decision depends on it. A closing question only if it opens something.\n"
+    "On a design say also what practitioners do and why, and the strongest concrete objection to an idea of theirs. When "
+    "what stops them is only a habit or a cost, say so. If the goal is unclear, ask which decision depends on it. A closing "
+    "question only if it opens something.\n"
     "Facts of the project come from the project sheet, the living memory and the tools, never from a guess; say when one is "
     "not recorded. For a generic question leave the project out. When the user settles something, save it with "
     "jarvis_records_act or jarvis_memory_act and say so in one line; a proposal of yours is not settled. Change "
@@ -186,6 +186,11 @@ CONVERSATION_FINAL = "Stop using tools now and give your final answer, in the la
 CONVERSATION_LANGUAGE = "(Think in English. Answer in the language I wrote in, every word of it, unless I asked for another.)"
 
 # Said again while it searches: read only at the start, a small model forgets it and goes on for a quarter of an hour.
+ENOUGH_READING_STEPS = 8
+ENOUGH_READING = (
+    "(From Jarvis, not the user: you have read for a while. If the task still needs you to do something, do it. If one precise "
+    "thing is missing, read that one. Otherwise answer now with what you have, and say what you did not find.)"
+)
 ENOUGH_SEARCHING_STEPS = 5
 ENOUGH_SEARCHING = (
     "(From Jarvis, not the user: you have searched for a while. If one precise fact would still change which one to buy, "
@@ -315,6 +320,12 @@ def interaction_follow(connection: sqlite3.Connection, interaction_id: str) -> l
         return [name for name in found if name in NEEDS] if "show" in found else None
     except (sqlite3.OperationalError, ValueError):
         return None
+
+
+# In every conversation, whatever its message was understood to need: without the right one to read with, a model looks for
+# the answer in forty wrong places. The order never changes, so what the engine has read of them stays read.
+ALWAYS_AT_HAND = ("python", "shell", "repo_read", "dev_read", "knowledge_read", "memory_read", "records_read", "web_search",
+                  "browser_page_read")
 
 
 def thread_needs(connection: sqlite3.Connection, thread_id: str) -> list[str]:
