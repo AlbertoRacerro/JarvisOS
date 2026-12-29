@@ -16,7 +16,7 @@ import pytest
 from app.modules.agents.hermes import supervisor as sup_mod
 from app.modules.agents.hermes.session_pool import HermesSessionPool
 from app.modules.agents.hermes.supervisor import UPSTREAM_REVISION, HermesSupervisor
-from app.modules.agents.hermes.ways import ANSWER_NOW_TOOL_NOTICE, CONVERSATION_ANSWER_NOW
+from app.modules.agents.hermes.ways import ANSWER_NOW_STARTED_NOTICE, ANSWER_NOW_TOOL_NOTICE, CONVERSATION_ANSWER_NOW
 from app.modules.ai import thread_routes
 from app.modules.ai.agent_contracts import AgentSessionRef, StructuredToolCall, StructuredToolResult
 
@@ -108,7 +108,7 @@ def test_a_tool_that_would_delay_the_answer_is_left_behind() -> None:
 
     started = time.monotonic()
     result = worker._until_answer_asked("turn-1", call, slow)
-    assert time.monotonic() - started < 3 and result.result == {"notice": ANSWER_NOW_TOOL_NOTICE}
+    assert time.monotonic() - started < 3 and result.result == {"notice": ANSWER_NOW_STARTED_NOTICE}  # it was running: not "not run"
     release.set()
     other = worker._until_answer_asked("turn-2", call, slow)  # another turn: the tool is waited for
     assert other.result is None and other.status == "succeeded"

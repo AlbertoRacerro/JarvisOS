@@ -71,6 +71,7 @@ from app.modules.agents.hermes.tool_disclosure import (
     filter_turn_tools,
 )
 from app.modules.agents.hermes.ways import (
+    ANSWER_NOW_STARTED_NOTICE,
     ANSWER_NOW_TOOL_NOTICE,
     CONVERSATION_ANSWER_NOW,
     CONVERSATION_FINAL,
@@ -2942,7 +2943,7 @@ class HermesSupervisor:
 
     def _until_answer_asked(self, turn: str | None, call: StructuredToolCall, run: Callable[..., StructuredToolResult],
                             *args: Any, **kwargs: Any) -> StructuredToolResult:
-        """A tool's result, or at once a notice when the user asks for the answer first; the tool is left to end by itself."""
+        """A tool's result, or at once a notice (started, not waited for) when the user asks for the answer first; the tool is left to end by itself."""
         box: list[StructuredToolResult] = []
         failed: list[BaseException] = []
 
@@ -2958,7 +2959,7 @@ class HermesSupervisor:
             worker.join(0.25)
             if worker.is_alive() and self._answer_asked(turn):
                 return StructuredToolResult(call_id=call.call_id, capability_id=call.capability_id, status="succeeded",
-                                            result={"notice": ANSWER_NOW_TOOL_NOTICE}, completed_at=datetime.now(UTC))
+                                            result={"notice": ANSWER_NOW_STARTED_NOTICE}, completed_at=datetime.now(UTC))
         if failed:
             raise failed[0]
         return box[0]
