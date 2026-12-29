@@ -50,6 +50,8 @@ class RunningRequest:
 
     def __enter__(self) -> RunningRequest:
         with _guard:
+            if self.aborted:  # stopped between its two requests: the second is not made
+                raise ConnectionAbortedError("stopped")
             before = _running.get(self.session)
             if before is not None and before is not self:
                 # A conversation asks one thing at a time: nobody is waiting for the older answer any more.
@@ -120,7 +122,7 @@ class RunningRequest:
                     self.pieces += 1
                     self.first_piece_at = self.first_piece_at or time.monotonic()
                 finish = choice.get("finish_reason") or finish
-            if not (self.concluded or finish or calls or "".join(content).strip()) and (
+            if self.thinking and not (self.concluded or finish or calls or "".join(content).strip()) and (
                     self.concluding or (self.thinks_at_most is not None and self.pieces >= self.thinks_at_most)):
                 self.concluded = True
                 return None

@@ -75,7 +75,7 @@ def _thinks_first(monkeypatch: pytest.MonkeyPatch, metadata: dict, after: Callab
             after(number)
             yield f'data: {{"choices": [{{"delta": {{"reasoning_content": "t{number} "}}}}]}}\n\n'.encode()
         yield b'data: {"choices": [{"delta": {"content": "The answer."}, "finish_reason": "stop"}]}\n\n'
-        yield b'data: {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5}}\n\ndata: [DONE]\n\n'
+        yield b'data: {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 5}}\n\ndata: [DONE]\n\n'
 
     def answer(request: httpx.Request) -> httpx.Response:
         asked.append(json.loads(request.content))
@@ -93,17 +93,35 @@ def test_told_to_answer_now_it_writes_from_what_it_thought_whatever_its_server_c
     assert asked[1]["messages"][:-2] == asked[0]["messages"]  # what the server has already read
     assert notes["role"] == "assistant" and "t0 t1 " in notes["content"] and "t50" not in notes["content"]
     assert told["content"] == adapter_module._ANSWER_NOW
-    assert response.text == "The answer." and response.usage.output_tokens == 5 + 21
+    assert response.text == "The answer." and response.usage.output_tokens == 5 + 21 and response.usage.input_tokens == 100 - 21
     assert live_usage.conclude("s") is False  # nothing is being written any more
 
 
-@pytest.mark.parametrize(("metadata", "limit", "requests"), [
-    ({}, None, 1),  # a conversation thinks as long as it likes
-    ({}, 40, 2), ({"reasoning_effort": "high"}, 40, 1),  # unless its model is held, and the user did not ask for more
-    ({"keeps_limit": "true"}, None, 2),  # hidden work must end with an answer
-])
-def test_only_what_has_a_limit_concludes_by_itself(monkeypatch, metadata, limit, requests):
-    asked, response = _thinks_first(monkeypatch, metadata, conclude_after_tokens=limit)
-    assert len(asked) == requests and response.text == "The answer."
-    if requests == 2:
-        assert asked[1]["messages"][-1]["content"] == adapter_module._CONCLUDE
+def test_a_conversation_thinks_as_long_as_it_likes_and_hidden_work_ends_with_an_answer(monkeypatch):
+    asked, _ = _thinks_first(monkeypatch, {})
+    assert len(asked) == 1
+    asked, response = _thinks_first(monkeypatch, {"keeps_limit": "true"})
+    assert len(asked) == 2 and asked[1]["messages"][-1]["content"] == adapter_module._CONCLUDE
+    assert response.text == "The answer."
+
+
+def test_a_stop_is_heard_between_the_thought_and_its_answer(monkeypatch):
+    def press(piece: int) -> None:
+        if piece == 20:
+            live_usage.conclude("s")
+            live_usage._running["s"].aborted = True
+
+    asked, response = _thinks_first(monkeypatch, {}, press)
+    assert len(asked) == 1 and response.error is not None and response.error.code == "stopped"
+
+
+def test_a_request_that_never_thinks_is_not_asked_again(monkeypatch):
+    real = live_usage.RunningRequest.__enter__
+
+    def pressed_at_once(self):
+        self.concluding = True
+        return real(self)
+
+    monkeypatch.setattr(live_usage.RunningRequest, "__enter__", pressed_at_once)
+    asked, response = _thinks_first(monkeypatch, {"reasoning_effort": "none"})
+    assert len(asked) == 1 and response.text == "The answer."

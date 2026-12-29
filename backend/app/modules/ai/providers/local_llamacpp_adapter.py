@@ -259,17 +259,16 @@ class LocalLlamaCppAdapter:
                 keeps_limit = (request.metadata or {}).get("keeps_limit") == "true"
                 if active_entry and active_entry.runtime == "strata" and not keeps_limit:
                     del streamed["max_tokens"]  # it may think as long as its memory allows; the user can end it
-                    if active_entry.conclude_after_tokens and effort != "high":  # asked for: it is not held
-                        running.thinks_at_most = active_entry.conclude_after_tokens
                 elif keeps_limit and isinstance(content.get("max_tokens"), int):
                     running.thinks_at_most = content["max_tokens"] // 2  # nobody sees it: all thinking and no answer is lost work
-                with running, client.stream("POST", request_url, json=streamed, headers=headers, timeout=timeout,
-                                            extensions={"trace": running.trace}) as response:
-                    if response.is_error:
-                        response.read()
-                    response.raise_for_status()
-                    whole = running.read(response.iter_bytes())
-                return whole if whole is not None else conclude_from_notes(content)
+                with running:  # both requests: a stop between them is heard too
+                    with client.stream("POST", request_url, json=streamed, headers=headers, timeout=timeout,
+                                       extensions={"trace": running.trace}) as response:
+                        if response.is_error:
+                            response.read()
+                        response.raise_for_status()
+                        whole = running.read(response.iter_bytes())
+                    return whole if whole is not None else conclude_from_notes(content)
 
             def conclude_from_notes(content: dict[str, Any]) -> Any:
                 """The same request again, with what it thought given back as its notes: reading it costs little, and no word is lost."""
@@ -288,7 +287,10 @@ class LocalLlamaCppAdapter:
                 whole = ask(again)
                 usage = whole.get("usage") if isinstance(whole, dict) else None
                 if isinstance(usage, dict) and _valid_count(usage.get("completion_tokens")):
+                    # The notes are thought once: written by the first request, not a longer question of the second.
                     usage["completion_tokens"] += thought
+                    usage["reasoning_tokens"] = _positive_int(usage.get("reasoning_tokens")) + thought
+                    usage["prompt_tokens"] = max(0, _positive_int(usage.get("prompt_tokens")) - thought)
                 return whole
 
             try:
