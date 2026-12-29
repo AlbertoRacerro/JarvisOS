@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 
 def nu_laminar_const_T() -> float:
     from ht.conv_internal import laminar_T_const
@@ -57,6 +59,12 @@ def nu_petukhov(Re: float, Pr: float, eD: float = 0.0) -> float:
     from ht.conv_internal import turbulent_Petukhov_Kirillov_Popov
 
     return turbulent_Petukhov_Kirillov_Popov(Re=Re, Pr=Pr, fd=friction_factor(Re=Re, eD=eD))
+
+
+def nu_petukhov_plain(Re: float, Pr: float) -> float:
+    """Petukhov-Kirillov-Popov with the plain 1.07 denominator (Incropera eq 8.62) and the smooth-tube factor."""
+    f = (0.790 * math.log(Re) - 1.64) ** -2
+    return (f / 8) * Re * Pr / (1.07 + 12.7 * math.sqrt(f / 8) * (Pr ** (2 / 3) - 1))
 
 
 def nu_colburn(Re: float, Pr: float) -> float:

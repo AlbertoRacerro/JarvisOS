@@ -18,7 +18,7 @@ how = "equations read on the rendered Wikipedia page (which cites Bergman and In
 [[entry]]
 id = "entry-length-hydrodynamic-laminar"
 title = "Hydrodynamic entry length of laminar tube flow"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "semi-empirical"
 gives = [{ name = "L_e", unit = "m", what = "length over which the velocity profile develops" }]
@@ -42,7 +42,7 @@ examples = [
 [[entry]]
 id = "entry-length-thermal-laminar"
 title = "Thermal entry length of laminar tube flow"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "semi-empirical"
 gives = [{ name = "L_t", unit = "m", what = "length over which the temperature profile develops" }]
@@ -66,7 +66,7 @@ examples = [
 [[entry]]
 id = "entry-length-hydrodynamic-turbulent"
 title = "Hydrodynamic entry length of turbulent tube flow"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "semi-empirical"
 gives = [{ name = "L_e", unit = "m", what = "length over which the velocity profile develops" }]

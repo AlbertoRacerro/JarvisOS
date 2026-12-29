@@ -17,6 +17,7 @@ from typing import Any
 
 from . import registry
 
+REGIME_ONLY_NAME = 3.0  # lexical score that says a request names something besides a regime
 BROAD = 24  # more matching entries than this: show the branches, with counts, instead of one line each
 STOPWORDS = frozenset(
     "a an the of for in on at to is are be it its and or with without from by as per how do does what which can i we "
@@ -44,21 +45,29 @@ FACET_PATTERNS: dict[str, dict[str, str]] = {
         "heat-duty": r"temperatur\w* d\w* uscita|outlet temp|exit temp|temperatura finale|potenza termica|heat duty|\bduty\b|bilancio (di )?(energia|entalpic)|energy balance|\bntu\b|quanto (si )?(scald|riscald)|scalda|isoterm|how (hot|warm)|leaving|\bleaves\b|\besce\b|escono|in uscita",
         "fouling": r"foul|sporc|incrostaz|\bdeposit",
         "transition": r"critical reynolds|reynolds critic|transition reynolds|reynolds di transizione|passaggio a turbolen|diventa turbolen|become\w* turbulent",
+        "pump-power": r"\bpomp|\bpump|prevalenz|\bhead\b|rendiment\w* (della |di )?pomp",
+        "affinity": r"affinit|similitudin|similarity law|scaling law|leggi di scala",
+        "cavitation": r"cavitaz|cavitat|\bthoma\b",
     },
     "geometry": {
         "helical-coil": r"serpentin|coiled (tube|pipe)|helical(ly)? coil|elicoidal|helic|spiral|tubo curvo|tubazione curva|curved (pipe|tube)",
         "wire-coil": r"\bmoll[ae]\b|\bspring|filo elicoidal|elicoid\w* di filo|wire[- ]?coil|coil insert|helical wire|wire insert|inserto a filo|inserto elicoidal",
         "twisted-tape": r"nastro|twisted|\btape|ritorto|\btorto|swirl",
         "beam": r"\btrave|\bbeam|mensola|cantilever|appoggiat|supported|incastrat",
+        "external-cylinder": r"horizontal cylinder|cilindro orizzontale|crossflow|cross flow|flusso trasversale|single cylinder|cilindro singolo|cilindro in flusso|cylinder in",
+        "flat-plate": r"flat plate|\bplate\b|\blastr|\bpiastr|vertical wall|parete verticale",
+        "stirred-tank": r"^(?!.*(pomp|pump))(?=.*(stirred|agitat|\bimpeller|\bgirant|miscelator|\bmixer|\bmixing|mescolat|rushton|miscelazion|\bblend)).*",
     },
     "regime": {
         "laminar": r"laminar",
         "turbulent": r"turbolen|turbulen",
     },
 }
-SPECIAL_GEOMETRIES = ("helical-coil", "twisted-tape", "wire-coil")
+SPECIAL_GEOMETRIES = ("helical-coil", "twisted-tape", "wire-coil", "external-cylinder", "flat-plate", "stirred-tank")
 GEOMETRY_NAMES = {"helical-coil": "helically coiled tube", "twisted-tape": "twisted tape", "wire-coil": "wire coil",
-                  "beam": "beam", "circular-tube": "circular tube", "fin": "fin"}
+                  "beam": "beam", "circular-tube": "circular tube", "fin": "fin",
+                  "external-cylinder": "cylinder in crossflow or in natural convection", "flat-plate": "flat plate",
+                  "stirred-tank": "stirred vessel"}
 # Words that alone do not say which insert is meant: both groups are shown, and the answer says so.
 AMBIGUOUS = {"coil": ("wire-coil", "helical-coil"), "insert": ("twisted-tape", "wire-coil")}
 AMBIGUOUS_PATTERNS = {"coil": r"\bcoil|\bcoils\b", "insert": r"\binsert|\binserto|\binserti"}  # an entry for these is offered only when the request names it
@@ -234,11 +243,13 @@ def match(q: str, *, known_re: float | None = None) -> dict[str, Any]:
     ambiguous = wanted.pop("_ambiguous", [])
     query_tokens = tokens(text)
     scores: dict[str, float] = {}
+    words: dict[str, float] = {}
     for entry_id, entry in idx.catalog.entries.items():
         score = lexical(idx, entry_id, query_tokens)
         if wanted:
             if not satisfies(entry, wanted):
                 continue
+            words[entry_id] = score
             score += 1.0
         else:
             if score <= 0:
@@ -249,6 +260,17 @@ def match(q: str, *, known_re: float | None = None) -> dict[str, Any]:
         top = max(scores.values())
         floor = max(1.2, 0.45 * top)
         scores = {k: v for k, v in scores.items() if v >= floor}
+        known = [t for t in set(query_tokens) if idx.df.get(t)]
+        if len(known) * 2 <= len(set(query_tokens)) and len(set(query_tokens)) >= 3:
+            # most words of the request are unknown to the library ("melting point of aluminium"): one shared word
+            # ("point") is not an answer
+            scores = {k: v for k, v in scores.items() if len(set(query_tokens) & idx.bags[k]) >= 2}
+    if wanted and set(wanted) <= {"regime"} and words:
+        # a regime alone ("turbulent") lists nothing by itself: when the request also names something (a method, a
+        # person), the regime only narrows the entries that answer those words, as without a regime
+        best = max(words.values())
+        if best >= REGIME_ONLY_NAME:
+            scores = {k: v for k, v in scores.items() if words[k] >= max(1.2, 0.45 * best)}
     if known_re is not None:
         for entry_id in scores:
             for item in idx.catalog.entries[entry_id].get("ranges", []):
@@ -280,7 +302,9 @@ def suggest(text: str) -> dict[str, Any]:
     found = match(fixed)
     if not found["filters"]:
         # without a structured hint, a single weak word must not trigger: ask for two stems on one entry
-        strong = [i for i in found["ids"] if lexical(idx, i, found["tokens"]) >= 2.4]
+        wanted_stems = set(found["tokens"])
+        strong = [i for i in found["ids"] if lexical(idx, i, found["tokens"]) >= 2.4
+                  and (len(wanted_stems & idx.bags[i]) >= 2 or wanted_stems & idx.title_bags[i])]
         found["ids"] = strong
         found["problems"] = found["problems"][:3]
     if not found["ids"] and not found["problems"]:

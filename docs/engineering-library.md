@@ -18,8 +18,12 @@ entry; a test parses it with sympy and compares it with the function, except whe
 
 - `draft`: found by the local model; kept in the local data folder only and offered as "already found, source X", never as a formula.
 - `reviewed`: the equation was read from an opened source and the worked example is reproduced (recorded checks).
-- `official`: also read by two other fresh contexts and compared numerically with an independent rewrite
-  (`python -m app.modules.engineering_library.review compare <id> <rewrite.py> <function> --who <reader>`, 50+ points over the validity range).
+- `official`: read by two readers in all (the author's own reading is the first, a fresh context is the second) and compared
+  numerically with an independent rewrite by someone else than the author
+  (`python -m app.modules.engineering_library.review compare <id> <rewrite.py> <function> --who <reader> [--tolerance 1e-6]`, 50+ points over
+  the validity range; a looser tolerance, at most 1e-3, is for sources that print rounded constants and is recorded with the check).
+  The checks of the second readers are in `entries/_checks/<id>.json`. An entry whose second reading found a difference, or only a weak
+  or secondary source, stays `reviewed` and says so in its pitfalls.
 
 `tests/test_engineering_library.py` refuses a level the recorded checks do not support. A problem reported on an entry
 shows it as `draft` (from `official`: `reviewed`) until it is rechecked. Drafts, reported problems and the list of searches with no
@@ -41,8 +45,11 @@ Read from the rendered pages 4, 11 and 12; its sections are the checklist of tra
 | Important correlations: heat (tube) | laminar 3.66, turbulent 0.027 Re^0.8 Pr^(1/3) covered, with the entry-region and other tube correlations |
 | Important correlations: species, combined, flow around bodies | missing (branch `mass-transfer` planned, empty) |
 | Drag and friction: Fanning in tubes, laminar, Blasius, McAdams | covered (Darcy convention, 4f) |
-| Drag and friction: drag coefficients, local restrictions, impellers, hydraulic diameters | missing (local restrictions and impellers follow in the next slice) |
-| Microscopic and macroscopic balances; non-stationary transport; radiation; mathematics | missing |
+| Drag and friction: local restrictions (bends, section changes, valves), pumps (NPSH, power, affinity), stirred vessels (power, Reynolds, suspension, shear, blend time) | covered, all `reviewed` |
+| Drag coefficients, hydraulic diameters, conical contractions and diffusers, butterfly valves, laminar blend time | missing |
+| Mechanics of materials: beams, sections, buckling, pressure vessels, shafts, von Mises, thermal stress | covered, all `reviewed` (derived here, no book page opened) |
+| External convection (cylinder crossflow, flat plate, natural convection), radiation of a small body, cylinder-wall conduction, critical radius | covered, all `reviewed` |
+| Microscopic and macroscopic balances; non-stationary transport; mathematics | missing |
 | Properties of materials (water, air, other fluids) | missing (branch `properties` planned, empty) |
 
 ## Inserts and fins
