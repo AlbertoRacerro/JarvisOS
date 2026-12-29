@@ -32,6 +32,7 @@ _OP_ALLOWED_KEYS = {
     "provenance": {"op", "query", "limit"},
     "calls": {"op", "scope", "query", "limit"},
 }
+_KNOWN_KEYS = frozenset().union(*_OP_ALLOWED_KEYS.values())
 
 _SKIP_DIR_NAMES = frozenset({
     ".git",
@@ -399,9 +400,14 @@ def dispatch_repo_read_tool(
     if not isinstance(op, str) or op not in _ALLOWED_OPS:
         return None, "invalid_arguments"
 
-    allowed_keys = _OP_ALLOWED_KEYS[op]
-    if set(raw_args.keys()) - allowed_keys:
+    if op == "read" and "limit" in raw_args:
+        raw_args.setdefault("max_lines", raw_args["limit"])
+    if set(raw_args) - _KNOWN_KEYS:
         return None, "invalid_arguments"
+    if "scope" not in _OP_ALLOWED_KEYS[op] and raw_args.get("scope", "public") != "public":
+        return None, "invalid_arguments"
+    # A field of another operation changes nothing here: it is no reason to refuse the reading.
+    raw_args = {name: value for name, value in raw_args.items() if name in _OP_ALLOWED_KEYS[op]}
 
     scope = raw_args.get("scope", "public")
     if not isinstance(scope, str) or scope not in {"public", "pack"}:
@@ -478,9 +484,9 @@ def dispatch_repo_read_tool(
 
     if op == "list":
         limit = raw_args.get("limit", 100)
-        if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 200):
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             return None, "invalid_arguments"
-        res, err = _handle_list(scope_root, target_path, clean_rel, limit, scope, pack_id, confidentiality)
+        res, err = _handle_list(scope_root, target_path, clean_rel, min(limit, 200), scope, pack_id, confidentiality)
         if res is not None and not is_local and scope == "pack":
             files = res.get("files", [])
             kept_files = []
@@ -525,9 +531,9 @@ def dispatch_repo_read_tool(
         if not isinstance(query, str) or not (1 <= len(query) <= 200) or "\x00" in query:
             return None, "invalid_arguments"
         limit = raw_args.get("limit", 20)
-        if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 50):
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             return None, "invalid_arguments"
-        res, err = _handle_search(scope_root, target_path, clean_rel, query, limit, scope, pack_id, confidentiality)
+        res, err = _handle_search(scope_root, target_path, clean_rel, query, min(limit, 50), scope, pack_id, confidentiality)
         if res is not None and not is_local and scope == "pack":
             matches = res.get("matches", [])
             kept_matches = []
@@ -591,8 +597,9 @@ def dispatch_repo_read_tool(
         if isinstance(start_line, bool) or not isinstance(start_line, int) or start_line < 1:
             return None, "invalid_arguments"
         max_lines = raw_args.get("max_lines", 150)
-        if isinstance(max_lines, bool) or not isinstance(max_lines, int) or not (1 <= max_lines <= 300):
+        if isinstance(max_lines, bool) or not isinstance(max_lines, int) or max_lines < 1:
             return None, "invalid_arguments"
+        max_lines = min(max_lines, 300)
 
         if not is_local and scope == "pack":
             if not clean_rel or not target_path.is_file():
@@ -657,7 +664,7 @@ def dispatch_repo_read_tool(
         if not isinstance(raw_query, str):
             return None, "invalid_arguments"
         limit = raw_args.get("limit", 10)
-        if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 30):
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             return None, "invalid_arguments"
         try:
             if op == "calls":
@@ -665,7 +672,7 @@ def dispatch_repo_read_tool(
                     return None, "invalid_arguments"
                 trace = _trace_calls(scope_root, raw_query.strip().removesuffix("()"))
             else:
-                trace = trace_capability(scope_root, raw_query, limit=limit)
+                trace = trace_capability(scope_root, raw_query, limit=min(limit, 30))
         except ValueError:
             return None, "invalid_arguments"
         res_prov: dict[str, Any] = {
