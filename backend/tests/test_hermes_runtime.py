@@ -543,9 +543,6 @@ class _LoadingWorker:
         assert self.may_load.wait(5)
         self.loaded = True
 
-    def is_usable(self) -> bool:
-        return True
-
     def status(self) -> dict[str, Any]:
         return {"state": "running"}
 
@@ -575,9 +572,6 @@ def test_a_worker_that_does_not_load_leaves_the_conversation_its_own() -> None:
     class Broken(_LoadingWorker):
         def start(self) -> None:
             raise RuntimeError("no Hermes here")
-
-        def is_usable(self) -> bool:
-            return False
 
     pool = HermesSessionPool(Broken)  # type: ignore[arg-type]
     pool.prepare()
