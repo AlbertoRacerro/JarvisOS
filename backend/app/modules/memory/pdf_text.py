@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import threading
 from importlib.metadata import version
@@ -14,6 +15,20 @@ class PdfTextError(ValueError):
 
 # PDFium is not safe on two threads at once: two readings together can end the whole server.
 _PDFIUM = threading.Lock()
+
+
+SCRAMBLED_FORMULAS = ("The formulas on this page came out scrambled (exponents and fractions are spread over lines). "
+                      "Do not guess them: the page image or another source is needed.")
+_MATH_MARK = re.compile(r"[=\u2211\u222b\u221a\u2202\u00b1\u2264\u2265\u2248\u221d\u03b1-\u03c9\u0391-\u03a9]")
+
+
+def scrambled_formulas(text: str) -> bool:
+    """A page whose equations lost their layout: many fragments of one to three characters, with mathematics around."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) < 8:
+        return False
+    fragments = sum(1 for line in lines if len(line) <= 3)
+    return fragments >= 6 and fragments / len(lines) >= 0.2 and bool(_MATH_MARK.search(text))
 
 
 def read_pdf_pages(path: Path) -> list[str]:
