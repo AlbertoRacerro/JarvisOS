@@ -1,0 +1,41 @@
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Fins"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "derived by hand from the fin equation (no external source); limit cases checked in the examples"
+
+[[entry]]
+id = "fin-efficiency-thin-strip"
+title = "Efficiency of a thin strip fin with an adiabatic tip"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "eta", unit = "1", what = "actual heat over the heat if the whole fin were at the base temperature" }]
+filters = { quantity = ["fin-efficiency"], geometry = ["fin"], regime = ["any"] }
+equation = "eta = tanh(m L_fin)/(m L_fin) ; m = sqrt(2 h / (k_s t_fin))"
+function = "inserts.fin_efficiency_strip"
+inputs = [{ symbol = "h", unit = "1", def = "" }, { symbol = "k_s", unit = "1", def = "" }, { symbol = "t_fin", unit = "1", def = "" }, { symbol = "L_fin", unit = "1", def = "" }]
+requires = [{ on = "h", min = 1e-09, note = "must be positive" }, { on = "k_s", min = 1e-09, note = "must be positive" }, { on = "t_fin", min = 1e-09, note = "must be positive" }, { on = "L_fin", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact for the stated assumptions"
+words_en = "fin efficiency thin strip plate fin extended surface conduction convection adiabatic tip tanh"
+words_it = "efficienza aletta lamina sottile superficie estesa conduzione convezione estremita adiabatica"
+pitfalls = "One-dimensional, constant h and k, tip adiabatic (use a corrected length L + t/2 for a convecting tip), width much larger than the thickness."
+source = [
+  { author = "Derived", year = 2026, title = "Fin equation d2T/dx2 = (2h/(k t)) (T - T_fluid) for a thin strip, adiabatic tip", ref = "derivation in the review; no external source", eq = "eta", opened = true, via = "integrated by hand: theta = cosh(m(L-x))/cosh(mL), q = k t W m theta_b tanh(mL)" },
+]
+examples = [
+  { inputs = { h = 100.0, k_s = 200.0, t_fin = 0.002, L_fin = 0.02 }, expect = { eta = 0.9382672882399391 }, tol = 1e-09, kind = "by-hand", origin = "m = sqrt(2*100/(200*0.002)) = 22.36 1/m, tanh(0.4472)/0.4472 by hand" },
+  { inputs = { h = 100.0, k_s = 200.0, t_fin = 0.002, L_fin = 1e-09 }, expect = { eta = 1.0 }, tol = 1e-06, kind = "exact", origin = "limit L -> 0: the fin is at the base temperature, efficiency 1" },
+]

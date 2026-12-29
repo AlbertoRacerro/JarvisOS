@@ -114,6 +114,7 @@ def test_disclosure_mode_env_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_catalog_covers_all_broker_tools() -> None:
     assert CORE_ALWAYS_LOADED_TOOLS == frozenset({
         "jarvis_python",
+        "jarvis_formulas",
         "jarvis_retrieval_query",
         "jarvis_knowledge_read",
         "jarvis_web_search",

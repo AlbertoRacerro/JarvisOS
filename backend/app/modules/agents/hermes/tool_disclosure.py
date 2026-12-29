@@ -14,6 +14,7 @@ CORE_ALWAYS_LOADED_TOOLS: frozenset[str] = frozenset({
     "jarvis_knowledge_read",
     "jarvis_web_search",
     "jarvis_tool_discover",
+    "jarvis_formulas",
 })
 
 _ALIAS_TO_CANONICAL: dict[str, str] = {

@@ -130,6 +130,11 @@ def _args(bwrap: str, venv: Path, worker: Path, scratch: Path, scratch_bytes: in
     for parent in reversed(venv.parents):
         if str(parent) not in ("/", "/usr", "/opt"):
             args += ["--dir", str(parent)]
+    library = Path(__file__).resolve().parents[1] / "engineering_library"
+    if library.is_dir():
+        # The engineering library is plain code and data read-only, importable as `engineering_library` (it imports nothing
+        # from `app`); the worker adds /opt/lib to sys.path.
+        args += ["--dir", "/opt/lib", "--ro-bind", str(library), "/opt/lib/engineering_library"]
     args += ["--ro-bind", str(venv), str(venv), "--ro-bind", str(worker), "/opt/worker.py",
              "--ro-bind", str(scratch / "request.json"), "/work/request.json",
              "--bind", str(scratch / "result.json"), "/work/result.json"]

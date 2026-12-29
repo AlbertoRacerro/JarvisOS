@@ -111,7 +111,7 @@ def test_first_step_uses_real_broker_schemas_size_guard(surface: str) -> None:
         {"role": "user", "content": "What is the result?\n\n" + "x" * 2500},
     ]}
     # Character guard for the real local prompt shape, not an actual model token count.
-    assert len(infer_envelope(first_step, route_class="local:llamacpp").prompt) < 9500  # with the operations of the page's own tool written out
+    assert len(infer_envelope(first_step, route_class="local:llamacpp").prompt) < 9600  # with the operations of the page's own tool and the formulas tool's line
     cloud_envelope = infer_envelope(frame, route_class="external:cheap")
     cloud_payload = json.loads(cloud_envelope.prompt.removesuffix(RELAY_TOOL_PROTOCOL))
     assert cloud_payload["tools"] == compact

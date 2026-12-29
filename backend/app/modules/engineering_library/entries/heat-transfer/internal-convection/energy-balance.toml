@@ -1,0 +1,55 @@
+# Energy balance along a tube with an isothermal wall, and fouling.
+[branch]
+title = "Outlet temperature and duty of a tube, fouling"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "derived by hand from the element energy balance; the closed form is checked in the tests against a numerical integration of the balance"
+
+[[entry]]
+id = "tube-outlet-temperature-isothermal-wall"
+title = "Outlet temperature and duty of a tube with an isothermal wall (constant h and cp along the tube)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "law"
+gives = [{ name = "T_out", unit = "K", what = "bulk fluid temperature at the outlet" }, { name = "Qdot", unit = "W", what = "heat taken up by the fluid" }]
+filters = { quantity = ["heat-duty"], geometry = ["circular-tube"], regime = ["any"] }
+equation = "T_out = T_wall - (T_wall - T_in) exp(-h pi D L / (m_dot cp))"
+function = "tube.outlet_temperature_isothermal"
+inputs = [{ symbol = "h", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "L", unit = "1", def = "" }, { symbol = "m_dot", unit = "1", def = "" }, { symbol = "cp", unit = "1", def = "" }, { symbol = "T_in", unit = "1", def = "" }, { symbol = "T_wall", unit = "1", def = "" }]
+requires = [{ on = "m_dot", min = 1e-12, note = "mass flow must be positive" }, { on = "cp", min = 1e-9, note = "must be positive" }, { on = "h", min = 1e-9, note = "must be positive" }]
+ranges = []
+accuracy = "Exact for the stated assumptions; with a strong change of properties along the tube split it in sections and use the outlet of one as the inlet of the next"
+words_en = "outlet temperature tube isothermal wall heat duty energy balance heated stream exit temperature length NTU"
+words_it = "temperatura di uscita tubo parete isoterma potenza termica bilancio di energia corrente riscaldata lunghezza NTU"
+pitfalls = "h must be the MEAN coefficient over the length L (an entry-region correlation gives that; a fully developed one underestimates short tubes); cp and h are taken constant; wall temperature uniform."
+source = [{ author = "Derived", year = 2026, title = "Element energy balance m cp dT/dx = h pi D (T_wall - T), integrated for constant h, cp, T_wall", ref = "derivation in the review; no external source", eq = "T_out", opened = true, via = "integrated by hand; compared with a numerical integration in the tests" }]
+examples = [{ inputs = { h = 1000.0, D = 0.01, L = 1.0, m_dot = 0.01, cp = 4000.0, T_in = 293.15, T_wall = 373.15 }, expect = { T_out = 336.67494977872025, Qdot = 1740.9979911488108 }, tol = 1e-9, kind = "exact", origin = "NTU = 1000 pi 0.01 1 / (0.01 4000) = 0.7854; T_out = 373.15 - 80 exp(-0.7854); Qdot = 0.01 4000 (T_out - 293.15), by hand" }]
+
+[[entry]]
+id = "fouled-overall-coefficient"
+title = "Overall coefficient of a tube with a fouling layer (inside surface)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "U", unit = "W/(m^2*K)", what = "coefficient including the fouling resistance" }]
+filters = { quantity = ["fouling"], geometry = ["circular-tube"], regime = ["any"] }
+equation = "U = 1 / (1/h + Rf)"
+function = "tube.fouled_coefficient"
+inputs = [{ symbol = "h", unit = "1", def = "" }, { symbol = "Rf", unit = "1", def = "" }]
+requires = [{ on = "h", min = 1e-9, note = "must be positive" }]
+ranges = []
+accuracy = "Resistances in series; wall conduction and the outside film are not included"
+words_en = "fouling resistance overall heat transfer coefficient deposit scale dirty clean tube series resistances"
+words_it = "resistenza di sporcamento coefficiente globale di scambio deposito incrostazione tubo pulito sporco resistenze in serie"
+pitfalls = "Fouling factors are usually quoted per outside or inside surface: keep the same reference area as h."
+source = [{ author = "Derived", year = 2026, title = "Resistances in series: 1/U = 1/h + Rf", ref = "definition; no external source", eq = "U", opened = true, via = "definition" }]
+examples = [{ inputs = { h = 1000.0, Rf = 0.0002 }, expect = { U = 833.3333333333333 }, tol = 1e-9, kind = "exact", origin = "1/(1/1000 + 0.0002) = 833.33 by hand" }]

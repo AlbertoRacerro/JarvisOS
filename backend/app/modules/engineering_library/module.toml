@@ -1,0 +1,18 @@
+purpose = "Engineering library: a tree of standard formulas and correlations with ranges, sources, worked examples and honest levels, found by words and calculated for the values given; one tool (jarvis_formulas) and one import in jarvis_python."
+status = "in-development"
+owner = "maintainer"
+
+[audit]
+public_case = "n/a"
+alpha_target = "partial"
+note = "First slice: heat transfer and pressure drop in a round tube. Further branches (properties, phase equilibrium, mass transfer) are planned and empty."
+
+# Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
+[backend_only]
+"equation_check.py" = "test and review helper: parses the readable equation and compares it with the function"
+"review.py" = "offline command-line script of the second reader (compares an independent rewrite and records the check)"
+"fns/__init__.py" = "package marker of the function modules loaded by name from the data files"
+"fns/convection.py" = "functions loaded by name from the data files (heat transfer entries)"
+"fns/inserts.py" = "functions loaded by name from the data files (twisted tape and wire coil entries)"
+"fns/pipe.py" = "functions loaded by name from the data files (pipe flow entries)"
+"fns/tube.py" = "functions loaded by name from the data files (tube energy balance entries)"

@@ -1,0 +1,134 @@
+# Generated once from a script; edit this file by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Internal convection, laminar flow in tubes"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "equations, argument meaning and validity read in the ht 1.2.0 docstrings and code; the original papers were not opened (Rohde p.11 read for the 3.66 value)"
+
+[[entry]]
+id = "nu-laminar-const-wall-temperature"
+title = "Nusselt number, fully developed laminar tube flow, constant wall temperature"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number on the inside diameter" }]
+filters = { quantity = ["nusselt"], regime = ["laminar"] }
+equation = "Nu = 3.66"
+function = "convection.nu_laminar_const_T"
+inputs = []
+ranges = [{ on = "Re", max = 2300, note = "laminar" }]
+accuracy = "not stated in the source read"
+words_en = "Nusselt number laminar fully developed constant wall temperature tube 3.66 heat transfer coefficient"
+words_it = "numero di Nusselt laminare completamente sviluppato temperatura di parete costante tubo 3.66 coefficiente di scambio"
+pitfalls = "Only for long tubes (thermal entry finished); short tubes give much higher values - see the entry-region correlations."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN, doi:10.59490/mt.248, PDF p.11", eq = "Nu = 3.66 for Gz > 0.1 (its Gz definition)", opened = true, via = "rendered page read by eye" },
+]
+examples = [
+  { inputs = {  }, expect = { Nu = 3.66 }, tol = 1e-09, kind = "published", origin = "Rohde p.11 (rendered page) and the ht 1.2.0 docstring" },
+]
+
+[[entry]]
+id = "nu-laminar-const-heat-flux"
+title = "Nusselt number, fully developed laminar tube flow, constant wall heat flux"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number on the inside diameter" }]
+filters = { quantity = ["nusselt"], regime = ["laminar"] }
+equation = "Nu = 48/11"
+function = "convection.nu_laminar_const_flux"
+inputs = []
+ranges = [{ on = "Re", max = 2300, note = "laminar" }]
+accuracy = "not stated in the source read"
+words_en = "Nusselt number laminar fully developed constant heat flux tube 4.36 electric heating"
+words_it = "numero di Nusselt laminare completamente sviluppato flusso termico costante tubo 4.36 riscaldamento elettrico"
+pitfalls = "Only for long tubes; use constant-temperature value 3.66 for a condensing or boiling jacket."
+source = [
+  { author = "Bergman, Lavine, Incropera and DeWitt", year = 2011, title = "Introduction to Heat Transfer, 6th ed.", ref = "Wiley (book)", eq = "constant-flux Nu", opened = true, via = "value as in the ht 1.2.0 conv_internal code; book not opened" },
+]
+examples = [
+  { inputs = {  }, expect = { Nu = 4.363636363636363 }, tol = 1e-9, kind = "exact", origin = "48/11 by hand (the textbook 4.36)" },
+]
+
+[[entry]]
+id = "nu-hausen-laminar-entry"
+title = "Nusselt number, laminar tube flow with thermal entry, Hausen (mean over length L)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "mean Nusselt number on the inside diameter" }]
+filters = { quantity = ["nusselt"], regime = ["laminar"] }
+equation = "Nu = 3.66 + 0.0668 Gz / (1 + 0.04 Gz^(2/3)) ; Gz = (D/L) Re Pr"
+function = "convection.nu_hausen_laminar"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "L", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "L", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "Re", max = 2300, note = "laminar" }]
+accuracy = "not stated in the source read"
+words_en = "Nusselt laminar entry thermal developing short tube Hausen mean heat transfer constant wall temperature"
+words_it = "Nusselt laminare zona di ingresso termico tubo corto Hausen coefficiente medio temperatura di parete costante"
+pitfalls = "Mean Nusselt over the whole length L; approaches 3.66 for long tubes."
+source = [
+  { author = "Hausen", year = 1943, title = "Darstellung des Waermeueberganges in Rohren durch verallgemeinerte Potenzbeziehungen", ref = "Z. VDI Beih. Verfahrenstechnik 4:91-98", eq = "Hausen", opened = true, via = "ht 1.2.0 docstring and code" },
+]
+examples = [
+  { inputs = { Re = 100000.0, Pr = 1.1, L = 5.0, D = 0.5 }, expect = { Nu = 39.01352358988535 }, tol = 1e-09, kind = "published", origin = "ht 1.2.0 docstring example laminar_entry_thermal_Hausen(Re=1E5, Pr=1.1, L=5, Di=.5)" },
+]
+
+[[entry]]
+id = "nu-baehr-stephan-laminar-entry"
+title = "Nusselt number, laminar tube flow with combined entry, Baehr-Stephan (mean over length L)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "mean Nusselt number on the inside diameter" }]
+filters = { quantity = ["nusselt"], regime = ["laminar"] }
+equation = "Nu = (3.657 / tanh(2.264 Gz^(-1/3) + 1.7 Gz^(-2/3)) + 0.0499 Gz tanh(1/Gz)) / tanh(2.432 Pr^(1/6) Gz^(-1/6)) ; Gz = (D/L) Re Pr"
+function = "convection.nu_baehr_stephan"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "L", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "L", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "Re", max = 2300, note = "laminar" }]
+accuracy = "not stated in the source read"
+words_en = "Nusselt laminar combined entry developing velocity and temperature short tube Baehr Stephan mean"
+words_it = "Nusselt laminare ingresso combinato profili in sviluppo tubo corto Baehr Stephan medio"
+pitfalls = "Mean over length L; approaches 3.66 for long tubes."
+source = [
+  { author = "Baehr and Stephan", year = 2013, title = "Heat and Mass Transfer", ref = "Springer (book)", eq = "Baehr-Stephan", opened = true, via = "ht 1.2.0 docstring and code" },
+]
+examples = [
+  { inputs = { Re = 100000.0, Pr = 1.1, L = 5.0, D = 0.5 }, expect = { Nu = 72.65402046550976 }, tol = 1e-09, kind = "published", origin = "ht 1.2.0 docstring example laminar_entry_Baehr_Stephan(Re=1E5, Pr=1.1, L=5, Di=.5)" },
+]
+
+[[entry]]
+id = "nu-seider-tate-laminar"
+title = "Nusselt number, laminar tube flow, Sieder-Tate (mean, viscosity correction)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "mean Nusselt number on the inside diameter" }]
+filters = { quantity = ["nusselt"], regime = ["laminar"] }
+equation = "Nu = 1.86 Gz^(1/3) mu_ratio^0.14 ; Gz = (D/L) Re Pr"
+function = "convection.nu_seider_tate_laminar"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "L", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "mu_ratio", unit = "1", def = "", default = 1.0 }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "L", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "Re", max = 10000.0, note = "ht: Re below 10000" }, { on = "Pr", min = 0.7, max = 16700, note = "ht docstring" }]
+accuracy = "not stated in the source read"
+words_en = "Nusselt laminar Sieder Tate viscosity correction wall tube mean heat transfer oil viscous"
+words_it = "Nusselt laminare Sieder Tate correzione viscosita parete tubo medio olio viscoso"
+pitfalls = "Gives very wrong values outside its range; mu_ratio = bulk viscosity over wall viscosity (1 if unknown)."
+source = [
+  { author = "Sieder and Tate", year = 1936, title = "Heat Transfer and Pressure Drop of Liquids in Tubes", ref = "Ind. Eng. Chem. 28(12):1429-1435, doi:10.1021/ie50324a027", eq = "laminar form", opened = true, via = "ht 1.2.0 docstring and code" },
+]
+examples = [
+  { inputs = { Re = 100000.0, Pr = 1.1, L = 5.0, D = 0.5 }, expect = { Nu = 41.366029684589265 }, tol = 1e-09, kind = "published", origin = "ht 1.2.0 docstring example laminar_entry_Seider_Tate(Re=1E5, Pr=1.1, L=5, Di=.5)" },
+]

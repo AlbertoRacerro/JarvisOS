@@ -1,0 +1,364 @@
+"""The engineering library: format, levels, examples, equations, search, tool, sandbox."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from app.modules import engineering_library as lib
+from app.modules.engineering_library import equation_check, evaluate, local, registry
+from tests.engineering_library_requests import EXACT_SETS, INSERT_REQUESTS, NOT_IN_LIBRARY, REQUESTS
+
+CATALOG = registry.load()
+ENTRIES = list(CATALOG.entries.values())
+
+
+def test_there_are_entries_and_problem_types():
+    assert len(ENTRIES) >= 35 and len(CATALOG.problems) >= 2
+    assert {e["level"] for e in ENTRIES} <= set(registry.REPO_LEVELS)
+
+
+@pytest.mark.parametrize("entry", ENTRIES, ids=lambda e: e["id"])
+def test_entry_format_and_level_are_supported_by_recorded_checks(entry):
+    assert registry.entry_problems(entry) == []
+    assert registry.level_problems(entry) == []
+
+
+def test_a_level_without_the_checks_that_support_it_is_refused():
+    entry = dict(ENTRIES[0])
+    assert registry.level_problems({**entry, "checks": []})
+    official = {**entry, "level": "official"}
+    assert any("two readers" in p for p in registry.level_problems(official))
+    one_reader = [c for c in entry["checks"] if c["kind"] != "source_read"] + \
+        [{"kind": "source_read", "who": "reader-b", "when": "2026-12-29", "how": "read"}]
+    assert any("two readers" in p for p in registry.level_problems({**official, "checks": one_reader}))
+    assert registry.level_problems({**entry, "level": "draft"})  # drafts cannot live in the repository
+    unopened = {**entry, "source": [{**entry["source"][0], "opened": False}]}
+    assert any("not opened" in p for p in registry.level_problems(unopened))
+
+
+def test_official_needs_two_readers_and_an_independent_rewrite_compared():
+    entry = dict(ENTRIES[0])
+    checks = [c for c in entry["checks"] if c["kind"] != "source_read"] + [
+        {"kind": "source_read", "who": "reader-b", "when": "2026-12-29", "how": "read the source cold"},
+        {"kind": "source_read", "who": "reader-c", "when": "2026-12-29", "how": "read the source cold"}]
+    official = {**entry, "level": "official", "checks": checks}
+    assert any("independent rewrite" in p for p in registry.level_problems(official))
+    compared = {"kind": "independent_rewrite_compared", "who": "reader-c", "when": "2026-12-29",
+                "how": "rewritten from source and name only", "points": 60, "max_rel_diff": 1e-9, "tolerance": 1e-6}
+    assert registry.level_problems({**official, "checks": checks + [compared]}) == []
+    assert registry.level_problems({**official, "checks": checks + [{**compared, "points": 10}]})
+
+
+def test_a_reported_problem_demotes_the_entry():
+    entry = CATALOG.entries["blasius"]
+    assert registry.effective_level(entry, []) == "reviewed"
+    assert registry.effective_level(entry, [{"id": "blasius", "text": "wrong exponent"}]) == "draft"
+    official = {**entry, "level": "official"}
+    assert registry.effective_level(official, [{"id": "blasius"}]) == "reviewed"
+
+
+@pytest.mark.parametrize("entry", ENTRIES, ids=lambda e: e["id"])
+def test_worked_examples_are_reproduced(entry):
+    assert evaluate.example_problems(entry) == []
+
+
+@pytest.mark.parametrize("entry", ENTRIES, ids=lambda e: e["id"])
+def test_the_readable_equation_is_the_function(entry):
+    result = equation_check.compare(entry)
+    if entry.get("equation_check") == "reader":
+        assert result["checked"] == "reader" and entry["equation_check_note"]
+    else:
+        assert result["checked"] == "sympy" and result["points"] >= 10
+        assert result["max_rel_diff"] < 1e-6, result
+
+
+def test_variables_have_one_unit_and_one_definition():
+    variables = registry.variables()
+    for entry in ENTRIES:
+        for item in entry["inputs"]:
+            assert item["symbol"] in variables, f"{entry['id']}: {item['symbol']} is not in the registry"
+            assert item["unit"] == variables[item["symbol"]]["unit"]
+
+
+def test_problem_types_are_compact_and_their_links_resolve():
+    from app.modules.consult.method_sheets import METHOD_SHEETS
+
+    sheets = {sheet["id"] for sheet in METHOD_SHEETS}
+    for problem in CATALOG.problems.values():
+        assert registry.problem_format(problem) == []
+        assert all(f in CATALOG.entries for f in problem["formulas"])
+        assert problem.get("method_sheet") in sheets
+    served = CATALOG.serves["nu-gnielinski"]
+    assert "problem-tube-heat-transfer" in served
+    assert "problems" not in CATALOG.entries["nu-gnielinski"]  # the link is stored in one place only
+    card = lib.card("problem-tube-heat-transfer")
+    assert card["note"] and "checks" not in card
+
+
+def test_a_long_or_commanding_problem_note_is_refused():
+    problem = dict(next(iter(CATALOG.problems.values())))
+    assert registry.problem_format({**problem, "steps": ["a"] * 9})
+    assert registry.problem_format({**problem, "steps": ["You must check this", "b", "c"]})
+
+
+def test_tube_outlet_temperature_matches_a_numerical_integration_of_the_balance():
+    h, D, L, m, cp, t_in, t_w = 800.0, 0.01, 1.2, 0.008, 4180.0, 293.15, 373.15
+    T, steps = t_in, 20000
+    for _ in range(steps):
+        T += h * math.pi * D * (L / steps) * (t_w - T) / (m * cp)
+    got = lib.calc("tube-outlet-temperature-isothermal-wall", h=h, D=D, L=L, m_dot=m, cp=cp, T_in=t_in, T_wall=t_w)
+    assert got["T_out"] == pytest.approx(T, rel=1e-4)
+
+
+# ---------------------------------------------------------------- search
+
+def _ids(answer):
+    return [row["id"] for row in answer.get("entries", [])]
+
+
+def test_retrieval_hit_rate_in_the_first_three():
+    misses = []
+    for request, wanted in REQUESTS:
+        top = _ids(lib.find(request))[:3]
+        if not wanted & set(top):
+            misses.append((request, sorted(wanted), top))
+    total = len(REQUESTS)
+    rate = 1 - len(misses) / total
+    print(f"\nretrieval: {total - len(misses)}/{total} = {rate:.0%} in the first 3")
+    for miss in misses:
+        print("  MISS", miss)
+    assert total >= 40 and rate >= 0.9
+
+
+def test_retrieval_of_the_inserts_and_the_coil_words():
+    misses = [(r, sorted(w), _ids(lib.find(r))[:3]) for r, w in INSERT_REQUESTS if not w & set(_ids(lib.find(r))[:3])]
+    print(f"\ninsert retrieval: {len(INSERT_REQUESTS) - len(misses)}/{len(INSERT_REQUESTS)}")
+    assert len(INSERT_REQUESTS) >= 15 and not misses, misses
+
+
+def test_coil_alone_shows_both_groups_and_says_so():
+    answer = lib.find("coil in a tube, Nusselt")
+    ids = _ids(answer)
+    assert any(i.startswith("wire-coil") for i in ids) and any(i.startswith("nu-helical") for i in ids)
+    assert "ambiguous" in answer
+    named = lib.find("wire coil insert, Nusselt")
+    assert not any(i.startswith("nu-helical") for i in _ids(named)) and "ambiguous" not in named
+    assert any("coiled tube" in line for line in named["not_listed"])
+
+
+def test_what_the_request_leaves_out_is_named_with_counts():
+    answer = lib.find("Nusselt number in a tube, laminar")
+    text = " ".join(answer["not_listed"])
+    assert "twisted tape" in text and "wire coil" in text and "helically coiled tube" in text
+    assert "turbulent" in text  # entries of the other regime are named, not silently dropped
+
+
+def test_what_the_library_does_not_have_is_said_and_written_to_the_missing_list(tmp_path: Path):
+    for request in NOT_IN_LIBRARY:
+        answer = lib.find(request, local_dir=tmp_path)
+        assert answer.get("answer") == lib.NOT_IN_LIBRARY, (request, _ids(answer))
+        assert not answer.get("entries")
+    rows = local.missing_list(tmp_path)
+    assert len(rows) == len(NOT_IN_LIBRARY)
+    assert all(set(row) == {"words", "at"} for row in rows)  # search words only
+
+
+def test_a_filter_shows_everything_that_applies_and_nothing_of_other_subjects():
+    for request, expected in EXACT_SETS:
+        shown = set(_ids(lib.find(request)))
+        assert shown == expected, (request, shown ^ expected)
+
+
+def test_a_broad_request_shows_branches_with_counts_not_a_silent_cut(monkeypatch):
+    monkeypatch.setattr("app.modules.engineering_library.search.BROAD", 5)
+    answer = lib.find("friction factor")
+    assert answer["found"] > 5 and answer["shown"] == 0 and answer["branches"]
+    assert sum(row["entries"] for row in answer["branches"]) == answer["found"]
+
+
+def test_calculated_answer_with_spread_and_missing_inputs_named():
+    known = {"rho": 998, "u": "2 m/s", "D": "10 mm", "mu": "1e-3 Pa s", "cp": 4180, "k": 0.6}
+    answer = lib.find("turbulent nusselt number in a tube", known=known)
+    valid = [row for row in answer["entries"] if "value" in row and "outside_range" not in row]
+    assert len(valid) >= 3 and answer["spread_among_valid"][0]["quantity"] == "Nu"
+    needs = {row["id"]: row["needs"] for row in answer["entries"] if "needs" in row}
+    assert needs["nu-hausen-turbulent-entry"] == ["L [m]"]
+    assert answer["they_differ_by"] and "valid" in answer["they_differ_by"]
+    assert any("Re worked out" in note for note in answer["derived"])
+
+
+def test_outside_the_validity_range_it_still_calculates_and_says_so():
+    answer = lib.find("colburn nusselt", known={"Re": 2e4, "Pr": 7})
+    row = next(r for r in answer["entries"] if r["id"] == "nu-colburn")
+    assert row["value"]["Nu"] > 0 and row["outside_range"]
+
+
+def test_the_water_tube_case_is_derived_from_the_given_values():
+    known = {"fluid": "water", "D": "10 mm", "L": "1.5 m", "Q": "0.5 L/min", "T_wall": "100 degC", "T_in": "20 degC"}
+    answer = lib.find("heat transfer coefficient in a tube", known=known)
+    notes = " ".join(answer["derived"])
+    assert "Re worked out" in notes and "Pr worked out" in notes
+    outlet = lib.use("nu-gnielinski", known)
+    assert outlet["result"]["value"]["Nu"] > 0
+
+
+def test_suggest_is_a_cheap_pointer_that_never_returns_a_body():
+    hint = lib.suggest("che coefficiente di scambio ho in un tubo turbolento?")
+    assert hint["branches"] and all("open" in row for row in hint["branches"])
+    assert "steps" not in json.dumps(hint) and "mistakes" not in json.dumps(hint)
+    assert lib.suggest("buongiorno, che tempo fa oggi") == {}
+    assert lib.suggest("") == {}
+
+
+def test_library_level_functions_are_listed_after_the_curated_entries():
+    answer = lib.find("friction factor turbulent")
+    assert answer["entries"] and answer["library"]
+    assert all(row["level"] == "library" and row["source"] for row in answer["library"])
+    assert all(row["name"].startswith(("fluids.", "ht.")) for row in answer["library"])
+    assert "value" not in answer["library"][0]
+
+
+def test_drafts_are_only_reported_as_already_found(tmp_path: Path):
+    local.save_draft(tmp_path, "Churchill friction factor all regimes", "Churchill 1977, Chem. Eng. 84(24)")
+    answer = lib.find("churchill friction factor all regimes", local_dir=tmp_path)
+    draft = answer["drafts_found"][0]
+    assert draft["level"] == "draft" and "value" not in draft and draft["source"].startswith("Churchill")
+
+
+def test_a_reported_problem_takes_the_entry_off_the_formula_list(tmp_path: Path):
+    local.report_problem(tmp_path, "blasius", "exponent looks wrong")
+    answer = lib.find("blasius smooth pipe", local_dir=tmp_path)
+    assert "blasius" not in _ids(answer)
+    assert any(d["level"] == "draft" for d in answer["drafts_found"])
+
+
+def test_browse_names_sub_branches_and_the_planned_empty_ones():
+    root = lib.browse("")
+    assert {row["name"] for row in root["sub_branches"]} >= {"fluid-mechanics", "heat-transfer"}
+    assert "mass-transfer" in root["planned_empty_branches"]
+    leaf = lib.browse("heat-transfer/internal-convection/laminar")
+    assert {e["id"] for e in leaf["entries"]} >= {"nu-hausen-laminar-entry"}
+
+
+def test_a_function_can_be_called_and_its_source_printed():
+    value = lib.calc("nu-dittus-boelter", Re=1e5, Pr=1.2)
+    assert value == pytest.approx(247.40036409449127) and value.warnings == []
+    assert "def nu_dittus_boelter" in lib.source("nu-dittus-boelter")
+    with pytest.raises(ValueError, match="missing inputs: Pr"):
+        lib.calc("nu-dittus-boelter", Re=1e5)
+
+
+# ---------------------------------------------------------------- tool
+
+def _call(arguments: dict):
+    from app.modules.ai.agent_contracts import AgentSessionRef, StructuredToolCall
+
+    now = datetime.now(UTC)
+    return StructuredToolCall(
+        call_id="c1", capability_id="jarvis.formulas", grant_id="session-turn", correlation_id="c1", arguments=arguments,
+        session_ref=AgentSessionRef(jarvis_thread_id="t", hermes_session_id="h", profile_id="default", workspace_id="ws",
+                                    generation=1, upstream_revision="test"),
+        requested_at=now, deadline_at=now + timedelta(minutes=1))
+
+
+def test_the_tool_finds_uses_browses_records_and_refuses_bad_arguments(isolated_data_root):
+    from app.modules.agents.hermes.formulas_tool import dispatch_formulas_tool
+
+    found, error = dispatch_formulas_tool(_call({"q": "gnielinski", "known": {"Re": 5e4, "Pr": 7}}))
+    assert error == "" and "nu-gnielinski" in _ids(found)
+    card, _ = dispatch_formulas_tool(_call({"id": "nu-gnielinski"}))
+    assert card["kind"] == "formula" and card["example"]["origin"]
+    tree, _ = dispatch_formulas_tool(_call({"branch": "heat-transfer"}))
+    assert tree["sub_branches"]
+    reported, _ = dispatch_formulas_tool(_call({"id": "blasius", "report": "check the exponent"}))
+    assert reported["level"] == "draft"
+    saved, _ = dispatch_formulas_tool(_call({"draft": {"title": "X correlation", "source": "Y 1999"}}))
+    assert "saved" in saved
+    assert dispatch_formulas_tool(_call({"q": "x", "known": {"a": [1]}})) == (None, "invalid_arguments")
+    assert dispatch_formulas_tool(_call({"bogus": 1})) == (None, "invalid_arguments")
+    missing, _ = dispatch_formulas_tool(_call({"q": "melting point of aluminium"}))
+    assert missing["answer"] == lib.NOT_IN_LIBRARY
+
+
+def test_the_tool_is_registered_everywhere_a_tool_must_be():
+    from app.modules.agents.hermes.broker_mcp import _TOOLS
+    from app.modules.agents.hermes.supervisor import _TOOL_CAPABILITIES, HERMES_TOOL_ALLOWLIST
+    from app.modules.agents.hermes.worker_shim import ADMITTED_TOOLS
+
+    assert any(t["name"] == "jarvis_formulas" for t in _TOOLS)
+    assert _TOOL_CAPABILITIES["jarvis_formulas"] == "jarvis.formulas"
+    assert "jarvis_formulas" in HERMES_TOOL_ALLOWLIST and "jarvis_formulas" in ADMITTED_TOOLS
+
+
+# ---------------------------------------------------------------- the real sandbox
+
+@pytest.fixture()
+def sandbox(monkeypatch):
+    """The runtime when the host can run bubblewrap, else None: those tests then check the mount arguments instead."""
+    from app.core.config import get_settings
+    from app.modules.studio_runtime import runtime
+
+    monkeypatch.setenv("JARVISOS_STUDIO_USER_CODE_ENABLED", "1")
+    get_settings.cache_clear()
+    usable = os.getenv("JARVISOS_STUDIO_CI_SANDBOX_UNAVAILABLE") != "1" and runtime.status()["available"]
+    yield runtime if usable else None
+    get_settings.cache_clear()
+
+
+def _mounts_the_library_read_only(tmp_path):
+    from pathlib import Path
+
+    from app.modules.studio_runtime import runtime
+
+    args = runtime._args("bwrap", Path("/venv"), Path("/worker.py"), tmp_path)
+    at = args.index("/opt/lib/engineering_library")
+    return args[at - 2] == "--ro-bind" and args[at - 1].endswith("engineering_library")
+
+
+def test_the_library_is_importable_and_callable_in_the_real_sandbox(sandbox, tmp_path):
+    assert _mounts_the_library_read_only(tmp_path)
+    if sandbox is None:
+        return  # no bubblewrap here (CI runner): the mount arguments above are all that can be checked
+    source = (
+        "def main(inputs):\n"
+        " import engineering_library as lib\n"
+        " nu = lib.calc('nu-gnielinski', Re=5e4, Pr=7)\n"
+        " answer = lib.find('pressure drop straight pipe', known={'rho': 998, 'u': '0.1 m/s', 'D': '10 mm', 'L': '1.5 m', 'mu': 1e-3})\n"
+        " return {'nu': float(nu), 'src': lib.source('blasius').splitlines()[0], 'first': [e['id'] for e in answer['entries']][:1]}\n")
+    run = sandbox.run(sandbox.RunRequest(source=source))
+    assert run.classification == "ok", run.stderr
+    assert run.result["nu"] == pytest.approx(lib.calc("nu-gnielinski", Re=5e4, Pr=7))
+    assert run.result["src"].startswith("def blasius") and run.result["first"] == ["pressure-drop-straight-pipe"]
+
+
+def test_the_library_cannot_be_written_from_the_sandbox(sandbox, tmp_path):
+    assert _mounts_the_library_read_only(tmp_path)
+    if sandbox is None:
+        return
+    source = ("def main(inputs):\n import engineering_library as lib, pathlib\n"
+              " try:\n  (pathlib.Path(lib.__file__).parent / 'x.txt').write_text('x')\n  return 'written'\n"
+              " except OSError:\n  return 'read-only'\n")
+    run = sandbox.run(sandbox.RunRequest(source=source))
+    assert run.classification == "ok" and run.result == "read-only"
+
+
+def test_the_review_script_compares_an_independent_rewrite_and_records_only_a_pass(tmp_path, monkeypatch):
+    from app.modules.engineering_library import review
+
+    monkeypatch.setattr(registry, "CHECKS_DIR", tmp_path)
+    good = tmp_path / "good.py"
+    good.write_text("def f(Re, Pr, heating=1.0):\n    return 0.023 * Re ** 0.8 * Pr ** (0.3 + 0.1 * heating)\n")
+    bad = tmp_path / "bad.py"
+    bad.write_text("def f(Re, Pr, heating=1.0):\n    return 0.024 * Re ** 0.8 * Pr ** 0.4\n")
+    assert review.main(["compare", "nu-dittus-boelter", str(good), "f", "--who", "reader-b"]) == 0
+    recorded = json.loads((tmp_path / "nu-dittus-boelter.json").read_text())
+    assert recorded[0]["points"] >= 50 and recorded[0]["kind"] == "independent_rewrite_compared"
+    assert review.main(["compare", "nu-dittus-boelter", str(bad), "f", "--who", "reader-b"]) == 1
+    assert len(json.loads((tmp_path / "nu-dittus-boelter.json").read_text())) == 1
+    assert review.main(["compare", "nu-dittus-boelter", str(good), "f", "--who", "claude-sonnet-5.6 builder session"]) == 2

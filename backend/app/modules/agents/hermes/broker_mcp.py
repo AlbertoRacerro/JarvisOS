@@ -1064,6 +1064,48 @@ _CONSULT_TOOL = {
         "additionalProperties": False,
     },
 }
+def _formula_subjects() -> list[str]:
+    """Branch titles of the engineering library with their entry counts, read from its files (this script is stdlib only)."""
+    import tomllib
+    from pathlib import Path
+
+    folder = Path(__file__).resolve().parents[2] / "engineering_library" / "entries"
+    found: list[str] = []
+    for path in sorted(folder.rglob("*.toml")):
+        if path.name.startswith("_"):
+            continue
+        try:
+            document = tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        count = len(document.get("entry", []))
+        if count:
+            found.append(f"{document.get('branch', {}).get('title', path.stem).lower()} ({count})")
+    return found or ["formulas and correlations"]
+
+
+_FORMULAS_TOOL = {
+    "name": "jarvis_formulas",
+    "description": ("Standard engineering formulas with their valid range, already calculated for your values. "
+                    "q: what you need, in words. known: values with units, e.g. {\"D\": \"10 mm\", \"Q\": \"0.5 L/min\"}. "
+                    "id opens one entry; branch browses. In jarvis_python: import engineering_library as lib. Subjects now: "
+                    + "; ".join(_formula_subjects()) + "."),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "q": {"type": "string", "maxLength": 600},
+            "known": {"type": "object", "additionalProperties": {"type": ["string", "number"]}},
+            "branch": {"type": "string", "maxLength": 200},
+            "id": {"type": "string", "maxLength": 120},
+            "report": {"type": "string", "maxLength": 400, "description": "With id: what is wrong"},
+            "draft": {"type": "object", "properties": {"title": {"type": "string"}, "source": {"type": "string"},
+                                                       "words": {"type": "string"}},
+                      "required": ["title", "source"], "additionalProperties": False,
+                      "description": "A formula you found, with its source"},
+        },
+        "additionalProperties": False,
+    },
+}
 _CONSULT_READ_TOOL = {
     "name": "jarvis_consult_read",
     "description": ("Read again, in parts, a result shortened in this conversation (id: the file it names) or a "
@@ -1629,7 +1671,8 @@ _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOO
           _BLOCKER_COVERAGE_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_WEB_SEARCH_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
-          _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL, _FRONTIER_ASK_TOOL, _TAKE_BACK_TOOL]
+          _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL, _FRONTIER_ASK_TOOL, _TAKE_BACK_TOOL,
+          _FORMULAS_TOOL]
 _NAMED = ({tool["name"] for tool in _TOOLS if tool is not _TOOL}
           | {"paper_search", "patent_read", "browser_page_read", "paper_pdf_read", "turn_plan", "jarvis_tool_discover"})
 

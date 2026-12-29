@@ -215,6 +215,7 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_frontier_ask", "jarvis_frontier_ask",
                                   "mcp__jarvis__jarvis_take_back", "jarvis_take_back",
                                   "mcp__jarvis__jarvis_tool_discover", "jarvis_tool_discover",
+                                  "mcp__jarvis__jarvis_formulas", "jarvis_formulas",
                                   "memory", "session_search"})
 # "--die-with-parent" follows the thread that starts the worker, not the whole server: started from a request's
 # short-lived thread, the worker was killed in the middle of a later answer. This thread lasts as long as the server.
@@ -289,6 +290,10 @@ _HERMES_ECONOMICS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
 _HERMES_MATERIALS_READ_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.materials_read", route_id="ai-threads", action_class="READ",
     label="Read the project's material cards and what they miss",
+)
+_HERMES_FORMULAS_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.formulas", route_id="ai-threads", action_class="READ",
+    label="Look up standard formulas and correlations in the engineering library (no project data read)",
 )
 _HERMES_MATERIALS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.materials_act", route_id="ai-threads", action_class="PROPOSE",
@@ -436,6 +441,8 @@ _TOOL_CAPABILITIES = {
     "mcp__jarvis__jarvis_consult": "jarvis.consult",
     "jarvis_consult_read": "jarvis.consult_read",
     "mcp__jarvis__jarvis_consult_read": "jarvis.consult_read",
+    "jarvis_formulas": "jarvis.formulas",  # the engineering library: read-only, session-scoped, no grant
+    "mcp__jarvis__jarvis_formulas": "jarvis.formulas",
     "jarvis_frontier_ask": "jarvis.frontier_ask",  # opened by the user's word, read in the turn's ways
     "mcp__jarvis__jarvis_frontier_ask": "jarvis.frontier_ask",
     "jarvis_take_back": "jarvis.take_back",
@@ -506,7 +513,7 @@ for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABIL
                     _HERMES_STUDIO_ACT_CAPABILITY, _HERMES_VERSIONS_READ_CAPABILITY,
                     _HERMES_VERSIONS_ACT_CAPABILITY, _HERMES_ECONOMICS_READ_CAPABILITY,
                     _HERMES_ECONOMICS_ACT_CAPABILITY,
-                    _HERMES_MATERIALS_READ_CAPABILITY, _HERMES_MATERIALS_ACT_CAPABILITY,
+                    _HERMES_MATERIALS_READ_CAPABILITY, _HERMES_MATERIALS_ACT_CAPABILITY, _HERMES_FORMULAS_CAPABILITY,
                     _HERMES_GENERIC_CFD_READ_CAPABILITY, _HERMES_GENERIC_CFD_ACT_CAPABILITY,
                     _HERMES_DESIGN_DATASHEET_READ_CAPABILITY,
                     _HERMES_STRUCTURAL_SCREENING_READ_CAPABILITY,
@@ -1494,6 +1501,7 @@ _LOCAL_PRIVATE_CAPABILITIES = frozenset({
     "jarvis.queue_act",
     "jarvis.web_search",  # rewritten beside the private text before it leaves
     "jarvis.browser_page_read",  # only addresses found by a search or written by the user
+    "jarvis.formulas",  # standard formulas: reads nothing of the project and sends nothing out
 })
 
 
@@ -1534,7 +1542,8 @@ def dispatch_tool(
     now = datetime.now(UTC)
     # Some tools (including external advice) normally operate without a grant.
     if documents_only(live_grants):
-        allowed_private = _LOCAL_PRIVATE_CAPABILITIES if is_pc_access_enabled() else frozenset({"jarvis.repo_read"})
+        allowed_private = (_LOCAL_PRIVATE_CAPABILITIES if is_pc_access_enabled()
+                           else frozenset({"jarvis.repo_read", "jarvis.formulas"}))
         if call.capability_id not in allowed_private:
             return StructuredToolResult(call_id=call.call_id, capability_id=call.capability_id,
                                         status="refused", error_code="capability_denied", completed_at=now)
@@ -1575,6 +1584,16 @@ def dispatch_tool(
             result, error = dispatch_take_back_tool(call, error)
         else:
             result, error = dispatch_frontier_tool(call, turn_id=interaction_id, ways=ways, stopped=stopped)
+        return StructuredToolResult(
+            call_id=call.call_id, capability_id=call.capability_id,
+            status="succeeded" if result is not None else "refused",
+            result=result, error_code=None if result is not None else error,
+            completed_at=now,
+        )
+    if call.capability_id == "jarvis.formulas":
+        from app.modules.agents.hermes.formulas_tool import dispatch_formulas_tool
+
+        result, error = dispatch_formulas_tool(call)
         return StructuredToolResult(
             call_id=call.call_id, capability_id=call.capability_id,
             status="succeeded" if result is not None else "refused",
@@ -2683,6 +2702,7 @@ class HermesSupervisor:
                         "mcp__jarvis__jarvis_queue_act",
                         "mcp__jarvis__jarvis_web_search",
                         "mcp__jarvis__jarvis_browser_page_read",
+                        "mcp__jarvis__jarvis_formulas",
                     }
                     tools = [
                         document_tool(t) if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read" else t
@@ -2690,7 +2710,8 @@ class HermesSupervisor:
                         if t["function"]["name"] in local_private_tools
                     ]
                 else:
-                    tools = [document_tool(t) for t in tools if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read"]
+                    tools = [document_tool(t) if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read" else t for t in tools
+                             if t["function"]["name"] in {"mcp__jarvis__jarvis_repo_read", "mcp__jarvis__jarvis_formulas"}]
             elif is_pc_access_enabled() and selected_route.startswith("local:"):
                 tools = [
                     pc_repo_tool(t) if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read" else t
@@ -3020,7 +3041,7 @@ class HermesSupervisor:
             grant_id = (
                 arguments.pop("grant_id", None) or "session-turn"
                 if capability_id in {"jarvis.turn_plan", "jarvis.consult", "jarvis.consult_read", "jarvis.frontier_ask",
-                                     "jarvis.take_back", "jarvis.tool_discover"}
+                                     "jarvis.take_back", "jarvis.tool_discover", "jarvis.formulas"}
                 else own_grant_id(self.live_grants, capability_id, arguments.pop("grant_id", None), ref, now=now)
             )
             call = StructuredToolCall(

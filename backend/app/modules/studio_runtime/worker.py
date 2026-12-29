@@ -183,6 +183,7 @@ def main() -> None:
         (resource.RLIMIT_FSIZE, limits["file_bytes"]),
     ):
         resource.setrlimit(kind, (value, value))
+    sys.path.append("/opt/lib")  # the read-only engineering library (`import engineering_library`)
     namespace: dict[str, Any] = {"__name__": "__studio_user_code__"}
     exec(compile(request["source"], "<studio-source>", "exec"), namespace)  # noqa: S102 - inside bwrap only
     result = namespace["main"](request["inputs"])
