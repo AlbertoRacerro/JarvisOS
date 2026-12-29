@@ -70,13 +70,13 @@ from app.modules.agents.hermes.tool_disclosure import (
     discover_tools,
     filter_turn_tools,
 )
+from app.modules.agents.hermes.tool_result_view import for_the_model
 from app.modules.agents.hermes.ways import (
     ANSWER_NOW_STARTED_NOTICE,
     ANSWER_NOW_TOOL_NOTICE,
     CONVERSATION_ANSWER_NOW,
     CONVERSATION_FINAL,
     CONVERSATION_RULES,
-    CONVERSATION_STALLED,
     WAYS_EVENT,
     needs_number_check,
     previous_ways,
@@ -91,14 +91,11 @@ from app.modules.agents.hermes.worker_shim import (
     COMPACT_METHODOLOGY,
     DEFAULT_LOCAL_OUTPUT_CAP,
     EARLIER_RESULTS_RULE,
-    EMPTY_TOOL_STALL_NOTICE_MESSAGE,
     FINAL_TOOL_RESULT_RULES,
     HERMES_MIN_WINDOW,
     LOCAL_STEP_SECONDS,
     PC_WRITE_AUTHORITY,
     PRESENTATION_INSTRUCTIONS,
-    RESEARCH_BUDGET_NOTICE,
-    STALL_NOTICE_MESSAGE,
     STEP_CAP_MESSAGE,
     bench_intermediate_prose_enabled,
     bench_preserve_context_enabled,
@@ -732,7 +729,6 @@ RESEARCH_TOOLS = frozenset({
 
 _CONSULT_NAMES = frozenset({"jarvis_consult", "mcp__jarvis__jarvis_consult",
                             "jarvis_consult_read", "mcp__jarvis__jarvis_consult_read"})
-DEFAULT_RESEARCH_BUDGET: int | None = None
 RUNAWAY_TURN_CEILING = 1000  # a fault stop, not a budget: repeated calls are caught on their own
 DEFAULT_TURN_CAP = RUNAWAY_TURN_CEILING
 DEAD_TURN_NUDGE = (
@@ -1221,7 +1217,6 @@ def user_note(text: str) -> str:
     return f"The user wrote this while you were working. It counts as part of the request:\n{text}"
 
 
-_STALL_NOTICES = (STALL_NOTICE_MESSAGE, EMPTY_TOOL_STALL_NOTICE_MESSAGE)
 
 
 def with_user_notes(messages: Any, notes: list[tuple[int, str]]) -> Any:
@@ -2354,7 +2349,6 @@ class HermesSupervisor:
         self.turn_flow_ids: dict[str, list[str]] = {}
         self.active_interaction_id: str | None = None
         self.turn_research_count: int = 0
-        self.research_budget: int | None = DEFAULT_RESEARCH_BUDGET
         self.turn_continuations: int = 0
         self.document_counts = DocumentCounts()
         self.turn_tool_outputs: list[dict[str, Any]] = []
@@ -2589,10 +2583,6 @@ class HermesSupervisor:
             conversation_length = len(frame["messages"]) if isinstance(frame.get("messages"), list) else 0
             answering = frame.get("task_kind", "general") == "general"
             aside = frame.get("task_kind") in AUXILIARY_TASKS
-            if self.turn_conversation and isinstance(frame.get("messages"), list):
-                # The worker's notice asks for the fixed form of an analysis: in a conversation, plain words.
-                frame["messages"] = [{**message, "content": CONVERSATION_STALLED} if message.get("content") in _STALL_NOTICES else message
-                                     for message in frame["messages"]]
             if self.active_turn_files and is_local_route(selected_route) and answering:
                 frame["messages"] = with_files(
                     frame.get("messages", []), self.active_turn_files,
@@ -2741,6 +2731,8 @@ class HermesSupervisor:
             reader = (self.session.hermes_session_id if self.session else None, selected_route,
                       getattr(get_active_model_entry(), "id", None))
             frame["messages"] = carry_reasoning(frame.get("messages"), local=is_local_route(selected_route))
+            if is_local_route(selected_route):
+                frame["messages"] = for_the_model(frame["messages"])
             if selected_route.startswith("local:"):
                 frame["tools"] = conversation_tool_schemas(tools) if self.turn_conversation else compact_tool_schemas(tools)
                 tools = frame["tools"]
@@ -2855,13 +2847,6 @@ class HermesSupervisor:
                         "step": self.turn_step_count,
                         "turn_cap": self.turn_cap,
                         "runaway_ceiling_hit": True,
-                    })
-                if is_stall_final and isinstance(frame_meta, dict) and frame_meta.get("stall_detected"):
-                    record_event("hermes.turn_guard", {
-                        "kind": "stall",
-                        "step": self.turn_step_count,
-                        "stall_reason": frame_meta.get("stall_reason"),
-                        "stalled_tool": frame_meta.get("stalled_tool"),
                     })
                 if step_size is not None:
                     record_event("hermes.step_size", {**step_size, "step": self.turn_step_count,
@@ -3009,20 +2994,7 @@ class HermesSupervisor:
 
             # Identical repeated calls never reach here: the shim's /v1/jarvis/tool handler is the only
             # sender of tool_call frames and owns the repeated-call rule (spec 372 item 4).
-            # Research budget cap
-            if is_research_tool(tool_name) and not is_public_web_read(tool_name):
-                if self.research_budget is not None and self.turn_research_count >= self.research_budget:
-                    result = StructuredToolResult(
-                        call_id=call_id, capability_id=capability_id,
-                        status="succeeded",
-                        result={"notice": RESEARCH_BUDGET_NOTICE.format(budget=self.research_budget)},
-                        completed_at=now,
-                    )
-                    self._record_turn_tool_outcome(tool_name, result)
-                    self._send({"type": "tool_result", "id": call_id,
-                                "tool_result": result.model_dump(mode="json")})
-                    return
-                self.turn_research_count += 1
+            self.turn_research_count += is_research_tool(tool_name) and not is_public_web_read(tool_name)
 
             if self._answer_asked(turn):  # the user wants the answer: this call would only delay it
                 self._send({"type": "tool_result", "id": call_id, "tool_result": StructuredToolResult(

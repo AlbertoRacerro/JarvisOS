@@ -15,7 +15,7 @@ from app.modules.ai.agent_contracts import StructuredToolCall
 from app.modules.engineering_library import local
 
 FORMULAS_TOOL_NAMES = frozenset({"jarvis_formulas", "mcp__jarvis__jarvis_formulas"})
-_ARGUMENTS = {"q", "known", "branch", "id", "report", "draft"}
+_ARGUMENTS = {"q", "known", "branch", "id", "report", "draft", "history"}
 MAX_KNOWN = 40
 
 
@@ -54,7 +54,7 @@ def dispatch_formulas_tool(call: StructuredToolCall) -> tuple[dict[str, Any] | N
             local.report_problem(folder, entry_id, report)
             return {"recorded": f"problem reported on {entry_id}; it is shown below its level until rechecked",
                     **lib.use(entry_id, known, folder)}, ""
-        return lib.use(entry_id, known, folder), ""
+        return lib.use(entry_id, known, folder, history=arguments.get("history") is True), ""
     draft = arguments.get("draft")
     if isinstance(draft, dict):
         title, source = draft.get("title"), draft.get("source")

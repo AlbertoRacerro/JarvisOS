@@ -235,10 +235,8 @@ RESEARCH_TOOLS = frozenset({
     "jarvis_dev_read", "mcp__jarvis__jarvis_dev_read",
     "session_search",
 })
-DEFAULT_RESEARCH_BUDGET: int | None = None
 RUNAWAY_TURN_CEILING = 1000
 DEFAULT_TURN_CAP = RUNAWAY_TURN_CEILING
-NO_PROGRESS_STALL_THRESHOLD = 3
 DEFAULT_LOCAL_OUTPUT_CAP = 8192
 HERMES_MIN_WINDOW = 64_000  # Hermes refuses to plan its compaction for less; a smaller model keeps the short history
 # A local model that thinks at length is not stuck: its server is watched piece by piece, and the user can end it.
@@ -283,40 +281,15 @@ FINAL_TOOL_RESULT_RULES = (
     "ask how to proceed."
 )
 EARLIER_RESULTS_RULE = "Results from earlier questions show how things were then: read again what may have changed."
-RESEARCH_BUDGET_NOTICE = (
-    "Research budget used up ({budget} searches/reads). Do not search again: answer now with what you have, "
-    "and say clearly what is unconfirmed."
-)
 STEP_CAP_MESSAGE = f"Stop using tools now and give your final answer: {ANSWER_FORMAT_TEXT}."
-STALL_NOTICE_MESSAGE = (
-    "Repeated identical tool calls produced no new information. "
-    f"Stop using tools now and give your final answer: {ANSWER_FORMAT_TEXT}."
-)
-EMPTY_TOOL_STALL_NOTICE_MESSAGE = (
-    "Repeated empty or failed results from the same tool produced no new information. "
-    "Stop calling tools now. Answer with stated assumptions or explain the missing data and concrete options. "
-    f"Use {ANSWER_FORMAT_TEXT}."
-)
-REPEATED_CALL_NOTICE = (
-    "You already made this exact call. Its result was: {stored} Do not repeat it: change the input or answer."
-)
-REPEATED_CALL_RESULT_CHARS = 600
-
-
-def repeated_call_notice(stored: str) -> str:
-    return REPEATED_CALL_NOTICE.format(stored=stored[:REPEATED_CALL_RESULT_CHARS])
+NO_RESULT_NOTE = "Nothing came back. Try other words or another tool."
+FAILED_NOTE = "The call did not succeed. Correct it or use another tool."
 
 
 def repeated_call_response(claim: dict[str, Any]) -> dict[str, Any]:
-    if bench_preserve_context_enabled() and isinstance(claim.get("result"), dict):
-        return claim["result"]
-    return {"status": "succeeded", "result": {"notice": repeated_call_notice(claim["text"])}}
-
-
-def stored_result_text(tool_res: Any) -> str:
-    """The text a repeated identical call is answered with: the compacted result the first call returned."""
-    value = tool_res.get("result") if isinstance(tool_res, dict) and tool_res.get("result") is not None else tool_res
-    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    """The same call again: the result it first had, whole."""
+    result = claim.get("result")
+    return result if isinstance(result, dict) else {"status": "failed", "error": "repeated_call_result_unavailable"}
 
 
 def is_empty_or_failed_tool_result(tool_res: Any) -> bool:
@@ -908,14 +881,8 @@ class Worker:
         self.turn_cap: int = DEFAULT_TURN_CAP
         self.step_deadline_seconds: int = 240
         self.general_output_cap: int = DEFAULT_LOCAL_OUTPUT_CAP
-        self.turn_research_count: int = 0
-        self.research_budget: int | None = DEFAULT_RESEARCH_BUDGET
-        self.consecutive_repeat_calls: int = 0
-        self.last_no_progress_tool: str | None = None
-        self.consecutive_empty_tool_calls: int = 0
-        self.counted_in_step: dict[str, int] = {}
         self.turn_notes: list[str] = []
-        # Per turn, call key -> {"done": Event, "text": stored result}; the one owner of the repeated-call rule.
+        # Per turn, call key -> {"done": Event, "result": what the call returned}; the one owner of the repeated-call rule.
         self.tool_results: dict[str, dict[str, Any]] = {}
         self.tool_results_lock = threading.Lock()
         self.history: list[dict[str, Any]] = []
@@ -947,32 +914,16 @@ class Worker:
             self.protocol_output.write(json.dumps(frame, separators=(",", ":")) + "\n")
             self.protocol_output.flush()
 
-    def _first_in_this_step(self, what: str) -> bool:
-        """Calls written together were all written before any answer was read: they count as one attempt, not many."""
-        step = getattr(self, "turn_step_count", None)
-        counted: dict[str, int] = self.__dict__.setdefault("counted_in_step", {})
-        first = step is None or counted.get(what) != step
-        if step is not None:
-            counted[what] = step
-        return first
-
     def claim_tool_call(self, call_key: str, tool_name: str, is_read_plan: bool) -> tuple[str, dict[str, Any] | None]:
-        """The one repeated-call and research-budget rule: returns ("repeat", stored claim), ("budget", None) or
-        ("run", claim to fill once the call returns; None for the exempt read_plan)."""
-        if is_read_plan:
+        """("repeat", the first call's claim) for an identical call of a tool that changes things, otherwise ("run", the
+        claim to fill once it returns). Reads are always run again: what they show can have changed."""
+        if is_read_plan or tool_name.removeprefix("mcp__jarvis__").endswith(("_read", "_shell")):
             return "run", None
         with self.tool_results_lock:
             stored = self.tool_results.get(call_key)
             if stored is not None:
-                if self._first_in_this_step("repeat"):
-                    self.consecutive_repeat_calls = getattr(self, "consecutive_repeat_calls", 0) + 1
                 return "repeat", stored
-            if is_research_tool(tool_name) and not is_public_web_read(tool_name):
-                if self.research_budget is not None and self.turn_research_count >= self.research_budget:
-                    return "budget", None
-                self.turn_research_count += 1
-            self.consecutive_repeat_calls = 0
-            claim: dict[str, Any] = {"done": threading.Event(), "text": ""}
+            claim: dict[str, Any] = {"done": threading.Event()}
             self.tool_results[call_key] = claim
             return "run", claim
 
@@ -988,22 +939,6 @@ class Worker:
                 del self.tool_results[key]
             if isinstance(run, dict) and run.get("state") == "not_run" and result.get("applied") is not False:
                 self.tool_results.pop(call_key, None)
-
-    def record_tool_outcome(self, tool_name: str, tool_res: Any, *, is_read_plan: bool = False) -> None:
-        if is_read_plan:
-            return
-        norm_tool = tool_name.removeprefix("mcp__jarvis__")
-        with self.tool_results_lock:
-            if is_empty_or_failed_tool_result(tool_res):
-                first = self._first_in_this_step(norm_tool)
-                if norm_tool == self.last_no_progress_tool:
-                    self.consecutive_empty_tool_calls += first
-                else:
-                    self.last_no_progress_tool = norm_tool
-                    self.consecutive_empty_tool_calls = 1
-            else:
-                self.last_no_progress_tool = None
-                self.consecutive_empty_tool_calls = 0
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:
         worker = self
@@ -1056,18 +991,11 @@ class Worker:
                         action, claim = worker.claim_tool_call(call_key, tool_name, is_read_plan)
                         if action == "repeat" and claim is not None:
                             completed = claim["done"].wait(worker.step_deadline_seconds)
-                            if bench_preserve_context_enabled() and not completed:
-                                self._send_json({"status": "failed", "error": "repeated_call_result_unavailable"})
-                            else:
-                                self._send_json(repeated_call_response(claim))
-                            return
-                        if action == "budget":
-                            self._send_json({"status": "succeeded", "result": {
-                                "notice": RESEARCH_BUDGET_NOTICE.format(budget=worker.research_budget)}})
+                            self._send_json(repeated_call_response(claim) if completed else
+                                            {"status": "failed", "error": "repeated_call_result_unavailable"})
                             return
 
-                        stored = "The call returned no result."
-                        outcome_recorded = False
+                        succeeded = False
                         try:
                             request_id = uuid.uuid4().hex
                             tool_answer: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
@@ -1082,8 +1010,13 @@ class Worker:
                                 with worker.pending_lock:
                                     worker.pending.pop(request_id, None)
                             tool_res = result["tool_result"]
-                            worker.record_tool_outcome(tool_name, tool_res, is_read_plan=is_read_plan)
-                            outcome_recorded = True
+                            empty = not is_read_plan and is_empty_or_failed_tool_result(tool_res)
+                            succeeded = not empty
+                            if empty and isinstance(tool_res, dict):  # said where the model reads it: a plain note, no rule
+                                if isinstance(tool_res.get("result"), dict) and tool_res.get("status") == "succeeded":
+                                    tool_res = {**tool_res, "result": {**tool_res["result"], "note": NO_RESULT_NOTE}}
+                                elif tool_res.get("status") != "succeeded":
+                                    tool_res = {**tool_res, "message": FAILED_NOTE}
                             if isinstance(tool_res, dict) and tool_res.get("result") is not None:
                                 raw_res_data = tool_res.get("result")
                                 if (
@@ -1097,17 +1030,14 @@ class Worker:
                                         "findings": list(raw_res_data.get("findings", [])),
                                     }
                                 tool_res = {**tool_res, "result": tool_payload_for_context(raw_res_data)}
-                            stored = stored_result_text(tool_res)
                             if claim is not None:
                                 claim["result"] = tool_res
-                        except Exception:
-                            if not outcome_recorded:
-                                worker.record_tool_outcome(tool_name, {"status": "failed"}, is_read_plan=is_read_plan)
-                            raise
                         finally:
                             if claim is not None:
-                                claim["text"] = stored
                                 claim["done"].set()
+                                if not succeeded:  # a call that failed or found nothing is asked again, not answered from memory
+                                    with worker.tool_results_lock:
+                                        worker.tool_results.pop(call_key, None)
                                 worker.flowsheet_touched(tool_name, call_key, claim.get("result"))
                         self._send_json(tool_res)
                         return
@@ -1129,31 +1059,13 @@ class Worker:
                     tools = body.get("tools")
                     metadata = dict(body.get("metadata") or {})
                     allowed_tools: list[str] | None
-                    is_repeat_stalled = getattr(worker, "consecutive_repeat_calls", 0) >= NO_PROGRESS_STALL_THRESHOLD
-                    is_empty_tool_stalled = getattr(worker, "consecutive_empty_tool_calls", 0) >= NO_PROGRESS_STALL_THRESHOLD
-                    is_stalled = not aside and (is_repeat_stalled or is_empty_tool_stalled)
                     is_runaway_capped = not aside and worker.turn_step_count >= worker.turn_cap
-                    if is_runaway_capped or is_stalled:
+                    allowed_tools = worker.active_turn_tools
+                    if is_runaway_capped:  # the one stop: a fault, not a budget
                         tools = []
                         allowed_tools = []
                         metadata["reasoning_phase"] = "final"
-                        if is_stalled:
-                            metadata["stall_detected"] = True
-                            if is_empty_tool_stalled:
-                                metadata["stall_reason"] = "repeated_empty_or_failed_tool"
-                                metadata["stalled_tool"] = worker.last_no_progress_tool
-                                metadata["consecutive_empty_tool_calls"] = worker.consecutive_empty_tool_calls
-                                notice = EMPTY_TOOL_STALL_NOTICE_MESSAGE
-                            else:
-                                metadata["stall_reason"] = "repeated_identical_call"
-                                metadata["consecutive_repeat_calls"] = worker.consecutive_repeat_calls
-                                notice = STALL_NOTICE_MESSAGE
-                            if isinstance(messages, list):
-                                messages = [*messages, {"role": "user", "content": notice}]
-                        if is_runaway_capped:
-                            metadata["runaway_ceiling_hit"] = True
-                    else:
-                        allowed_tools = worker.active_turn_tools
+                        metadata["runaway_ceiling_hit"] = True
 
                     request_id = uuid.uuid4().hex
                     answer: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
@@ -1179,7 +1091,6 @@ class Worker:
                     admitted = result.get("admitted_tools")
                     is_capped = (
                         is_runaway_capped
-                        or is_stalled
                         or (isinstance(admitted, list) and len(admitted) == 0)
                     )
                     if isinstance(admitted, list):
@@ -1326,15 +1237,9 @@ class Worker:
         self.event("turn.started", request_id)
         try:
             self.turn_step_count = 0
-            self.counted_in_step = {}
             self.turn_notes = getattr(self, "turn_notes", [])
-            self.turn_research_count = 0
-            self.consecutive_repeat_calls = 0
-            self.last_no_progress_tool = None
-            self.consecutive_empty_tool_calls = 0
             self.active_turn_plan = None
             self.turn_cap = getattr(self, "turn_cap", DEFAULT_TURN_CAP)
-            self.research_budget = getattr(self, "research_budget", DEFAULT_RESEARCH_BUDGET)
             if not hasattr(self, "tool_results_lock"):
                 self.tool_results_lock = threading.Lock()
             with self.tool_results_lock:

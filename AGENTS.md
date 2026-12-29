@@ -70,7 +70,12 @@ scripts/test_backend_sharded.sh                                    # whole backe
    gate to turn it green. A green workflow is not semantic correctness.
 9. Never enable GitHub auto-merge, force-push `main`, or change branch protection, rulesets or required checks.
 10. Never add infrastructure, a framework or a dependency the accepted outcome does not need; prefer the smallest
-    sufficient change and delete over wrap when code is dead.
+    sufficient change, and delete dead code and unneeded dependencies rather than wrap them. This never licenses
+    removing a capability that is in use.
+11. The harness of the local chat never removes a tool, caps its use, cuts its results or reasoning, or orders an
+    answer (only the user's button and the runaway ceiling do). A tool that fails is repaired.
+12. When a check, guard or tool misfires, first find out whether it was right, then repair its cause; remove it only if
+    it has no use left.
 
 If an accepted spec seems to require violating one of these, stop that change and report the conflict.
 

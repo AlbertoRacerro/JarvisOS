@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from . import library, local, registry, search
+from . import library, local, reading, registry, search
 from .derive import resolve
 from .evaluate import evaluate as _evaluate
 
@@ -165,8 +165,9 @@ def _source_short(entry: dict[str, Any]) -> str:
     return f"{first['author']} {first['year']}, {first['title']}"[:200]
 
 
-def card(entry_id: str, local_dir: Path | None = None) -> dict[str, Any]:
-    """Full detail of one entry or problem type: definitions, equation, ranges, pitfalls, source, example."""
+def card(entry_id: str, local_dir: Path | None = None, known: dict[str, Any] | None = None,
+         history: bool = False) -> dict[str, Any]:
+    """One entry or problem type: definitions, equation, ranges, pitfalls, source and a ready call; ``history`` adds the checks."""
     catalog = registry.load()
     if entry_id in catalog.problems:
         problem = catalog.problems[entry_id]
@@ -180,29 +181,20 @@ def card(entry_id: str, local_dir: Path | None = None) -> dict[str, Any]:
     if entry is None:
         return {"error": f"unknown id {entry_id}", "hint": "use find or browse"}
     reports = local.open_problems(local_dir) if local_dir else []
-    return {
-        "kind": "formula", "id": entry["id"], "path": entry["path"], "title": entry["title"],
-        "level": registry.effective_level(entry, reports), "basis": entry["basis"],
-        "gives": entry["gives"], "equation": entry["equation"],
-        "equation_checked": "by the reader only: " + entry["equation_check_note"] if entry.get("equation_check") == "reader" else "numerically against the function",
-        "inputs": [{k: v for k, v in item.items()} for item in entry["inputs"]],
-        "requires": entry.get("requires", []), "valid": entry["ranges"], "accuracy": entry["accuracy"],
-        "pitfalls": entry["pitfalls"], "source": entry["source"],
-        "example": entry["examples"][0],
-        "checks": [{k: c.get(k) for k in ("kind", "who", "when", "how")} for c in entry["checks"]],
-        "problem_types": [{"id": p, "title": catalog.problems[p]["title"]} for p in catalog.serves.get(entry_id, [])],
-        "in_jarvis_python": f"import engineering_library as lib; lib.calc({entry['id']!r}, ...); print(lib.source({entry['id']!r}))",
-    }
+    served = [{"id": p, "title": catalog.problems[p]["title"]} for p in catalog.serves.get(entry_id, [])]
+    return reading.formula_card(entry, registry.effective_level(entry, reports), known, history=history, problem_types=served)
 
 
-def use(entry_id: str, known: dict[str, Any] | None = None, local_dir: Path | None = None) -> dict[str, Any]:
-    out = card(entry_id, local_dir)
+def use(entry_id: str, known: dict[str, Any] | None = None, local_dir: Path | None = None,
+        history: bool = False) -> dict[str, Any]:
+    out = card(entry_id, local_dir, known, history)
     entry = registry.load().entries.get(entry_id)
     if entry is not None and out.get("level") != "draft":
         result = _evaluate(entry, resolve(known)) if known else None
         if result is not None:
             out["result"] = _line(entry, out["level"], result)
-            out["derived"] = resolve(known).notes
+            gives = {g["name"] for g in entry["gives"]}  # what the entry works out itself is not shown a second way
+            out["derived"] = [note for note in resolve(known).notes if note.split(" ", 1)[0] not in gives]
     return out
 
 
