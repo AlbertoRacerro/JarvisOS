@@ -257,10 +257,10 @@ async def read_attached_file(request: Request, name: str = Query(min_length=1, m
 
 @router.post("/{thread_id}/answer-now")
 def answer_thread_now(thread_id: str, request: Request) -> dict[str, bool]:
+    """Both are asked: the running step ends its reasoning, and the next one is the answer whatever it is doing now."""
     pool = request.app.state._state.get("hermes_supervisor")
-    if pool is not None and hasattr(pool, "answer_now"):
-        pool.answer_now(thread_id)
-    return {"accepted": answer_now(thread_id)}
+    kept = bool(pool is not None and hasattr(pool, "answer_now") and pool.answer_now(thread_id))
+    return {"accepted": answer_now(thread_id) or kept}
 
 
 @router.post("/{thread_id}/note")

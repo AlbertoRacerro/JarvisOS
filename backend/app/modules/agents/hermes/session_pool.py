@@ -99,13 +99,18 @@ class HermesSessionPool:
             worker = self._items.get(thread_id)
         return worker is not None and worker.add_note(text)
 
-    def answer_now(self, thread_id: str) -> None:
-        """The step being written ends its reasoning; the next one is the answer, without tools."""
+    def answer_now(self, thread_id: str) -> bool:
+        """The step being written ends its reasoning; the next one is the answer, without tools or reasoning.
+
+        True when a turn is running to hear it: between two steps, while compacting or while a tool runs, the
+        request is kept for the next model call, so it has taken effect all the same."""
         with self._guard:
             worker = self._items.get(thread_id)
-            if worker is not None and worker.active_interaction_id is not None:
-                worker.active_turn_effort = "low"
-                worker.answer_now_turn = worker.active_interaction_id
+            if worker is None or worker.active_interaction_id is None:
+                return False
+            worker.active_turn_effort = "low"
+            worker.answer_now_turn = worker.active_interaction_id
+            return True
 
     def schedule_idle_stop(self, thread_id: str) -> None:
         with self._guard:
