@@ -62,7 +62,7 @@ from app.modules.agents.hermes.test_time_compute import (
     score_attempt,
     select_best_attempt,
 )
-from app.modules.agents.hermes.tool_arguments import as_declared
+from app.modules.agents.hermes.tool_arguments import as_declared, what_does_not_fit
 from app.modules.agents.hermes.tool_disclosure import (
     base_tool_name,
     disclosure_index_prompt,
@@ -1921,6 +1921,9 @@ def refusal_message(
         from app.modules.agents.hermes.knowledge_read_tool import knowledge_argument_problem
 
         return knowledge_argument_problem(call.arguments, turn_views, error_code=error_code)
+    if noted is None and error_code == "invalid_arguments":
+        form = _tool_forms().get("jarvis_" + call.capability_id.removeprefix("jarvis."))
+        return what_does_not_fit({name: value for name, value in call.arguments.items() if name != "tool_name"}, form)
     return noted
 
 

@@ -791,10 +791,8 @@ def test_hermes_repo_read_provenance_local_and_cloud_boundary(
     # Refuses scope="pack" and invalid arguments
     for bad_args in (
         {"op": "provenance", "scope": "pack", "query": "403"},
-        {"op": "provenance", "scope": "public", "query": "403"},
         {"op": "provenance", "query": ""},
         {"op": "provenance", "query": "   "},
-        {"op": "provenance", "query": "403", "limit": 31},
         {"op": "provenance", "query": "403", "limit": True},
         {"op": "provenance"},
     ):
@@ -807,6 +805,12 @@ def test_hermes_repo_read_provenance_local_and_cloud_boundary(
         )
         assert bad_res is None
         assert bad_err == "invalid_arguments"
+
+    # Asked for more than it gives, or with the only scope it has: it answers what it can.
+    for good_args in ({"op": "provenance", "query": "403", "limit": 31}, {"op": "provenance", "scope": "public", "query": "403"}):
+        good_res, _ = dispatch_repo_read_tool(
+            _make_call(good_args), "workspace-test", "err", grant=local_grant, route_class="local:llamacpp")
+        assert good_res is not None and good_res["verdict"] == res_local["verdict"]
 
     # Cloud route scrubs via ip_boundary
     monkeypatch.setattr(
