@@ -848,6 +848,16 @@ def _answer_words(text: str) -> str:
     return reply["answer"] if isinstance(reply, dict) and isinstance(reply.get("answer"), str) else text
 
 
+def _with_corrections(draft: str, reply_text: str) -> tuple[str, bool]:
+    """The written answer with the corrections of its check, and whether it is still that answer."""
+    from app.modules.agents.hermes.provenance import corrected_answer
+
+    reply = _answer_words(reply_text)
+    labelled = f"Answer: {reply}" if reply != reply_text else reply
+    corrected = corrected_answer(draft, labelled)
+    return corrected, corrected != labelled
+
+
 def strip_template_from_reply(text: str) -> str:
     """Apply `strip_empty_template` to a reply that is plain text or a JSON `{"answer": ...}` object."""
     try:
@@ -1454,17 +1464,16 @@ def run_governed_inference(
             if len(closing) < min(ANNOUNCEMENT_CHARS, len(said_before) // 2):
                 final_text = f"{strip_template_from_reply(said_before)}\n\n{closing}".strip()
     kept_draft = False
-    if checked_draft and not _tool_call_syntax(final_text, admitted=set(HERMES_TOOL_ALLOWLIST)):
-        from app.modules.agents.hermes.provenance import corrected_answer
-
-        reply = _answer_words(final_text)
+    checks_with_a_tool = bool(checked_draft) and _tool_call_syntax(final_text, admitted=set(HERMES_TOOL_ALLOWLIST))
+    if checked_draft:
         checked_draft = _answer_words(strip_template_from_reply(checked_draft) if local else checked_draft)
-        labelled = f"Answer: {reply}" if reply != final_text else reply
-        final_text = corrected_answer(checked_draft, labelled)
-        kept_draft = final_text != labelled
+        if not checks_with_a_tool:
+            final_text, kept_draft = _with_corrections(checked_draft, final_text)
     result: dict[str, Any] = {"status": "success", "text": final_text}
     if thought:
         result["reasoning"] = thought
+    if checks_with_a_tool:
+        result["_checked_draft"] = checked_draft
     if finalization_used:
         result["_tool_call_finalization_used"] = True
     finish_reason = "stop" if kept_draft else getattr(outcome.response, "finish_reason", None)
@@ -2397,6 +2406,7 @@ class HermesSupervisor:
         self.turn_evidence_ledger: list[Any] = []
         self.turn_tool_outcomes: list[dict[str, Any]] = []
         self.turn_number_repair_used = False
+        self.turn_checked: tuple[str, str] | None = None  # an answer whose check called a tool, and the request of the check
         self.turn_number_repair: dict[str, Any] | None = None
         self.evidence_lock = threading.Lock()
         self.turn_sage_queued: bool = False
@@ -2600,6 +2610,10 @@ class HermesSupervisor:
             if answering:
                 self._take_notes(conversation_length)
                 frame["messages"] = with_user_notes(frame.get("messages"), self.turn_notes)
+                if self.turn_checked and isinstance(frame["messages"], list):
+                    # The worker never saw the answer nor the check: without them the tool's result means nothing.
+                    frame["messages"] = [*frame["messages"], {"role": "user", "content":
+                                         f"Your draft answer:\n{self.turn_checked[0]}\n\n{self.turn_checked[1]}"}]
                 if self.turn_step_count == 0:
                     self._remember_earlier_numbers(frame.get("messages"))
             self.turn_step_count += not aside
@@ -2815,7 +2829,14 @@ class HermesSupervisor:
                         self.turn_continuations += 1
                     record_event("hermes.turn_guard", payload)
 
+                check_request = ""
+
                 def pre_answer_check(answer_text: str) -> str | None:
+                    nonlocal check_request
+                    check_request = find_doubts(answer_text) or ""
+                    return check_request or None
+
+                def find_doubts(answer_text: str) -> str | None:
                     if private:
                         if self.turn_number_repair_used:
                             return None
@@ -2900,6 +2921,17 @@ class HermesSupervisor:
                     conversation=self.turn_conversation,
                     keeps_limit=short_summary,
                 )
+                if answering:
+                    draft = result.pop("_checked_draft", None)
+                    if draft:
+                        self.turn_checked = (str(draft), check_request)
+                    elif self.turn_checked and result.get("status") != "cancelled":
+                        text = str(result.get("text") or "") if result.get("status") == "success" else ""
+                        if not _tool_call_syntax(text, admitted=set(HERMES_TOOL_ALLOWLIST)):
+                            # A step that failed, or a reply with only the corrections, never takes the answer's place.
+                            result.update(status="success", text=_with_corrections(self.turn_checked[0], text or "OK")[0],
+                                          finish_reason="stop")
+                            self.turn_checked = None
                 if short_summary and result.get("finish_reason") == "length":
                     result.update(text=whole_lines(str(result["text"])), finish_reason="stop")
                 if stopped():
@@ -3158,11 +3190,6 @@ class HermesSupervisor:
                 if extracted_evidence:
                     with self.evidence_lock:
                         self.turn_evidence_ledger.extend(extracted_evidence)
-                        if len(self.turn_evidence_ledger) > 1000:
-                            # What the user gave stays, then the newest results.
-                            given = [item for item in self.turn_evidence_ledger if item.tool_name == "prompt"]
-                            read = [item for item in self.turn_evidence_ledger if item.tool_name != "prompt"]
-                            self.turn_evidence_ledger = [*given, *read[-max(200, 1000 - len(given)):]]
         except NotUnderstood as exc:
             result = StructuredToolResult(
                 call_id=call_id, capability_id=_TOOL_CAPABILITIES.get(tool_name, capability_id),
@@ -3367,6 +3394,7 @@ class HermesSupervisor:
             self.turn_evidence_ledger = []
             self.turn_tool_outcomes = []
         self.turn_number_repair_used = False
+        self.turn_checked = None
         self.turn_number_repair = None
 
     def add_note(self, text: str) -> bool:
@@ -3571,6 +3599,7 @@ class HermesSupervisor:
         self.turn_tool_call_finalization_used = False
         self.turn_sage_queued = False
         self.turn_number_repair_used = False
+        self.turn_checked = None
         self.turn_number_repair = {"repair_pass": False, "repair_items": []}
         # Spec 375: a light turn on a local route offers no tools and asks for low reasoning effort.
         if self.turn_light:

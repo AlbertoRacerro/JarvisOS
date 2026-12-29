@@ -97,3 +97,21 @@ def test_corrections_change_only_their_words() -> None:
     assert corrected_answer(draft, reply) == draft.replace("1613 W", "1613 W (rendimento assunto 0,62)")
     again = "Answer: Servono 1500 W.\n\nHo rifatto il conto."
     assert corrected_answer(draft, again) == again
+
+
+def test_a_link_to_a_source_holds_no_measures() -> None:
+    answer = ("Per il nastro vale la correlazione di Manglik e Bergles "
+              "([parte I](https://asmedigitalcollection.asme.org/heattransfer/article/115/4/881/411420/Heat-Transfer), "
+              "doi:10.1115/1.2911383).")
+    assert pre_answer_findings(answer, [], []) == []
+
+
+def test_every_result_of_a_long_answer_stays_known() -> None:
+    pages = " ".join(f"{index}.25" for index in range(20_000)) + " " * 100_000 + "saved in /home/user/run/out.csv, Nu = 38.83"
+    evidence = extract_tool_numeric_evidence(tool_name="jarvis_python", call_id="c", result={"text": pages})
+    assert pre_answer_findings("Nu vale 38,83; prima era 19999,25.", evidence, []) == []
+
+
+def test_every_doubt_is_told() -> None:
+    answer = ", ".join(f"{index}.37 W" for index in range(11, 41))
+    assert len(pre_answer_findings(answer, [], [])) == 30
