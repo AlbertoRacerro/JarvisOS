@@ -136,8 +136,12 @@
   gap: 6px;
   overflow: auto;
 }
-.draft-palette button {
+.draft-palette button,
+.application-shell .draft-palette button[type="button"] {
+  flex: none;
   height: auto;
+  padding-block: 5px;
+  overflow: visible;
   min-height: 32px;
   white-space: normal;
   line-height: 1.2;

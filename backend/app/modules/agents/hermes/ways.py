@@ -127,10 +127,11 @@ WAYS: dict[str, Way] = {
         "Fammi il punto",
         'wants to know where the whole project stands or what is left to do, not the state of one component '
         '("fammi il punto", "cosa devo fare")',
-        "The user wants to know where things stand. Read the project's records with jarvis_records_read first. Say what "
+        "The user wants to know where things stand. For the project read its records with jarvis_records_read first; for the "
+        "supervisor or the development of JarvisOS read jarvis_dev_read (op=supervisor) and leave the records out. Say what "
         "is decided, what is open, what is waiting for the user, and what comes next, most important first. "
         "Only what is recorded or said in this conversation; if the records are thin, say so.",
-        ("records_read", "knowledge_read")),
+        ("records_read", "knowledge_read", "dev_read")),
     "show": Way(
         "Fammi vedere",
         'wants to watch Jarvis fill in the screens and work the solvers in front of them ("fammi vedere design", '

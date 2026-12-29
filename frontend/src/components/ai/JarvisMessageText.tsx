@@ -1,9 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { findMath, loadKatex, matchMathBlock, renderMathHtml, unescapeDollars } from "./mathText";
+import { matchTable, WEB_LINK, webLink } from "./linksAndTables";
 
 // Model output is untrusted text. This renders a small, readable subset of
-// Markdown (paragraphs, lists, fenced code, `code`, **bold**) as plain React
-// elements: no HTML parsing, no links, no execution. The one exception is LaTeX
+// Markdown (paragraphs, lists, tables, fenced code, `code`, **bold**, links) as plain
+// React elements: no HTML parsing, no execution. A link is https only and opens apart; an
+// address that carries data after "?" is shown whole, so nothing leaves unseen. The one exception is LaTeX
 // ($x$, $$x$$, \(x\), \[x\]): KaTeX output (trust:false) is the only HTML injected.
 
 // KaTeX JS and CSS load on the first formula; until then (or if loading fails) the source shows as code.
@@ -146,9 +148,16 @@ function renderPlainWithPaths(segment: string, keyPrefix: string, aliases: strin
   return out;
 }
 
+function WebLink({ label, address }: { label: string; address: string }) {
+  const link = webLink(label, address);
+  return link.href
+    ? <a className="jarvis-link" href={link.href} target="_blank" rel="noopener noreferrer" title={address}>{link.shown}</a>
+    : <>{link.shown}</>;
+}
+
 function markdownInline(text: string, keyPrefix: string, aliases: string[]): ReactNode[] {
   const parts: ReactNode[] = [];
-  const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
+  const pattern = new RegExp(`(\`[^\`\\n]+\`|\\*\\*[^*\\n]+\\*\\*|${WEB_LINK.source})`, "g");
   let last = 0;
   let index = 0;
   const plain = (to: number) => {
@@ -165,7 +174,9 @@ function markdownInline(text: string, keyPrefix: string, aliases: string[]): Rea
     } else if (match) {
       plain(match.index);
       const token = match[0];
-      if (token.startsWith("`")) {
+      if (match[2] !== undefined || token.startsWith("https://")) {
+        parts.push(<WebLink key={`${keyPrefix}-${index++}`} label={match[2] ?? token} address={match[3] ?? token} />);
+      } else if (token.startsWith("`")) {
         const inner = token.slice(1, -1);
         parts.push(
           isClickableLocalPath(inner, aliases)
@@ -188,7 +199,8 @@ type Block =
   | { kind: "ul"; items: string[] }
   | { kind: "ol"; items: string[] }
   | { kind: "code"; lines: string[] }
-  | { kind: "h"; text: string };
+  | { kind: "h"; text: string }
+  | { kind: "table"; head: string[]; rows: string[][] };
 
 function parse(text: string): Block[] {
   const blocks: Block[] = [];
@@ -209,6 +221,8 @@ function parse(text: string): Block[] {
     if (math) { blocks.push({ kind: "math", src: math.src }); i = math.next; continue; }
     const heading = /^#{1,4}\s+(.*)$/.exec(line.trim());
     if (heading) { blocks.push({ kind: "h", text: heading[1] }); i += 1; continue; }
+    const table = matchTable(lines, i);
+    if (table) { blocks.push({ kind: "table", head: table.head, rows: table.rows }); i = table.next; continue; }
     const bullet = /^\s*[-*•]\s+(.*)$/;
     const numbered = /^\s*\d+[.)]\s+(.*)$/;
     const listPattern = bullet.test(line) ? bullet : numbered.test(line) ? numbered : null;
@@ -222,7 +236,7 @@ function parse(text: string): Block[] {
       continue;
     }
     const paragraph: string[] = [];
-    while (i < lines.length && lines[i].trim() && !lines[i].trim().startsWith("```") && !bullet.test(lines[i]) && !numbered.test(lines[i]) && !matchMathBlock(lines, i)) paragraph.push(lines[i++]);
+    while (i < lines.length && lines[i].trim() && !lines[i].trim().startsWith("```") && !bullet.test(lines[i]) && !numbered.test(lines[i]) && !matchMathBlock(lines, i) && !matchTable(lines, i)) paragraph.push(lines[i++]);
     blocks.push({ kind: "p", lines: paragraph });
   }
   return blocks;
@@ -236,6 +250,10 @@ export default function JarvisMessageText({ text, marks = false }: { text: strin
     if (block.kind === "math") return <MathSpan key={key} src={stripMarks(block.src)} display block />;
     if (block.kind === "code") return <pre key={key}><code>{stripMarks(block.lines.join("\n"))}</code></pre>;
     if (block.kind === "h") return <p key={key} className="jarvis-message-text__heading">{inline(block.text, key, aliases)}</p>;
+    if (block.kind === "table") return <div key={key} className="jarvis-table" role="region" aria-label="Tabella" tabIndex={0}><table>
+      <thead><tr>{block.head.map((cell, n) => <th key={n} scope="col">{inline(cell, `${key}-h${n}`, aliases)}</th>)}</tr></thead>
+      <tbody>{block.rows.map((row, r) => <tr key={r}>{row.map((cell, n) => <td key={n}>{inline(cell, `${key}-${r}-${n}`, aliases)}</td>)}</tr>)}</tbody>
+    </table></div>;
     if (block.kind === "ul") return <ul key={key}>{block.items.map((item, n) => <li key={n}>{inline(item, `${key}-${n}`, aliases)}</li>)}</ul>;
     if (block.kind === "ol") return <ol key={key}>{block.items.map((item, n) => <li key={n}>{inline(item, `${key}-${n}`, aliases)}</li>)}</ol>;
     return <p key={key}>{block.lines.flatMap((line, n) => n ? [<br key={`br${n}`} />, ...inline(line, `${key}-${n}`, aliases)] : inline(line, `${key}-${n}`, aliases))}</p>;

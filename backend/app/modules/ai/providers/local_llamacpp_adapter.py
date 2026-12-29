@@ -283,7 +283,7 @@ class LocalLlamaCppAdapter:
                     provider_id=self.provider_id, model_id=model_id, request_id=request.request_id,
                     correlation_id=request.correlation_id, finish_reason="error", safety_status="allowed",
                     usage=AIUsage(provider_id=self.provider_id, model_id=model_id),
-                    error=AIProviderError(code=AIProviderErrorCode.provider_unavailable,
+                    error=AIProviderError(code=AIProviderErrorCode.stopped,
                                           message="Stopped by the user.", retryable=False),
                 )
             # Bounded cause only (HTTP status or exception class); never prompt or body text.

@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 from app.core import packs
 from app.modules.agents.hermes import broker_mcp
+from app.modules.ai.readable import said_once
 
 _WORKSPACE = os.environ.get("JARVIS_DESKTOP_WORKSPACE", "")
 _LIFETIME = timedelta(minutes=5)
@@ -38,7 +39,7 @@ _READ_TOOLS: dict[str, tuple[dict[str, Any], str]] = {
 }
 _GRANTED = frozenset({"jarvis_repo_read", "jarvis_knowledge_read", "jarvis_records_read"})
 _DESCRIPTIONS = {
-    "jarvis_dev_read": "State of JarvisOS development: supervisor (what it is doing now), plan, recent_work, "
+    "jarvis_dev_read": "State of Jarvis: activity (everything that runs, waits or just ended), supervisor (what it is doing now), plan, recent_work, "
                        "specs, spec_text, directives, quotas, runtime_health.",
     "jarvis_repo_read": "Read, search or list the JarvisOS source code (scope public) or the loaded private "
                         "pack (scope pack). Paths are relative to the repository root.",
@@ -180,7 +181,7 @@ def reply(message: dict[str, Any]) -> dict[str, Any] | None:
             return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "unknown tool"}}
         content, succeeded = call_tool(name, arguments)
         return {"jsonrpc": "2.0", "id": request_id, "result": {
-            "content": [{"type": "text", "text": json.dumps(content, ensure_ascii=False, default=str)}],
+            "content": [{"type": "text", "text": json.dumps(said_once(content), ensure_ascii=False, default=str)}],
             "isError": not succeeded}}
     return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "unknown method"}}
 

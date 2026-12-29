@@ -322,7 +322,8 @@
 .design-project__title h1 { overflow: hidden; margin: .35rem 0 0; font-size: 1.05rem; text-overflow: ellipsis; white-space: nowrap; }
 .design-project__version { grid-row: 1; grid-column: 3; justify-self: end; max-width: calc(100% - 6rem); margin-inline-end: 6rem; }
 .design-project__version label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.design-project__version select { max-width: 100%; }
+.design-project__version { grid-template-columns: minmax(0, 1fr); }
+.design-project__version select { width: 100%; min-width: 0; max-width: 18rem; }
 .design-project__stages { grid-row: 1; grid-column: 2; display: grid; justify-items: center; gap: .35rem; margin: 0; overflow: visible; }
 .design-project__spaces, .design-project__lenses { display: flex; flex-wrap: wrap; justify-content: center; gap: .15rem; }
 .application-shell .design-project .design-project__stages button[type="button"] { min-height: 2rem; border: 0; border-radius: .5rem; background: transparent; box-shadow: none; color: var(--color-text-secondary); cursor: pointer; }
