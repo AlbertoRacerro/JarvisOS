@@ -728,6 +728,27 @@ def _pdf_text(url: str, folder: str, dns_resolver: Callable[[str], list[str]]) -
     return "\n\n".join(f"[page {number}]\n{text.strip()}" for number, text in enumerate(pages, 1) if text.strip()) or None
 
 
+def _open_article(url: str, folder: str, dns_resolver: Callable[[str], list[str]]) -> tuple[str, str] | None:
+    """Title and words of an article deposited in PubMed Central, from the service made for programs: its own pages
+    answer them with a captcha. None when the address is no such article, or it is not open there."""
+    from app.modules.agents.hermes.paper_pdf_tool import download_pdf
+    from app.modules.agents.hermes.private_reads import article_number
+
+    number = article_number(url)
+    if number is None:
+        return None
+    target = Path(folder) / "article.xml"
+    source = f"https://www.ebi.ac.uk/europepmc/webservices/rest/PMC{number}/fullTextXML"
+    # It answers in a second or hangs: asking again soon is quicker than waiting.
+    if not any(download_pdf(source, target, dns_resolver=dns_resolver, timeout=6.0,
+                            starts_with=(b"<!DOCTYPE article", b"<article", b"<?xml"))[0] for _attempt in range(3)):
+        return None
+    text = target.read_text(encoding="utf-8", errors="replace")
+    found = re.search(r"<article-title[^>]*>(.*?)</article-title>", text, re.S)
+    body = re.sub(r"<(/?)(?:title|label|caption|abstract|sec|td|th|ref)\b[^>]*>", r"<\1p>", text[found.end():] if found else text)
+    return _extract_dom_text(found[1])[1] if found else "", _extract_dom_text(body)[1]
+
+
 def execute_browser_page_read(
     url: str,
     *,
@@ -893,13 +914,14 @@ def execute_browser_page_read(
     temp_dir = tempfile.mkdtemp(prefix="jarvis_browser_")
     try:
         # Datasheets and catalogues are PDFs, which the browser only shows as a picture.
-        pdf = _pdf_text(clean_url, temp_dir, resolver) if parsed.path.lower().endswith(".pdf") else None
+        article = _open_article(clean_url, temp_dir, resolver)
+        pdf = article[1] if article else _pdf_text(clean_url, temp_dir, resolver) if parsed.path.lower().endswith(".pdf") else None
         if pdf is not None:
             final_text, is_truncated = _process_text_and_search_term(pdf[start:], clean_search_term)
             return {
                 "status": "succeeded",
                 "url": clean_url,
-                "title": urllib.parse.unquote(parsed.path.rsplit("/", 1)[-1]),
+                "title": article[0] if article else urllib.parse.unquote(parsed.path.rsplit("/", 1)[-1]),
                 "text": final_text,
                 "truncated": is_truncated,
                 **({"next_start": start + len(final_text)} if is_truncated and not clean_search_term else {}),

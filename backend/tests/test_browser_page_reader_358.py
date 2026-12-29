@@ -20,6 +20,8 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from app.core import packs
 from app.modules.agents.hermes import broker_mcp, browser_page_tool, supervisor, worker_shim
 from app.modules.agents.hermes.browser_page_tool import (
@@ -937,3 +939,23 @@ def test_words_that_do_not_stand_together_bring_the_passages_that_hold_them() ->
     text, cut = _process_text_and_search_term(page, "Q4_K_M file size GB")
     assert "Q4_K_M 1.28 GB" in text and cut and len(text) < 12_000 < len(page)
     assert _process_text_and_search_term(page, "zebra")[0] == page  # nothing of it there: the page as it is
+
+
+def test_an_open_article_is_read_from_the_service_made_for_programs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.agents.hermes import paper_pdf_tool
+
+    asked: list[str] = []
+
+    def download(url: str, target: Any, **_options: Any) -> tuple[bool, None, str]:
+        asked.append(url)
+        target.write_text("<!DOCTYPE article><article><front><article-title>Mixing in <italic>tubes</italic></article-title></front>"
+                          "<body><sec><title>Results</title><p>The pressure drop was 72 Pa/m.</p></sec></body></article>")
+        return True, None, url
+
+    monkeypatch.setattr(paper_pdf_tool, "download_pdf", download)
+    result = browser_page_tool.execute_browser_page_read(
+        "https://pmc.ncbi.nlm.nih.gov/articles/PMC6477735/", dns_resolver=lambda _host: ["93.184.216.34"],
+        runner=lambda *_a, **_k: pytest.fail("the page with the captcha"))
+    assert asked == ["https://www.ebi.ac.uk/europepmc/webservices/rest/PMC6477735/fullTextXML"]
+    assert result["status"] == "succeeded" and result["title"] == "Mixing in tubes"
+    assert "Results" in result["text"] and "72 Pa/m" in result["text"] and "<" not in result["text"]
