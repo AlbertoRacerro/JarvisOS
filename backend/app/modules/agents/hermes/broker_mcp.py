@@ -1086,11 +1086,10 @@ def _formula_subjects() -> list[str]:
 
 _FORMULAS_TOOL = {
     "name": "jarvis_formulas",
-    "description": ("Standard formulas and correlations, already calculated. Subjects in the library now: "
-                    + "; ".join(_formula_subjects()) + ". q: what you need, in words. known: values "
-                    "with units, e.g. {\"D\": \"10 mm\", \"Q\": \"0.5 L/min\"}. Each answer is already calculated, with the "
-                    "spread between the valid formulas. id opens one entry; branch browses. In jarvis_python: "
-                    "import engineering_library as lib."),
+    "description": ("Standard engineering formulas with their valid range, already calculated for your values. "
+                    "q: what you need, in words. known: values with units, e.g. {\"D\": \"10 mm\", \"Q\": \"0.5 L/min\"}. "
+                    "id opens one entry; branch browses. In jarvis_python: import engineering_library as lib. Subjects now: "
+                    + "; ".join(_formula_subjects()) + "."),
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -1098,11 +1097,11 @@ _FORMULAS_TOOL = {
             "known": {"type": "object", "additionalProperties": {"type": ["string", "number"]}},
             "branch": {"type": "string", "maxLength": 200},
             "id": {"type": "string", "maxLength": 120},
-            "report": {"type": "string", "maxLength": 400, "description": "With id: what is wrong with this entry"},
+            "report": {"type": "string", "maxLength": 400, "description": "With id: what is wrong"},
             "draft": {"type": "object", "properties": {"title": {"type": "string"}, "source": {"type": "string"},
                                                        "words": {"type": "string"}},
                       "required": ["title", "source"], "additionalProperties": False,
-                      "description": "A formula you found yourself: title and source (kept locally, never offered as a formula)"},
+                      "description": "A formula you found, with its source"},
         },
         "additionalProperties": False,
     },
