@@ -6,7 +6,7 @@ call, finds the one result they name, and keeps what Undo needs."""
 from __future__ import annotations
 
 import sqlite3
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -21,7 +21,7 @@ from app.modules.workspace_actions.records_actions import _plain_number, _Refusa
 from app.modules.workspaces import design_requirements as service
 from app.modules.workspaces.kpi_preferences import DesignProjectNotFoundError, resolve_design_project_id
 
-OPERATORS = {"<=": "<=", "<": "<=", "max": "<=", "at most": "<=", "al massimo": "<=",
+OPERATORS: dict[str, Literal["<=", ">="]] = {"<=": "<=", "<": "<=", "max": "<=", "at most": "<=", "al massimo": "<=",
              ">=": ">=", ">": ">=", "min": ">=", "at least": ">=", "almeno": ">="}
 HOW = ('write it as {"op": "set_requirement", "number": "P-101 pressure drop", "operator": "<=", "limit": 20, "unit": "kPa", '
        '"margin_percent": 10}')
@@ -66,7 +66,7 @@ def prepare(workspace_id: str, action: SetRequirementAction) -> dict[str, Any]:
     try:
         service.check_target(number, payload)
     except HTTPException as exc:
-        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        detail: dict[str, Any] = exc.detail if isinstance(exc.detail, dict) else {}
         raise _RefusalError(str(detail.get("code", "invalid_requirement")), str(detail.get("message", exc.detail))) from exc
     return {"project_id": project_id, "number": number, "payload": payload}
 
