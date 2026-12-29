@@ -14,6 +14,7 @@ CORE_ALWAYS_LOADED_TOOLS: frozenset[str] = frozenset({
     "jarvis_knowledge_read",
     "jarvis_web_search",
     "jarvis_tool_discover",
+    "jarvis_formulas",
 })
 
 _ALIAS_TO_CANONICAL: dict[str, str] = {
@@ -27,7 +28,7 @@ _ALIAS_TO_CANONICAL: dict[str, str] = {
 TOOL_AREAS: dict[str, dict[str, Any]] = {
     "physics_calc": {
         "description": "Engineering bench evaluators and physics calculation runs.",
-        "tools": ("jarvis_bench_read", "jarvis_bench_run", "jarvis_formulas"),
+        "tools": ("jarvis_bench_read", "jarvis_bench_run"),
     },
     "cad_fem": {
         "description": "BLUECAD geometry inspection, FreeCAD named-parameter spreadsheets, CAD/FEM candidate actions, generic CFD flow/heat setup and runs, and static FEM through FreeCAD.",

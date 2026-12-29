@@ -74,8 +74,8 @@ INSERT_REQUESTS: list[tuple[str, set[str]]] = [
 ]
 
 NOT_IN_LIBRARY = [
-    "heat of vaporisation of ethanol at 60 C",
-    "perdita di carico di una valvola a sfera completamente aperta",
+    "boiling point of ethanol at 2 bar",
+    "melting point of aluminium",
     "deflection of a cantilever beam",
     "what is the capital of France",
 ]

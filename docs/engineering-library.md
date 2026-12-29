@@ -44,3 +44,15 @@ Read from the rendered pages 4, 11 and 12; its sections are the checklist of tra
 | Drag and friction: drag coefficients, local restrictions, impellers, hydraulic diameters | missing (local restrictions and impellers follow in the next slice) |
 | Microscopic and macroscopic balances; non-stationary transport; radiation; mathematics | missing |
 | Properties of materials (water, air, other fluids) | missing (branch `properties` planned, empty) |
+
+## Inserts and fins
+
+Twisted tape (Manglik-Bergles: laminar friction and mean Nusselt, Hong-Bergles local Nusselt, turbulent friction and
+Nusselt), wire coil (Garcia et al. 2005: friction and two Nusselt forms), laminar mixed convection in a smooth tube and
+the thin-strip fin efficiency are in `entries/heat-transfer/`. Each tape entry states: velocity and Re of the EMPTY tube,
+tube inside diameter, `y` = length of a 180-degree twist over the diameter, Fanning or Darcy (the laminar entry gives
+Fanning, the turbulent one Darcy; both are returned), and `dP` when `rho`, `u` and `L` are given. For the transition region
+(Re about 2000-10000) none of the sources read states a blend: both ends are shown, each flagged outside its range, and
+the case lies between them. All insert entries are at level `reviewed` (one reader); the second, fresh reading was not done.
+The original Manglik-Bergles, Hong-Bergles and Petukhov papers were not opened; the equations come from the open sources
+named in each entry. The Re range of the Garcia Nusselt equations is not stated on the pages read.

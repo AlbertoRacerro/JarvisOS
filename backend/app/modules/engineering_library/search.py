@@ -231,6 +231,7 @@ def match(q: str, *, known_re: float | None = None) -> dict[str, Any]:
     idx = index()
     text, typos = correct_typos(q, idx)
     wanted = read_filters(text)
+    ambiguous = wanted.pop("_ambiguous", [])
     query_tokens = tokens(text)
     scores: dict[str, float] = {}
     for entry_id, entry in idx.catalog.entries.items():
@@ -260,7 +261,6 @@ def match(q: str, *, known_re: float | None = None) -> dict[str, Any]:
         if hit >= 3.0 or (wanted and set(problem.get("formulas", [])) & set(scores) and hit >= 1.5):
             problems.append((hit, problem_id))
     problems.sort(key=lambda item: (-item[0], item[1]))
-    ambiguous = wanted.pop("_ambiguous", [])
     return {"ids": ordered, "ambiguous": ambiguous, "catalog": idx.catalog, "problems": [p for _, p in problems], "filters": wanted, "typos": typos,
             "tokens": query_tokens}
 

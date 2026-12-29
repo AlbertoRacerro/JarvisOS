@@ -1498,6 +1498,7 @@ _LOCAL_PRIVATE_CAPABILITIES = frozenset({
     "jarvis.queue_act",
     "jarvis.web_search",  # rewritten beside the private text before it leaves
     "jarvis.browser_page_read",  # only addresses found by a search or written by the user
+    "jarvis.formulas",  # standard formulas: reads nothing of the project and sends nothing out
 })
 
 
@@ -1538,7 +1539,8 @@ def dispatch_tool(
     now = datetime.now(UTC)
     # Some tools (including external advice) normally operate without a grant.
     if documents_only(live_grants):
-        allowed_private = _LOCAL_PRIVATE_CAPABILITIES if is_pc_access_enabled() else frozenset({"jarvis.repo_read"})
+        allowed_private = (_LOCAL_PRIVATE_CAPABILITIES if is_pc_access_enabled()
+                           else frozenset({"jarvis.repo_read", "jarvis.formulas"}))
         if call.capability_id not in allowed_private:
             return StructuredToolResult(call_id=call.call_id, capability_id=call.capability_id,
                                         status="refused", error_code="capability_denied", completed_at=now)
@@ -2696,6 +2698,7 @@ class HermesSupervisor:
                         "mcp__jarvis__jarvis_queue_act",
                         "mcp__jarvis__jarvis_web_search",
                         "mcp__jarvis__jarvis_browser_page_read",
+                        "mcp__jarvis__jarvis_formulas",
                     }
                     tools = [
                         document_tool(t) if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read" else t
@@ -2703,7 +2706,8 @@ class HermesSupervisor:
                         if t["function"]["name"] in local_private_tools
                     ]
                 else:
-                    tools = [document_tool(t) for t in tools if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read"]
+                    tools = [document_tool(t) if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read" else t for t in tools
+                             if t["function"]["name"] in {"mcp__jarvis__jarvis_repo_read", "mcp__jarvis__jarvis_formulas"}]
             elif is_pc_access_enabled() and selected_route.startswith("local:"):
                 tools = [
                     pc_repo_tool(t) if t["function"]["name"] == "mcp__jarvis__jarvis_repo_read" else t

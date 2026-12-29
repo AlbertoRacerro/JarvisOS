@@ -85,6 +85,14 @@ def _spread(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def subjects() -> list[str]:
+    """Titles of the branches that exist (with how many entries each), for the tool description."""
+    counts: dict[str, int] = {}
+    for entry in registry.load().entries.values():
+        counts[entry["branch_title"]] = counts.get(entry["branch_title"], 0) + 1
+    return [f"{title.lower()} ({n})" for title, n in sorted(counts.items())]
+
+
 def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = None) -> dict[str, Any]:
     """Everything in the library that applies to the request (see search.py), calculated when ``known`` is enough."""
     catalog = registry.load()

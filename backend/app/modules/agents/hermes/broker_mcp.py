@@ -1064,10 +1064,30 @@ _CONSULT_TOOL = {
         "additionalProperties": False,
     },
 }
+def _formula_subjects() -> list[str]:
+    """Branch titles of the engineering library with their entry counts, read from its files (this script is stdlib only)."""
+    import tomllib
+    from pathlib import Path
+
+    folder = Path(__file__).resolve().parents[2] / "engineering_library" / "entries"
+    found: list[str] = []
+    for path in sorted(folder.rglob("*.toml")):
+        if path.name.startswith("_"):
+            continue
+        try:
+            document = tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        count = len(document.get("entry", []))
+        if count:
+            found.append(f"{document.get('branch', {}).get('title', path.stem).lower()} ({count})")
+    return found or ["formulas and correlations"]
+
+
 _FORMULAS_TOOL = {
     "name": "jarvis_formulas",
-    "description": ("Standard formulas and correlations of chemical and mechanical engineering (friction, minor losses, "
-                    "convection, helical coils, NPSH, stirred tanks, beams...). q: what you need, in words. known: values "
+    "description": ("Standard formulas and correlations, already calculated. Subjects in the library now: "
+                    + "; ".join(_formula_subjects()) + ". q: what you need, in words. known: values "
                     "with units, e.g. {\"D\": \"10 mm\", \"Q\": \"0.5 L/min\"}. Each answer is already calculated, with the "
                     "spread between the valid formulas. id opens one entry; branch browses. In jarvis_python: "
                     "import engineering_library as lib."),

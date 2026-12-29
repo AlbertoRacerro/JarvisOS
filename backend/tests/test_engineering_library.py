@@ -12,7 +12,7 @@ import pytest
 
 from app.modules import engineering_library as lib
 from app.modules.engineering_library import equation_check, evaluate, local, registry
-from tests.engineering_library_requests import EXACT_SETS, NOT_IN_LIBRARY, REQUESTS
+from tests.engineering_library_requests import EXACT_SETS, INSERT_REQUESTS, NOT_IN_LIBRARY, REQUESTS
 
 CATALOG = registry.load()
 ENTRIES = list(CATALOG.entries.values())
@@ -134,6 +134,29 @@ def test_retrieval_hit_rate_in_the_first_three():
     for miss in misses:
         print("  MISS", miss)
     assert total >= 40 and rate >= 0.9
+
+
+def test_retrieval_of_the_inserts_and_the_coil_words():
+    misses = [(r, sorted(w), _ids(lib.find(r))[:3]) for r, w in INSERT_REQUESTS if not w & set(_ids(lib.find(r))[:3])]
+    print(f"\ninsert retrieval: {len(INSERT_REQUESTS) - len(misses)}/{len(INSERT_REQUESTS)}")
+    assert len(INSERT_REQUESTS) >= 15 and not misses, misses
+
+
+def test_coil_alone_shows_both_groups_and_says_so():
+    answer = lib.find("coil in a tube, Nusselt")
+    ids = _ids(answer)
+    assert any(i.startswith("wire-coil") for i in ids) and any(i.startswith("nu-helical") for i in ids)
+    assert "ambiguous" in answer
+    named = lib.find("wire coil insert, Nusselt")
+    assert not any(i.startswith("nu-helical") for i in _ids(named)) and "ambiguous" not in named
+    assert any("coiled tube" in line for line in named["not_listed"])
+
+
+def test_what_the_request_leaves_out_is_named_with_counts():
+    answer = lib.find("Nusselt number in a tube, laminar")
+    text = " ".join(answer["not_listed"])
+    assert "twisted tape" in text and "wire coil" in text and "helically coiled tube" in text
+    assert "turbulent" in text  # entries of the other regime are named, not silently dropped
 
 
 def test_what_the_library_does_not_have_is_said_and_written_to_the_missing_list(tmp_path: Path):
@@ -259,7 +282,7 @@ def test_the_tool_finds_uses_browses_records_and_refuses_bad_arguments(isolated_
     assert "saved" in saved
     assert dispatch_formulas_tool(_call({"q": "x", "known": {"a": [1]}})) == (None, "invalid_arguments")
     assert dispatch_formulas_tool(_call({"bogus": 1})) == (None, "invalid_arguments")
-    missing, _ = dispatch_formulas_tool(_call({"q": "nastro ritorto"}))
+    missing, _ = dispatch_formulas_tool(_call({"q": "melting point of aluminium"}))
     assert missing["answer"] == lib.NOT_IN_LIBRARY
 
 
@@ -277,20 +300,31 @@ def test_the_tool_is_registered_everywhere_a_tool_must_be():
 
 @pytest.fixture()
 def sandbox(monkeypatch):
+    """The runtime when the host can run bubblewrap, else None: those tests then check the mount arguments instead."""
     from app.core.config import get_settings
     from app.modules.studio_runtime import runtime
 
-    if os.getenv("JARVISOS_STUDIO_CI_SANDBOX_UNAVAILABLE") == "1":
-        pytest.skip("CI runner does not permit bubblewrap user namespaces")
     monkeypatch.setenv("JARVISOS_STUDIO_USER_CODE_ENABLED", "1")
     get_settings.cache_clear()
-    if not runtime.status()["available"]:
-        pytest.skip("bubblewrap is not available on this host")
-    yield runtime
+    usable = os.getenv("JARVISOS_STUDIO_CI_SANDBOX_UNAVAILABLE") != "1" and runtime.status()["available"]
+    yield runtime if usable else None
     get_settings.cache_clear()
 
 
-def test_the_library_is_importable_and_callable_in_the_real_sandbox(sandbox):
+def _mounts_the_library_read_only(tmp_path):
+    from pathlib import Path
+
+    from app.modules.studio_runtime import runtime
+
+    args = runtime._args("bwrap", Path("/venv"), Path("/worker.py"), tmp_path)
+    at = args.index("/opt/lib/engineering_library")
+    return args[at - 2] == "--ro-bind" and args[at - 1].endswith("engineering_library")
+
+
+def test_the_library_is_importable_and_callable_in_the_real_sandbox(sandbox, tmp_path):
+    assert _mounts_the_library_read_only(tmp_path)
+    if sandbox is None:
+        return  # no bubblewrap here (CI runner): the mount arguments above are all that can be checked
     source = (
         "def main(inputs):\n"
         " import engineering_library as lib\n"
@@ -303,7 +337,10 @@ def test_the_library_is_importable_and_callable_in_the_real_sandbox(sandbox):
     assert run.result["src"].startswith("def blasius") and run.result["first"] == ["pressure-drop-straight-pipe"]
 
 
-def test_the_library_cannot_be_written_from_the_sandbox(sandbox):
+def test_the_library_cannot_be_written_from_the_sandbox(sandbox, tmp_path):
+    assert _mounts_the_library_read_only(tmp_path)
+    if sandbox is None:
+        return
     source = ("def main(inputs):\n import engineering_library as lib, pathlib\n"
               " try:\n  (pathlib.Path(lib.__file__).parent / 'x.txt').write_text('x')\n  return 'written'\n"
               " except OSError:\n  return 'read-only'\n")
