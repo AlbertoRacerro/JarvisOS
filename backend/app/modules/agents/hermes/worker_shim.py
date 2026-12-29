@@ -417,31 +417,44 @@ def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,
     findings = plan.get("findings", [])
     if not steps and not findings:
         return ""
-    lines = [_PLAN_HEADER]
-    if steps:
-        lines.append("Steps:")
-        for step in steps:
-            if not isinstance(step, dict):
-                continue
-            s_id = str(step.get("id", "")) if preserve else str(step.get("id", ""))[:32]
-            status = str(step.get("status", "pending")) if preserve else str(step.get("status", "pending"))[:16]
-            title = str(step.get("title", "")) if preserve else str(step.get("title", ""))[:160]
-            note = (str(step.get("note", "")) if preserve else str(step.get("note", ""))[:200]) if step.get("note") else ""
-            note_part = f" ({note})" if note else ""
-            lines.append(f"- [{status}] {s_id}: {title}{note_part}")
-    if findings:
-        lines.append("Findings:")
-        for f in findings:
-            if not isinstance(f, dict):
-                continue
-            k = str(f.get("key", "")) if preserve else str(f.get("key", ""))[:64]
-            v = str(f.get("value", "")) if preserve else str(f.get("value", ""))[:128]
-            u = f" {f['unit']}" if f.get("unit") else ""
-            s = f" ({f['source_ref']})" if f.get("source_ref") else ""
-            lines.append(f"- {k}: {v}{u}{s}")
-    summary = "\n".join(lines)
+    step_lines: list[str] = []
+    for step in steps if steps else []:
+        if not isinstance(step, dict):
+            continue
+        s_id = str(step.get("id", "")) if preserve else str(step.get("id", ""))[:32]
+        status = str(step.get("status", "pending")) if preserve else str(step.get("status", "pending"))[:16]
+        title = str(step.get("title", "")) if preserve else str(step.get("title", ""))[:160]
+        note = (str(step.get("note", "")) if preserve else str(step.get("note", ""))[:200]) if step.get("note") else ""
+        note_part = f" ({note})" if note else ""
+        step_lines.append(f"- [{status}] {s_id}: {title}{note_part}")
+    # A finding is a result the answer rests on, a formula as often as a number: no line of it is cut. When the section is
+    # long the steps give way first, then the oldest findings, each time with the way to read them whole.
+    finding_lines: list[str] = []
+    for f in findings if findings else []:
+        if not isinstance(f, dict):
+            continue
+        u = f" {f['unit']}" if f.get("unit") else ""
+        s = f" ({f['source_ref']})" if f.get("source_ref") else ""
+        finding_lines.append(f"- {f.get('key', '')}: {f.get('value', '')}{u}{s}")
+
+    def assemble(kept_steps: list[str], kept_findings: list[str]) -> str:
+        hidden_steps, hidden_findings = len(step_lines) - len(kept_steps), len(finding_lines) - len(kept_findings)
+        parts = [_PLAN_HEADER, *(["Steps:", *kept_steps] if kept_steps else []),
+                 *([f"... [{hidden_steps} more steps]"] if hidden_steps else [])]
+        if kept_findings:
+            parts += ["Findings:", *([f"... [{hidden_findings} older findings: jarvis_turn_plan read_plan lists them whole]"]
+                                    if hidden_findings else []), *kept_findings]
+        return "\n".join(parts)
+
+    summary = assemble(step_lines, finding_lines)
     if not preserve and len(summary) > max_len:
-        summary = summary[: max_len - 28] + "\n... [plan truncated]"
+        kept_steps, kept_findings = list(step_lines), list(finding_lines)
+        while kept_steps and len(summary) > max_len:
+            kept_steps.pop()
+            summary = assemble(kept_steps, kept_findings)
+        while len(kept_findings) > 1 and len(summary) > max_len:
+            kept_findings.pop(0)
+            summary = assemble(kept_steps, kept_findings)
     return summary
 
 
@@ -1283,6 +1296,10 @@ class Worker:
                                 compressor.provider, compressor.api_mode)
         if hasattr(compressor, "_prune_old_tool_results"):
             keep_running_turn(compressor)
+        if hasattr(compressor, "_augment_summary_lean"):
+            from app.modules.agents.hermes.compaction_keeps import keep_the_work
+
+            keep_the_work(compressor)  # what must be exact is copied after the summary, not paraphrased in it
 
     def _converse(self, prompt: str) -> dict[str, Any]:
         """One message through Hermes. When it finds nothing to summarise (a few very long messages) it would end the
