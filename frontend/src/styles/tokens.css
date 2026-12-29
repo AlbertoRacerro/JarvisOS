@@ -205,6 +205,10 @@ html[data-text-scale] {
   --color-status-synthetic-text: var(--palette-cyan-800);
   --color-status-archived-bg: #e7e9e8;
   --color-status-archived-text: #3e4b45;
+  /* Small lights on any surface: full colours, not the text shades, which look alike at 8 px. Same in light and dark. */
+  --color-status-light-busy: #e5342e;
+  --color-status-light-waiting: #f2a31b;
+  --color-status-light-free: #23b45d;
 
   --color-chart-bg: #fffffb;
   --color-chart-series-1: #236a42;
