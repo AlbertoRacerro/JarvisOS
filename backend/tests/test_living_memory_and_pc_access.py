@@ -850,3 +850,34 @@ def test_a_found_chat_shows_the_place_where_the_words_stand() -> None:
     part = _around(text, ["pump", "leaks"], 260)
     assert "The seal of the pump leaks at 3 bar." in part and part.startswith("…") and part.endswith("…")
     assert _around("short", ["x"], 260) == "short" and _around(text, ["absent"], 20) == "Opening words. Openi…"
+
+
+def test_a_conversation_can_read_everything_whatever_its_message_was_understood_to_need(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    initialize_database()
+    workspace = seed_default_workspace()
+    ensure_ai_settings()
+    monkeypatch.setenv("JARVISOS_PC_ACCESS_ENABLED", "1")
+    monkeypatch.setenv("JARVISOS_MEMORY_DIR", str(tmp_path / "mem"))
+    thread = create_thread(AIThreadCreate(workspace_id=workspace.id))
+    worker = HermesSupervisor("unused", route_for_role=lambda _: "local:llamacpp")
+    monkeypatch.setattr(worker, "start", lambda: None)
+    monkeypatch.setattr(worker, "_send", lambda _: None)
+    monkeypatch.setattr(worker, "_await", lambda *a, **k: {"type": "ack"})
+    monkeypatch.setattr(worker, "read_ways", lambda *_a, **_k: [])
+    offered: list[list[str]] = []
+
+    def observe(_prompt: str, **kwargs: object) -> dict[str, object]:
+        offered.append(list(kwargs.get("allowed_tools") or []))  # type: ignore[call-overload]
+        return {"status": "failed", "error": "end of test"}
+
+    monkeypatch.setattr(worker, "turn", observe)
+    pool = SimpleNamespace(for_thread=lambda _: worker, lock_for=lambda _: nullcontext(), schedule_idle_stop=lambda _: None)
+    submit_interaction(
+        workspace_id=workspace.id, thread_id=thread.id, app_state=SimpleNamespace(hermes_supervisor=pool),
+        route_availability=[{"route_class": "hermes:agent", "availability": {"runtime_reachable": True},
+                             "roles": [{"role_id": "isaac", "available": True}]}],
+        payload=AIThreadSubmit(request_id=str(uuid4()), prompt="Cosa è cambiato negli ultimi tre giorni?", route_class="hermes:agent"))
+    assert [name.removeprefix("mcp__jarvis__jarvis_") for name in offered[-1]][:9] == [
+        "python", "shell", "repo_read", "dev_read", "knowledge_read", "memory_read", "records_read", "web_search", "browser_page_read"]

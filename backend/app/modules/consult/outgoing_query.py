@@ -343,7 +343,7 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
             with _one_check:
                 outcome = (runner or run_ai_task)(user_prompt=prompt, task_kind="general", route_class=_LOCAL_ROUTE, workspace_id=workspace_id,
                                  max_output_tokens=answer_tokens, temperature=0.0, structured_output_schema=_SCHEMA,
-                                 metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query"})
+                                 metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query", "give_up_after_s": 120})
             response = outcome.response
             answer = json.loads(response.text or "" if response is not None else "")
             text, done = _apply(query, answer["changes"], f"{sheet} {read_here} {' '.join(private_words)}")

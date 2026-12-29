@@ -2444,10 +2444,20 @@ class HermesSupervisor:
 
     def start(self) -> None:
         with self.start_lock:
+            if self._turn_stopped():  # while it was loading: do not load it again for a turn that has ended
+                raise RuntimeError("Hermes turn stopped by the user")
             if not self._alive():
-                self._start()
+                handle, config = tempfile.mkstemp(prefix="hermes-config-", suffix=".yaml")
+                os.close(handle)
+                try:
+                    self._start(config)
+                finally:
+                    Path(config).unlink(missing_ok=True)  # once ready, the worker keeps the file it was given
 
-    def _start(self) -> None:
+    def _turn_stopped(self) -> bool:
+        return self.active_interaction_id is not None and self.active_interaction_id in self.stopped_turns
+
+    def _start(self, config: str) -> None:
         if self.process is not None and self.process.poll() is None:
             self.process.kill()
         if self.network_isolation and not self.distro:
@@ -2456,7 +2466,6 @@ class HermesSupervisor:
             if shutil.which("bwrap") is None:
                 raise RuntimeError("network-isolated Hermes worker requires bubblewrap")
         self.home.mkdir(parents=True, exist_ok=True)
-        config: Path | None = None
         env = worker_environment(self.home, self.backend_root)
         if self.distro:
             if not self.wsl_home or not self.wsl_backend_root:
@@ -2474,10 +2483,7 @@ class HermesSupervisor:
             isolation: tuple[str, ...] = _BWRAP_PREFIX if self.network_isolation else ()
             if isolation:
                 # Workers share one home, but each is reached at an address of its own: it sees its own config.yaml there.
-                handle, name = tempfile.mkstemp(prefix="hermes-config-", suffix=".yaml")
-                os.close(handle)
-                config = Path(name)
-                isolation = (*isolation[:-1], "--bind", name, str(self.home / "config.yaml"), "--")
+                isolation = (*isolation[:-1], "--bind", config, str(self.home / "config.yaml"), "--")
             command = [*isolation, self.python, "-m", "app.modules.agents.hermes.worker_shim"]
             process_env = env
         log = self.home / "worker.stderr.log"
@@ -2497,9 +2503,6 @@ class HermesSupervisor:
         except RuntimeError:
             self.process.kill()  # the next message starts a new one instead of waiting for this one
             raise
-        finally:
-            if config is not None:
-                config.unlink(missing_ok=True)  # the worker keeps the file it was given
         if ready.get("type") != "ready" or ready.get("upstream_revision") != UPSTREAM_REVISION:
             self.process.kill()
             raise RuntimeError("Hermes worker revision/health check failed")

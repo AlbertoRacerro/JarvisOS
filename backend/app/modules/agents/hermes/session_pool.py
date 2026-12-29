@@ -40,10 +40,7 @@ class HermesSessionPool:
         try:
             worker.start()
         except Exception as exc:  # noqa: BLE001 - the conversation starts its own, and says what is wrong
-            logger.warning("No Hermes worker in reserve: %s: %s", type(exc).__name__, exc)
-            with self._guard:
-                if self._spare is worker:
-                    self._spare = None
+            logger.warning("Hermes worker in reserve not loaded: %s: %s", type(exc).__name__, exc)
 
     def _new_worker(self, private: bool) -> HermesSupervisor:
         """The one in reserve, in whatever state: `start` waits for it, or starts it again. Documents have a home of their own."""

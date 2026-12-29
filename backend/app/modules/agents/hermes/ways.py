@@ -269,7 +269,11 @@ _READ_ONCE = "\n\n-- end of the instructions --\n\n"  # what stands before it is
 
 # They spend the user's quota and speak to outside companies: only when the user, or Jarvis's offer they answer, names them.
 ASKS_OUTSIDE = frozenset(name for name, way in WAYS.items() if "frontier_ask" in way.tools)
-_OUTSIDE_WORDS = re.compile(r"front|deep.?research|brainstorm|consult|espert|expert|advis|claude|gpt|opus|sonnet|haiku|fable|gemini|grok", re.I)
+_OFFERED = r"\bfrontier|\bdeep.?research|\bbrainstorm|\bricerca approfondita|\bconsult\w*\s+(?:i|gli|con|the|with)\b|\besperti?\b|\bexperts?\b|\badvis[eo]rs?\b"
+_OUTSIDE_OFFER = re.compile(_OFFERED, re.I)  # an answer may name a model without offering to ask it
+_OUTSIDE_WORDS = re.compile(
+    _OFFERED + r"|\b(?:claude|codex|chatgpt|gpt|openai|anthropic|opus|sonnet|haiku|fable|gemini|grok)\b"
+    r"|\b(?:altr[oi]|other|another)\s+(?:ai|ia|model)|\bmodell[oi]\s+(?:estern|più\s+(?:grand|fort|potent))|\boutside\s+model", re.I)
 
 
 def recognise_ways(question: str, previous: Sequence[str], *, closing: str = "", runner: Callable[..., Any], route_class: str | None,
@@ -290,7 +294,7 @@ def recognise_ways(question: str, previous: Sequence[str], *, closing: str = "",
         found = json.loads(outcome.response.text)
         if on_effort is not None and "effort" in found:
             on_effort(level(found["effort"]))
-        named = {*previous} & ASKS_OUTSIDE or _OUTSIDE_WORDS.search(f"{question}\n{closing.strip()[-400:]}")
+        named = {*previous} & ASKS_OUTSIDE or _OUTSIDE_WORDS.search(question) or _OUTSIDE_OFFER.search(closing.strip()[-400:])
         return [*[name for name in dict.fromkeys(found["ways"]) if name in WAYS and (named or name not in ASKS_OUTSIDE)][:MAX_WAYS],
                 *[name for name in dict.fromkeys(found.get("needs", [])) if name in NEEDS][:MAX_NEEDS]]
     except Exception as exc:  # noqa: BLE001 - the answer matters more than its form
