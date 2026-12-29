@@ -22,6 +22,7 @@ import { cfdBindableMode, cfdRebindBlock, keepObjectsOnSameRevision } from "../c
 import { BubuPointer } from "../components/bubu/BubuPointer";
 import { DRAWING_TARGET, fieldTarget, framePace, objectTarget, playbackFrames, type PlaybackFrame } from "../app/jarvisPlayback";
 import { ownerLabel, ownerShort } from "../components/process/processOwners";
+import type { FlowMark } from "../components/design/requirementsLogic";
 import { failureTouchesUnit } from "../components/process/pbrLogic";
 import ResultProperties from "../components/process/ResultProperties";
 import { RunComparisonPanel, SettingsDiff, SolverConsole } from "../components/process/SolverConsole";
@@ -117,6 +118,13 @@ type RouteDrag = { stream: string; index: number; points: Point[]; pointer: Poin
 type Notice = { tone: "info" | "danger" | "success"; text: string } | null;
 
 const UNIT_W = FLOWSHEET_UNIT_W;
+/** Shape first, colour second: circle met, triangle little margin, square not met, dashed circle not evaluated yet. */
+const REQUIREMENT_SHAPE: Record<FlowMark["state"], string> = {
+  met: "M-6 0a6 6 0 1 0 12 0a6 6 0 1 0 -12 0", at_limit: "M0 -7L7 6L-7 6Z", violated: "M-6 -6H6V6H-6Z", pending: "M-6 0a6 6 0 1 0 12 0a6 6 0 1 0 -12 0"
+};
+const REQUIREMENT_GLYPH: Record<FlowMark["state"], string> = {
+  met: "M-3 0L-1 2.5L3 -2", at_limit: "M0 -2V1.5M0 3.5V3.6", violated: "M-3 -3L3 3M3 -3L-3 3", pending: "M-2.5 0H2.5"
+};
 const UNIT_H = FLOWSHEET_UNIT_H;
 const STREAM_R = FLOWSHEET_STREAM_R;
 
@@ -279,7 +287,7 @@ function boxesOf(item: DraftObject | null | undefined, compounds: readonly strin
     cultureForm: Object.fromEntries(Object.entries(item.spec?.culture ?? {}).map(([key, value]) => [key, { text: String(value.value), unit: value.unit }])) as FormState };
 }
 
-export default function ProcessDraftEditor({ workspaceId, initialDraftId, navigate, dynamicLink = true, overTime = false, onOpenUnit, onSelectUnit, onDraft, unitValues }: Readonly<{
+export default function ProcessDraftEditor({ workspaceId, initialDraftId, navigate, dynamicLink = true, overTime = false, onOpenUnit, onSelectUnit, onDraft, unitValues, requirementMarks, onOpenRequirements }: Readonly<{
   workspaceId: string; initialDraftId?: string; navigate?: Navigate;
   /** The line pointing to Design › Dynamic; Design's own Plant stage has the stage button instead. */
   dynamicLink?: boolean;
@@ -292,6 +300,10 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   onDraft?: (draft: DraftProjection) => void;
   /** One value per unit tag drawn under the unit: what a time simulation gives at the chosen instant. */
   unitValues?: ReadonlyMap<string, string> | null;
+  /** The state of the requirements set on a unit or stream, by tag: a node without one shows nothing. */
+  requirementMarks?: ReadonlyMap<string, FlowMark> | null;
+  /** A click on a mark takes to the requirements. */
+  onOpenRequirements?: () => void;
 }>) {
   const [biologyOpen, setBiologyOpen] = useState(false);
   const [dofOpen, setDofOpen] = useState(false);
@@ -1203,6 +1215,19 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
       <text x={point.x} y={top + 14} textAnchor="middle">{value}</text></g>;
   };
 
+  const renderRequirementMark = (item: DraftObject, x: number, y: number) => {
+    const mark = requirementMarks?.get(item.tag);
+    if (!mark) return null;
+    const open = (event: { stopPropagation: () => void }) => { event.stopPropagation(); onOpenRequirements?.(); };
+    return <g className="draft-req" data-state={mark.state} data-testid={`requirement-${item.tag}`} role="button" tabIndex={0} aria-label={mark.label.replace(/\n/g, ". ")}
+      transform={`translate(${x} ${y})`} onPointerDown={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onClick={open}
+      onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(event); } else event.stopPropagation(); }}>
+      <title>{mark.label}</title>
+      <path className="draft-req__shape" d={REQUIREMENT_SHAPE[mark.state]} />
+      <path className="draft-req__glyph" d={REQUIREMENT_GLYPH[mark.state]} />
+    </g>;
+  };
+
   const renderBadge = (item: DraftObject, point: Point) => {
     const changes = proposalTargets.get(item.id);
     if (!changes) return null;
@@ -1272,6 +1297,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             </rect>
           ))}
           {renderValue(item, point)}
+          {renderRequirementMark(item, point.x - width / 2 + 9, point.y - UNIT_H / 2 + 9)}
           {renderBadge(item, point)}
         </g>
       );
@@ -1289,6 +1315,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             {shown.mass_flow && <tspan x={point.x} dy={11}>{formatQuantity(shown.mass_flow)}</tspan>}
           </text>
         )}
+        {renderRequirementMark(item, point.x + STREAM_R + 8, point.y - STREAM_R)}
         {renderBadge(item, point)}
       </g>
     );

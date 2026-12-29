@@ -39,10 +39,13 @@ assert.match(panel, /Anteprima non salvata/);
 assert.match(panel, /Salva/);
 assert.match(panel, /scritto dall&apos;assistente|scritto dall'assistente/);
 assert.match(panel, /Annulla/);
-assert.match(panel, /evaluation\.missing_items/);
-assert.match(panel, /evaluation\.annualized_hotspots/);
-assert.match(panel, /evaluation\.capex_hotspots/);
-assert.match(panel, /evaluation\.opex_hotspots/);
+// The overview (what weighs most, what is missing) moved out of the panel into its own file.
+const overview = read("src/pages/DesignCostsOverview.tsx");
+assert.match(overview, /evaluation\?*\.missing_items/);
+assert.match(overview, /evaluation\.annualized_hotspots/);
+assert.match(overview, /evaluation\.capex_hotspots/);
+assert.match(overview, /evaluation\.opex_hotspots/);
+assert.match(panel, /<DesignCostsOverview /);
 
 const pkg = read("package.json");
 assert.match(pkg, /"test:483": "node tests\/483-econ-ui\.mjs"/);
