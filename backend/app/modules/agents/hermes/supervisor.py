@@ -77,7 +77,6 @@ from app.modules.agents.hermes.ways import (
     ENOUGH_SEARCHING_STEPS,
     ESTIMATE_RULE,
     WAYS_EVENT,
-    criticism,
     needs_number_check,
     previous_ways,
     recognise_ways,
@@ -3339,18 +3338,6 @@ class HermesSupervisor:
                               on_effort=lambda effort: setattr(self, "read_effort", effort))
         self._record_turn_event(interaction_id, WAYS_EVENT, {"ways": ways})
         return ways
-
-    def independent_criticism(self, prompt: str, sheet: str | None) -> str | None:
-        """What a reader finds wrong who knows the user's words but not what Jarvis answered to them."""
-        assert self.session is not None
-        try:
-            with open_sqlite_connection() as connection:
-                earlier = durable_history(connection, self.session.jarvis_thread_id)
-        except sqlite3.OperationalError:
-            earlier = []
-        return criticism(prompt, [item["content"] for item in earlier if item["role"] == "user"][-4:], sheet,
-                         runner=self.runner, route_class=self.selected_turn_route(),
-                         workspace_id=self.session.workspace_id, session=chat_session(self.session.jarvis_thread_id))
 
     def _show_activity(self, text: str) -> None:
         """What the person waiting reads while no tool runs."""

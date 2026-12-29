@@ -22,7 +22,6 @@ from app.modules.agents.hermes.ways import (
     NEEDS,
     WAYS,
     WAYS_EVENT,
-    criticism,
     interaction_ways,
     previous_ways,
     recognise_ways,
@@ -158,16 +157,6 @@ def test_looking_for_something_to_buy_is_work_and_opening_a_screen_is_not() -> N
 def test_quantities_are_seen_with_their_english_names() -> None:
     for text in ("3 metres", "200 litres", "40 watts", "250 euros", "$270", "12 percent", "28 degrees"):
         assert checks._QUANTITY.search(checks._MARKUP.sub("", text)), text
-
-
-def test_a_critic_sees_the_users_words_and_a_silent_one_changes_nothing() -> None:
-    seen: list[dict[str, Any]] = []
-    said = criticism("am I naive?", ["I want a wet cloth on the tank"], "SHEET", runner=_model([" It fails at night. "], seen),
-                     route_class="local:x", workspace_id="w", session="s")
-    assert said == "It fails at night."
-    assert "wet cloth" in seen[0]["user_prompt"] and "SHEET" in seen[0]["user_prompt"]
-    assert seen[0]["metadata"]["reasoning_effort"] == "none"  # the answer waits for it
-    assert criticism("q", [], None, runner=lambda **_: _reply("x", "failed"), route_class=None, workspace_id=None, session="s") is None
 
 
 def test_in_a_conversation_a_short_reply_is_the_answer_and_an_announcement_is_not(monkeypatch: pytest.MonkeyPatch) -> None:

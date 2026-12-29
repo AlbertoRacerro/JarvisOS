@@ -937,14 +937,6 @@ def _run_work_turn(
         sheets = method_sheets_text(prompt)
         if sheets:
             blocks.append({"source": "jarvis:method-sheets", "content": sheets})
-        if "challenge" in ways:
-            sheet = next((str(item["content"]) for item in blocks if item.get("source") == PROJECT_SHEET_SOURCE), None)
-            objections = worker.independent_criticism(prompt, sheet)
-            _end_if_stopped(worker, interaction_id)
-            if objections:
-                blocks.append({"source": "jarvis:independent-criticism", "content": (
-                    "Objections by a reader who saw the user's words but none of your answers. Weigh each one: use what "
-                    f"holds, drop what does not.\n{objections}")})
     at_hand = list(ways or ())
     if ways is not None:
         with open_sqlite_connection(read_only=True) as connection:

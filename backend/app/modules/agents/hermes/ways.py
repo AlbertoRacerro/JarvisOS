@@ -287,37 +287,6 @@ def recognise_ways(question: str, previous: Sequence[str], *, closing: str = "",
         return []
 
 
-_CRITICISM = (
-    "Someone else will answer this engineer; you only look for what is wrong with the idea. You see their words, not the "
-    "advice they were given. Name at most four objections, the most serious first. For each: what goes wrong, a quick "
-    "number that shows how much it matters, and what would prove you mistaken. An objection you cannot support is left "
-    "out; if the idea holds, say so. At most 150 words, "
-    "in the language of their message."
-)
-
-
-def criticism(question: str, earlier: Sequence[str], sheet: str | None, *, runner: Callable[..., Any],
-              route_class: str | None, workspace_id: str | None, session: str) -> str | None:
-    """Objections from a reader who has not seen the conversation's answers, so nothing leads them to agree.
-
-    Written without reasoning: the answer weighs them anyway, and until they are there the user waits.
-    """
-    said = "\n\n".join(earlier)
-    parts = [_CRITICISM, *([sheet] if sheet else []), *([f"What they said before:\n{said}"] if said else []),
-             f"What they say now:\n{question}"]
-    try:
-        outcome = runner(user_prompt="\n\n".join(parts), task_kind="general", route_class=route_class,
-                         workspace_id=workspace_id, max_output_tokens=600,
-                         metadata={"reasoning_effort": "none", "session": session, "keeps_limit": "true"})
-        text = outcome.response.text if outcome.status == "success" and outcome.response is not None else None
-        if text and outcome.response is not None and outcome.response.finish_reason == "length":
-            text = text.rpartition("\n")[0]  # the line it was cut in says nothing sure
-        return text.strip() or None if text else None
-    except Exception as exc:  # noqa: BLE001 - the answer goes on without it
-        logger.warning("No independent criticism: %s", type(exc).__name__)
-        return None
-
-
 def ways_guide(ways: Sequence[str]) -> str:
     """What the ways add to the rules of the conversation."""
     return "\n\n".join(WAYS[name].guide for name in ways if name in WAYS)
