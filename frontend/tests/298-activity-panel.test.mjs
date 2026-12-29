@@ -21,10 +21,10 @@ assert.equal(ACTIVITY_LABEL, "Attività");
 assert.ok(read("src/components/Layout.tsx").includes("<ActivityControl />"), "the control lives in the shell on every screen");
 const activityCss = read("src/styles/activity-panel.css");
 const finalHeaderCss = read("src/styles/final-workspace-header.css");
-assert.ok(activityCss.includes("--activity-control-reserve: 8rem"), "the activity control reserve is defined");
+assert.ok(activityCss.includes("--activity-control-reserve: 9.5rem"), "the activity control reserve is defined");
 assert.ok(finalHeaderCss.includes(".application-shell--final .shell-main > .final-fusion__workspace-head"),
   "the final workspace header rule is present");
-assert.ok(finalHeaderCss.includes("padding-inline-end: var(--activity-control-reserve, 8rem)"),
+assert.ok(finalHeaderCss.includes("padding-inline-end: var(--activity-control-reserve, 9.5rem)"),
   "the final workspace header reserves space for the activity control");
 
 const row = (extra = {}) => ({ key: "k", kind: "job", title: "Un lavoro di calcolo registrato", runner: "lavoro notturno",

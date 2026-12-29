@@ -110,6 +110,15 @@ export default function DesignRequirements({ projectId, versionId, place, onOpen
   }, [projectId, versionId, place, open]);
 
   useEffect(() => { onRows?.(data?.requirements ?? []); }, [data, onRows]);
+  // The panel belongs to the page it was opened on, and Esc closes it wherever the focus is.
+  const page = place.split(":")[0];
+  useEffect(() => { setOpen(false); setChoosing(false); setEditing(null); setError(null); }, [page]);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) { setOpen(false); setChoosing(false); setEditing(null); setError(null); } };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
   useEffect(() => { if (openSignal > 0) { setOpen(true); setChoosing(false); setEditing(null); } }, [openSignal]);
 
   // The button that was pressed is gone after a save or a removal: keep the keyboard (and Esc) in the panel.

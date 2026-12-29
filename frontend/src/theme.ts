@@ -17,7 +17,8 @@ export const DEFAULT_TEXT_SCALE: TextScaleOption = 100;
 export const THEME_MODE_STORAGE_KEY = "jarvisos:theme-mode:v1";
 export type ThemeModePreference = "default" | "custom";
 export const THEME_MODE_OPTIONS: readonly ThemeModePreference[] = ["default", "custom"];
-export const DEFAULT_THEME_MODE: ThemeModePreference = "default";
+// The external theme, when there is one, is what people see unless they chose the built-in one.
+export const DEFAULT_THEME_MODE: ThemeModePreference = "custom";
 export const EXTERNAL_THEME_LINK_ATTR = "data-jarvis-external-theme";
 export const VISUAL_PREFERENCE_EVENT = "jarvisos:visual-preference-change";
 
@@ -403,6 +404,14 @@ function isThemeModePreference(value: unknown): value is ThemeModePreference {
   return value === "default" || value === "custom";
 }
 
+function hasStoredThemeMode(): boolean {
+  try {
+    return isThemeModePreference(safeStorage()?.getItem(THEME_MODE_STORAGE_KEY));
+  } catch {
+    return false;
+  }
+}
+
 export function readThemeModePreference(): ThemeModePreference {
   const storage = safeStorage();
   if (!storage) return DEFAULT_THEME_MODE;
@@ -479,7 +488,8 @@ function fallbackToDefaultTheme(
   error: string | null
 ): ExternalThemeState {
   removeExternalThemeLinks();
-  if (readThemeModePreference() !== "default") {
+  // Only a choice the person made is rewritten: with no choice, a theme that shows up later still applies.
+  if (hasStoredThemeMode() && readThemeModePreference() !== "default") {
     writeThemeModePreference("default");
   }
   return setExternalThemeState({
