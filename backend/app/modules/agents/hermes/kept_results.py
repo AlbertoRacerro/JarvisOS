@@ -22,6 +22,10 @@ TURN_PREVIEW_CHARS = 320
 HOW_TO_READ = " (only shortened: jarvis_consult_read opens it, id = that file)"
 _POINTER = re.compile(r"full result: \S+$")
 _NAME = re.compile(r"[A-Za-z0-9._-]{1,240}\.(?:txt|json|md)")
+_SPILLED = re.compile(r"[0-9a-f]{32}\.txt")
+_READ_FILE_ADVICE = re.compile(r"^Use the read_file tool.*?(?=\n\nPreview)", re.DOTALL | re.MULTILINE)
+SPILLED_ADVICE = ("jarvis_consult_read opens it in parts (id = that file). For a few facts from a web page it is shorter to read "
+                  "the page again with search_term.")
 _COMPACTED_PREFIXES = ("[Già letto:", "[Output archiviato:")
 
 
@@ -65,6 +69,20 @@ def keep_running_turn(compressor: Any) -> None:
     compressor._jarvis_keeps_the_turn = True
 
 
+def say_how_to_open(results: Any) -> None:
+    """A result too long for one step is put in a file, "read it with read_file": no such tool here, and the model wrote
+    scripts to open it. It names the one that does."""
+    build = results._build_persisted_message
+    if getattr(build, "_jarvis_names_its_reader", False):
+        return
+
+    def told(*args: Any, **kwargs: Any) -> str:
+        return _READ_FILE_ADVICE.sub(SPILLED_ADVICE, build(*args, **kwargs), count=1)
+
+    told._jarvis_names_its_reader = True  # type: ignore[attr-defined]
+    results._build_persisted_message = told
+
+
 def is_shortened_file(name: str) -> bool:
     return _NAME.fullmatch(name.rsplit("/", 1)[-1]) is not None
 
@@ -72,8 +90,9 @@ def is_shortened_file(name: str) -> bool:
 def read_shortened(home: Path, session_id: str, name: str, offset: int = 0) -> dict[str, Any]:
     """The full text of a result of this conversation that Hermes shortened, a part at a time."""
     file = name.rsplit("/", 1)[-1]
-    path = home / "cache" / "pruned" / file
-    if not is_shortened_file(file) or not file.startswith(f"{session_id}_") or path.is_symlink() or not path.is_file():
+    spilled = _SPILLED.fullmatch(file) is not None
+    path = home / "cache" / ("spillover" if spilled else "pruned") / file
+    if not is_shortened_file(file) or not (spilled or file.startswith(f"{session_id}_")) or path.is_symlink() or not path.is_file():
         return {"status": "not_found", "file": file}
     text = path.read_text(encoding="utf-8", errors="replace")
     if file.endswith(".json"):

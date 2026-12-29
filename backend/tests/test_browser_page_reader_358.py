@@ -25,6 +25,7 @@ from app.modules.agents.hermes import broker_mcp, browser_page_tool, supervisor,
 from app.modules.agents.hermes.browser_page_tool import (
     _is_numeric_ip,
     _is_safe_global_ip,
+    _process_text_and_search_term,
     _ValidatingProxyServer,
     execute_browser_page_read,
     override_dns_resolver,
@@ -929,3 +930,10 @@ def test_proxy_tunnel_success_and_bidirectional_data() -> None:
     finally:
         proxy.stop()
         mock_upstream.close()
+
+
+def test_words_that_do_not_stand_together_bring_the_passages_that_hold_them() -> None:
+    page = "Fine-tune this model on your own data. " * 300 + "Q4_K_M 1.28 GB, Q5_K_M 1.44 GB. " + "Run it with any app. " * 300
+    text, cut = _process_text_and_search_term(page, "Q4_K_M file size GB")
+    assert "Q4_K_M 1.28 GB" in text and cut and len(text) < 12_000 < len(page)
+    assert _process_text_and_search_term(page, "zebra")[0] == page  # nothing of it there: the page as it is
