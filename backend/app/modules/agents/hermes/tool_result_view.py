@@ -44,8 +44,8 @@ def _useful(body: str) -> str:
     if not (isinstance(envelope, dict) and {"status", "capability_id"} <= set(envelope)):
         return body
     if envelope["status"] != "succeeded":
-        return " ".join(str(part) for part in (envelope["status"], envelope.get("error_code"), envelope.get("message"))
-                        if part)
+        said = " ".join(str(part) for part in (envelope["status"], envelope.get("error_code"), envelope.get("message")) if part)
+        return said if envelope.get("result") is None else f"{said}\n{_compact(envelope['result'])}"
     result = envelope.get("result")
     extras = {key: envelope[key] for key in ("result_artifact", "evidence_refs") if envelope.get(key)}
     if extras:
