@@ -34,7 +34,7 @@ from app.modules.agents.hermes.document_chat import (
     pc_repo_tool,
 )
 from app.modules.agents.hermes.document_counts import DocumentCounts, comparison_check
-from app.modules.agents.hermes.effort_choice import choose_effort
+from app.modules.agents.hermes.effort_choice import at_most, choose_effort
 from app.modules.agents.hermes.interrupted_turn import unfinished_turns
 from app.modules.agents.hermes.message_budget import (
     DEFAULT_STEP_OVERHEAD,
@@ -162,7 +162,7 @@ INTERMEDIATE_PROSE_INSTRUCTIONS = (
 logger = logging.getLogger(__name__)
 
 UPSTREAM_REVISION = "a6a705983d77be85fa50121eb5f7768f4f6c321d"
-WORKER_READY_SECONDS = 90  # a busy computer starts it slowly; one that crashed is known at once
+WORKER_READY_SECONDS = 300  # a computer short of memory starts it slowly, and giving up loses the answer; one that crashed is known at once
 _MAPPING_EVENT = "hermes.session_bound"
 _AGENT_EVENT = "hermes.agent_event"
 _CONTROL_EVENT = "hermes.control"
@@ -3425,6 +3425,8 @@ class HermesSupervisor:
             effort = choose_effort(prompt, earlier, runner=self.runner, route_class=route,
                                    workspace_id=self.session.workspace_id,
                                    session=chat_session(self.session.jarvis_thread_id))
+        from app.modules.local_ai.runtime.model_registry import get_active_model_entry
+        effort = at_most(effort, getattr(get_active_model_entry(), "auto_effort_max", None))
         note_effort(chat_session(self.session.jarvis_thread_id), interaction_id or "", effort)
         self._record_turn_event(interaction_id, "hermes.effort_choice", {"effort": effort})
         return effort

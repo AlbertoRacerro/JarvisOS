@@ -28,6 +28,8 @@ from app.modules.local_ai.runtime.llama_cpp import get_llama_cpp_runtime_owner, 
 logger = logging.getLogger(__name__)
 
 LOCAL_LLAMACPP_PROVIDER_ID = "local_llamacpp"
+_ANSWER_NOW = "That is enough thinking. Write the answer to my message now, from these notes."
+_CONCLUDE = "That is enough thinking. From these notes, write the answer now, or make the one call that it still needs."
 _THINK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
 
 
@@ -257,12 +259,37 @@ class LocalLlamaCppAdapter:
                 keeps_limit = (request.metadata or {}).get("keeps_limit") == "true"
                 if active_entry and active_entry.runtime == "strata" and not keeps_limit:
                     del streamed["max_tokens"]  # it may think as long as its memory allows; the user can end it
+                    if active_entry.conclude_after_tokens and effort != "high":  # asked for: it is not held
+                        running.thinks_at_most = active_entry.conclude_after_tokens
+                elif keeps_limit and isinstance(content.get("max_tokens"), int):
+                    running.thinks_at_most = content["max_tokens"] // 2  # nobody sees it: all thinking and no answer is lost work
                 with running, client.stream("POST", request_url, json=streamed, headers=headers, timeout=timeout,
                                             extensions={"trace": running.trace}) as response:
                     if response.is_error:
                         response.read()
                     response.raise_for_status()
-                    return running.read(response.iter_bytes())
+                    whole = running.read(response.iter_bytes())
+                return whole if whole is not None else conclude_from_notes(content)
+
+            def conclude_from_notes(content: dict[str, Any]) -> Any:
+                """The same request again, with what it thought given back as its notes: reading it costs little, and no word is lost."""
+                assert running is not None
+                thought = running.pieces
+                notes = "".join(running.thinking).strip()
+                again = {**content, "messages": [
+                    *content["messages"], *([{"role": "assistant", "content": f"My notes so far:\n{notes}"}] if notes else []),
+                    {"role": "user", "content": _ANSWER_NOW if running.concluding else _CONCLUDE}]}
+                if running.concluding and own_tools:
+                    again["tool_choice"] = "none"
+                if active_entry and active_entry.effort_words:
+                    again["reasoning_effort"] = active_entry.effort_words.get("none", "none")
+                else:
+                    again["chat_template_kwargs"] = {"enable_thinking": False}
+                whole = ask(again)
+                usage = whole.get("usage") if isinstance(whole, dict) else None
+                if isinstance(usage, dict) and _valid_count(usage.get("completion_tokens")):
+                    usage["completion_tokens"] += thought
+                return whole
 
             try:
                 body_raw = ask(payload)

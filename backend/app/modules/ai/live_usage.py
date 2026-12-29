@@ -40,6 +40,9 @@ class RunningRequest:
     def __init__(self, session: str) -> None:
         self.session = session
         self.aborted = False
+        self.concluding = False  # the user wants the answer from what was thought so far
+        self.thinks_at_most: int | None = None
+        self.concluded = False  # once only: what follows is the answer
         self.connection: socket.socket | None = None
         self.thinking: list[str] = []
         self.pieces = 0
@@ -74,8 +77,11 @@ class RunningRequest:
                 if self.aborted:  # stopped while it was connecting
                     self.hang_up()
 
-    def read(self, received: Iterable[bytes]) -> dict[str, Any]:
-        """Collect a streamed answer into the shape of a whole one, keeping the reasoning readable meanwhile."""
+    def read(self, received: Iterable[bytes]) -> dict[str, Any] | None:
+        """Collect a streamed answer into the shape of a whole one, keeping the reasoning readable meanwhile.
+
+        None: it was asked to conclude while it was still thinking; what it thought is in `thinking`.
+        """
         body: dict[str, Any] = {}
         message: dict[str, Any]
         content: list[str] = []
@@ -114,6 +120,10 @@ class RunningRequest:
                     self.pieces += 1
                     self.first_piece_at = self.first_piece_at or time.monotonic()
                 finish = choice.get("finish_reason") or finish
+            if not (self.concluded or finish or calls or "".join(content).strip()) and (
+                    self.concluding or (self.thinks_at_most is not None and self.pieces >= self.thinks_at_most)):
+                self.concluded = True
+                return None
         raise ValueError("the model server stopped before the end of the answer")
 
     def hang_up(self) -> None:
@@ -149,6 +159,16 @@ def abort_request(session: str) -> bool:
             return False
         request.aborted = True
         request.hang_up()
+    return True
+
+
+def conclude(session: str) -> bool:
+    """The request being written stops thinking and goes on to its answer."""
+    with _guard:
+        request = _running.get(session)
+        if request is None:
+            return False
+        request.concluding = True
     return True
 
 
@@ -317,4 +337,5 @@ def engine_usage(session: str | None = None) -> EngineUsageRead | None:
 
 def answer_now(thread_id: str) -> bool:
     """End the running reply's reasoning so the model answers with what it has."""
-    return live_requests.answer_now(chat_session(thread_id))
+    session = chat_session(thread_id)
+    return live_requests.answer_now(session) or conclude(session)  # not every model server can do it by itself

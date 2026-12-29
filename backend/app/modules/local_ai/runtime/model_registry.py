@@ -50,6 +50,10 @@ class ModelEntry:
     reasoning_effort_final: str | None = None
     # Set for a server that takes the effort as its own request field, in its own words: low/medium/high -> word (and none, if it has no such thing).
     effort_words: dict[str, str] | None = None
+    # The most that Auto may ask of a model whose higher levels cost far more than they give. The user may still ask for them.
+    auto_effort_max: str | None = None
+    # After this many tokens of reasoning in one step the model writes from what it has thought; none = as long as it likes.
+    conclude_after_tokens: int | None = None
     vision: bool | None = None
     # The server reads the request's `tools` and reports the calls the model makes in the format it was trained on.
     native_tools: bool | None = None
@@ -362,6 +366,13 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
                 or not all(isinstance(word, str) and _ID.fullmatch(word) for word in effort_words.values())
             ):
                 raise ValueError("invalid effort_words")
+            auto_effort_max = row.get("auto_effort_max")
+            if auto_effort_max not in (None, "low", "medium", "high"):
+                raise ValueError("invalid auto_effort_max")
+            conclude_after_tokens = row.get("conclude_after_tokens")
+            if conclude_after_tokens is not None and (
+                    isinstance(conclude_after_tokens, bool) or not isinstance(conclude_after_tokens, int) or conclude_after_tokens < 200):
+                raise ValueError("invalid conclude_after_tokens")
 
             vision = row.get("vision")
             if vision is not None and type(vision) is not bool:
@@ -438,6 +449,8 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
                 reasoning_effort_analysis=reasoning_effort_analysis,
                 reasoning_effort_final=reasoning_effort_final,
                 effort_words=effort_words,
+                auto_effort_max=auto_effort_max,
+                conclude_after_tokens=conclude_after_tokens,
                 vision=vision,
                 native_tools=native_tools,
                 note=note,
