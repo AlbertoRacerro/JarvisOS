@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from app.core import packs
 from app.modules.agents.hermes.ip_boundary import sanitize_text
+from app.modules.agents.hermes.refusals import NO_INTERNET
 from app.modules.consult.mcp_server import execute_web_search
 from app.modules.consult.zone_c_guard import REFUSAL_MESSAGES, evaluate_zone_c_request, url_decoded_variants
 
@@ -100,6 +101,8 @@ def dispatch_web_search_tool(
             if not packs.mentions_pack_term(name) and sanitize_text(name) == name
             and not any(token and token in name for token in tokens)
         ]
+        if any(name.lower().startswith("wikipedia") for name in engines):  # it never blocks a computer: nothing is reached
+            return {"status": "unavailable", "reason": NO_INTERNET, "results": []}, default_error
         if engines:
             return {
                 "status": "unavailable",

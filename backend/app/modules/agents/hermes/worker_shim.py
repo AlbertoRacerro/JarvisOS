@@ -898,7 +898,7 @@ class Worker:
         self.consecutive_repeat_calls: int = 0
         self.last_no_progress_tool: str | None = None
         self.consecutive_empty_tool_calls: int = 0
-        self.last_refused_step: tuple[str, int] | None = None
+        self.counted_in_step: dict[str, int] = {}
         self.turn_notes: list[str] = []
         # Per turn, call key -> {"done": Event, "text": stored result}; the one owner of the repeated-call rule.
         self.tool_results: dict[str, dict[str, Any]] = {}
@@ -932,6 +932,15 @@ class Worker:
             self.protocol_output.write(json.dumps(frame, separators=(",", ":")) + "\n")
             self.protocol_output.flush()
 
+    def _first_in_this_step(self, what: str) -> bool:
+        """Calls written together were all written before any answer was read: they count as one attempt, not many."""
+        step = getattr(self, "turn_step_count", None)
+        counted: dict[str, int] = self.__dict__.setdefault("counted_in_step", {})
+        first = step is None or counted.get(what) != step
+        if step is not None:
+            counted[what] = step
+        return first
+
     def claim_tool_call(self, call_key: str, tool_name: str, is_read_plan: bool) -> tuple[str, dict[str, Any] | None]:
         """The one repeated-call and research-budget rule: returns ("repeat", stored claim), ("budget", None) or
         ("run", claim to fill once the call returns; None for the exempt read_plan)."""
@@ -940,7 +949,8 @@ class Worker:
         with self.tool_results_lock:
             stored = self.tool_results.get(call_key)
             if stored is not None:
-                self.consecutive_repeat_calls = getattr(self, "consecutive_repeat_calls", 0) + 1
+                if self._first_in_this_step("repeat"):
+                    self.consecutive_repeat_calls = getattr(self, "consecutive_repeat_calls", 0) + 1
                 return "repeat", stored
             if is_research_tool(tool_name) and not is_public_web_read(tool_name):
                 if self.research_budget is not None and self.turn_research_count >= self.research_budget:
@@ -970,13 +980,9 @@ class Worker:
         norm_tool = tool_name.removeprefix("mcp__jarvis__")
         with self.tool_results_lock:
             if is_empty_or_failed_tool_result(tool_res):
-                # Calls refused together were all written before any reason was read: one mistake, not many.
-                refused = isinstance(tool_res, dict) and tool_res.get("error_code") == "invalid_arguments"
-                again = refused and self.last_refused_step == (norm_tool, self.turn_step_count)
-                if refused:
-                    self.last_refused_step = (norm_tool, self.turn_step_count)
+                first = self._first_in_this_step(norm_tool)
                 if norm_tool == self.last_no_progress_tool:
-                    self.consecutive_empty_tool_calls += not again
+                    self.consecutive_empty_tool_calls += first
                 else:
                     self.last_no_progress_tool = norm_tool
                     self.consecutive_empty_tool_calls = 1
@@ -1301,6 +1307,7 @@ class Worker:
         self.event("turn.started", request_id)
         try:
             self.turn_step_count = 0
+            self.counted_in_step = {}
             self.turn_notes = getattr(self, "turn_notes", [])
             self.turn_research_count = 0
             self.consecutive_repeat_calls = 0

@@ -297,3 +297,12 @@ def test_unresponsive_engine_names_are_bounded():
     raw = [[f"engine{i}", "suspended"] for i in range(15)]
     out = mcp_server._engine_names(raw)
     assert out == [f"engine{i}" for i in range(10)]
+
+
+@pytest.mark.parametrize("silent, offline", [(["google cse", "qwant", "wikipedia"], True), (["google cse", "qwant"], False)])
+def test_a_computer_without_internet_is_told_as_such(monkeypatch, silent, offline):
+    opener = _Opener([])
+    monkeypatch.setattr(web_search_tool, "execute_web_search", lambda *_a, **_k: {"results": [], "unresponsive_engines": silent})
+    result = _search(monkeypatch, opener)
+    assert result["status"] == "unavailable"
+    assert ("offline" in result["reason"]) is offline

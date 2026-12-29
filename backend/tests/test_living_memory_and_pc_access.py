@@ -631,7 +631,7 @@ def test_dispatch_tool_allows_local_cowork_tools_under_documents_only_when_pc_ac
                 "actions": [{
                     "op": "add_reminder",
                     "title": "Call with marine engineer",
-                    "date": "2026-12-29",
+                    "date": (datetime.now(UTC) + timedelta(days=5)).date().isoformat(),
                     "time": "15:00",
                     "timezone": "Europe/Rome",
                 }],
@@ -747,7 +747,7 @@ def test_unified_background_capture_memory_agenda_decisions_pdf_and_study(
             "reminders": [{
                 "user_words": "ho una chiamata con l'ingegnere marino",
                 "title": "Chiamata con ingegnere marino",
-                "date": "2026-12-29",
+                "date": (datetime.now(UTC) + timedelta(days=5)).date().isoformat(),
                 "time": "15:00",
                 "description": "Discussione generale su fatica strutturale in mare.",
             }],
@@ -756,7 +756,7 @@ def test_unified_background_capture_memory_agenda_decisions_pdf_and_study(
                 "title": "Verificare correlazione airlift per degasaggio",
                 "item_type": "Investigation",
                 "priority": "High",
-                "must_finish_before": "2027-01-15",
+                "must_finish_before": (datetime.now(UTC) + timedelta(days=30)).date().isoformat(),
             }],
             "decisions": [{
                 "user_words": "ho una chiamata con l'ingegnere marino",

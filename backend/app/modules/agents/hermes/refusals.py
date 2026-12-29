@@ -49,3 +49,10 @@ def problem_text(problem: Exception) -> str:
             detail = detail.get("message") or detail.get("detail") or detail.get("code")
         return str(detail) if isinstance(detail, str) else ""
     return ""
+
+
+# Every source failed at once: said plainly, or the model fills the gap from memory as if it had looked.
+NO_INTERNET = (
+    "Nothing on the internet answers: this computer seems to be offline. Tell the user in the first lines that nothing "
+    "could be looked up. What you know by heart still helps, said as such; products, prices and links are only to be checked."
+)

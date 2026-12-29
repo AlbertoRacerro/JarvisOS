@@ -58,7 +58,7 @@ while True:
 """
 
 
-def what_must_not_leave(command: str, workspace_id: str | None) -> str | None:
+def what_must_not_leave(command: str, workspace_id: str | None, what: str = "command", done: str = "run") -> str | None:
     """All a command can send is its own text: what in it is private, in words the model can act on."""
     from app.core import packs
     from app.modules.agents.hermes.ip_boundary import _KNOWN_SECRET_RE
@@ -72,16 +72,16 @@ def what_must_not_leave(command: str, workspace_id: str | None) -> str | None:
         seen.append(text)
     for form in seen:
         if _KNOWN_SECRET_RE.search(form):
-            return "The command contains a key or a password, so it did not run. The same command without it works."
+            return f"The {what} contains a key or a password, so it did not {done}. The same {what} without it works."
         if packs.mentions_pack_term(form) or packs.mentions_pack_term(" ".join(form.split())):
-            return "The command names the project, so it did not run. The same command with general words works."
+            return f"The {what} names the project, so it did not {done}. The same {what} with general words works."
     if not _says_something(seen[-1]):
         return None
     told = tells_something_private(seen[-1], workspace_id)
     if told is None:
-        return "The check of what leaves this computer did not answer, so the command did not run. It can run again."
+        return f"The check of what leaves this computer did not answer, so the {what} did not {done}. It can be tried again."
     if told:
-        return f"The command tells something of the project ({told[:200]}), so it did not run. With general words or values it works."
+        return f"The {what} tells something of the project ({told[:200]}), so it did not {done}. With general words or values it works."
     return None
 
 
