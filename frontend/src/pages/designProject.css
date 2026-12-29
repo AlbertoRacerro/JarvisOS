@@ -242,7 +242,7 @@
 .design-costs__assistant-badge { padding: .1rem .45rem; border-radius: .35rem; font-size: var(--font-size-caption); font-weight: 700; background: var(--color-status-warning-bg); color: var(--color-status-warning-text); }
 .design-costs__preview-banner { border: 1px solid var(--color-status-warning-text); background: var(--color-status-warning-bg); color: var(--color-status-warning-text); }
 
-.design-costs__overview { display: flex; flex-direction: column; gap: .7rem; flex: 1 1 0; min-height: 0; }
+.design-costs__overview { container: costs-overview / inline-size; display: flex; flex-direction: column; gap: .7rem; flex: 1 1 0; min-height: 0; }
 .design-costs__big { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: .5rem; margin: 0; }
 .design-costs__big-card { display: grid; align-content: start; gap: .1rem; min-width: 0; padding: .55rem .7rem; border: 1px solid var(--color-border-default); border-radius: .6rem; background: var(--color-bg-surface-raised); }
 .design-costs__big-card[data-main] { border-color: var(--color-accent-border-strong); }
@@ -266,6 +266,9 @@
 .design-costs__card { display: flex; flex-direction: column; gap: .45rem; min-width: 0; min-height: 0; padding: .6rem .7rem; border: 1px solid var(--color-border-default); border-radius: .6rem; background: var(--color-bg-surface); }
 .design-costs__card > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3rem .6rem; }
 .design-costs__card h3 { margin: 0; font-size: var(--font-size-section-title, 1rem); }
+.design-costs__card .design-project__segmented { flex-wrap: wrap; max-width: 100%; }
+/* Two columns fit (three do not): the odd last card takes the whole row. */
+@container costs-overview (min-width: 33rem) and (max-width: 49rem) { .design-costs__cards > .design-costs__card:last-child:nth-child(odd) { grid-column: 1 / -1; } }
 .design-costs__card .design-project__segmented > button { min-width: 0; padding: .2rem .5rem; font-size: var(--font-size-caption); }
 .design-costs__count { display: inline-flex; align-items: center; gap: .4rem; font-size: var(--font-size-label); color: var(--color-text-secondary); }
 .design-costs__bars, .design-costs__list { display: grid; align-content: start; gap: .2rem; flex: 1 1 0; min-height: 0; margin: 0; padding: 0 .2rem 0 0; overflow: auto; list-style: none; }
@@ -384,7 +387,7 @@
 .design-project__title { grid-row: 1; }
 .design-project__title .eyebrow { display: none; }
 .design-project__title h1 { overflow: hidden; margin: .35rem 0 0; font-size: 1.05rem; text-overflow: ellipsis; white-space: nowrap; }
-.design-project__version { grid-row: 1; grid-column: 3; justify-self: end; max-width: calc(100% - 6rem); margin-inline-end: 6rem; }
+.design-project__version { grid-row: 1; grid-column: 3; justify-self: end; max-width: calc(100% - var(--activity-control-reserve, 9.5rem)); margin-inline-end: var(--activity-control-reserve, 9.5rem); }
 .design-project__version label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .design-project__version { grid-template-columns: minmax(0, 1fr); }
 .design-project__version select { width: 100%; min-width: 0; max-width: 18rem; }
@@ -409,7 +412,7 @@
   .design-project__version { grid-column: 2; }
   .design-project__stages { grid-row: 2; grid-column: 1 / -1; }
 }
-@media (max-width: 850px) { .design-project { height: auto; overflow: visible; } .design-project > .design-project__body { flex: none; } .design-project__version { max-width: 100%; margin-inline-end: 0; } .space3d-part { grid-template-rows: 22rem auto auto; } }
+@media (max-width: 850px) { .design-project { height: auto; overflow: visible; } .design-project > .design-project__body { flex: none; } .space3d-part { grid-template-rows: 22rem auto auto; } }
 
 /* Physics panels live in the inspector column: no box in a box, one column, long lists scroll inside. */
 .design-project__inspector { container: design-inspector / inline-size; }
@@ -486,7 +489,6 @@
   .design-project__viewport-heading { flex-wrap: wrap; gap: .3rem .8rem; }
 }
 @container design-page (max-width: 62rem) {
-  /* The activity pill sits in this corner: the version goes under it. */
-  .design-project__header { grid-template-columns: minmax(4rem, .5fr) auto minmax(8.5rem, 1fr); column-gap: .75rem; }
-  .design-project__version { align-self: end; max-width: 100%; margin-inline-end: 0; }
+  /* The activity pill sits in this corner: its room stays reserved beside the version. */
+  .design-project__header { grid-template-columns: minmax(4rem, .5fr) auto minmax(calc(var(--activity-control-reserve, 9.5rem) + 4.5rem), 1fr); column-gap: .75rem; }
 }

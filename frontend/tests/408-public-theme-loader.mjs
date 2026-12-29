@@ -126,7 +126,7 @@ theme.applyStoredVisualPreferences();
 assert.equal(rootDataset.textScale, "150");
 assert.equal(rootStyleMap.get("--jarvis-text-scale"), "1.5");
 
-// Default theme mode never injects external stylesheet even when backend has one available
+// An explicit default theme mode never injects external stylesheet even when backend has one available
 const availableDescriptor = {
   configured: true,
   available: true,
@@ -137,7 +137,8 @@ const availableDescriptor = {
   presence_module: "/system/theme/assets/presence.mjs",
   fallback_reason: null
 };
-assert.equal(theme.readThemeModePreference(), "default");
+theme.writeThemeModePreference("default");
+assert.equal(theme.readThemeModePreference(), "default", "an explicit built-in choice is respected");
 const defaultState = await theme.syncExternalTheme({ loadDescriptor: async () => availableDescriptor });
 assert.equal(defaultState.active, false);
 assert.equal(defaultState.presenceModuleUrl, null);
