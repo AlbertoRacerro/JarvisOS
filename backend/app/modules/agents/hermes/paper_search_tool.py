@@ -523,12 +523,18 @@ def execute_paper_search(
     workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute bounded public paper search across OpenAlex, Semantic Scholar, Europe PMC and/or Crossref."""
-    from app.modules.consult.outgoing_query import NOT_CHECKED, NOT_CHECKED_MESSAGE, prepare_outgoing_query
+    from app.modules.consult.outgoing_query import (
+        NOT_CHECKED,
+        NOT_CHECKED_MESSAGE,
+        NOTHING_LEFT,
+        NOTHING_LEFT_MESSAGE,
+        prepare_outgoing_query,
+    )
 
     outgoing = prepare_outgoing_query(query, workspace_id)
     if outgoing.text is None:
-        return {"error": "egress_blocked_private_content", "reason_code": NOT_CHECKED, "message": NOT_CHECKED_MESSAGE,
-                "papers": [], "count": 0}
+        code, message = (NOTHING_LEFT, NOTHING_LEFT_MESSAGE) if outgoing.removed else (NOT_CHECKED, NOT_CHECKED_MESSAGE)
+        return {"error": "egress_blocked_private_content", "reason_code": code, "message": message, "papers": [], "count": 0}
     query = outgoing.text
     cleaned_query = query.strip()
     if not cleaned_query or len(cleaned_query) > MAX_QUERY_CHARS:

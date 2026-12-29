@@ -1,7 +1,8 @@
 """After an answer with numbers estimated in the head: recalculate them with Python and question the assumptions.
 
-The answer is already on the screen. The user's next message always comes first: it interrupts the check, which starts
-again once the model is free. What the check finds stands under the answer and is told to the model in the next question.
+The answer is already on the screen. The user's next message always comes first and ends the check for good: checks kept for
+later piled up, and held the only model for a quarter of an hour after a conversation. What a check finds stands under the
+answer and is told to the model in the next question.
 """
 
 from __future__ import annotations
@@ -79,7 +80,7 @@ class NumberFinding(BaseModel):
 
 
 class NumberCheckRead(BaseModel):
-    """`stopped`: the server was restarted before the end; `failed`: the model or its script gave nothing usable."""
+    """`stopped`: another question or a restart came before the end; `failed`: the model or its script gave nothing usable."""
 
     state: Literal["running", "done", "failed", "stopped"]
     conclusion_holds: bool | None = None
@@ -98,7 +99,6 @@ class _Job:
     answer: str
     runner: Callable[..., Any]
     data: str = ""
-    interruptions: int = 0
 
 
 class _Interrupted(Exception):
@@ -123,6 +123,10 @@ def user_turn() -> Iterator[None]:
         _users += 1
         _asked += 1
         _interrupted = _current is not None
+        dropped = list(_waiting)
+        _waiting.clear()
+    for job in dropped:
+        _close(job, NumberCheckRead(state="stopped"))
     if _interrupted and not abort_request(SESSION):  # its request may be about to start
         threading.Thread(target=_abort_current, daemon=True).start()
     abort_request(BEHIND_SESSION)
@@ -212,21 +216,21 @@ def _work() -> None:
             job = _current = _waiting.popleft()
             _interrupted = False
         try:
-            result: NumberCheckRead | None = _check(job)
+            result = _check(job)
         except _Interrupted:
-            job.interruptions += 1
-            result = NumberCheckRead(state="stopped") if job.interruptions >= MAX_INTERRUPTIONS else None
+            result = NumberCheckRead(state="stopped")
         except Exception as exc:  # noqa: BLE001 - the answer stands; only its check is missing
             logger.warning("Number check of %s failed: %s", job.interaction_id, type(exc).__name__)
-            result = NumberCheckRead(state="failed")
+            result = NumberCheckRead(state="stopped" if _interrupted else "failed")
         with _state:
-            if result is None:
-                _waiting.appendleft(job)
             _current = None
-        if result is not None:
-            _record(job.interaction_id, job.workspace_id, result)
-            with _state:
-                _open.discard(job.interaction_id)
+        _close(job, result)
+
+
+def _close(job: _Job, result: NumberCheckRead) -> None:
+    _record(job.interaction_id, job.workspace_id, result)
+    with _state:
+        _open.discard(job.interaction_id)
 
 
 def _ask(job: _Job, prompt: str, schema: dict[str, object] | None = None, effort: str = "low") -> str:

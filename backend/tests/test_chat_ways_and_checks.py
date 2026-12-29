@@ -330,7 +330,7 @@ def test_a_word_from_the_user_is_heard_while_the_ways_are_read(monkeypatch: pyte
     assert worker.read_ways("ideas?", "i1") == ["explore"] and heard == [True] and worker.waiting_notes == ["not so"]
 
 
-def test_the_users_question_interrupts_the_check_which_then_starts_again(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_users_question_ends_the_checks_of_earlier_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.modules.agents.hermes.calc_run_tool.run_script", lambda code: ("P 50 W", True))
     asking, free, calls = threading.Event(), threading.Event(), []
 
@@ -341,15 +341,17 @@ def test_the_users_question_interrupts_the_check_which_then_starts_again(monkeyp
             free.wait(5)
         return _reply(_POINTS if "structured_output_schema" in request else "```python\nx\n```")
 
-    interaction = _ask("Which pump", _thread())
-    assert _schedule(interaction.id, runner) and asking.wait(5)
+    first, second, last = (_ask("Which pump", _thread()) for _ in range(3))
+    assert _schedule(first.id, runner) and asking.wait(5) and _schedule(second.id, runner)
     with checks.user_turn():
         free.set()
-        time.sleep(0.2)
+        _wait(first.id, "stopped")
+        _wait(second.id, "stopped")
         assert len(calls) == 1  # nothing is asked while the user waits for an answer
     assert calls[0]["max_output_tokens"] == checks.BEHIND_TOKENS and calls[0]["metadata"]["keeps_limit"] == "true"
-    _wait(interaction.id, "done")
-    assert len(calls) == 3
+    assert _schedule(last.id, runner)
+    _wait(last.id, "done")
+    assert len(calls) == 3  # one abandoned, two for the last answer, none again for the earlier ones
 
 
 def test_a_check_lost_with_the_server_is_not_shown_as_running() -> None:

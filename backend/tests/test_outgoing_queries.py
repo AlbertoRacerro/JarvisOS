@@ -177,3 +177,23 @@ def test_searches_asked_together_are_checked_one_after_the_other() -> None:
     for thread in asked:
         thread.join(5)
     assert sorted(map(str, found)) == ["fouling", "pump choice", "wave loads"] and at_once == [1, 1, 1]
+
+
+def test_an_ordinary_query_leaves_whole_whatever_the_model_proposes_to_cut(monkeypatch) -> None:
+    seen: list[dict] = []
+
+    def answers(tells: bool):
+        def run(**request):
+            seen.append(request)
+            return SimpleNamespace(response=SimpleNamespace(text=json.dumps(
+                {"tells_the_design": tells, "changes": [{"cut": "EPDM vs NBR seal lifetime", "put": ""}]})))
+        return run
+
+    kept = prepare_outgoing_query("EPDM vs NBR seal lifetime", "w", runner=answers(False))
+    assert kept.text == "EPDM vs NBR seal lifetime" and not kept.removed
+    assert list(seen[0]["structured_output_schema"]["properties"]) == ["tells_the_design", "changes"]  # decided first
+
+    monkeypatch.setattr(outgoing_query, "run_ai_task", answers(True))
+    monkeypatch.setattr(mcp_server, "managed_search", lambda *_a: pytest.fail("a private query left"))
+    refused = mcp_server.execute_web_search("EPDM vs NBR seal lifetime", workspace_id="w")
+    assert refused["error"] == f"search_guard_blocked:{outgoing_query.NOTHING_LEFT}"  # and not "it did not answer"

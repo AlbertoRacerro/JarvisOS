@@ -28,6 +28,10 @@ NOT_CHECKED_MESSAGE = (
     "The local model that checks what leaves this computer did not answer, so nothing was searched. "
     "Try once more; if it happens again, go on without the web and say so."
 )
+NOTHING_LEFT = "outgoing_all_private"
+NOTHING_LEFT_MESSAGE = (
+    "Nothing was searched: the whole query described this project. Ask for the general problem or kind of device instead."
+)
 _LOCAL_ROUTE = "local:llamacpp"
 # A second request of the same session ends the first, so searches asked together used to refuse each other.
 _one_check = threading.Lock()
@@ -52,6 +56,9 @@ _INSTRUCTIONS = (
     "- Look at the queries already sent: cut only a detail of the design that would complete its picture, never a field.\n"
     "`cut`: the exact words of the query to take away. `put`: what goes in their place, usually empty; a wider range, or a "
     "more general word. Never add anything the query does not say."
+    "\n\nFirst `tells_the_design`: true only if the query itself describes how this project's own device is made or works, even "
+    "one solution of its own (a part doing an unusual job), or holds one of its names. False for a product, a software, a model, a material, a standard, a method, a general phenomenon or kind "
+    "of device, also when the project uses it. When it is false, `changes` is empty."
 )
 _SCHEMA: dict[str, object] = {
     "type": "object",
@@ -59,6 +66,11 @@ _SCHEMA: dict[str, object] = {
         "type": "object", "properties": {"cut": {"type": "string"}, "put": {"type": "string"}},
         "required": ["cut", "put"], "additionalProperties": False}}},
     "required": ["changes"], "additionalProperties": False,
+}
+# Asked only for the pieces to cut, a small model always finds some: "EPDM vs NBR seal lifetime" lost both materials.
+_QUERY_SCHEMA: dict[str, object] = {
+    **_SCHEMA, "properties": {"tells_the_design": {"type": "boolean"}, **_SCHEMA["properties"]},  # type: ignore[dict-item]
+    "required": ["tells_the_design", "changes"],
 }
 _QUESTION_INSTRUCTIONS = (
     "A private engineering project asks outside experts a general question. It goes to outside companies, which keep it. "
@@ -109,7 +121,7 @@ _TOKEN = re.compile(r"[^\W_]+")
 
 @dataclass(frozen=True)
 class OutgoingQuery:
-    """`text` is None when it could not be checked, and then nothing may leave."""
+    """`text` is None when nothing may leave: it could not be checked, or, with `removed`, all of it was private."""
 
     text: str | None
     removed: str = ""
@@ -342,11 +354,13 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
         try:
             with _one_check:
                 outcome = (runner or run_ai_task)(user_prompt=prompt, task_kind="general", route_class=_LOCAL_ROUTE, workspace_id=workspace_id,
-                                 max_output_tokens=answer_tokens, temperature=0.0, structured_output_schema=_SCHEMA,
+                                 max_output_tokens=answer_tokens, temperature=0.0,
+                                 structured_output_schema=_QUERY_SCHEMA if show_sheet else _SCHEMA,
                                  metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query", "give_up_after_s": 120})
             response = outcome.response
             answer = json.loads(response.text or "" if response is not None else "")
-            text, done = _apply(query, answer["changes"], f"{sheet} {read_here} {' '.join(private_words)}")
+            changes = answer["changes"] if answer.get("tells_the_design", True) else []
+            text, done = _apply(query, changes, f"{sheet} {read_here} {' '.join(private_words)}")
         except Exception as exc:  # noqa: BLE001 - asked once more, then nothing leaves
             logger.warning("Outgoing query not checked: %s", type(exc).__name__)
             continue

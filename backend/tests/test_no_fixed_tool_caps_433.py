@@ -421,3 +421,27 @@ def test_a_conversation_that_reads_for_long_hears_it_once_per_step(monkeypatch: 
         worker._handle_relay({"type": "relay_request", "id": "r", "session_ref": SESSION.model_dump(mode="json"),
                               "task_kind": "general", "messages": [{"role": "user", "content": "q"}], "tools": [tool]})
     assert heard == [0] * ENOUGH_READING_STEPS + [1, 1]
+
+
+def test_a_conversation_whose_calls_give_nothing_new_ends_in_plain_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = _memory_db()
+    monkeypatch.setattr(sup_mod, "open_sqlite_connection", lambda: _existing_conn(conn))
+    asked: list[str] = []
+
+    def inference(envelope: Any, **_kwargs: Any) -> dict[str, Any]:
+        asked.append(envelope.prompt)
+        return {"status": "success", "text": "Answer: done"}
+
+    monkeypatch.setattr(sup_mod, "run_governed_inference", inference)
+    for conversation in (True, False):
+        worker = HermesSupervisor("unused", runner=MagicMock())
+        worker.session, worker.active_role_route = SESSION, "local:llamacpp"
+        worker.route_for_role = lambda _role: "local:llamacpp"
+        worker.turn_conversation, worker.active_interaction_id = conversation, "first"
+        monkeypatch.setattr(worker, "_send", lambda _frame: None)
+        worker._handle_relay({"type": "relay_request", "id": "r", "session_ref": SESSION.model_dump(mode="json"),
+                              "task_kind": "general", "tools": [], "metadata": {"reasoning_phase": "final", "stall_detected": True},
+                              "messages": [{"role": "user", "content": "q"}, {"role": "user", "content": STALL_NOTICE_MESSAGE}]})
+    talk, analysis = asked
+    assert "`Caveats:`" not in talk and "say in one line what you could not get" in talk and "q" in talk
+    assert STALL_NOTICE_MESSAGE in analysis

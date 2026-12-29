@@ -74,6 +74,7 @@ from app.modules.agents.hermes.ways import (
     CONVERSATION_FINAL,
     CONVERSATION_LANGUAGE,
     CONVERSATION_RULES,
+    CONVERSATION_STALLED,
     ENOUGH_READING,
     ENOUGH_READING_STEPS,
     ENOUGH_SEARCHING,
@@ -2578,6 +2579,9 @@ class HermesSupervisor:
             elif is_stall_final:
                 frame["tools"] = []
                 frame["allowed_tools"] = []
+                if self.turn_conversation and frame_meta.get("stall_detected") and isinstance(frame.get("messages"), list):
+                    # Its last message asks for the fixed form of an analysis: in a conversation, plain words.
+                    frame["messages"] = [*frame["messages"][:-1], {"role": "user", "content": CONVERSATION_STALLED}]
             elif self._apply_sage_overlap_restriction(frame):
                 pass
             elif (answering and self.turn_conversation and "source" in self.turn_ways
