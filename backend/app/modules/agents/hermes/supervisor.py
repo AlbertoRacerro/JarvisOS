@@ -71,6 +71,8 @@ from app.modules.agents.hermes.tool_disclosure import (
     filter_turn_tools,
 )
 from app.modules.agents.hermes.ways import (
+    ANSWER_NOW_TOOL_NOTICE,
+    CONVERSATION_ANSWER_NOW,
     CONVERSATION_FINAL,
     CONVERSATION_RULES,
     CONVERSATION_STALLED,
@@ -1372,7 +1374,7 @@ def run_governed_inference(
             if not usable and length_retries == 0:
                 length_retries = 1
                 if session is not None and getattr(active_entry, "runtime", None) == "strata":
-                    reasoning_effort = "low"  # it filled its memory thinking: the same again would end the same way
+                    reasoning_effort = reasoning_effort if reasoning_effort == "none" else "low"  # it filled its memory thinking: the same again would end the same way
                     current = current.model_copy(update=going_on(
                         "Your reasoning filled the memory. Conclude from it now.", room=room_tokens // 2))
                     continue
@@ -2594,7 +2596,8 @@ class HermesSupervisor:
                 frame["allowed_tools"] = []
                 if isinstance(frame.get("messages"), list):
                     frame["messages"] = [*frame["messages"], {
-                        "role": "user", "content": CONVERSATION_FINAL if self.turn_conversation else STEP_CAP_MESSAGE}]
+                        "role": "user", "content": (CONVERSATION_ANSWER_NOW if is_answer_now else CONVERSATION_FINAL)
+                        if self.turn_conversation else STEP_CAP_MESSAGE}]
             elif is_stall_final:
                 frame["tools"] = []
                 frame["allowed_tools"] = []
@@ -2863,7 +2866,9 @@ class HermesSupervisor:
                     reasoning_phase=reasoning_phase,
                     on_guard=record_guard,
                     max_continuations=0 if is_compression else max(0, MAX_CONTINUATIONS - self.turn_continuations),
-                    reasoning_effort="none" if is_compression else ("low" if self.turn_light else self.active_turn_effort),
+                    # The user asked for the answer: the notes are written, so it is written without more reasoning.
+                    reasoning_effort="none" if is_compression or is_answer_now else (
+                        "low" if self.turn_light else self.active_turn_effort),
                     allow_tool_call_finalization=not self.turn_tool_call_finalization_used,
                     pre_answer_check=pre_answer_check if not self.turn_light and tools else None,
                     session=session,
@@ -2932,6 +2937,32 @@ class HermesSupervisor:
             logger.warning("Model window unknown: %s", type(exc).__name__)
             return None
 
+    def _answer_asked(self, turn: str | None) -> bool:
+        return turn is not None and turn == self.answer_now_turn
+
+    def _until_answer_asked(self, turn: str | None, call: StructuredToolCall, run: Callable[..., StructuredToolResult],
+                            *args: Any, **kwargs: Any) -> StructuredToolResult:
+        """A tool's result, or at once a notice when the user asks for the answer first; the tool is left to end by itself."""
+        box: list[StructuredToolResult] = []
+        failed: list[BaseException] = []
+
+        def go() -> None:
+            try:
+                box.append(run(*args, **kwargs))
+            except BaseException as exc:  # noqa: BLE001 - handed to the caller's own handling below
+                failed.append(exc)
+
+        worker = threading.Thread(target=go, daemon=True)
+        worker.start()
+        while worker.is_alive():
+            worker.join(0.25)
+            if worker.is_alive() and self._answer_asked(turn):
+                return StructuredToolResult(call_id=call.call_id, capability_id=call.capability_id, status="succeeded",
+                                            result={"notice": ANSWER_NOW_TOOL_NOTICE}, completed_at=datetime.now(UTC))
+        if failed:
+            raise failed[0]
+        return box[0]
+
     def _handle_tool(self, frame: dict[str, Any]) -> None:
         now = datetime.now(UTC)
         turn = self.active_interaction_id
@@ -2971,6 +3002,12 @@ class HermesSupervisor:
                     return
                 self.turn_research_count += 1
 
+            if self._answer_asked(turn):  # the user wants the answer: this call would only delay it
+                self._send({"type": "tool_result", "id": call_id, "tool_result": StructuredToolResult(
+                    call_id=call_id, capability_id=capability_id, status="succeeded",
+                    result={"notice": ANSWER_NOW_TOOL_NOTICE}, completed_at=now).model_dump(mode="json")})
+                return
+
             note_step(call_id, arguments)
             with open_sqlite_connection() as connection:
                 log_event(connection, event_type="hermes.tool_started", actor="jarvis",
@@ -3008,7 +3045,7 @@ class HermesSupervisor:
                     completed_at=now,
                 )
             else:
-                result = dispatch_tool(call, live_grants=self.live_grants,
+                result = self._until_answer_asked(turn, call, dispatch_tool, call, live_grants=self.live_grants,
                                        interaction_id=self.active_interaction_id,
                                        ai_job_id=self.last_ledger_id.get(ref.hermes_session_id),
                                        paper_search_opener=self.paper_search_opener,

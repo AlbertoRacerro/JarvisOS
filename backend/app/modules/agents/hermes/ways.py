@@ -118,6 +118,10 @@ CONVERSATION_RULES = (
     "and what is worth a look."
 )
 CONVERSATION_FINAL = "Give your answer now with what you have."
+CONVERSATION_ANSWER_NOW = (  # the user pressed the button: the notes are written, so the answer is too
+    "I want the answer now. Write it from everything you found so far, in the usual form and in the language of my message. "
+    "Do not think again and do not call tools.")
+ANSWER_NOW_TOOL_NOTICE = "Not run: the user asked for the answer now."
 CONVERSATION_STALLED = "The last calls returned the same thing as before. Give your answer with what you have."
 
 # What this message needs at hand. Read from its meaning, in any language: a list of words only ever knows its own.
