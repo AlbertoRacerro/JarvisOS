@@ -1474,6 +1474,9 @@ class Worker:
         with suppress(Exception):  # the slow part of the first message; what is wrong with it shows there
             import_module("run_agent")
             import_module("tools.mcp_tool_discovery")
+            from app.modules.agents.hermes.kept_results import say_how_to_open
+
+            say_how_to_open(import_module("tools.results"))
         for line in sys.stdin:
             frame: dict[str, Any] = {}
             try:

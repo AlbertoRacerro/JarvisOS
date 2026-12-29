@@ -40,6 +40,8 @@ from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCal
 
 MAX_URL_LENGTH = 1024
 MAX_SEARCH_TERM_LENGTH = 160
+PASSAGE_CHARS = 1_000  # a page asked for something: the pieces it is looked for in, and how many come back
+MAX_PASSAGES = 10
 MAX_TEXT_CHARS = 40_000  # one reading; the page goes on from next_start
 MAX_STDOUT_BYTES = 2 * 1024 * 1024  # 2 MB cap
 CHROMIUM_TIMEOUT_SECONDS = 20.0
@@ -637,6 +639,15 @@ def find_chromium_binary() -> str | None:
     return valid[0]
 
 
+def _passages(text: str, term: str) -> str:
+    """The stretches of a page that hold most of the words looked for, in page order; empty when none does."""
+    words = {word for word in re.findall(r"\w[\w.\-]*\w", term.lower()) if len(word) > 2}
+    pieces = [text[at:at + PASSAGE_CHARS] for at in range(0, len(text), PASSAGE_CHARS)]
+    found = [sum(word in piece.lower() for word in words) for piece in pieces]
+    best = sorted((at for at in range(len(pieces)) if found[at]), key=lambda at: (-found[at], at))[:MAX_PASSAGES]
+    return "\n\n[...]\n\n".join(pieces[at] for at in sorted(best))
+
+
 def _process_text_and_search_term(
     text: str, search_term: str | None, max_chars: int = MAX_TEXT_CHARS
 ) -> tuple[str, bool]:
@@ -659,8 +670,11 @@ def _process_text_and_search_term(
         matches.append(idx)
         pos = idx + len(term_lower)
 
+    passages = "" if matches else _passages(text, term)
+    if passages:
+        return passages[:max_chars], len(passages) < len(text)
     if not matches:
-        # Search term not present; return top of page bounded to max_chars
+        # Not one of its words is there: return the top of the page, bounded to max_chars
         if len(text) <= max_chars:
             return text, False
         return text[:max_chars], True

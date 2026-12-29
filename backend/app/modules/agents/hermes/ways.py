@@ -339,7 +339,7 @@ def interaction_follow(connection: sqlite3.Connection, interaction_id: str) -> l
 # In every conversation, whatever its message was understood to need: without the right one to read with, a model looks for
 # the answer in forty wrong places. The order never changes, so what the engine has read of them stays read.
 ALWAYS_AT_HAND = ("python", "shell", "repo_read", "dev_read", "knowledge_read", "memory_read", "records_read", "web_search",
-                  "browser_page_read")
+                  "browser_page_read", "consult_read")
 
 
 def thread_needs(connection: sqlite3.Connection, thread_id: str) -> list[str]:
