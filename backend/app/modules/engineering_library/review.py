@@ -55,7 +55,9 @@ def compare(entry: dict[str, Any], rewrite: Any) -> dict[str, Any]:
     original = registry.get_function(entry)
     target = entry["gives"][0]["name"]
     worst, used = 0.0, 0
-    for row in sample(entry):
+    for row in sample(entry, POINTS * 10):  # more rows than needed: those the function refuses (see its messages) are skipped
+        if used >= POINTS:
+            break
         try:
             a, b = original(**row), rewrite(**row)
         except (ValueError, ZeroDivisionError, OverflowError, TypeError):

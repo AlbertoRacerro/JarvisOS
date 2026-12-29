@@ -19,7 +19,7 @@ how = "equations read on the web page named in each source (checalc.com agitator
 [[entry]]
 id = "impeller-reynolds"
 title = "Impeller Reynolds number of a stirred vessel, Re = rho N Di^2 / mu"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "definition"
 gives = [{ name = "Re_i", unit = "1", what = "impeller Reynolds number" }]
@@ -43,7 +43,7 @@ examples = [
 [[entry]]
 id = "impeller-power-from-power-number"
 title = "Power drawn by an impeller from the power number, P = Np rho N^3 Di^5"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "definition"
 gives = [{ name = "Pw", unit = "W", what = "power transmitted to the liquid by the impeller" }]
@@ -91,7 +91,7 @@ examples = [
 
 [[entry]]
 id = "power-number-turbulent-pbt45"
-title = "Power number of a 45-degree pitched-blade turbine in the turbulent regime (typical 1.25, range 1-1.5)"
+title = "Power number of a 45-degree 4-blade pitched-blade turbine in the turbulent regime (typical 1.25, range 1-1.5)"
 level = "reviewed"
 author = "claude-sonnet-5.6 builder session"
 basis = "data"
@@ -106,9 +106,10 @@ ranges = [{ on = "Re_i", min = 10000, note = "turbulent regime of the table" }]
 accuracy = "A range, not a number: 1-1.5 between sources and geometries; the entry returns its middle and both ends"
 words_en = "power number pitched blade turbine PBT 45 degree axial mixed flow impeller turbulent Np stirred tank agitator"
 words_it = "numero di potenza turbina a pale inclinate 45 gradi girante assiale flusso misto turbolento Np serbatoio agitato"
-pitfalls = "Mixed/axial flow, 45-degree blades. Fully baffled vessel, turbulent flow (impeller Re above about 10000); a vessel without baffles, aeration, solids or a different D/T or clearance changes Np."
+pitfalls = "Mixed/axial flow, 45-degree blades, FOUR blades, D/T = 1/3: Fort and Jirout (2011, table 1, opened) measured 1.29 for 4 blades but 1.65 for 6 blades, which is ABOVE this range; a different blade count, blade width or pitch angle changes Np. Fully baffled vessel, turbulent flow (impeller Re above about 10000); a vessel without baffles, aeration, solids or a different D/T or clearance changes Np."
 source = [
   { author = "checalc.com", year = 2026, title = "Mastering Agitator Design, Impeller Selection, and Scale-Up", ref = "https://checalc.com/agitator_guide.html", eq = "section 2 table, turbulent Np ranges by impeller", opened = true, via = "page read on the web, 2026-12-29" },
+  { author = "Fort and Jirout", year = 2011, title = "Chem. Process Eng. 32(4):311-319", ref = "Table 1 of the paper (opened on the web)", eq = "Po = 1.29 for 4 PBT 45 and 1.65 for 6 PBT 45, H/T = 1, D/T = 1/3, baffled", opened = true, via = "table read from the paper text, 2026-12-29" },
 ]
 examples = [
   { inputs = { Re_i = 100000.0, rho = 1000.0, N = 2.0, Di = 0.3 }, expect = { Np = 1.25, Np_min = 1.0, Np_max = 1.5, Pw = 24.299999999999994 }, tol = 1e-09, kind = "by-hand", origin = "middle of 1-1.5 and P = Np rho N^3 Di^5 by hand" },
@@ -141,7 +142,7 @@ examples = [
 
 [[entry]]
 id = "power-number-turbulent-hydrofoil"
-title = "Power number of a hydrofoil impeller in the turbulent regime (typical 0.275, range 0.2-0.35)"
+title = "Power number of a low-power hydrofoil impeller (A310 type) in the turbulent regime (typical 0.275, range 0.2-0.35)"
 level = "reviewed"
 author = "claude-sonnet-5.6 builder session"
 basis = "data"
@@ -156,9 +157,10 @@ ranges = [{ on = "Re_i", min = 10000, note = "turbulent regime of the table" }]
 accuracy = "A range, not a number: 0.2-0.35 between sources and geometries; the entry returns its middle and both ends"
 words_en = "power number hydrofoil impeller axial low power Np turbulent stirred tank agitator A310"
 words_it = "numero di potenza girante a profilo idrodinamico assiale basso consumo Np turbolento serbatoio agitato A310"
-pitfalls = "Low-power axial hydrofoil. Fully baffled vessel, turbulent flow (impeller Re above about 10000); a vessel without baffles, aeration, solids or a different D/T or clearance changes Np."
+pitfalls = "Low-power axial hydrofoil of the A310 type ONLY; other high-efficiency axial impellers measured by Fort and Jirout (2011, table 1, opened) have Np of 0.65-0.9, well above this range. Fully baffled vessel, turbulent flow (impeller Re above about 10000); a vessel without baffles, aeration, solids or a different D/T or clearance changes Np."
 source = [
   { author = "checalc.com", year = 2026, title = "Mastering Agitator Design, Impeller Selection, and Scale-Up", ref = "https://checalc.com/agitator_guide.html", eq = "section 2 table, turbulent Np ranges by impeller", opened = true, via = "page read on the web, 2026-12-29" },
+  { author = "Fort and Jirout", year = 2011, title = "Chem. Process Eng. 32(4):311-319", ref = "Table 1 of the paper (opened on the web)", eq = "Po = 0.646 to 0.905 for the TX 335, TX 445 and TX 535 axial impellers, H/T = 1, D/T = 1/3, baffled", opened = true, via = "table read from the paper text, 2026-12-29" },
 ]
 examples = [
   { inputs = { Re_i = 100000.0, rho = 1000.0, N = 2.0, Di = 0.3 }, expect = { Np = 0.275, Np_min = 0.2, Np_max = 0.35, Pw = 5.345999999999999 }, tol = 1e-09, kind = "by-hand", origin = "middle of 0.2-0.35 and P = Np rho N^3 Di^5 by hand" },
@@ -167,7 +169,7 @@ examples = [
 [[entry]]
 id = "power-number-laminar"
 title = "Power number in the laminar regime, Np = Kp / Re (impeller Re below about 10)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "Np", unit = "1", what = "power number in laminar flow" }]
@@ -191,7 +193,7 @@ examples = [
 [[entry]]
 id = "impeller-tip-speed"
 title = "Impeller tip speed, v_tip = pi N Di"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "definition"
 gives = [{ name = "v_tip", unit = "m/s", what = "peripheral speed of the impeller tip" }]
@@ -240,7 +242,7 @@ examples = [
 [[entry]]
 id = "shear-rate-metzner-otto"
 title = "Average shear rate of an impeller, Metzner-Otto: gamma = Ks N (and the apparent viscosity of a power-law fluid)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "semi-empirical"
 gives = [{ name = "gamma_avg", unit = "1/s", what = "average shear rate of the impeller" }, { name = "mu_app", unit = "Pa*s", what = "apparent viscosity K gamma^(n-1), only when K_cons and n_flow are given" }]
@@ -264,7 +266,7 @@ examples = [
 [[entry]]
 id = "impeller-reynolds-power-law"
 title = "Impeller Reynolds number of a power-law (shear-thinning) fluid, Metzner-Otto"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "semi-empirical"
 gives = [{ name = "Re_MO", unit = "1", what = "impeller Reynolds number with the apparent viscosity at the Metzner-Otto shear rate" }]
@@ -292,19 +294,20 @@ title = "Blend (mixing) time in a turbulent stirred vessel, theta_95 = 5.2 / (Np
 level = "reviewed"
 author = "claude-sonnet-5.6 builder session"
 basis = "semi-empirical"
-gives = [{ name = "theta_mix", unit = "s", what = "time to reach the stated homogeneity" }, { name = "Re_i", unit = "1", what = "impeller Reynolds number" }, { name = "regime_constant", unit = "1", what = "Np^(1/3) Re_i, must be above 6370 for the turbulent form" }]
+gives = [{ name = "theta_mix", unit = "s", what = "time to reach the stated homogeneity" }, { name = "Re_i", unit = "1", what = "impeller Reynolds number" }, { name = "regime_constant", unit = "1", what = "Np^(1/3) Re_i, must be above 6370 for the turbulent form" }, { name = "H_over_T", unit = "1", what = "liquid height over vessel diameter, 1 in the printed form" }]
 filters = { quantity = ["agitator-power", "blending"], geometry = ["stirred-tank"], regime = ["turbulent"] }
 equation = "theta_mix = 5.2 D_vessel^1.5 H_liq^0.5 log(1 - homogeneity)/(log(0.05) Np^(1/3) N Di^2)"
 function = "stirred.blend_time_turbulent"
 inputs = [{ symbol = "rho", unit = "kg/m^3", def = "" }, { symbol = "mu", unit = "Pa*s", def = "" }, { symbol = "N", unit = "1/s", def = "" }, { symbol = "Np", unit = "1", def = "" }, { symbol = "D_vessel", unit = "m", def = "" }, { symbol = "H_liq", unit = "m", def = "" }, { symbol = "Di", unit = "m", def = "" }, { symbol = "homogeneity", unit = "1", def = "Default 0.95 (95 % homogeneity).", default = 0.95 }]
 requires = [{ on = "rho", min = 1e-09, note = "must be positive" }, { on = "mu", min = 1e-09, note = "must be positive" }, { on = "N", min = 1e-09, note = "must be positive" }, { on = "Np", min = 1e-09, note = "must be positive" }, { on = "D_vessel", min = 1e-09, note = "must be positive" }, { on = "H_liq", min = 1e-09, note = "must be positive" }, { on = "Di", min = 1e-09, note = "must be positive" }, { on = "homogeneity", min = 1e-09, max = 0.999999, note = "a fraction between 0 and 1" }]
-ranges = [{ on = "regime_constant", min = 6370, note = "turbulent form of the fluids implementation" }]
+ranges = [{ on = "regime_constant", min = 6370, note = "turbulent form of the fluids implementation" }, { on = "H_over_T", min = 0.9, max = 1.1, note = "the printed correlation is for H = T; the H factor has only the fluids docstring behind it" }]
 accuracy = "A correlation: expect +-20-30 %; it holds for baffled turbulent vessels"
 words_en = "blend time mixing time homogeneity stirred tank Grenville Fo 5.2 turbulent agitator tracer 95 percent"
 words_it = "tempo di miscelazione tempo di omogeneizzazione serbatoio agitato Grenville turbolento agitatore tracciante 95 per cento"
-pitfalls = "Turbulent, baffled vessel only (regime constant Np^(1/3) Re_i above 6370); below it use the laminar/transition form of the source (not in this entry). Liquid height H is used as written by fluids; the common form assumes H = T. Other homogeneity levels are scaled by ln(1-x)/ln(0.05)."
+pitfalls = "Turbulent, baffled vessel only (regime constant Np^(1/3) Re_i above 6370); below it use the laminar/transition form of the source (not in this entry). The printed correlation (Fort and Jirout 2011, eq. 1, opened) is for H/T = 1; the factor (H/T)^0.5 that this entry applies for other heights is ONLY in the fluids docstring and was not found in the Handbook, so away from H = T (flagged by the range on H_over_T) treat the result as an extrapolation. Fort and Jirout give the constant 5.20 with a standard deviation of 10 %. Other homogeneity levels are scaled by ln(1-x)/ln(0.05)."
 source = [
   { author = "Paul, Atiemo-Obeng and Kresta", year = 2004, title = "Handbook of Industrial Mixing: Science and Practice", ref = "Wiley (book), as cited in the fluids 1.3.1 docstring of agitator_time_homogeneous", eq = "Fo = 5.2/(Np^(1/3) Re_imp), turbulent; time = rho T^1.5 sqrt(H) Fo/mu", opened = true, via = "equations and code read in the fluids 1.3.1 docstring and source; the book was not opened" },
+  { author = "Fort and Jirout", year = 2011, title = "Chem. Process Eng. 32(4):311-319", ref = "Eq. 1 of the paper (opened on the web)", eq = "n theta Po^(1/3) (D/T)^2 = 5.20 for H/T = 1, standard deviation 10 %", opened = true, via = "equation read from the paper text, 2026-12-29" },
 ]
 examples = [
   { inputs = { rho = 1000.0, mu = 0.001, N = 2.0, Np = 5.0, D_vessel = 1.0, H_liq = 1.0, Di = 0.3333333333333333 }, expect = { theta_mix = 13.684403014836217 }, tol = 1e-09, kind = "by-hand", origin = "5.2 (T/D)^2/(Np^(1/3) N) with T = H = 1 m, D = T/3, by hand" },

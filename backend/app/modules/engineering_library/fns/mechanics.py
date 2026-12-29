@@ -97,6 +97,10 @@ def thin_sphere(P_int: float, D: float, t_wall: float) -> float:
 
 
 def thick_cylinder(P_int: float, r_in: float, r_out: float, r_at: float) -> dict[str, float]:
+    if not 0 < r_in < r_out:
+        raise ValueError(f"r_out ({r_out:g} m) must be larger than r_in ({r_in:g} m), and r_in positive")
+    if not r_in <= r_at <= r_out:
+        raise ValueError(f"r_at ({r_at:g} m) must lie in the wall, between r_in ({r_in:g} m) and r_out ({r_out:g} m)")
     k = P_int * r_in ** 2 / (r_out ** 2 - r_in ** 2)
     return {"sigma_hoop": k * (1 + r_out ** 2 / r_at ** 2), "sigma_radial": k * (1 - r_out ** 2 / r_at ** 2),
             "sigma_axial": k}

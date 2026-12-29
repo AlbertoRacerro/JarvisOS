@@ -191,7 +191,7 @@ examples = [
 [[entry]]
 id = "nu-petukhov-plain"
 title = "Nusselt number, turbulent tube flow, Petukhov-Kirillov-Popov, plain denominator 1.07 (Incropera eq 8.62, smooth tube)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "semi-empirical"
 gives = [{ name = "Nu", unit = "1", what = "Nusselt number on the inside diameter, smooth tube" }]

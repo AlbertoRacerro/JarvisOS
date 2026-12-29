@@ -395,3 +395,32 @@ def test_the_review_script_compares_an_independent_rewrite_and_records_only_a_pa
     assert review.main(["compare", "nu-dittus-boelter", str(bad), "f", "--who", "reader-b"]) == 1
     assert len(json.loads((tmp_path / "nu-dittus-boelter.json").read_text())) == 1
     assert review.main(["compare", "nu-dittus-boelter", str(good), "f", "--who", "claude-sonnet-5.6 builder session"]) == 2
+
+
+def test_geometry_that_cannot_exist_is_refused_with_a_clear_message():
+    got = evaluate.run(CATALOG.entries["k-sudden-expansion"], {"D_small": 0.2, "D_large": 0.1})
+    assert got["status"] == "error" and "D_large" in got["error"] and "larger" in got["error"]
+    got = evaluate.run(CATALOG.entries["thick-wall-cylinder-lame"], {"P_int": 1e6, "r_in": 0.05, "r_out": 0.08, "r_at": 0.1})
+    assert got["status"] == "error" and "between r_in" in got["error"]
+    got = evaluate.run(CATALOG.entries["thick-wall-cylinder-lame"], {"P_int": 1e6, "r_in": 0.08, "r_out": 0.05, "r_at": 0.06})
+    assert got["status"] == "error" and "r_out" in got["error"]
+
+
+def test_a_range_flags_the_value_and_never_blocks_it():
+    bend = evaluate.run(CATALOG.entries["k-bend-rounded-crane"], {"D": 0.1, "r_bend": 2.5, "bend_angle": 90.0})  # r/D = 25
+    assert bend["status"] == "ok" and bend["values"][0]["value"] > 0 and not bend["in_range"]
+    assert any(item["on"] == "r_over_D" for item in bend["outside_range"])
+    cylinder = evaluate.run(CATALOG.entries["nu-churchill-bernstein-cylinder"], {"Re": 0.1, "Pr": 0.5})  # Re Pr = 0.05
+    assert cylinder["status"] == "ok" and not cylinder["in_range"]
+    plate = evaluate.run(CATALOG.entries["nu-flat-plate-turbulent-schlichting"], {"Re": 2e7, "Pr": 0.7})
+    assert plate["status"] == "ok" and not plate["in_range"]
+    ft = evaluate.run(CATALOG.entries["ft-crane-fully-turbulent-friction-factor"], {"D": 2.0})
+    assert ft["status"] == "ok" and not ft["in_range"]
+
+
+def test_the_second_reading_of_the_new_entries_is_recorded_only_where_the_source_is_firm():
+    official = {e["id"] for e in ENTRIES if e["level"] == "official"}
+    assert {"k-sudden-expansion", "euler-critical-load", "nu-churchill-chu-vertical-plate"} <= official
+    for weak in ("k-bend-rounded-crane", "ft-crane-fully-turbulent-friction-factor", "k-sudden-contraction",
+                 "blend-time-turbulent", "power-number-turbulent-rushton", "k-entrance-sharp"):
+        assert CATALOG.entries[weak]["level"] == "reviewed", weak

@@ -19,7 +19,7 @@ how = "textbook identities (integral of y^2 dA) derived by hand; worked examples
 [[entry]]
 id = "section-rectangle"
 title = "Second moment of area of a rectangle about its centroidal axis, I = b h^3/12"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "I", unit = "m^4", what = "second moment of area about the axis parallel to b" }, { name = "S", unit = "m^3", what = "section modulus I/(h/2)" }, { name = "A_sec", unit = "m^2", what = "area" }]
@@ -43,7 +43,7 @@ examples = [
 [[entry]]
 id = "section-circle"
 title = "Second moment of area of a solid circular section, I = pi D^4/64 (and polar J = pi D^4/32)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "I", unit = "m^4", what = "second moment of area about a diameter" }, { name = "S", unit = "m^3", what = "section modulus I/(D/2)" }, { name = "A_sec", unit = "m^2", what = "area" }, { name = "J", unit = "m^4", what = "polar second moment" }]
@@ -67,7 +67,7 @@ examples = [
 [[entry]]
 id = "section-hollow-circle"
 title = "Second moment of area of a hollow circular section (tube), I = pi (Do^4 - Di^4)/64"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "I", unit = "m^4", what = "second moment of area about a diameter" }, { name = "S", unit = "m^3", what = "section modulus I/(Do/2)" }, { name = "A_sec", unit = "m^2", what = "area" }, { name = "J", unit = "m^4", what = "polar second moment" }]
@@ -91,7 +91,7 @@ examples = [
 [[entry]]
 id = "section-hollow-rectangle"
 title = "Second moment of area of a hollow rectangular (box) section, I = (b h^3 - b_in h_in^3)/12"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "I", unit = "m^4", what = "second moment of area about the axis parallel to b" }, { name = "S", unit = "m^3", what = "section modulus I/(h/2)" }, { name = "A_sec", unit = "m^2", what = "area" }]
@@ -115,7 +115,7 @@ examples = [
 [[entry]]
 id = "section-triangle"
 title = "Second moment of area of a triangle about its centroidal axis parallel to the base, I = b h^3/36"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "I", unit = "m^4", what = "second moment of area about the centroidal axis parallel to the base" }, { name = "S", unit = "m^3", what = "section modulus to the farthest fibre (2h/3 from the axis)" }, { name = "A_sec", unit = "m^2", what = "area" }]
@@ -139,7 +139,7 @@ examples = [
 [[entry]]
 id = "section-i-beam"
 title = "Second moment of area of a symmetric I-section, I = (b h^3 - (b - t_web)(h - 2 t_fl)^3)/12"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "I", unit = "m^4", what = "second moment of area about the strong (horizontal) axis" }, { name = "S", unit = "m^3", what = "section modulus I/(h/2)" }, { name = "A_sec", unit = "m^2", what = "area" }]
@@ -163,7 +163,7 @@ examples = [
 [[entry]]
 id = "parallel-axis-theorem"
 title = "Parallel axis theorem for the second moment of area, I = I_c + A d^2"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "I", unit = "m^4", what = "second moment of area about the parallel axis" }]

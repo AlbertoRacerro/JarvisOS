@@ -19,7 +19,7 @@ how = "formulas derived by integrating E I y'' = M(x) with the boundary conditio
 [[entry]]
 id = "beam-bending-stress-flexure"
 title = "Bending stress of a beam from the moment, sigma = M c / I (flexure formula)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "sigma", unit = "Pa", what = "normal stress at distance c from the neutral axis" }]
@@ -43,7 +43,7 @@ examples = [
 [[entry]]
 id = "beam-cantilever-point-end"
 title = "Cantilever beam with a point load at the free end: deflection and maximum moment"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "delta_max", unit = "m", what = "maximum deflection" }, { name = "M_max", unit = "N*m", what = "maximum bending moment (absolute value)" }, { name = "V_max", unit = "N", what = "maximum shear force (absolute value)" }, { name = "sigma_max", unit = "Pa", what = "maximum bending stress M_max c/I, only when c is given" }]
@@ -67,7 +67,7 @@ examples = [
 [[entry]]
 id = "beam-cantilever-udl"
 title = "Cantilever beam with a uniformly distributed load: deflection and maximum moment"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "delta_max", unit = "m", what = "maximum deflection" }, { name = "M_max", unit = "N*m", what = "maximum bending moment (absolute value)" }, { name = "V_max", unit = "N", what = "maximum shear force (absolute value)" }, { name = "sigma_max", unit = "Pa", what = "maximum bending stress M_max c/I, only when c is given" }]
@@ -91,7 +91,7 @@ examples = [
 [[entry]]
 id = "beam-simply-supported-point-center"
 title = "Simply supported beam with a point load at midspan: deflection and maximum moment"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "delta_max", unit = "m", what = "maximum deflection" }, { name = "M_max", unit = "N*m", what = "maximum bending moment (absolute value)" }, { name = "V_max", unit = "N", what = "maximum shear force (absolute value)" }, { name = "sigma_max", unit = "Pa", what = "maximum bending stress M_max c/I, only when c is given" }]
@@ -115,7 +115,7 @@ examples = [
 [[entry]]
 id = "beam-simply-supported-udl"
 title = "Simply supported beam with a uniformly distributed load: deflection and maximum moment"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "delta_max", unit = "m", what = "maximum deflection" }, { name = "M_max", unit = "N*m", what = "maximum bending moment (absolute value)" }, { name = "V_max", unit = "N", what = "maximum shear force (absolute value)" }, { name = "sigma_max", unit = "Pa", what = "maximum bending stress M_max c/I, only when c is given" }]
@@ -139,7 +139,7 @@ examples = [
 [[entry]]
 id = "beam-fixed-fixed-point-center"
 title = "Fixed-fixed beam (both ends clamped) with a point load at midspan: deflection and maximum moment"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "delta_max", unit = "m", what = "maximum deflection" }, { name = "M_max", unit = "N*m", what = "maximum bending moment (absolute value)" }, { name = "V_max", unit = "N", what = "maximum shear force (absolute value)" }, { name = "sigma_max", unit = "Pa", what = "maximum bending stress M_max c/I, only when c is given" }]
@@ -163,7 +163,7 @@ examples = [
 [[entry]]
 id = "beam-fixed-fixed-udl"
 title = "Fixed-fixed beam (both ends clamped) with a uniformly distributed load: deflection and maximum moment"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "delta_max", unit = "m", what = "maximum deflection" }, { name = "M_max", unit = "N*m", what = "maximum bending moment (absolute value)" }, { name = "V_max", unit = "N", what = "maximum shear force (absolute value)" }, { name = "sigma_max", unit = "Pa", what = "maximum bending stress M_max c/I, only when c is given" }]

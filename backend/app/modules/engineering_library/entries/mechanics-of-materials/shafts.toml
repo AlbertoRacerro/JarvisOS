@@ -19,7 +19,7 @@ how = "textbook identities derived by hand; worked examples are arithmetic by ha
 [[entry]]
 id = "torsion-round-shaft-stress"
 title = "Shear stress in a round shaft under torque, tau = T r/J (solid or hollow)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "tau_max", unit = "Pa", what = "maximum shear stress at the outer surface" }, { name = "J", unit = "m^4", what = "polar second moment of area" }]
@@ -43,7 +43,7 @@ examples = [
 [[entry]]
 id = "torsion-round-shaft-twist"
 title = "Angle of twist of a round shaft, phi = T L/(G J)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "phi", unit = "rad", what = "angle of twist over the length" }, { name = "phi_deg", unit = "deg", what = "the same in degrees" }]
@@ -67,7 +67,7 @@ examples = [
 [[entry]]
 id = "shaft-torque-from-power"
 title = "Torque transmitted by a shaft from power and speed, T = P/(2 pi N)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "definition"
 gives = [{ name = "Tq", unit = "N*m", what = "torque" }]

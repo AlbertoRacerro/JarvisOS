@@ -19,7 +19,7 @@ how = "equation and example read in the docstring of the ht 1.2.0 function q_rad
 [[entry]]
 id = "radiation-small-body-in-surroundings"
 title = "Radiation heat exchange of a small grey body in large surroundings, q = eps sigma A (Ts^4 - Tsurr^4)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "q_net", unit = "W", what = "net radiative heat loss of the body" }, { name = "q_flux", unit = "W/m^2", what = "net radiative flux" }, { name = "h_rad", unit = "W/(m^2*K)", what = "radiation heat transfer coefficient" }]

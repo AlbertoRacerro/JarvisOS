@@ -19,7 +19,7 @@ how = "equations read in the docstrings of the fluids 1.3.1 functions named in e
 [[entry]]
 id = "minor-loss-pressure-drop"
 title = "Pressure drop and head loss of a fitting from its loss coefficient K (dP = K rho u^2/2)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "definition"
 gives = [{ name = "dP", unit = "Pa", what = "pressure loss across the fitting" }, { name = "h_loss", unit = "m", what = "the same loss as head of the flowing liquid" }]
@@ -43,7 +43,7 @@ examples = [
 [[entry]]
 id = "equivalent-length-from-k"
 title = "Equivalent length of straight pipe for a fitting, L_eq = K D / f_D"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "definition"
 gives = [{ name = "L_eq", unit = "m", what = "length of straight pipe of the same diameter with the same loss as the fitting" }]
@@ -67,7 +67,7 @@ examples = [
 [[entry]]
 id = "k-exit-pipe-to-tank"
 title = "Loss coefficient K of a pipe exit into a tank or the atmosphere (K = 1)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "K", unit = "1", what = "loss coefficient on the pipe velocity" }]
@@ -138,7 +138,7 @@ examples = [
 [[entry]]
 id = "k-sudden-expansion"
 title = "Loss coefficient K of a sudden expansion (Borda-Carnot), on the velocity of the SMALL pipe"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "K", unit = "1", what = "loss coefficient on the velocity in the smaller pipe" }]
@@ -146,12 +146,12 @@ filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
 equation = "K = (1 - (D_small/D_large)^2)^2"
 function = "losses.k_sudden_expansion"
 inputs = [{ symbol = "D_small", unit = "m", def = "" }, { symbol = "D_large", unit = "m", def = "" }]
-requires = [{ on = "D_small", min = 1e-09, note = "must be positive" }, { on = "D_large", min = 1e-09, note = "must be positive" }, { on = "D_large", min = 1e-09, note = "the large pipe must be larger than the small one" }]
+requires = [{ on = "D_small", min = 1e-09, note = "must be positive" }, { on = "D_large", min = 1e-09, note = "must be positive" }]
 ranges = []
 accuracy = "Highly accurate for turbulent flow (fluids note); laminar flow loses more (Hooper form)"
 words_en = "sudden expansion abrupt enlargement area increase Borda Carnot loss coefficient K pipe diameter change"
 words_it = "allargamento brusco di sezione espansione improvvisa Borda Carnot coefficiente di perdita K cambio di diametro tubo"
-pitfalls = "K refers to the velocity in the SMALL pipe; on the large-pipe velocity multiply by (D_large/D_small)^-4. Turbulent flow; the pressure rise by deceleration is a separate (Bernoulli) term."
+pitfalls = "D_large must be larger than D_small (the calculation says so and stops otherwise). K refers to the velocity in the SMALL pipe; on the large-pipe velocity multiply by (D_large/D_small)^-4. Turbulent flow; the pressure rise by deceleration is a separate (Bernoulli) term."
 source = [
   { author = "Rennels and Hudson", year = 2012, title = "Pipe Flow: A Practical and Comprehensive Guide", ref = "Wiley (book), as cited in the fluids 1.3.1 docstring", eq = "K = (1 - beta^2)^2, beta = d1/d2", opened = true, via = "equation as printed in the fluids 1.3.1 docstring of diffuser_sharp (method Rennels)" },
   { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "momentum balance across the sudden expansion plus Bernoulli on the small-pipe velocity", opened = true, via = "textbook identity (Borda-Carnot), derived by hand" },
@@ -176,9 +176,10 @@ ranges = []
 accuracy = "Turbulent fit; a value of 0.5 is often used in practice (fluids note); laminar flow loses more (Hooper form)"
 words_en = "sudden contraction abrupt reduction area decrease reducer pipe diameter change loss coefficient K Rennels vena contracta"
 words_it = "restringimento brusco contrazione improvvisa riduzione di sezione riduttore coefficiente di perdita K Rennels vena contratta"
-pitfalls = "K refers to the velocity in the SMALL (downstream) pipe. Not the same as the expansion: contraction losses are smaller. Turbulent flow."
+pitfalls = "K refers to the velocity in the SMALL (downstream) pipe. Not the same as the expansion: contraction losses are smaller. Turbulent flow. D_large must be larger than D_small (the calculation says so and stops otherwise). Spread between sources: at D_small/D_large = 0.4 this Rennels fit gives 0.53, Idelchik's 0.5 (1 - A_small/A_large)^0.75 gives 0.44 and Crane's 0.5 (1 - beta^2) gives 0.42; the fits differ by up to about 25 % for sharp edges and no one is the reference, so quote the spread when it matters."
 source = [
   { author = "Rennels and Hudson", year = 2012, title = "Pipe Flow: A Practical and Comprehensive Guide", ref = "Wiley (book), as cited in the fluids 1.3.1 docstring", eq = "K = 0.0696 (1 - beta^5) lam^2 + (lam - 1)^2, lam = 1 + 0.622 (1 - 0.215 beta^2 - 0.785 beta^5)", opened = true, via = "equation as printed in the fluids 1.3.1 docstring of contraction_sharp (method Rennels)" },
+  { author = "Idelchik", year = 2006, title = "Handbook of Hydraulic Resistance, diagram 4-9", ref = "Begell House (book), as quoted by the Modelica Fluid Dissipation documentation (opened)", eq = "K = 0.5 (1 - A_small/A_large)^0.75, Re above 1e4", opened = true, via = "formula and validity read on the opened Modelica documentation page of the sudden change of area; the book was not opened" },
 ]
 examples = [
   { inputs = { D_small = 0.4, D_large = 1.0 }, expect = { K = 0.5301269161 }, tol = 1e-08, kind = "published", origin = "fluids docstring example contraction_sharp(Di1=1, Di2=0.4) = 0.5301269161" },

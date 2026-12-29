@@ -77,4 +77,4 @@ def blend_time_turbulent(rho: float, mu: float, N: float, Np: float, D_vessel: f
     re_i = rho * N * Di ** 2 / mu
     theta = 5.2 * D_vessel ** 1.5 * H_liq ** 0.5 / (Np ** (1.0 / 3.0) * N * Di ** 2)
     theta *= math.log(1.0 - homogeneity) / math.log(0.05)
-    return {"theta_mix": theta, "Re_i": re_i, "regime_constant": Np ** (1.0 / 3.0) * re_i}
+    return {"theta_mix": theta, "Re_i": re_i, "regime_constant": Np ** (1.0 / 3.0) * re_i, "H_over_T": H_liq / D_vessel}

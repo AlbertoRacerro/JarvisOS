@@ -19,7 +19,7 @@ how = "textbook identities derived by hand; worked examples are arithmetic by ha
 [[entry]]
 id = "von-mises-plane-stress"
 title = "Von Mises equivalent stress, plane stress (sigma_x, sigma_y, tau_xy)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "sigma_vm", unit = "Pa", what = "von Mises equivalent stress" }]
@@ -42,7 +42,7 @@ examples = [
 [[entry]]
 id = "von-mises-principal"
 title = "Von Mises equivalent stress from the three principal stresses"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "sigma_vm", unit = "Pa", what = "von Mises equivalent stress" }]
@@ -65,7 +65,7 @@ examples = [
 [[entry]]
 id = "thermal-stress-restrained-bar"
 title = "Thermal stress of a fully restrained bar, sigma = -E alpha dT"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "sigma_th", unit = "Pa", what = "axial stress (negative = compression when heated)" }]
@@ -89,7 +89,7 @@ examples = [
 [[entry]]
 id = "thermal-expansion-free-bar"
 title = "Free thermal expansion of a bar, dL = alpha L dT"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "definition"
 gives = [{ name = "dL_th", unit = "m", what = "change in length" }]

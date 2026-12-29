@@ -19,7 +19,7 @@ how = "textbook identities derived by hand (force balances, Lame's solution); wo
 [[entry]]
 id = "thin-wall-cylinder-stress"
 title = "Hoop and axial stress in a thin-walled cylinder under internal pressure, sigma_h = P D/(2 t), sigma_a = P D/(4 t)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "sigma_hoop", unit = "Pa", what = "circumferential (hoop) stress" }, { name = "sigma_axial", unit = "Pa", what = "axial stress of a closed-ended cylinder" }]
@@ -43,7 +43,7 @@ examples = [
 [[entry]]
 id = "thin-wall-sphere-stress"
 title = "Membrane stress in a thin-walled sphere under internal pressure, sigma = P D/(4 t)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "sigma_sphere", unit = "Pa", what = "membrane stress, equal in every direction" }]
@@ -67,7 +67,7 @@ examples = [
 [[entry]]
 id = "thick-wall-cylinder-lame"
 title = "Stresses in a thick-walled cylinder under internal pressure (Lame): hoop, radial and axial"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "sigma_hoop", unit = "Pa", what = "hoop stress at radius r_at" }, { name = "sigma_radial", unit = "Pa", what = "radial stress at radius r_at (compressive, negative)" }, { name = "sigma_axial", unit = "Pa", what = "axial stress of a closed-ended cylinder, uniform" }]

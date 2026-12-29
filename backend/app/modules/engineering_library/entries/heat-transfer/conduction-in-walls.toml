@@ -19,7 +19,7 @@ how = "equations derived by hand (series resistance of a cylindrical wall and it
 [[entry]]
 id = "conduction-cylinder-wall"
 title = "Steady conduction through a cylinder (pipe) wall, q = 2 pi k L (T1 - T2)/ln(r_out/r_in)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "q_cyl", unit = "W", what = "heat flow from the inner to the outer surface" }, { name = "R_cyl", unit = "K/W", what = "thermal resistance of the wall" }]
@@ -43,7 +43,7 @@ examples = [
 [[entry]]
 id = "critical-insulation-radius-cylinder"
 title = "Critical radius of insulation of a pipe, r_cr = k/h (and of a sphere, 2k/h)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "r_cr", unit = "m", what = "critical outer radius of insulation on a cylinder" }, { name = "r_cr_sphere", unit = "m", what = "critical outer radius on a sphere" }]

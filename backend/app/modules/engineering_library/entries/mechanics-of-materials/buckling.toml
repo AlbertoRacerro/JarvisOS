@@ -19,7 +19,7 @@ how = "textbook identities derived by hand (Euler's equation, end-condition fact
 [[entry]]
 id = "euler-critical-load"
 title = "Euler buckling load of a slender column, P_cr = pi^2 E I/(K_eff L)^2"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "P_cr", unit = "N", what = "critical axial load" }]
@@ -43,7 +43,7 @@ examples = [
 [[entry]]
 id = "euler-critical-stress"
 title = "Euler critical stress of a slender column, sigma_cr = pi^2 E/(K L/r)^2"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "sigma_cr", unit = "Pa", what = "critical stress" }]

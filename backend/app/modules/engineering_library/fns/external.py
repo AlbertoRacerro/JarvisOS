@@ -8,10 +8,10 @@ G = 9.80665
 SIGMA_SB = 5.670374419e-8
 
 
-def nu_churchill_bernstein(Re: float, Pr: float) -> float:
+def nu_churchill_bernstein(Re: float, Pr: float) -> dict[str, float]:
     from ht.conv_external import Nu_cylinder_Churchill_Bernstein
 
-    return Nu_cylinder_Churchill_Bernstein(Re=Re, Pr=Pr)
+    return {"Nu": Nu_cylinder_Churchill_Bernstein(Re=Re, Pr=Pr), "RePr": Re * Pr}
 
 
 def nu_plate_laminar(Re: float, Pr: float) -> float:

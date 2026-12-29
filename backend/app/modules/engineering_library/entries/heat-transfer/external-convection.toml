@@ -18,17 +18,17 @@ how = "equations read in the docstrings of the ht 1.2.0 functions named in each 
 
 [[entry]]
 id = "nu-churchill-bernstein-cylinder"
-title = "Nusselt number, forced crossflow over a single cylinder, Churchill-Bernstein (all Re)"
-level = "reviewed"
+title = "Nusselt number, forced crossflow over a single cylinder, Churchill-Bernstein (Re Pr of 0.2 and more)"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "semi-empirical"
-gives = [{ name = "Nu", unit = "1", what = "mean Nusselt number on the cylinder OUTSIDE diameter" }]
+gives = [{ name = "Nu", unit = "1", what = "mean Nusselt number on the cylinder OUTSIDE diameter" }, { name = "RePr", unit = "1", what = "Re Pr, checked against the condition of the authors" }]
 filters = { quantity = ["nusselt"], geometry = ["external-cylinder"] }
 equation = "Nu = 0.3 + 0.62 Re^0.5 Pr^(1/3)/(1 + (0.4/Pr)^(2/3))^0.25 (1 + (Re/282000)^(5/8))^0.8"
 function = "external.nu_churchill_bernstein"
 inputs = [{ symbol = "Re", unit = "1", def = "Here Re = rho u D/mu with D the OUTSIDE diameter of the cylinder and u the free-stream velocity." }, { symbol = "Pr", unit = "1", def = "" }]
 requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }]
-ranges = [{ on = "Re", min = 0.001, note = "the authors state Re Pr above 0.2; no upper limit" }]
+ranges = [{ on = "RePr", min = 0.2, note = "condition of the authors, Re Pr >= 0.2 (Wikipedia, opened); no upper limit" }]
 accuracy = "About +-20 %; described by the authors as a lower bound for Re Pr above 0.4"
 words_en = "Nusselt crossflow cylinder Churchill Bernstein cross flow tube outside forced convection single cylinder wire pipe external"
 words_it = "Nusselt flusso trasversale cilindro Churchill Bernstein convezione forzata esterna tubo singolo filo"
@@ -36,6 +36,7 @@ pitfalls = "Properties at the FILM temperature; mean over the circumference; sin
 source = [
   { author = "Churchill and Bernstein", year = 1977, title = "A correlating equation for forced convection from gases and liquids to a circular cylinder in crossflow", ref = "J. Heat Transfer 99(2):300-306, doi:10.1115/1.3450685", eq = "Nu_D = 0.3 + ... as printed", opened = true, via = "equation and example as printed in the ht 1.2.0 docstring of Nu_cylinder_Churchill_Bernstein" },
   { author = "Bergman, Lavine, Incropera and DeWitt", year = 2011, title = "Introduction to Heat Transfer, 6th ed.", ref = "Wiley (book), as cited in the ht 1.2.0 docstring", eq = "Example 7.3", opened = true, via = "same docstring: matches Example 7.3" },
+  { author = "Wikipedia", year = 2026, title = "Churchill-Bernstein equation", ref = "https://en.wikipedia.org/wiki/Churchill%E2%80%93Bernstein_equation", eq = "equation and the condition Re_D Pr >= 0.2", opened = true, via = "page opened 2026-12-29: equation identical, condition Re Pr >= 0.2" },
 ]
 examples = [
   { inputs = { Re = 6071.0, Pr = 0.7 }, expect = { Nu = 40.63708594124974 }, tol = 1e-06, kind = "published", origin = "ht docstring example Nu_cylinder_Churchill_Bernstein(6071, 0.7), which matches Bergman example 7.3" },
@@ -44,7 +45,7 @@ examples = [
 [[entry]]
 id = "nu-flat-plate-laminar-pohlhausen"
 title = "Mean Nusselt number, forced laminar flow over a flat isothermal plate, Nu_L = 0.664 Re^0.5 Pr^(1/3)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "Nu", unit = "1", what = "mean Nusselt number over the plate length L" }]
@@ -67,7 +68,7 @@ examples = [
 
 [[entry]]
 id = "nu-flat-plate-turbulent-schlichting"
-title = "Mean Nusselt number, forced turbulent flow over a flat isothermal plate, Schlichting"
+title = "Mean Nusselt number, forced turbulent flow over a flat isothermal plate, VDI Heat Atlas form (Re 5e5-1e7, Pr 0.6-2000)"
 level = "reviewed"
 author = "claude-sonnet-5.6 builder session"
 basis = "semi-empirical"
@@ -77,13 +78,14 @@ equation = "Nu = 0.037 Re^0.8 Pr/(1 + 2.443 Re^(-0.1) (Pr^(2/3) - 1))"
 function = "external.nu_plate_turbulent_schlichting"
 inputs = [{ symbol = "Re", unit = "1", def = "Here Re = rho u L/mu with L the plate length in the flow direction." }, { symbol = "Pr", unit = "1", def = "" }]
 requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }]
-ranges = [{ on = "Re", min = 500000.0, note = "turbulent boundary layer (the ht docstring states no range; transition is usually placed near 5e5)" }]
-accuracy = "Not stated in the source read"
+ranges = [{ on = "Re", min = 500000.0, max = 10000000.0, note = "VDI Heat Atlas range, 5e5 < Re < 1e7" }, { on = "Pr", min = 0.6, max = 2000, note = "VDI Heat Atlas range" }]
+accuracy = "Not stated in the sources read; the VDI range is Re 5e5-1e7 and Pr 0.6-2000"
 words_en = "Nusselt flat plate turbulent forced convection Schlichting Petukhov Popov isothermal plate mean"
 words_it = "Nusselt lastra piana turbolento convezione forzata Schlichting Petukhov Popov piastra isoterma medio"
-pitfalls = "Fully turbulent boundary layer from the leading edge assumed; with a laminar start the mean is lower; bulk-temperature properties."
+pitfalls = "This is the VDI Heat Atlas form (VDI 2002, Gd 1 eq. 2, page opened), also attributed to Schlichting and Gersten in the ht docstring. Constant wall temperature, fully developed turbulent boundary layer from the leading edge; with a laminar start the mean is lower. Take the fluid properties at the FILM temperature (mean of wall and free stream), as is usual for plate correlations; the page opened does not state the reference temperature."
 source = [
   { author = "Schlichting and Gersten", year = 1997, title = "Grenzschicht-Theorie, 9th ed.", ref = "Springer (book), as cited in the ht 1.2.0 docstring of Nu_horizontal_plate_turbulent_Schlichting", eq = "Nu_L = 0.037 Re^0.8 Pr/(1 + 2.443 Re^-0.1 (Pr^(2/3) - 1))", opened = true, via = "equation as printed in the ht docstring, which also cites the VDI Heat Atlas" },
+  { author = "VDI", year = 2002, title = "VDI Heat Atlas, section Gd 1, eq. 2", ref = "as shown on the Modelica Fluid Dissipation documentation (Wolfram reference, opened)", eq = "Nu = 0.037 Re^0.8 Pr/(1 + 2.443 Re^-0.1 (Pr^(2/3) - 1)), 5e5 < Re < 1e7, 0.6 <= Pr <= 2000", opened = true, via = "page opened 2026-12-29: same equation and ranges; it does not state the property temperature" },
 ]
 examples = [
   { inputs = { Re = 100000.0, Pr = 0.7 }, expect = { Nu = 309.620048541267 }, tol = 1e-09, kind = "published", origin = "ht docstring example Nu_horizontal_plate_turbulent_Schlichting(1e5, 0.7)" },

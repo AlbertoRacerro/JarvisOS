@@ -620,3 +620,18 @@ def = "Area of the cross-section."
 symbol = "d_off"
 unit = "m"
 def = "Distance between the centroidal axis and the parallel axis wanted."
+
+[[variable]]
+symbol = "r_over_D"
+unit = "1"
+def = "Bend radius (to the centreline) divided by the inside diameter."
+
+[[variable]]
+symbol = "RePr"
+unit = "1"
+def = "Product Re Pr of the same flow."
+
+[[variable]]
+symbol = "H_over_T"
+unit = "1"
+def = "Liquid height divided by the vessel diameter."

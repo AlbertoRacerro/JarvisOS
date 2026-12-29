@@ -19,7 +19,7 @@ how = "equations are textbook identities derived by hand (energy balance, defini
 [[entry]]
 id = "npsh-available"
 title = "Net positive suction head available (NPSHa) at a pump inlet from the suction vessel"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "NPSH_a", unit = "m", what = "net positive suction head available, metres of liquid" }]
@@ -43,7 +43,7 @@ examples = [
 [[entry]]
 id = "pump-power"
 title = "Pump hydraulic power and shaft power from flow, head and efficiency"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "definition"
 gives = [{ name = "P_hyd", unit = "W", what = "hydraulic power given to the liquid, rho g Q H" }, { name = "P_shaft", unit = "W", what = "shaft power, only when the efficiency eta is given" }]
@@ -67,7 +67,7 @@ examples = [
 [[entry]]
 id = "pump-affinity-speed"
 title = "Pump affinity laws for a change of speed (same pump): Q ~ N, H ~ N^2, P ~ N^3"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "Q_2", unit = "m^3/s", what = "flow at the new speed" }, { name = "H_2", unit = "m", what = "head at the new speed" }, { name = "P_2", unit = "W", what = "power at the new speed, only when the power is given" }]
@@ -91,7 +91,7 @@ examples = [
 [[entry]]
 id = "pump-affinity-diameter"
 title = "Pump similarity laws for speed and impeller diameter (geometrically similar pumps): Q ~ N D^3, H ~ N^2 D^2, P ~ N^3 D^5"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "Q_2", unit = "m^3/s", what = "flow of the similar pump" }, { name = "H_2", unit = "m", what = "head of the similar pump" }, { name = "P_2", unit = "W", what = "power of the similar pump, only when the power is given" }]
@@ -115,7 +115,7 @@ examples = [
 [[entry]]
 id = "thoma-cavitation-number-pump"
 title = "Thoma cavitation number of a pump, sigma = NPSH_a / H"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "definition"
 gives = [{ name = "sigma_T", unit = "1", what = "Thoma number: available NPSH over the pump head" }]
@@ -139,7 +139,7 @@ examples = [
 [[entry]]
 id = "cavitation-number-flow"
 title = "Cavitation number of a flow, sigma = (P - p_v)/(rho u^2/2)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "definition"
 gives = [{ name = "sigma_c", unit = "1", what = "cavitation number of the flow" }]
