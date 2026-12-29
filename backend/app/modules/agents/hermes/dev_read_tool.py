@@ -650,7 +650,8 @@ def dispatch_dev_read_tool(
         return _handle_plan(repo_root), default_error
 
     if op == "activity":
-        if not isinstance(raw_args.get("key", ""), str) or len(raw_args.get("key", "")) > 160:
+        key = raw_args.get("key", "")
+        if not isinstance(key, str) or len(key) > 160:
             return None, "invalid_arguments"
         return _scrub_value(_handle_activity(raw_args), str(Path.home())), default_error
 
