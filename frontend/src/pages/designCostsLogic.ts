@@ -22,6 +22,10 @@ export const DRIVER_LABEL: Record<string, string> = {
 /** How sure a number is, in the user's own words: an estimate, from a quote, from a stated assumption, or a source that was measured. */
 export type Sure = { word: string; tone: "warn" | "ok" | "info" | "none" };
 
+/** One word, one colour everywhere. */
+const SURE_TONE: Record<string, Sure["tone"]> = { stima: "warn", ipotesi: "warn", parziale: "warn", preventivo: "ok", "da preventivi": "ok", misurato: "ok", letteratura: "info" };
+export const sure = (word: string): Sure => ({ word, tone: SURE_TONE[word] ?? "none" });
+
 export function numberText(value: number): string {
   const digits = Math.abs(value) >= 100 || Number.isInteger(value) ? 0 : 2;
   return value.toLocaleString("it-IT", { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: "always" as unknown as boolean });
@@ -53,15 +57,15 @@ export function spotRow(spot: CostHotspot, side: "capex" | "opex" | "annual"): {
 }
 
 export function spotSure(spot: CostHotspot, model: EconomicsModelInput): Sure {
-  if (spot.item_id.includes("allowance:")) return { word: "ipotesi", tone: "info" };
+  if (spot.item_id.includes("allowance:")) return sure("ipotesi");
   const row = spotRow(spot, "annual");
   if (row?.detail === "capex") {
     const item = model.capex_items.find((entry) => entry.id === row.id);
     const tier = item?.active_volume_tier;
     const quote = tier && item ? item[`quote_${tier}` as "quote_1" | "quote_1k" | "quote_10k"] : null;
-    return quote?.source?.trim() ? { word: "preventivo", tone: "ok" } : { word: "stima", tone: "warn" };
+    return quote?.source?.trim() ? sure("preventivo") : sure("stima");
   }
-  if (row?.detail === "opex") return { word: "stima", tone: "warn" };
+  if (row?.detail === "opex") return sure("stima");
   return { word: "", tone: "none" };
 }
 
@@ -69,16 +73,16 @@ export function spotSure(spot: CostHotspot, model: EconomicsModelInput): Sure {
 export function totalSure(evaluation: EconomicsEvaluation, model: EconomicsModelInput): Sure {
   const costMissing = evaluation.missing_items.some((item) => item.kind !== "missing_production_driver");
   if (!model.capex_items.length && !model.opex_items.length) return { word: "", tone: "none" };
-  if (costMissing) return { word: "parziale", tone: "warn" };
+  if (costMissing) return sure("parziale");
   const everyCapexQuoted = model.capex_items.every((item) => {
     const tier = item.active_volume_tier;
     return Boolean(tier && item[`quote_${tier}` as "quote_1" | "quote_1k" | "quote_10k"]?.source?.trim());
   });
-  return everyCapexQuoted && !model.opex_items.length ? { word: "da preventivi", tone: "ok" } : { word: "stima", tone: "warn" };
+  return everyCapexQuoted && !model.opex_items.length ? sure("da preventivi") : sure("stima");
 }
 
 export function driverSure(provenance: ProductionDrivers["service_life_years"]["provenance"]): Sure {
-  return provenance === "measured" ? { word: "misurato", tone: "ok" } : provenance === "literature" ? { word: "letteratura", tone: "info" } : { word: "ipotesi", tone: "warn" };
+  return provenance === "measured" ? sure("misurato") : provenance === "literature" ? sure("letteratura") : sure("ipotesi");
 }
 
 /** A warning that takes you to the place: which side pane holds the thing that is missing. */

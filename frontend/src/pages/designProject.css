@@ -292,8 +292,13 @@
 .application-shell .design-project button.design-costs__close[type="button"] { min-height: 0; padding: .2rem .6rem; font-size: var(--font-size-label); }
 .design-costs__detail-head + .design-costs__section { padding-top: 0; border-top: 0; }
 .design-costs__detail .design-costs__section-head { justify-content: flex-end; }
-.design-costs__table-wrap > .design-costs__table { min-width: 66rem; }
-.design-costs__table-wrap .design-costs__table td input:not([type="checkbox"]), .design-costs__table-wrap .design-costs__table td select { min-width: 8rem; }
+.design-costs__table-wrap > .design-costs__table { min-width: 46rem; }
+.design-costs__table-wrap .design-costs__table th, .design-costs__table-wrap .design-costs__table td { padding: .15rem .3rem; white-space: nowrap; }
+.design-costs__table-wrap .design-costs__table th { font-size: var(--font-size-caption); white-space: normal; }
+.design-costs__table-wrap .design-costs__table input:not([type="checkbox"]), .design-costs__table-wrap .design-costs__table select { min-width: 4rem; min-height: 1.8rem; padding: .1rem .4rem; }
+.design-costs__table-wrap .design-costs__table td:first-child input { min-width: 13rem; }
+.design-costs__table-wrap .design-costs__table td select { min-width: 9rem; }
+.design-costs__table-wrap .design-costs__table .numeric-input input { min-width: 4.5rem; width: 5.5rem; }
 .design-costs__row--focus > td { background: var(--color-accent-subtle); }
 .design-costs__section { display: grid; gap: .6rem; padding-top: .75rem; border-top: 1px solid var(--color-border-default); }
 .design-costs__section h3, .design-costs__section h4 { margin: 0; }
