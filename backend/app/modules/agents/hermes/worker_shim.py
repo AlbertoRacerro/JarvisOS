@@ -11,9 +11,10 @@ import sys
 import threading
 import traceback
 import uuid
+from contextlib import suppress
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from importlib import util
+from importlib import import_module, util
 from pathlib import Path
 from typing import Any
 
@@ -1470,6 +1471,9 @@ class Worker:
             json.dump(pinned_config(self.base_url, self.token), output)
         verify_upstream()
         self.send({"type": "ready", "upstream_revision": UPSTREAM_REVISION})
+        with suppress(Exception):  # the slow part of the first message; what is wrong with it shows there
+            import_module("run_agent")
+            import_module("tools.mcp_tool_discovery")
         for line in sys.stdin:
             frame: dict[str, Any] = {}
             try:

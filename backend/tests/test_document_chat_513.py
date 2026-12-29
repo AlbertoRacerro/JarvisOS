@@ -58,7 +58,7 @@ def test_document_thread_and_follow_up_are_read_only(monkeypatch, tmp_path: Path
         return {"status": "failed", "error": "end of test"}
 
     monkeypatch.setattr(worker, "turn", observe)
-    pool = SimpleNamespace(for_thread=lambda _: worker, lock_for=lambda _: nullcontext(), schedule_idle_stop=lambda _: None)
+    pool = SimpleNamespace(for_thread=lambda _, private=False: worker, lock_for=lambda _: nullcontext(), schedule_idle_stop=lambda _: None)
     availability = [{"route_class": "hermes:agent", "availability": {"runtime_reachable": True},
                      "roles": [{"role_id": "isaac", "available": True}]}]
     for prompt in ("Leggi reports/source.md", "e poi?"):

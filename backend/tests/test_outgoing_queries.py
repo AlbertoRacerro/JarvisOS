@@ -153,3 +153,27 @@ def test_the_managed_engine_is_off_until_configured(monkeypatch, tmp_path):
     ("2 pipes at 1,2 bar", "2", "several pipes at 1,2 bar"), ("a wall of 5 mm.", "5 mm", "a wall of several.")])
 def test_a_number_is_not_cut_out_of_a_longer_one(text, cut, sent):
     assert outgoing_query._apply(text, [{"cut": cut, "put": "several"}], "")[0] == sent
+
+
+def test_searches_asked_together_are_checked_one_after_the_other() -> None:
+    import threading
+    import time
+
+    at_once: list[int] = []
+    running = threading.Semaphore(8)
+
+    def runner(**_request: object) -> SimpleNamespace:
+        running.acquire()
+        at_once.append(8 - running._value)
+        time.sleep(0.05)
+        running.release()
+        return SimpleNamespace(response=SimpleNamespace(text='{"changes": []}'))
+
+    found: list[object] = []
+    asked = [threading.Thread(target=lambda name=name: found.append(outgoing_query.prepare_outgoing_question(name, None, runner=runner).text))
+             for name in ("pump choice", "wave loads", "fouling")]
+    for thread in asked:
+        thread.start()
+    for thread in asked:
+        thread.join(5)
+    assert sorted(map(str, found)) == ["fouling", "pump choice", "wave loads"] and at_once == [1, 1, 1]

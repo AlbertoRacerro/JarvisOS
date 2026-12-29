@@ -12,6 +12,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -73,6 +74,8 @@ from app.modules.agents.hermes.ways import (
     CONVERSATION_FINAL,
     CONVERSATION_LANGUAGE,
     CONVERSATION_RULES,
+    ENOUGH_READING,
+    ENOUGH_READING_STEPS,
     ENOUGH_SEARCHING,
     ENOUGH_SEARCHING_STEPS,
     ESTIMATE_RULE,
@@ -2297,6 +2300,7 @@ class HermesSupervisor:
         # relay is the only reachable inference path. Disable only for diagnosis.
         self.network_isolation = network_isolation
         self.send_lock = threading.Lock()
+        self.start_lock = threading.Lock()
         self.worker_lost = False
         self.expected_worker_exit = False
         self.process: subprocess.Popen[str] | None = None
@@ -2439,8 +2443,21 @@ class HermesSupervisor:
             self.wsl_home = str(Path(self.wsl_home).with_name("hermes-documents"))
 
     def start(self) -> None:
-        if self._alive():
-            return
+        with self.start_lock:
+            if self._turn_stopped():  # while it was loading: do not load it again for a turn that has ended
+                raise RuntimeError("Hermes turn stopped by the user")
+            if not self._alive():
+                handle, config = tempfile.mkstemp(prefix="hermes-config-", suffix=".yaml")
+                os.close(handle)
+                try:
+                    self._start(config)
+                finally:
+                    os.unlink(config)  # once ready, the worker keeps the file it was given
+
+    def _turn_stopped(self) -> bool:
+        return self.active_interaction_id is not None and self.active_interaction_id in self.stopped_turns
+
+    def _start(self, config: str) -> None:
         if self.process is not None and self.process.poll() is None:
             self.process.kill()
         if self.network_isolation and not self.distro:
@@ -2463,10 +2480,15 @@ class HermesSupervisor:
                        self.python, "-m", "app.modules.agents.hermes.worker_shim"]
             process_env = None
         else:
-            command = [*(_BWRAP_PREFIX if self.network_isolation else ()),
-                       self.python, "-m", "app.modules.agents.hermes.worker_shim"]
+            isolation: tuple[str, ...] = _BWRAP_PREFIX if self.network_isolation else ()
+            if isolation:
+                # Workers share one home, but each is reached at an address of its own: it sees its own config.yaml there.
+                isolation = (*isolation[:-1], "--bind", config, str(self.home / "config.yaml"), "--")
+            command = [*isolation, self.python, "-m", "app.modules.agents.hermes.worker_shim"]
             process_env = env
-        with open(self.home / "worker.stderr.log", "w", encoding="utf-8") as stderr_log:
+        log = self.home / "worker.stderr.log"
+        keep = log.exists() and log.stat().st_size < 1_000_000  # another worker's last words may be in it
+        with open(log, "a" if keep else "w", encoding="utf-8") as stderr_log:
             process = _SPAWNER.submit(
                 subprocess.Popen, command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=stderr_log, text=True, bufsize=1, env=process_env).result()
@@ -2561,6 +2583,9 @@ class HermesSupervisor:
             elif (answering and self.turn_conversation and "source" in self.turn_ways
                     and self.turn_step_count > ENOUGH_SEARCHING_STEPS and isinstance(frame.get("messages"), list)):
                 frame["messages"] = [*frame["messages"], {"role": "user", "content": ENOUGH_SEARCHING}]
+            elif (answering and self.turn_conversation and self.turn_step_count > ENOUGH_READING_STEPS
+                    and isinstance(frame.get("messages"), list)):
+                frame["messages"] = [*frame["messages"], {"role": "user", "content": ENOUGH_READING}]
 
             def record_event(event_type: str, payload: dict[str, object]) -> None:
                 try:

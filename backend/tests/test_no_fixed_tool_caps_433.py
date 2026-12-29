@@ -396,3 +396,28 @@ def test_a_search_for_a_component_hears_that_it_searched_enough_and_keeps_its_to
         heard[way] = steps
     assert heard["source"] == [False] * ENOUGH_SEARCHING_STEPS + [True, True]
     assert heard["state_of_art"] == [False] * (ENOUGH_SEARCHING_STEPS + 2)
+
+
+def test_a_conversation_that_reads_for_long_hears_it_once_per_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.agents.hermes.ways import ENOUGH_READING_STEPS
+
+    conn = _memory_db()
+    monkeypatch.setattr(sup_mod, "open_sqlite_connection", lambda: _existing_conn(conn))
+    tool = {"type": "function", "function": {"name": "mcp__jarvis__jarvis_dev_read", "parameters": {"type": "object"}}}
+    worker = HermesSupervisor("unused", runner=MagicMock())
+    worker.session, worker.active_role_route = SESSION, "local:llamacpp"
+    worker.route_for_role = lambda _role: "local:llamacpp"
+    worker.turn_conversation, worker.active_interaction_id = True, "first"
+    heard: list[int] = []
+
+    def inference(envelope: Any, **kwargs: Any) -> dict[str, Any]:
+        assert kwargs["structured_output_schema"] is not None  # its tools stay
+        heard.append(envelope.prompt.count("you have read for a while"))
+        return {"status": "success", "text": "Answer: done"}
+
+    monkeypatch.setattr(sup_mod, "run_governed_inference", inference)
+    monkeypatch.setattr(worker, "_send", lambda _frame: None)
+    for _ in range(ENOUGH_READING_STEPS + 2):
+        worker._handle_relay({"type": "relay_request", "id": "r", "session_ref": SESSION.model_dump(mode="json"),
+                              "task_kind": "general", "messages": [{"role": "user", "content": "q"}], "tools": [tool]})
+    assert heard == [0] * ENOUGH_READING_STEPS + [1, 1]

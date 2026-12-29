@@ -226,6 +226,20 @@ def search_memory(query: str, root: Path | None = None, *, limit: int = 20) -> l
     return hits
 
 
+def _around(text: str, tokens: list[str], size: int) -> str:
+    """The part of a text where most of the words looked for stand together, not always its beginning."""
+    flat = " ".join(text.split())
+    if len(flat) <= size:
+        return flat
+    lowered = flat.casefold()
+    found = [match.start() for token in tokens for match in re.finditer(re.escape(token), lowered)]
+    if not found:
+        return f"{flat[:size]}…"
+    starts = [max(0, min(at - size // 4, len(flat) - size)) for at in sorted(found)]
+    start = max(starts, key=lambda at: sum(token in lowered[at:at + size] for token in tokens))
+    return f"{'…' if start else ''}{flat[start:start + size]}{'…' if start + size < len(flat) else ''}"
+
+
 def search_past_chats(
     query: str,
     *,
@@ -275,8 +289,8 @@ def search_past_chats(
             "thread_id": str(row["thread_id"]),
             "thread_title": str(row["thread_title"] or "(untitled)"),
             "created_at": str(row["created_at"] or ""),
-            "user_excerpt": " ".join(user_text.split())[:260],
-            "assistant_excerpt": " ".join(assistant_text.split())[:420],
+            "user_excerpt": _around(user_text, tokens, 260),
+            "assistant_excerpt": _around(assistant_text, tokens, 900),
         })
     return results
 

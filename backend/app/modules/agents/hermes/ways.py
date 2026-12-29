@@ -161,9 +161,9 @@ CONVERSATION_RULES = (
     "Lead with the conclusion, in plain words and short sentences, as long as the question needs: a few lines for a fact, "
     "a status, a document or a queue; for a design or a trade-off, each real option with how it works, the numbers that "
     "decide, its pros and cons, and what you recommend. No preamble, no inventory of files, no intermediate counting.\n"
-    "On a design say also what practitioners do and why, the strongest concrete objection to an idea of theirs, and, when "
-    "that opens a way, whether a limit is a law of nature, today's technology, a regulation, a cost or a habit. If the goal "
-    "is unclear, ask which decision depends on it. A closing question only if it opens something.\n"
+    "On a design say also what practitioners do and why, and the strongest concrete objection to an idea of theirs. When "
+    "what stops them is only a habit or a cost, say so. If the goal is unclear, ask which decision depends on it. A closing "
+    "question only if it opens something.\n"
     "Facts of the project come from the project sheet, the living memory and the tools, never from a guess; say when one is "
     "not recorded. For a generic question leave the project out. When the user settles something, save it with "
     "jarvis_records_act or jarvis_memory_act and say so in one line; a proposal of yours is not settled. Change "
@@ -186,6 +186,11 @@ CONVERSATION_FINAL = "Stop using tools now and give your final answer, in the la
 CONVERSATION_LANGUAGE = "(Think in English. Answer in the language I wrote in, every word of it, unless I asked for another.)"
 
 # Said again while it searches: read only at the start, a small model forgets it and goes on for a quarter of an hour.
+ENOUGH_READING_STEPS = 8
+ENOUGH_READING = (
+    "(From Jarvis, not the user: you have read for a while. If the task still needs you to do something, do it. If one precise "
+    "thing is missing, read that one. Otherwise answer now with what you have, and say what you did not find.)"
+)
 ENOUGH_SEARCHING_STEPS = 5
 ENOUGH_SEARCHING = (
     "(From Jarvis, not the user: you have searched for a while. If one precise fact would still change which one to buy, "
@@ -262,6 +267,15 @@ _REQUEST = (
 _READ_ONCE = "\n\n-- end of the instructions --\n\n"  # what stands before it is the same for every message
 
 
+# They spend the user's quota and speak to outside companies: only when the user, or Jarvis's offer they answer, names them.
+ASKS_OUTSIDE = frozenset(name for name, way in WAYS.items() if "frontier_ask" in way.tools)
+_OFFERED = r"\bfrontier|\bdeep.?research|\bbrainstorm|\bricerca approfondita|\bconsult\w*\s+(?:i|gli|con|the|with)\b|\besperti?\b|\bexperts?\b|\badvis[eo]rs?\b"
+_OUTSIDE_OFFER = re.compile(_OFFERED, re.I)  # an answer may name a model without offering to ask it
+_OUTSIDE_WORDS = re.compile(
+    _OFFERED + r"|\b(?:claude|codex|chatgpt|gpt|openai|anthropic|opus|sonnet|haiku|fable|gemini|grok)\b"
+    r"|\b(?:altr[oi]|other|another)\s+(?:ai|ia|model)|\bmodell[oi]\s+(?:estern|più\s+(?:grand|fort|potent))|\boutside\s+model", re.I)
+
+
 def recognise_ways(question: str, previous: Sequence[str], *, closing: str = "", runner: Callable[..., Any], route_class: str | None,
                    workspace_id: str | None, session: str, on_effort: Callable[[str], None] | None = None) -> list[str]:
     """The ways this message asks for, at most two, then what it needs; `on_effort` hears how much reasoning it needs.
@@ -280,7 +294,8 @@ def recognise_ways(question: str, previous: Sequence[str], *, closing: str = "",
         found = json.loads(outcome.response.text)
         if on_effort is not None and "effort" in found:
             on_effort(level(found["effort"]))
-        return [*[name for name in dict.fromkeys(found["ways"]) if name in WAYS][:MAX_WAYS],
+        named = {*previous} & ASKS_OUTSIDE or _OUTSIDE_WORDS.search(question) or _OUTSIDE_OFFER.search(closing.strip()[-400:])
+        return [*[name for name in dict.fromkeys(found["ways"]) if name in WAYS and (named or name not in ASKS_OUTSIDE)][:MAX_WAYS],
                 *[name for name in dict.fromkeys(found.get("needs", [])) if name in NEEDS][:MAX_NEEDS]]
     except Exception as exc:  # noqa: BLE001 - the answer matters more than its form
         logger.warning("Ways of working not read from the message: %s", type(exc).__name__)
@@ -315,6 +330,12 @@ def interaction_follow(connection: sqlite3.Connection, interaction_id: str) -> l
         return [name for name in found if name in NEEDS] if "show" in found else None
     except (sqlite3.OperationalError, ValueError):
         return None
+
+
+# In every conversation, whatever its message was understood to need: without the right one to read with, a model looks for
+# the answer in forty wrong places. The order never changes, so what the engine has read of them stays read.
+ALWAYS_AT_HAND = ("python", "shell", "repo_read", "dev_read", "knowledge_read", "memory_read", "records_read", "web_search",
+                  "browser_page_read")
 
 
 def thread_needs(connection: sqlite3.Connection, thread_id: str) -> list[str]:

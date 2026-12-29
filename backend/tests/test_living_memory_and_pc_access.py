@@ -500,7 +500,7 @@ def test_unlocked_document_turn_allows_local_cowork_tools_and_checked_web(
         return {"status": "failed", "error": "end of test"}
 
     monkeypatch.setattr(worker, "turn", observe)
-    pool = SimpleNamespace(for_thread=lambda _: worker, lock_for=lambda _: nullcontext(), schedule_idle_stop=lambda _: None)
+    pool = SimpleNamespace(for_thread=lambda _, private=False: worker, lock_for=lambda _: nullcontext(), schedule_idle_stop=lambda _: None)
     availability = [{
         "route_class": "hermes:agent",
         "availability": {"runtime_reachable": True},
@@ -841,3 +841,43 @@ def test_background_capture_saves_only_what_the_user_said() -> None:
     assert _stated_by_user(None, said) == []
     for name in ("memory_updates", "reminders", "roadmap_items", "decisions"):
         assert "user_words" in _CAPTURE_SCHEMA["properties"][name]["items"]["required"]
+
+
+def test_a_found_chat_shows_the_place_where_the_words_stand() -> None:
+    from app.modules.memory.living_memory import _around
+
+    text = "Opening words. " * 80 + "The seal of the pump leaks at 3 bar. " + "Closing words. " * 80
+    part = _around(text, ["pump", "leaks"], 260)
+    assert "The seal of the pump leaks at 3 bar." in part and part.startswith("…") and part.endswith("…")
+    assert _around("short", ["x"], 260) == "short" and _around(text, ["absent"], 20) == "Opening words. Openi…"
+
+
+def test_a_conversation_can_read_everything_whatever_its_message_was_understood_to_need(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    initialize_database()
+    workspace = seed_default_workspace()
+    ensure_ai_settings()
+    monkeypatch.setenv("JARVISOS_PC_ACCESS_ENABLED", "1")
+    monkeypatch.setenv("JARVISOS_MEMORY_DIR", str(tmp_path / "mem"))
+    thread = create_thread(AIThreadCreate(workspace_id=workspace.id))
+    worker = HermesSupervisor("unused", route_for_role=lambda _: "local:llamacpp")
+    monkeypatch.setattr(worker, "start", lambda: None)
+    monkeypatch.setattr(worker, "_send", lambda _: None)
+    monkeypatch.setattr(worker, "_await", lambda *a, **k: {"type": "ack"})
+    monkeypatch.setattr(worker, "read_ways", lambda *_a, **_k: [])
+    offered: list[list[str]] = []
+
+    def observe(_prompt: str, **kwargs: object) -> dict[str, object]:
+        offered.append(list(kwargs.get("allowed_tools") or []))  # type: ignore[call-overload]
+        return {"status": "failed", "error": "end of test"}
+
+    monkeypatch.setattr(worker, "turn", observe)
+    pool = SimpleNamespace(for_thread=lambda _: worker, lock_for=lambda _: nullcontext(), schedule_idle_stop=lambda _: None)
+    submit_interaction(
+        workspace_id=workspace.id, thread_id=thread.id, app_state=SimpleNamespace(hermes_supervisor=pool),
+        route_availability=[{"route_class": "hermes:agent", "availability": {"runtime_reachable": True},
+                             "roles": [{"role_id": "isaac", "available": True}]}],
+        payload=AIThreadSubmit(request_id=str(uuid4()), prompt="Cosa è cambiato negli ultimi tre giorni?", route_class="hermes:agent"))
+    assert [name.removeprefix("mcp__jarvis__jarvis_") for name in offered[-1]][:9] == [
+        "python", "shell", "repo_read", "dev_read", "knowledge_read", "memory_read", "records_read", "web_search", "browser_page_read"]
