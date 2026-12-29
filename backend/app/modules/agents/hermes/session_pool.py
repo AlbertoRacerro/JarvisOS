@@ -31,9 +31,9 @@ class HermesSessionPool:
         """Keep one worker loaded and unused: loading Hermes takes 10-40 s, and a new conversation should not wait for it."""
         with self._guard:
             self.keeps_spare = True
-            if self._spare is not None and self._spare.is_usable():
-                return
-            self._spare = self.factory()
+            if self._spare is None:
+                self._spare = self.factory()
+            # Starting one that is loaded, or still loading, does nothing; one that died comes back.
             threading.Thread(target=self._load, args=(self._spare,), name="hermes-spare", daemon=True).start()
 
     def _load(self, worker: HermesSupervisor) -> None:
@@ -46,11 +46,11 @@ class HermesSessionPool:
                     self._spare = None
 
     def _new_worker(self, private: bool) -> HermesSupervisor:
-        """The one in reserve, even while it still loads. A document conversation has a home of its own, so never that one."""
+        """The one in reserve, in whatever state: `start` waits for it, or starts it again. Documents have a home of their own."""
         if private or self._spare is None:
             return self.factory()
         spare, self._spare = self._spare, None
-        return spare if spare.is_usable() else self.factory()
+        return spare
 
     def for_thread(self, thread_id: str, *, private: bool = False) -> HermesSupervisor:
         with self._guard:

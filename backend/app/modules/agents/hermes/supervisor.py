@@ -2442,10 +2442,6 @@ class HermesSupervisor:
         if self.wsl_home:
             self.wsl_home = str(Path(self.wsl_home).with_name("hermes-documents"))
 
-    def is_usable(self) -> bool:
-        """Loaded, or still loading: whoever starts it next waits for that same start."""
-        return self.start_lock.locked() or self._alive()
-
     def start(self) -> None:
         with self.start_lock:
             if not self._alive():

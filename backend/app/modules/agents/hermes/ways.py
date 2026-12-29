@@ -267,6 +267,11 @@ _REQUEST = (
 _READ_ONCE = "\n\n-- end of the instructions --\n\n"  # what stands before it is the same for every message
 
 
+# They spend the user's quota and speak to outside companies: only when the user, or Jarvis's offer they answer, names them.
+ASKS_OUTSIDE = frozenset(name for name, way in WAYS.items() if "frontier_ask" in way.tools)
+_OUTSIDE_WORDS = re.compile(r"front|deep.?research|brainstorm|consult|espert|expert|advis|claude|gpt|opus|sonnet|haiku|fable|gemini|grok", re.I)
+
+
 def recognise_ways(question: str, previous: Sequence[str], *, closing: str = "", runner: Callable[..., Any], route_class: str | None,
                    workspace_id: str | None, session: str, on_effort: Callable[[str], None] | None = None) -> list[str]:
     """The ways this message asks for, at most two, then what it needs; `on_effort` hears how much reasoning it needs.
@@ -285,7 +290,8 @@ def recognise_ways(question: str, previous: Sequence[str], *, closing: str = "",
         found = json.loads(outcome.response.text)
         if on_effort is not None and "effort" in found:
             on_effort(level(found["effort"]))
-        return [*[name for name in dict.fromkeys(found["ways"]) if name in WAYS][:MAX_WAYS],
+        named = {*previous} & ASKS_OUTSIDE or _OUTSIDE_WORDS.search(f"{question}\n{closing.strip()[-400:]}")
+        return [*[name for name in dict.fromkeys(found["ways"]) if name in WAYS and (named or name not in ASKS_OUTSIDE)][:MAX_WAYS],
                 *[name for name in dict.fromkeys(found.get("needs", [])) if name in NEEDS][:MAX_NEEDS]]
     except Exception as exc:  # noqa: BLE001 - the answer matters more than its form
         logger.warning("Ways of working not read from the message: %s", type(exc).__name__)

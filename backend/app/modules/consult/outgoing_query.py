@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import sqlite3
+import threading
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -28,6 +29,8 @@ NOT_CHECKED_MESSAGE = (
     "Try once more; if it happens again, go on without the web and say so."
 )
 _LOCAL_ROUTE = "local:llamacpp"
+# A second request of the same session ends the first, so searches asked together used to refuse each other.
+_one_check = threading.Lock()
 _EARLIER = 15
 _SEARCH_FIELDS = frozenset({"q", "query", "search", "s", "k", "keyword", "keywords", "text", "term", "searchterm"})
 _SEARCH_PATH = re.compile(r"/(?:search|s|cerca|ricerca|suche|find|wholesale)/([^?]*[^\W\d_]{3,}[^?]*)", re.I)
@@ -337,9 +340,10 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
     ])
     for _attempt in range(2):
         try:
-            outcome = (runner or run_ai_task)(user_prompt=prompt, task_kind="general", route_class=_LOCAL_ROUTE, workspace_id=workspace_id,
-                             max_output_tokens=answer_tokens, temperature=0.0, structured_output_schema=_SCHEMA,
-                             metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query"})
+            with _one_check:
+                outcome = (runner or run_ai_task)(user_prompt=prompt, task_kind="general", route_class=_LOCAL_ROUTE, workspace_id=workspace_id,
+                                 max_output_tokens=answer_tokens, temperature=0.0, structured_output_schema=_SCHEMA,
+                                 metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query"})
             response = outcome.response
             answer = json.loads(response.text or "" if response is not None else "")
             text, done = _apply(query, answer["changes"], f"{sheet} {read_here} {' '.join(private_words)}")
