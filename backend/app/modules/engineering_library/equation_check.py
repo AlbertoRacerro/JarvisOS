@@ -28,8 +28,8 @@ def _namespace(sp: Any, symbols: list[str]) -> dict[str, Any]:
 
 def parse(entry: dict[str, Any]) -> Any:
     """The right-hand side as a sympy expression in the input symbols, or None when the entry is reader-checked."""
-    import sympy as sp  # type: ignore[import-untyped,import-not-found]
-    from sympy.parsing.sympy_parser import (  # type: ignore[import-untyped,import-not-found]
+    import sympy as sp
+    from sympy.parsing.sympy_parser import (
         convert_xor,
         implicit_multiplication,
         parse_expr,
@@ -87,7 +87,7 @@ def _samples(entry: dict[str, Any], count: int, seed: int) -> list[dict[str, flo
 
 def compare(entry: dict[str, Any], count: int = 25, seed: int = 7) -> dict[str, Any]:
     """``{"checked": "sympy"|"reader", "points": n, "max_rel_diff": x}``."""
-    import sympy as sp  # type: ignore[import-untyped,import-not-found]
+    import sympy as sp
 
     expression = parse(entry)
     if expression is None:
