@@ -169,24 +169,26 @@ try {
 
   const costiPanel = page.getByRole("region", { name: "Costi" });
   await costiPanel.waitFor({ state: "visible" });
-  await costiPanel.getByText("Costi · Analisi tecnico-economica (TEA)").waitFor();
-  await costiPanel.getByText("Incompleto").waitFor();
+  await costiPanel.getByText("Cosa pesa di più").waitFor();
+  await costiPanel.getByText("nessuna voce inserita").waitFor();
   await shot("costi-initial");
   summary.steps.push("opened Design -> Costi from / via visible stage button");
 
   // 2. Add CAPEX item without unit cost -> simulate preview -> verify incomplete warning
+  await costiPanel.getByRole("button", { name: /^Voci di investimento/ }).click();
   await costiPanel.getByRole("button", { name: "+ Aggiungi CAPEX" }).click();
   await costiPanel.getByLabel("CAPEX nome 1").fill("Feed Pump P-101");
   await costiPanel.getByLabel("CAPEX componente 1").selectOption(seeded.component_id);
   await costiPanel.getByRole("button", { name: "Simula senza salvare" }).click();
   await costiPanel.getByText("Anteprima non salvata").waitFor();
-  await costiPanel.getByText("Missing unit cost for CAPEX item 'Feed Pump P-101'").waitFor();
+  await costiPanel.getByText("Feed Pump P-101: costo unitario").waitFor();
   await shot("costi-uncosted-preview");
   summary.steps.push("verified uncosted CAPEX warning in Simula senza salvare preview");
 
   // 3. Add unit cost + OPEX item -> simulate -> save -> verify totals & hotspots
   await costiPanel.getByLabel("CAPEX costo unitario 1").fill("10000");
   await costiPanel.getByLabel("CAPEX fattore installazione 1").fill("1.5");
+  await costiPanel.getByRole("button", { name: /^Voci di esercizio/ }).click();
   await costiPanel.getByRole("button", { name: "+ Aggiungi OPEX" }).click();
   await costiPanel.getByLabel("OPEX nome 1").fill("Electricity");
   await costiPanel.getByLabel("OPEX tariffa unitaria 1").fill("0.2");
@@ -195,16 +197,16 @@ try {
 
   await costiPanel.getByRole("button", { name: "Simula senza salvare" }).click();
   await costiPanel.getByText("Anteprima non salvata").waitFor();
-  await costiPanel.getByText("Completo", { exact: true }).waitFor();
+  await costiPanel.getByText("nessuno", { exact: true }).waitFor();
 
   await costiPanel.getByRole("button", { name: "Salva", exact: true }).click();
-  await costiPanel.getByText("Ultimo salvataggio:").waitFor();
+  await costiPanel.getByText("Salvato ").waitFor();
   assert(
     (await costiPanel.getByText("Anteprima non salvata").count()) === 0,
     "preview banner should clear after Salva",
   );
-  await costiPanel.getByText("Top CAPEX driver: Feed Pump P-101").waitFor();
-  await costiPanel.getByText("15,000 EUR").first().waitFor();
+  await costiPanel.getByRole("button", { name: /Feed Pump P-101/ }).first().waitFor();
+  await costiPanel.getByText("15.000 EUR").first().waitFor();
   await shot("costi-saved-complete");
   summary.steps.push("saved complete CAPEX + OPEX model and verified totals & hotspots");
 
@@ -267,6 +269,7 @@ print(json.dumps({"undo_token": res.result["undo_token"]}))
   // 5. Reload Design -> Costi and verify "scritto dall'assistente" persists from model.json
   await page.reload({ waitUntil: "networkidle" });
   await page.getByRole("region", { name: "Costi" }).getByText("scritto dall'assistente").waitFor();
+  await page.getByRole("region", { name: "Costi" }).getByRole("button", { name: /^Voci di investimento/ }).click();
   assert(
     (await page.getByLabel("CAPEX nome 2").inputValue()) === "Plate Heat Exchanger HX-101",
     "assistant CAPEX item should be visible after reload",
