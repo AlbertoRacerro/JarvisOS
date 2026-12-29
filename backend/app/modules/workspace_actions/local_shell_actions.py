@@ -482,7 +482,8 @@ def execute_shell_command(command: str, *, cwd: Path, timeout_s: int = DEFAULT_T
             told.append(f"[{run.ended} was still running at the end and was stopped: what must go on is started with nohup … > log "
                         "2>&1 & on the command line itself]")
         for path, kept in run.left:
-            told.append(f"[{path} was being written or used by another program and stays as it was"
+            told.append(f"[{path}{' and the files it follows were' if Path(path).name == '.git' else ' was'} being written or used by "
+                        "another program and stay as they were"
                         + (f"; this command's version is in {kept}]" if kept else "; what the command did there can be done again]"))
     else:
         run = _run_directly(direct or sandbox_argv(), cwd=cwd, env=env, timeout_s=limit)

@@ -112,6 +112,7 @@ def _says_something(command: str) -> bool:
     try:
         reader = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
         reader.whitespace_split = True
+        reader.commenters = ""
         words = list(reader)
     except ValueError:
         return True
@@ -158,6 +159,10 @@ def _only_fetches(words: list[str]) -> bool:
 
 def _plain_address(word: str) -> bool:
     if not _ADDRESS_RE.fullmatch(word):
+        return False
+    from app.modules.consult.outgoing_query import has_quantity, search_words_in
+
+    if search_words_in(word if "://" in word else f"https://{word}") or has_quantity(re.sub(r"[-_+/]", " ", word)):
         return False
     path = re.sub(r"^(?:https?://)?[^/]+", "", word)
     numbers = [piece for piece in path.split("/") if re.fullmatch(r"[\d.,-]+", piece)]

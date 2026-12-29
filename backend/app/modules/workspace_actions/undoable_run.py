@@ -47,6 +47,8 @@ report = os.environ.pop("JARVIS_ENDED")
 os.dup2(os.open("/dev/null", os.O_RDONLY), 0)
 main = os.fork()
 if not main:
+    for one in (signal.SIGPIPE, signal.SIGXFSZ):  # python ignores them, and "yes | head -1" would never end
+        signal.signal(one, signal.SIG_DFL)
     os.execvp(sys.argv[1], sys.argv[1:])
 def others():
     parents, names = {}, {}
@@ -430,20 +432,33 @@ def _unmark(path: Path) -> None:
         pass
 
 
-def _belongs_to(path: str) -> str:
-    """The files of one repository are true only together: a branch lives in one of two files."""
-    parts = Path(path).parts
-    return str(Path(*parts[: parts.index(".git") + 1])) if ".git" in parts else path
+def _repository(path: Path) -> str | None:
+    """The `.git` that keeps the history of a file, one for all the worktrees of a repository."""
+    if ".git" in path.parts:
+        return str(Path(*path.parts[: path.parts.index(".git") + 1]))
+    for folder in path.parents:
+        mark = folder / ".git"
+        if mark.is_dir():
+            return str(mark)
+        if mark.is_file():  # a linked worktree
+            told = mark.read_text(encoding="utf-8", errors="replace").removeprefix("gitdir:").strip()
+            place = Path(os.path.normpath(folder / told))
+            return str(Path(*place.parts[: place.parts.index(".git") + 1])) if ".git" in place.parts else str(place)
+    return None
 
 
 def _put_in_place(wanted: list[dict[str, Any]], started: int) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
     """What was moved in place, and what was not: another program wrote it meanwhile, or holds it open."""
     done: list[dict[str, Any]] = []
     left: list[tuple[str, str]] = []
+    # What git did is true only together: a branch lives in one of two files, a stash takes the edits out of the others.
+    repositories = {step["path"]: _repository(Path(step["path"])) for step in wanted}
+    by_git = {repositories[step["path"]] for step in wanted if ".git" in Path(step["path"]).parts}
     together: dict[str, list[dict[str, Any]]] = {}
     # A folder made read-only takes its permissions after what goes in it.
     for step in sorted(wanted, key=lambda step: step["kind"] == "mode"):
-        together.setdefault(_belongs_to(step["path"]), []).append(step)
+        repository = repositories[step["path"]]
+        together.setdefault(repository if repository and repository in by_git else step["path"], []).append(step)
     for whole, steps in together.items():
         moves = _Moves()
         sources = [Path(step.pop("from", "")) for step in steps]
@@ -454,8 +469,8 @@ def _put_in_place(wanted: list[dict[str, Any]], started: int) -> tuple[list[dict
                 _put(step, source, moves)
         except OSError:
             moves.back()
-            kept = [_keep_version(source, step) for step, source in zip(steps, sources, strict=True)]
-            left.append((whole, kept[0] if len(steps) == 1 else ""))
+            kept = [version for step, source in zip(steps, sources, strict=True) if (version := _keep_version(source, step))]
+            left.append((whole, os.path.commonpath(kept) if kept else ""))
             continue
         done += steps
     return done, left
