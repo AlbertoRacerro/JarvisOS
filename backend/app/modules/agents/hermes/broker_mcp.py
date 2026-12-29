@@ -1232,10 +1232,12 @@ _RECORDS_READ_TOOL = {
 _RECORDS_ACT_TOOL = {
     "name": "jarvis_records_act",
     "description": (
-        "Save at once, with Undo: a choice, a number (one per name), a question left open or now closed, a step, a reminder; "
+        "Save at once, with Undo: a choice, a number (one per name), a requirement on a calculated result, a question left open or now closed, a step, a reminder; "
         "a value is one plain number, dot for decimals. Submit one owner per call: development (add_roadmap_item, add_reminder) or decisions (the other operations). "
         "Each thing the user settles goes in its own place: a choice is record_decision, a number is record_value (one per name; "
-        "the new one takes the place of the old), what stays undecided is open_question, closed when a decision answers it."
+        "the new one takes the place of the old), what stays undecided is open_question, closed when a decision answers it. "
+        "A limit the user wants a result to respect is set_requirement: number = the place and the quantity (\"P-101 pressure drop\"), "
+        "operator \"<=\" (at most) or \">=\" (at least), limit, unit, margin_percent (0 to 90, default 0); the same number again changes its requirement."
     ),
     "inputSchema": {
         "type": "object",
@@ -1343,6 +1345,20 @@ _RECORDS_ACT_TOOL = {
                                 "source": {"type": "string", "maxLength": 500},
                             },
                             "required": ["op", "name", "value", "unit"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "set_requirement"},
+                                "number": {"type": "string", "minLength": 1, "maxLength": 300},
+                                "operator": {"type": "string", "enum": ["<=", ">="]},
+                                "limit": {"type": ["number", "string"]},
+                                "unit": {"type": "string", "minLength": 1, "maxLength": 60},
+                                "margin_percent": {"type": ["number", "string"]},
+                                "reason": {"type": "string", "maxLength": 1000},
+                            },
+                            "required": ["op", "number", "operator", "limit", "unit"],
                             "additionalProperties": False,
                         },
                         {

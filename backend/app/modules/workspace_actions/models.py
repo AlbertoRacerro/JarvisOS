@@ -530,8 +530,24 @@ class CloseQuestionAction(BaseModel):
     decision: str | int | None = None
 
 
+class SetRequirementAction(BaseModel):
+    """Set a requirement on a calculated result (a unit, a stream, a flow or structure number), or change the one already there.
+
+    Written loosely on purpose: a call that is badly written is answered by the action itself, with how to write it."""
+
+    model_config = _STRICT
+    op: Literal["set_requirement"]
+    number: str = Field(min_length=1, max_length=300)
+    operator: str = Field(min_length=1, max_length=40)
+    limit: float | str
+    unit: str = Field(min_length=1, max_length=60)
+    margin_percent: float | str = 0
+    reason: str | None = Field(default=None, max_length=1000)
+
+
 DecisionRecordAction = Annotated[
-    RecordDecisionAction | SetDecisionStateAction | RecordValueAction | OpenQuestionAction | CloseQuestionAction,
+    RecordDecisionAction | SetDecisionStateAction | RecordValueAction | OpenQuestionAction | CloseQuestionAction
+    | SetRequirementAction,
     Field(discriminator="op"),
 ]
 
@@ -672,7 +688,7 @@ class ActionRequest(BaseModel):
         }
         new_base_ops = {"render_sketch", "create_draft"}
         development_ops = {"add_roadmap_item", "add_reminder"}
-        decisions_ops = {"record_decision", "set_decision_state", "record_value", "open_question", "close_question"}
+        decisions_ops = {"record_decision", "set_decision_state", "record_value", "open_question", "close_question", "set_requirement"}
         queue_ops = {"queue_move", "queue_set_state", "queue_add", "queue_close"}
         memory_ops = {"memory_update"}
         local_file_ops = {"file_patch", "file_create"}

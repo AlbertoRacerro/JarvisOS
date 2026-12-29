@@ -19,7 +19,7 @@ _DECISION_LIMIT = 100
 _MAX_READ_PAYLOAD_CHARS = 56_000
 
 _DEVELOPMENT_OPS = frozenset({"add_roadmap_item", "add_reminder"})
-_DECISION_OPS = frozenset({"record_decision", "set_decision_state", "record_value", "open_question", "close_question"})
+_DECISION_OPS = frozenset({"record_decision", "set_decision_state", "record_value", "open_question", "close_question", "set_requirement"})
 
 
 def _outside(grant: CapabilityGrantRef | None) -> bool:

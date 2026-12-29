@@ -146,14 +146,14 @@ RESULT_REQUIREMENT_FIELDS = frozenset({
 
 
 def save_result_requirement_in_transaction(connection: sqlite3.Connection, workspace_id: str, record_id: str,
-                                           changes: dict[str, Any], event_type: str) -> sqlite3.Row:
+                                           changes: dict[str, Any], event_type: str, *, restore_updated_at: str | None = None) -> sqlite3.Row:
     """Change a requirement that was set on a calculated result; the event keeps what it was before."""
     if not changes or not changes.keys() <= RESULT_REQUIREMENT_FIELDS:
         raise ValueError("Unknown requirement field")
     prior = _row(connection, "requirements", workspace_id, record_id)
     connection.execute(
         f"UPDATE requirements SET {', '.join(f'{name} = ?' for name in changes)}, updated_at = ? WHERE id = ? AND workspace_id = ?",
-        (*changes.values(), utc_now(), record_id, workspace_id))
+        (*changes.values(), restore_updated_at or utc_now(), record_id, workspace_id))
     log_event(connection, event_type=event_type, actor="local-user", target_type="Requirement", target_id=record_id,
               workspace_id=workspace_id, payload={"prior": {name: prior[name] for name in changes}, "result": changes})
     return _row(connection, "requirements", workspace_id, record_id)
