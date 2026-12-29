@@ -57,7 +57,8 @@ _INSTRUCTIONS = (
     "`cut`: the exact words of the query to take away. `put`: what goes in their place, usually empty; a wider range, or a "
     "more general word. Never add anything the query does not say."
     "\n\nFirst `tells_the_design`: true only if the query itself describes how this project's own device is made or works, even "
-    "one solution of its own (a part doing an unusual job), or holds one of its names. False for a product, a software, a model, a material, a standard, a method, a general phenomenon or kind "
+    "one solution of its own (a part doing an unusual job), gives its working numbers, says who asks or why, or holds one of its "
+    "names, people or places. False for a product, a software, a model, a material, a standard, a method, a general phenomenon or kind "
     "of device, also when the project uses it. When it is false, `changes` is empty."
 )
 _SCHEMA: dict[str, object] = {
@@ -225,6 +226,11 @@ def widen_numbers(question: str) -> str:
     return re.sub(r"([,;:])[,;:]+", r"\1", text)  # what a cut leaves behind
 
 
+def _measures(text: str) -> set[tuple[float, str]]:
+    return {(_value(number), match.group(6).lower()) for match in _POINT.finditer(text)
+            for number in re.findall(_N, match.group(0)[: match.start(6) - match.start()])}
+
+
 def _piece(text: str) -> re.Pattern[str] | None:
     """The same words however they are joined: "4,2 L/min" finds "4.2 l/min", "water jets" finds "water-jets"."""
     words = r"[\W_]*".join(map(re.escape, _TOKEN.findall(text)))
@@ -350,6 +356,7 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
         "Queries already sent in the last day:\n" + ("\n".join(f"- {text}" for text in earlier) or "- none"),
         f"Query to prepare:\n{query}",
     ])
+    private = f"{sheet} {read_here} {' '.join(private_words)}"
     for _attempt in range(2):
         try:
             with _one_check:
@@ -360,12 +367,15 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
             response = outcome.response
             answer = json.loads(response.text or "" if response is not None else "")
             changes = answer["changes"] if answer.get("tells_the_design", True) else []
-            text, done = _apply(query, changes, f"{sheet} {read_here} {' '.join(private_words)}")
+            text, done = _apply(query, changes, private)
         except Exception as exc:  # noqa: BLE001 - asked once more, then nothing leaves
             logger.warning("Outgoing query not checked: %s", type(exc).__name__)
             continue
+        before = text
+        if soften is loosen_numbers and _measures(text) & _measures(private):  # a number of the project, whatever the model says
+            text = widen_numbers(text)
         safe = soften(text)
-        if safe != text:
+        if safe != text or text != before:
             done.append("numbers made less precise")
         return OutgoingQuery(safe if _TOKEN.search(safe) else None, "; ".join(done))
     return OutgoingQuery(None)

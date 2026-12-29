@@ -222,6 +222,9 @@ def _ask_all(question: str, *, kind: str, advisors: Sequence[str], workspace_id:
         return {"status": "already_asked",
                 "note": "The advisers have answered in this turn. Use what they said; another round only if the user asks."}
     outgoing = prepare_outgoing_question(question, workspace_id)
+    if outgoing.text is None and outgoing.removed:
+        return {"status": "not_sent", "note": "The whole question described this project: nothing was sent. Ask it again in the "
+                                              "general words of the field."}
     if outgoing.text is None:
         return {"status": "not_sent", "note": "The local check of what leaves this computer did not answer: nothing was "
                                               "sent. Try once more, then go on without and say so."}

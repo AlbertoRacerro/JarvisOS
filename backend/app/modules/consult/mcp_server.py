@@ -22,7 +22,13 @@ from typing import Any
 from app.modules.agents.hermes.browser_page_tool import execute_browser_page_read
 from app.modules.agents.hermes.paper_search_tool import execute_paper_search
 from app.modules.consult.managed_search import managed_search
-from app.modules.consult.outgoing_query import NOT_CHECKED, NOTHING_LEFT, prepare_outgoing_query
+from app.modules.consult.outgoing_query import (
+    NOT_CHECKED,
+    NOT_CHECKED_MESSAGE,
+    NOTHING_LEFT,
+    NOTHING_LEFT_MESSAGE,
+    prepare_outgoing_query,
+)
 
 DEFAULT_SEARCH_GUARD_URL = "http://127.0.0.1:8889/search"
 
@@ -113,7 +119,8 @@ def execute_web_search(
 
 def _told(result: dict[str, Any]) -> str:
     """For an outside adviser: what was cut from a query would tell them which of its words are private."""
-    return json.dumps({key: value for key, value in result.items() if key != "removed"}, indent=2)
+    told = json.dumps({key: value for key, value in result.items() if key != "removed"}, indent=2)
+    return told.replace(NOTHING_LEFT, NOT_CHECKED).replace(NOTHING_LEFT_MESSAGE, NOT_CHECKED_MESSAGE)
 
 
 TOOL_DEFINITIONS = [

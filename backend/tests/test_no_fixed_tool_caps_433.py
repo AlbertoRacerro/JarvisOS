@@ -31,6 +31,7 @@ from app.modules.agents.hermes.worker_shim import (
 )
 from app.modules.ai.agent_contracts import AgentSessionRef, CapabilityGrantRef, CapabilityScope
 from app.modules.ai.execution import AiTaskOutcome
+from app.modules.ai.thread_attachments import ThreadAttachment
 
 SESSION = AgentSessionRef(
     jarvis_thread_id="thread-433",
@@ -439,9 +440,14 @@ def test_a_conversation_whose_calls_give_nothing_new_ends_in_plain_words(monkeyp
         worker.route_for_role = lambda _role: "local:llamacpp"
         worker.turn_conversation, worker.active_interaction_id = conversation, "first"
         monkeypatch.setattr(worker, "_send", lambda _frame: None)
+        worker.active_turn_files = [ThreadAttachment(name="data.csv", text="flow 7")]
+        worker.hears_notes = True
+        assert worker.add_note("a word of mine")
         worker._handle_relay({"type": "relay_request", "id": "r", "session_ref": SESSION.model_dump(mode="json"),
                               "task_kind": "general", "tools": [], "metadata": {"reasoning_phase": "final", "stall_detected": True},
                               "messages": [{"role": "user", "content": "q"}, {"role": "user", "content": STALL_NOTICE_MESSAGE}]})
     talk, analysis = asked
     assert "`Caveats:`" not in talk and "say in one line what you could not get" in talk and "q" in talk
     assert STALL_NOTICE_MESSAGE in analysis
+    for prompt in asked:  # what the user gave is still there
+        assert "flow 7" in prompt and "a word of mine" in prompt

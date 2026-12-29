@@ -125,12 +125,12 @@ def user_turn() -> Iterator[None]:
         _interrupted = _current is not None
         dropped = list(_waiting)
         _waiting.clear()
-    for job in dropped:
-        _close(job, NumberCheckRead(state="stopped"))
     if _interrupted and not abort_request(SESSION):  # its request may be about to start
         threading.Thread(target=_abort_current, daemon=True).start()
     abort_request(BEHIND_SESSION)
     try:
+        for job in dropped:
+            _close(job, NumberCheckRead(state="stopped"))
         yield
     finally:
         with _state:
