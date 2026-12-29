@@ -118,6 +118,31 @@ def test_addresses_are_recognised_as_people_and_sites_write_them(ref: AgentSessi
     assert private_reads.address_refusal(_call(ref, "jarvis.browser_page_read", {"url": "https://example.org/altro"})[0]) is not None
 
 
+def test_an_article_found_by_its_number_opens_at_any_of_its_addresses(ref: AgentSessionRef) -> None:
+    _read(ref, "private")
+    search, grant = _call(ref, "jarvis.paper_search", {"query": "x"})
+    private_reads.note_result(search, grant, ref.workspace_id, {"papers": [
+        {"doi": "10.1186/s40643-018-0214-8"}, {"url": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC6477735/"}]})
+
+    def opens(url: str) -> bool:
+        return private_reads.address_refusal(_call(ref, "jarvis.browser_page_read", {"url": url})[0]) is None
+
+    assert opens("https://doi.org/10.1186/s40643-018-0214-8") and opens("https://dx.doi.org/10.1186/S40643-018-0214-8")
+    assert opens("https://www.ebi.ac.uk/europepmc/webservices/rest/PMC6477735/fullTextXML")
+    assert opens("https://pmc.ncbi.nlm.nih.gov/articles/PMC6477735/")
+    for made_up in ("https://doi.org/10.1186/what-i-read", "https://pmc.ncbi.nlm.nih.gov/articles/PMC6477735/?q=what-i-read",
+                    "https://pmc.ncbi.nlm.nih.gov/articles/PMC1234567/", "https://example.org/PMC6477735"):
+        assert not opens(made_up), made_up
+
+
+def test_a_memory_search_that_found_nothing_read_nothing(ref: AgentSessionRef) -> None:
+    call, grant = _call(ref, "jarvis.memory_read", {"op": "search", "query": "x"})
+    private_reads.note_result(call, grant, ref.workspace_id, {"op": "search", "query": "x", "matches": []})
+    assert not private_reads.has_private_reads("thread")
+    private_reads.note_result(call, grant, ref.workspace_id, {"op": "search", "query": "x", "matches": [{"line": "text"}]})
+    assert private_reads.has_private_reads("thread")
+
+
 def test_the_passage_that_matters_is_found_deep_in_a_long_file(ref: AgentSessionRef) -> None:
     _read(ref, "filler words " * 2_000 + "the membrane is made of zirconia" + " more filler" * 2_000)
     text = private_reads.recent_private_text(ref.workspace_id, "zirconia membrane price")

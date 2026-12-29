@@ -410,6 +410,7 @@ def download_pdf(
     timeout: float = 20.0,
     ssl_context: ssl.SSLContext | None = None,
     connection_factory: Callable[..., Any] | None = None,
+    starts_with: tuple[bytes, ...] = (b"%PDF-",),
 ) -> tuple[bool, str | None, str | None]:
     """Download HTTPS PDF to target_path with safe DNS validation, IP connection pinning, max 3 redirects, magic header check, and byte cap."""
     current_url = url
@@ -502,7 +503,7 @@ def download_pdf(
 
                 with open(target_path, "wb") as out_file:
                     first_chunk = response.read(1024)
-                    if not first_chunk or not first_chunk.startswith(b"%PDF-"):
+                    if not first_chunk or not first_chunk.lstrip().startswith(starts_with):
                         target_path.unlink(missing_ok=True)
                         return False, "not_a_pdf", current_url
                     out_file.write(first_chunk)

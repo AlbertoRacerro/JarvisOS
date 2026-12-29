@@ -32,11 +32,26 @@ _passages: deque[tuple[str, str]] = deque(maxlen=24)  # (workspace, text), oldes
 _addresses: OrderedDict[str, set[str]] = OrderedDict()
 
 
+# One article has several addresses, and a search may give only its number. Nothing else may stand in such an address.
+_ARTICLE = re.compile(r"(?:(?:www\.)?ncbi\.nlm\.nih\.gov/pmc/articles|pmc\.ncbi\.nlm\.nih\.gov/articles|europepmc\.org/(?:articles?|article/pmc)"
+                      r"|(?:www\.)?ebi\.ac\.uk/europepmc/webservices/rest)/pmc(\d{4,9})(?:/fulltextxml)?")
+_DOI = re.compile(r"\b10\.\d{4,9}/[^\s\"'<>\\\]}]+", re.IGNORECASE)
+_ARTICLE_NUMBER = re.compile(r"\bpmc\d{4,9}\b", re.IGNORECASE)
+
+
 def _plain(url: str) -> str:
     url = re.sub(r"^https?://", "", url.strip().lower()).split("#", 1)[0]
     while url and (url[-1] in "/.,;:*" or url[-1] == ")" and url.count(")") > url.count("(")):
         url = url[:-1]
-    return url
+    if article := _ARTICLE.fullmatch(url):
+        return f"pmc{article[1]}"
+    return re.sub(r"^(?:dx\.|www\.)?doi\.org/", "doi.org/", url)
+
+
+def article_number(url: str) -> str | None:
+    """The number of the open article at this address of PubMed Central or Europe PMC."""
+    plain = _plain(url)
+    return plain[3:] if _ARTICLE_NUMBER.fullmatch(plain) else None
 
 
 def _found_addresses(value: Any) -> set[str]:
@@ -44,7 +59,10 @@ def _found_addresses(value: Any) -> set[str]:
         return set().union(*(_found_addresses(item) for name, item in value.items() if name not in _ECHOES))
     if isinstance(value, list):
         return set().union(*map(_found_addresses, value))
-    return {_plain(url) for url in _ADDRESS.findall(value)} if isinstance(value, str) else set()
+    if not isinstance(value, str):
+        return set()
+    return ({_plain(url) for url in _ADDRESS.findall(value)} | {_plain(f"doi.org/{doi}") for doi in _DOI.findall(value)}
+            | {number.lower() for number in _ARTICLE_NUMBER.findall(value)})
 
 
 def _is_private(call: StructuredToolCall, grant: CapabilityGrantRef | None, result: dict[str, Any]) -> bool:
@@ -53,7 +71,7 @@ def _is_private(call: StructuredToolCall, grant: CapabilityGrantRef | None, resu
     if call.capability_id == "jarvis.file_edit":
         return bool(result.get("changes"))
     if call.capability_id == "jarvis.memory_read":
-        return True
+        return result.get("matches") != []  # a search that found nothing read nothing
     if call.capability_id != "jarvis.repo_read":
         return False
     arguments = call.arguments if isinstance(call.arguments, dict) else {}
