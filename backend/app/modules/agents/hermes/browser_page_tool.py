@@ -36,6 +36,7 @@ from app.modules.agents.hermes.ip_boundary import (
     check_sensitivity_floor,
     sanitize_text,
 )
+from app.modules.agents.hermes.page_math import MathBuilder, tex_text
 from app.modules.agents.hermes.refusals import note_kept_in
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 
@@ -82,8 +83,17 @@ _CHALLENGE_TEXT_PATTERNS = (
 )
 
 
+_MATH_COPY_CLASSES = frozenset({"katex-html", "mathjax_preview", "mathjax", "mathjax_display", "mathjax_svg",
+                                "mathjax_chtml", "mjx-math"})  # the drawn copy of a formula that is also given as text
+_VOID_TAGS = frozenset({"img", "br", "hr", "input", "meta", "link", "wbr", "source", "area", "col"})
+_MATH_IMAGE_HINTS = ("math", "tex", "latex", "formula", "equation")
+
+
 class _DOMTextExtractor(HTMLParser):
-    """Clean plain-text extractor that strips scripts, styles, svg, and boilerplate chrome."""
+    """Clean plain-text extractor that strips scripts, styles, svg, and boilerplate chrome.
+
+    Formulas stay readable: TeX from the page when it is there, else MathML written out in one line.
+    """
 
     def __init__(self) -> None:
         super().__init__()
@@ -96,9 +106,57 @@ class _DOMTextExtractor(HTMLParser):
         self.in_title = False
         self.title_parts: list[str] = []
         self.text_parts: list[str] = []
+        self.math: MathBuilder | None = None
+        self.skip_tag = ""
+        self.skip_depth = 0
+        self.tex_script = False
+        self.tex_parts: list[str] = []
+        self.last_formula = ""
+        self.space_after = False
+
+    def _formula(self, text: str) -> None:
+        text = " ".join(text.split())
+        if not text:
+            return
+        if self.text_parts and not self.text_parts[-1][-1:].isspace() and self.text_parts[-1][-1:] != "(":
+            self.text_parts.append(" ")
+        self.text_parts.append(text)
+        self.last_formula = text
+        self.space_after = True
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
+        values = {name.lower(): value or "" for name, value in attrs}
+        if self.math is not None:
+            self.math.start(t, values)
+            return
+        if self.skip_depth:
+            if t == self.skip_tag:
+                self.skip_depth += 1
+            return
+        if self.in_ignored == 0:
+            if t == "math":
+                self.math = MathBuilder(values)
+                return
+            if values.get("data-latex", "").strip():
+                self._formula(tex_text(values["data-latex"]))
+                if t not in _VOID_TAGS:
+                    self.skip_tag, self.skip_depth = t, 1
+                return
+            classes = set(values.get("class", "").lower().split())
+            if classes & _MATH_COPY_CLASSES and t not in _VOID_TAGS:
+                self.skip_tag, self.skip_depth = t, 1
+                return
+            if t == "img":
+                alt = values.get("alt", "").strip()
+                hint = (values.get("class", "") + " " + values.get("src", "")).lower()
+                if alt and (any(word in hint for word in _MATH_IMAGE_HINTS) or alt.startswith("{\\displaystyle")):
+                    if tex_text(alt) != self.last_formula or not self.space_after:
+                        self._formula(tex_text(alt))
+                return
+        if t == "script" and values.get("type", "").lower().startswith("math/tex") and self.in_ignored == 0:
+            self.tex_script = True
+            self.tex_parts = []
         if t in self.ignored_tags:
             self.in_ignored += 1
         elif t == "title":
@@ -108,6 +166,18 @@ class _DOMTextExtractor(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
+        if self.math is not None:
+            if self.math.end(t):
+                self._formula(self.math.result())
+                self.math = None
+            return
+        if self.skip_depth:
+            if t == self.skip_tag:
+                self.skip_depth -= 1
+            return
+        if t == "script" and self.tex_script:
+            self.tex_script = False
+            self._formula(tex_text("".join(self.tex_parts)))
         if t in self.ignored_tags:
             self.in_ignored = max(0, self.in_ignored - 1)
         elif t == "title":
@@ -116,11 +186,23 @@ class _DOMTextExtractor(HTMLParser):
             self.text_parts.append("\n")
 
     def handle_data(self, data: str) -> None:
+        if self.math is not None:
+            self.math.data(data)
+            return
+        if self.skip_depth:
+            return
+        if self.tex_script:
+            self.tex_parts.append(data)
+            return
         if self.in_ignored > 0:
             return
         if self.in_title:
             self.title_parts.append(data)
         else:
+            if self.space_after and data.strip():
+                self.space_after = False
+                if data[:1] not in " \t\r\n.,;:)]!?%":
+                    self.text_parts.append(" ")
             self.text_parts.append(data)
 
 
@@ -716,7 +798,7 @@ def _process_text_and_search_term(
 def _pdf_text(url: str, folder: str, dns_resolver: Callable[[str], list[str]]) -> str | None:
     """The words of a catalogue or datasheet, page by page; None when it is not a PDF that can be read."""
     from app.modules.agents.hermes.paper_pdf_tool import download_pdf
-    from app.modules.memory.pdf_text import PdfTextError, read_pdf_pages
+    from app.modules.memory.pdf_text import SCRAMBLED_FORMULAS, PdfTextError, read_pdf_pages, scrambled_formulas
 
     target = Path(folder) / "document.pdf"
     try:
@@ -725,7 +807,9 @@ def _pdf_text(url: str, folder: str, dns_resolver: Callable[[str], list[str]]) -
         pages = read_pdf_pages(target)
     except (PdfTextError, ValueError, http.client.HTTPException):
         return None
-    return "\n\n".join(f"[page {number}]\n{text.strip()}" for number, text in enumerate(pages, 1) if text.strip()) or None
+    return "\n\n".join(
+        f"[page {number}]\n{text.strip()}" + (f"\n[{SCRAMBLED_FORMULAS}]" if scrambled_formulas(text) else "")
+        for number, text in enumerate(pages, 1) if text.strip()) or None
 
 
 def _open_article(url: str, folder: str, dns_resolver: Callable[[str], list[str]]) -> tuple[str, str] | None:

@@ -50,6 +50,11 @@ def _scrub(text: str) -> str:
 def _limit_text(limit: str | None, value: int | None) -> str:
     if limit is None:
         return "error: resource limit reached"
+    if limit in {"wall_seconds", "cpu_seconds"} and value is not None:
+        what = "running" if limit == "wall_seconds" else "computing"
+        return (f"[stopped after {value} seconds of {what}: the time limit of one script. What it printed is above. "
+                "To go on: print partial results as it runs, use fewer points or a coarser step, "
+                "or run it with jarvis_shell, which can run longer.]")
     if limit.endswith("_seconds"):
         detail = f"{limit[:-len('_seconds')]} {value} s" if value is not None else limit
     else:
@@ -108,12 +113,15 @@ def argument_problem(arguments: dict[str, Any]) -> str:
     return "invalid arguments: `code` is too large to run"
 
 
-def _run_sandboxed(source: str) -> Any:
+def _run_sandboxed(source: str, stopped: Any = None) -> Any:
+    """Run in the ``python`` profile (ten minutes; the user's Stop ends it at once); ``stopped`` None means the short one."""
     from app.modules.studio_runtime import runtime
 
-    table = runtime.PROFILES["calculation"]
-    limits = runtime.Limits(**{name: table[name] for name in runtime.AppliedLimits.model_fields})
-    return runtime.run(runtime.RunRequest(source=source, inputs={}, limits=limits), profile="calculation")
+    if stopped is None:
+        table = runtime.PROFILES["calculation"]
+        limits = runtime.Limits(**{name: table[name] for name in runtime.AppliedLimits.model_fields})
+        return runtime.run(runtime.RunRequest(source=source, inputs={}, limits=limits), profile="calculation")
+    return runtime.run(runtime.RunRequest(source=source, inputs={}), profile="python", stopped=stopped)
 
 
 def run_script(code: str) -> tuple[str, bool]:
@@ -123,7 +131,7 @@ def run_script(code: str) -> tuple[str, bool]:
 
 
 def dispatch_calc_run_tool(call: StructuredToolCall, workspace_id: str,
-                           error: str) -> tuple[dict[str, Any] | None, str]:
+                           error: str, stopped: Any = None) -> tuple[dict[str, Any] | None, str]:
     """Run the script; refusals return (None, code) and run nothing. Never raises."""
     from app.modules.studio_runtime import runtime
 
@@ -137,7 +145,7 @@ def dispatch_calc_run_tool(call: StructuredToolCall, workspace_id: str,
     except UnicodeEncodeError:
         return None, "invalid_arguments"
     try:
-        record = _run_sandboxed(source)
+        record = _run_sandboxed(source, stopped or (lambda: False))
     except Exception:
         return None, "calc_unavailable"
     _log_run(call, workspace_id, record)
