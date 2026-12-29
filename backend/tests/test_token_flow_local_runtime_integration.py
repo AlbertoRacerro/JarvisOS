@@ -332,3 +332,21 @@ def test_length_finish_without_visible_text_is_budget_exhausted_not_unavailable(
     assert flow["terminal_reason"] == "output_budget_exhausted"
     attempts = _attempt_rows(str(outcome.flow_id))
     assert attempts[0]["normalized_finish_reason"] == "length"
+
+
+def test_a_request_that_keeps_its_limit_is_not_continued(initialized_database) -> None:
+    adapter = _SequenceAdapter(_ResponseSpec("all it may write", "length"))
+
+    outcome = run_ai_task(
+        user_prompt="Check quietly.",
+        task_kind="general",
+        route_class="local:sequence",
+        max_output_tokens=64,
+        metadata={"keeps_limit": "true"},
+        adapters={"sequence": adapter},
+        bindings={"local:sequence": _binding()},
+    )
+
+    assert outcome.response is not None and outcome.response.text == "all it may write"
+    assert len(adapter.requests) == 1
+    assert get_flow(str(outcome.flow_id))["state"] == "partial_terminal"

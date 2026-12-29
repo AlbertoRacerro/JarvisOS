@@ -613,6 +613,7 @@ def _submit_hermes_interaction(
             private = is_document_thread(thread_id)
             if private:
                 worker.isolate_documents()
+            worker.active_interaction_id = interaction_id  # Stop works while the worker starts, too
             _ensure_hermes_thread_session(worker, thread_id=thread_id, workspace_id=workspace_id, role_id=payload.role_id)
             blocks = list(context_blocks or [])
             image_kwargs: dict[str, Any] = {"images": images} if images else {}
@@ -1135,6 +1136,7 @@ def _ensure_hermes_thread_session(worker: HermesSupervisor, *, thread_id: str, w
     from app.modules.agents.hermes.roles import get_role
     from app.modules.agents.hermes.supervisor import (
         UPSTREAM_REVISION,
+        WORKER_READY_SECONDS,
         bind_session,
         current_mapping,
         durable_history,
@@ -1162,7 +1164,7 @@ def _ensure_hermes_thread_session(worker: HermesSupervisor, *, thread_id: str, w
     bind_id = str(uuid4())
     worker._send({"type": "bind", "id": bind_id, "session_ref": ref.model_dump(mode="json"),
                   "history": history})
-    if worker._await(bind_id, timeout=30).get("type") != "ack":
+    if worker._await(bind_id, timeout=WORKER_READY_SECONDS).get("type") != "ack":
         raise RuntimeError("Hermes session bind failed")
     worker.last_error = None
 
