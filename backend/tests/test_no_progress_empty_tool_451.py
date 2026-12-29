@@ -64,6 +64,18 @@ def test_outcome_counter_normalizes_names_and_exempts_read_plan() -> None:
     assert (worker.last_no_progress_tool, worker.consecutive_empty_tool_calls) == ("jarvis_paper_search", 1)
 
 
+def test_calls_written_together_count_as_one_attempt() -> None:
+    worker = worker_shim.Worker.__new__(worker_shim.Worker)
+    worker.tool_results_lock = threading.Lock()
+    worker.last_no_progress_tool, worker.consecutive_empty_tool_calls = None, 0
+    empty = {"status": "succeeded", "result": {"results": []}}
+    for step in (1, 2):
+        worker.turn_step_count = step
+        for _ in range(4):
+            worker.record_tool_outcome("jarvis_web_search", empty)
+        assert worker.consecutive_empty_tool_calls == step
+
+
 def _worker_without_socket(monkeypatch: pytest.MonkeyPatch) -> worker_shim.Worker:
     class FakeServer:
         server_port = 12345
@@ -146,6 +158,7 @@ def test_distinct_empty_calls_force_final_relay(monkeypatch: pytest.MonkeyPatch,
 
         worker.send = send  # type: ignore[method-assign]
         for index in range(3):
+            worker.turn_step_count += 1  # one call a step
             _post(worker, "/jarvis/tool", {
                 "tool_name": "mcp__jarvis__jarvis_web_search" if index == 0 else "jarvis_web_search",
                 "query": f"public query {index}",
@@ -202,6 +215,7 @@ def test_distinct_broker_failures_force_tool_free_answer(
 
         worker.send = send  # type: ignore[method-assign]
         for index, (status, error_code) in enumerate(outcomes):
+            worker.turn_step_count += 1  # one call a step
             response = _post(worker, "/jarvis/tool", {
                 "tool_name": "jarvis_web_search", "query": f"public query {index}",
             })

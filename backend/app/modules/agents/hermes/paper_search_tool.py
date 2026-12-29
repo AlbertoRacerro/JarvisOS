@@ -22,7 +22,7 @@ from app.modules.agents.hermes.ip_boundary import (
     check_sensitivity_floor,
     sanitize_text,
 )
-from app.modules.agents.hermes.refusals import note_kept_in
+from app.modules.agents.hermes.refusals import NO_INTERNET, note_kept_in
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 
 EUROPE_PMC_SEARCH_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
@@ -652,6 +652,8 @@ def execute_paper_search(
     if source_errors:
         result["errors"] = source_errors
         result["warnings"] = [f"Source {s} failed: {err}" for s, err in source_errors.items()]
+        if not result.get("papers") and len(source_errors) > 1 and set(source_errors.values()) == {"fetch_failed"}:
+            result.update(status="unavailable", reason=NO_INTERNET)
 
     return result
 
