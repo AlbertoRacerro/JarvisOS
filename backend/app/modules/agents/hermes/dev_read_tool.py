@@ -39,9 +39,9 @@ _OP_ALLOWED_KEYS = {
 }
 
 _OP_LIMIT_BOUNDS = {
-    "specs": (1, 50),
-    "recent_work": (1, 30),
-    "directives": (1, 30),
+    "specs": (1, 500),
+    "recent_work": (1, 500),
+    "directives": (1, 500),
 }
 
 
@@ -663,7 +663,7 @@ def dispatch_dev_read_tool(
         if isinstance(days, bool) or not isinstance(days, int):
             return None, "invalid_arguments"
         if "days" in raw_args:
-            raw_args["days"] = min(max(days, 1), 14)
+            raw_args["days"] = min(max(days, 1), 60)
         return _handle_supervisor(raw_args, repo_root), default_error
 
     if op == "directives":

@@ -25,12 +25,11 @@ logger = logging.getLogger(__name__)
 
 NOT_CHECKED = "outgoing_check_unavailable"
 NOT_CHECKED_MESSAGE = (
-    "The local model that checks what leaves this computer did not answer, so nothing was searched. "
-    "Try once more; if it happens again, go on without the web and say so."
+    "The search did not start: the check of what leaves this computer did not answer. The web is not available now."
 )
 NOTHING_LEFT = "outgoing_all_private"
 NOTHING_LEFT_MESSAGE = (
-    "Nothing was searched: the whole query described this project. Ask for the general problem or kind of device instead."
+    "Nothing was searched: the query described only this project. A query on the general problem or kind of device works."
 )
 _LOCAL_ROUTE = "local:llamacpp"
 # A second request of the same session ends the first, so searches asked together used to refuse each other.

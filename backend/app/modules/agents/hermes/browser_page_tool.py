@@ -39,8 +39,8 @@ from app.modules.agents.hermes.ip_boundary import (
 from app.modules.agents.hermes.refusals import note_kept_in
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 
-MAX_URL_LENGTH = 1024
-MAX_SEARCH_TERM_LENGTH = 160
+MAX_URL_LENGTH = 4096
+MAX_SEARCH_TERM_LENGTH = 1000
 PASSAGE_CHARS = 1_000  # a page asked for something: the pieces it is looked for in, and how many come back
 MAX_PASSAGES = 10
 MAX_TEXT_CHARS = 40_000  # one reading; the page goes on from next_start
@@ -790,7 +790,7 @@ def execute_browser_page_read(
         return {"error": "invalid_url", "status": "error"}
 
     hostname = parsed.hostname
-    if not hostname or not hostname.strip():
+    if not hostname or not hostname.strip() or len(hostname) > 253 or any(len(part) > 63 for part in hostname.split(".")):
         return {"error": "invalid_url", "status": "error"}
 
     # 3. DNS resolution & IP safety check

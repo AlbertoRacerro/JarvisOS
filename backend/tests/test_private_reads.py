@@ -212,18 +212,12 @@ def test_two_edits_of_one_file_both_stay(monkeypatch: pytest.MonkeyPatch, tmp_pa
     edits = [{"op": "file_patch", "path": "Docs/register.md", "old_text": "Version 1", "new_text": "Version 2"},
              {"op": "file_patch", "path": "Docs/register.md", "old_text": "| a |", "new_text": "| a |\n| b |"}]
     origin = ActionOrigin(kind="local", thread_id="thread", interaction_id="i", model="local-agent")
-    for free in (True, False):
-        note.write_text("# Version 1\n\n| a |\n", encoding="utf-8")
-        outcome = service.submit(ref.workspace_id, ActionRequest.model_validate({
-            "surface": "local_files", "base_revision": "current",
-            "actions": [{**edit, "bypass_confirm": free} for edit in edits]}), origin)
-        if not free:
-            assert outcome.state == "proposed"
-            outcome = service.apply(ref.workspace_id, outcome.action_id)
-        assert outcome.state == "applied" and len(outcome.changes) == 1
-        assert note.read_text(encoding="utf-8") == "# Version 2\n\n| a |\n| b |\n"
-        service.undo(ref.workspace_id, outcome.action_id)
-        assert note.read_text(encoding="utf-8") == "# Version 1\n\n| a |\n"
+    outcome = service.submit(ref.workspace_id, ActionRequest.model_validate({
+        "surface": "local_files", "base_revision": "current", "actions": edits}), origin)
+    assert outcome.state == "applied" and len(outcome.changes) == 1
+    assert note.read_text(encoding="utf-8") == "# Version 2\n\n| a |\n| b |\n"
+    service.undo(ref.workspace_id, outcome.action_id)
+    assert note.read_text(encoding="utf-8") == "# Version 1\n\n| a |\n"
 
 
 def test_a_document_chat_searches_through_the_check_and_opens_only_given_pages(

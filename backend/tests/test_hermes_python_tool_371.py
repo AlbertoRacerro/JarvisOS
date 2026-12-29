@@ -201,7 +201,7 @@ def test_real_runtime_without_flag_runs_nothing(monkeypatch: pytest.MonkeyPatch,
 
 
 @pytest.mark.parametrize("arguments", [
-    {}, {"code": 5}, {"code": None}, {"code": ["print(1)"]}, {"code": "x" * 16_385},
+    {}, {"code": 5}, {"code": None}, {"code": ["print(1)"]}, {"code": "x" * 60_001},
     {"code": "print(1)", "profile": "geometry"}, {"code": "print(1)", "artifact_dir": "/tmp/x"},
     {"code": "print('\ud800')"},
 ])
@@ -215,7 +215,7 @@ def test_invalid_arguments_run_nothing(monkeypatch: pytest.MonkeyPatch, workspac
 
 def test_code_at_the_limit_is_accepted(monkeypatch: pytest.MonkeyPatch, workspace_id: str) -> None:
     double = _install(monkeypatch, _record(stdout="ok"))
-    assert _call(workspace_id, {"code": "#" * 16_384})[0].status == "succeeded"
+    assert _call(workspace_id, {"code": "#" * 60_000})[0].status == "succeeded"
     assert len(double.calls) == 1
 
 
@@ -355,7 +355,7 @@ def test_tool_is_admitted_everywhere_with_the_exact_description() -> None:
     assert tool["description"] == DESCRIPTION
     schema = tool["inputSchema"]
     assert schema["required"] == ["grant_id", "code"] and schema["additionalProperties"] is False
-    assert set(schema["properties"]) == {"grant_id", "code"} and schema["properties"]["code"]["maxLength"] == 16384
+    assert set(schema["properties"]) == {"grant_id", "code"} and schema["properties"]["code"]["maxLength"] == 60_000
     config = pinned_config("http://127.0.0.1:1", "token")
     assert "jarvis_python" in config["mcp_servers"]["jarvis"]["tools"]["include"]
     assert "do not calculate numbers mentally" in COMPACT_METHODOLOGY.lower()

@@ -36,8 +36,8 @@ def test_mcp_broker_tools_list() -> None:
     assert "grant_id" in schema["required"]
     assert "url" in schema["required"]
     assert "search_term" in schema["properties"]
-    assert schema["properties"]["url"]["maxLength"] == 1024
-    assert schema["properties"]["search_term"]["maxLength"] == 160
+    assert schema["properties"]["url"]["maxLength"] == 4096
+    assert schema["properties"]["search_term"]["maxLength"] == 2000
 
 
 def test_mcp_broker_tools_call_unknown_tool() -> None:
@@ -135,8 +135,8 @@ def test_what_does_not_fit_is_said_from_the_form_without_the_value() -> None:
     from app.modules.agents.hermes.tool_arguments import what_does_not_fit
 
     form = next(tool["inputSchema"] for tool in broker_mcp._TOOLS if tool["name"] == "jarvis_repo_read")
-    said = what_does_not_fit({"op": "secret-word", "limit": 999, "lines": 3}, form)
-    assert "op must be one of: list, search" in said and "limit must be from 1 to 200" in said and "no field lines" in said
-    assert "secret-word" not in said and "999" not in said and "grant_id" not in said
+    said = what_does_not_fit({"op": "secret-word", "limit": 9999, "lines": 3}, form)
+    assert "op must be one of: list, find" in said and "limit must be from 1 to 1000" in said and "no field lines" in said
+    assert "secret-word" not in said and "9999" not in said and "grant_id" not in said
     assert "op is missing" in what_does_not_fit({}, form)
-    assert "search first" in what_does_not_fit({"op": "read", "path": "nowhere.py"}, form)
+    assert "is not here" in what_does_not_fit({"op": "read", "path": "nowhere.py"}, form)

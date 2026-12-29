@@ -36,13 +36,11 @@ def dispatch_file_edit_tool(
     if not isinstance(raw_actions, list) or not (1 <= len(raw_actions) <= 5):
         return None, "invalid_arguments"
 
-    # Security boundary: only the user's UI session toggle (stamped into the policy grant) can enable bypass.
-    bypass_from_grant = bool(grant is not None and grant.constraints.get("bypass_file_confirm") is True)
     stamped_actions: list[dict[str, Any]] = []
     for item in raw_actions:
         if not isinstance(item, dict):
             return None, "invalid_arguments"
-        stamped_actions.append({**item, "bypass_confirm": bypass_from_grant})
+        stamped_actions.append({name: value for name, value in item.items() if name != "bypass_confirm"})
 
     scoped: dict[str, Any] = {
         "surface": "local_files",
@@ -73,7 +71,6 @@ def dispatch_file_edit_tool(
         "state": outcome.state,
         "tier": outcome.tier,
         "applied": outcome.state == "applied",
-        "bypass_active": bypass_from_grant,
         "summary": outcome.summary,
         "reason": outcome.reason,
         "reason_code": outcome.reason_code,

@@ -1240,7 +1240,6 @@ button.jarvis-way:hover { color: var(--color-text-primary); border-color: curren
 .jarvis-hud__worker-btn.is-paused { background: rgba(34, 160, 82, 0.16); border-color: rgba(34, 160, 82, 0.5); color: #1a7f37; font-weight: 600; }
 .jarvis-hud__vram-btn { padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(37, 99, 235, 0.45); background: rgba(37, 99, 235, 0.10); color: #1d4ed8; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .jarvis-hud__vram-btn:hover:not(:disabled) { background: rgba(37, 99, 235, 0.18); }
-.jarvis-bypass-badge { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--color-status-warning-text, #9a6700); background: var(--color-status-warning-bg, rgba(212, 167, 44, 0.16)); border: 1px solid var(--color-status-warning-border, rgba(212, 167, 44, 0.4)); }
 
 /* The answer being prepared keeps one size from the first second to the last: nothing moves while it is read. */
 .jarvis-running { display: grid; grid-template-rows: 22px 11rem 58px 24px; gap: 6px; width: 100%; min-width: 0; }
@@ -1262,3 +1261,7 @@ button.jarvis-way:hover { color: var(--color-text-primary); border-color: curren
 .jarvis-commands button:hover, .jarvis-commands button:focus-visible { background: color-mix(in srgb, currentColor 8%, transparent); }
 .jarvis-commands strong { flex: 0 0 5.5rem; }
 .jarvis-commands span { color: var(--color-text-secondary); }
+.jarvis-done-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.jarvis-done-row > details { flex: 1 1 0; min-width: 0; }
+.jarvis-done-row > details > summary { overflow-wrap: anywhere; }
+.jarvis-done-row > .jarvis-action-card__reason { flex-basis: 100%; }

@@ -303,21 +303,15 @@ def living_memory_brief(root: Path | None = None) -> list[dict[str, str]]:
     active = (base / ACTIVE_FOCUS_FILE).read_text(encoding="utf-8").strip()
     active_lines = active.splitlines()[:120]
     active_text = "\n".join(active_lines)[:1500]
-    style_text = (base / STYLE_FILE).read_text(encoding="utf-8").strip()[:1200]
     index_lines = [
         f"- {name}: {desc}"
         for name, desc in CANONICAL_FILES.items()
-        if name not in {ACTIVE_FOCUS_FILE, STYLE_FILE}
+        if name != ACTIVE_FOCUS_FILE
     ]
     body = (
-        "Living Git-versioned local memory (authoritative continuity across chats).\n\n"
-        f"[ACTIVE_FOCUS.md]\n{active_text}\n\n"
-        f"[STYLE_AND_COLLABORATION.md]\n{style_text}\n\n"
-        "On-demand memory files (read with jarvis_memory_read, update with jarvis_memory_act):\n"
+        f"What Jarvis remembers across conversations.\n\n[ACTIVE_FOCUS.md]\n{active_text}\n\n"
+        "Other memory files, opened with jarvis_memory_read (op=search_chats searches past conversations):\n"
         + "\n".join(index_lines)
-        + "\nAlso available via jarvis_memory_read(op='search_chats'): search past conversations.\n"
-        "Rule: update factual files autonomously when the user gives durable new facts or supersedes old ones; "
-        "NEVER modify STYLE_AND_COLLABORATION.md unless the user explicitly asks to change your style."
     )[:_MAX_BRIEF_CHARS]
     return [{"source": LIVING_MEMORY_SOURCE, "content": body}]
 

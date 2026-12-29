@@ -166,7 +166,7 @@ def test_queue_add_and_close_require_confirmation_and_warn_duplicates(control_en
             "first": True,
         }],
     })
-    proposed = wa_service.submit("ws1", add_req, origin)
+    proposed = wa_service._submit("ws1", add_req, origin)  # what waits for a click: the local chat applies at once
     assert proposed.state == "proposed"
     assert proposed.tier == "confirm"
     assert proposed.reason and t1 in proposed.reason
@@ -195,11 +195,15 @@ def test_queue_add_and_close_require_confirmation_and_warn_duplicates(control_en
         }],
     })
     close_prop = wa_service.submit("ws1", close_req, origin)
-    assert close_prop.state == "proposed"
-    close_applied = wa_service.apply("ws1", close_prop.action_id)
-    assert close_applied.state == "applied"
+    assert close_prop.state == "applied" and close_prop.undo_available is True
     after_close, _ = cm.load_state(control)
     assert after_close["requirements"][t1]["status"] == "superseded"
+
+    # Undo: what was left is archived, and the item is there again as it was written.
+    assert wa_service.undo("ws1", close_prop.action_id).state == "undone"
+    texts = [r["text"] for r in cm.load_state(control)[0]["requirements"].values()
+             if r["kind"] == "task" and r["status"] not in {"superseded", "done"}]
+    assert after_close["requirements"][t1]["text"] in texts and "Boundary mesh export" not in texts
 
 
 def test_queue_guards_local_only_mixed_tier_and_secrets(control_env: tuple[Any, Path]) -> None:

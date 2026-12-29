@@ -101,10 +101,10 @@ def test_repo_read_tool_registered_in_allowlists_and_broker() -> None:
     assert schema["type"] == "object"
     assert schema["additionalProperties"] is False
     assert schema["required"] == ["grant_id", "op"]
-    assert set(schema["properties"]["op"]["enum"]) == {"list", "search", "read", "provenance", "calls"}
+    assert set(schema["properties"]["op"]["enum"]) == {"list", "find", "search", "read", "provenance", "calls"}
     assert set(schema["properties"]["scope"]["enum"]) == {"public", "pack"}
     assert schema["properties"]["limit"]["minimum"] == 1
-    assert schema["properties"]["limit"]["maximum"] == 200
+    assert schema["properties"]["limit"]["maximum"] == 1000
 
     # 2. supervisor._TOOL_CAPABILITIES maps jarvis_repo_read -> jarvis.repo_read
     assert _TOOL_CAPABILITIES.get("jarvis_repo_read") == "jarvis.repo_read"
@@ -283,12 +283,13 @@ def test_op_read_public_scope_slicing_and_truncation(tmp_path: Path, monkeypatch
     assert res_beyond["content"] == ""
     assert res_beyond["truncated"] is False
 
-    # 4. Truncation at 16,000 characters
+    # 4. A long file comes in parts of whole lines, and says where the next one starts
     call_long = _make_call({"op": "read", "path": "long.txt", "max_lines": 300})
     res_long, _ = dispatch_repo_read_tool(call_long, "workspace-test", "err")
     assert res_long is not None
     assert res_long["truncated"] is True
-    assert len(res_long["content"]) == 16_000
+    assert 15_000 < len(res_long["content"]) <= 16_000 and not res_long["content"].endswith("\n")
+    assert res_long["next_start_line"] == res_long["end_line"] + 1 == res_long["content"].count("\n") + 2
 
 
 # ---------------------------------------------------------------------------

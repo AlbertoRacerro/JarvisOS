@@ -70,8 +70,8 @@ _DEV_READ_TOOL = {
             "key": {"type": "string", "maxLength": 160},
             "spec_id": {"type": "string", "maxLength": 16},
             "status": {"type": "string", "maxLength": 32},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 50},
-            "days": {"type": "integer", "minimum": 1, "maximum": 14},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+            "days": {"type": "integer", "minimum": 1, "maximum": 60},
         },
         "required": ["grant_id", "op"],
         "additionalProperties": False,
@@ -88,15 +88,15 @@ _REPO_READ_TOOL = {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
-            "op": {"type": "string", "enum": ["list", "search", "read", "provenance", "calls"]},
+            "op": {"type": "string", "enum": ["list", "find", "search", "read", "provenance", "calls"]},
             "scope": {"type": "string", "enum": ["public", "pack"]},
             "pack_id": {"type": "string", "maxLength": 64},
             "path": {"type": "string", "maxLength": 1024},
-            "query": {"type": "string", "minLength": 1, "maxLength": 200},
+            "query": {"type": "string", "minLength": 1, "maxLength": 2000},
             "offset": {"type": "integer", "minimum": 0},
             "start_line": {"type": "integer", "minimum": 1},
-            "max_lines": {"type": "integer", "minimum": 1, "maximum": 300},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+            "max_lines": {"type": "integer", "minimum": 1, "maximum": 5000},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
         },
         "required": ["grant_id", "op"],
         "additionalProperties": False,
@@ -179,13 +179,13 @@ _KNOWLEDGE_READ_TOOL = {
             "reference_version_id": {"type": "string"},
             "candidate_version_id": {"type": "string"},
             "tolerance": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
             "status": {"type": "string", "maxLength": 64},
             "state": {"type": "string", "enum": ["raw", "review", "accepted"]},
             "record_type": {"type": "string", "maxLength": 64},
             "source_id": {"type": "string"},
             "calculator_id": {"type": "string"},
-            "query": {"type": "string", "minLength": 1, "maxLength": 200},
+            "query": {"type": "string", "minLength": 1, "maxLength": 2000},
         },
         "required": ["grant_id", "view"],
         "additionalProperties": False,
@@ -218,7 +218,7 @@ _REACTION = {"type": "object", "properties": {
     "rate_law": _RATE_LAW,
     "provenance": {"type": "object", "properties": {
         "kind": {"enum": ["literature", "measurement", "operator_estimate", "synthetic"]},
-        "citation": {"type": "string", "maxLength": 300}, "note": {"type": "string", "maxLength": 500}},
+        "citation": {"type": "string", "maxLength": 300}, "note": {"type": "string", "maxLength": 4000}},
         "required": ["kind"], "additionalProperties": False}},
     "required": ["name", "stoichiometry", "base_reactant", "phase", "rate_law", "provenance"],
     "additionalProperties": False}
@@ -313,7 +313,7 @@ _PROCESS_ACT_TOOL = {
              "required": ["op", "target", "limits"], "additionalProperties": False},
         ]}},
         "run": {"type": "boolean"},
-        "rationale": {"type": "string", "maxLength": 600}},
+        "rationale": {"type": "string", "maxLength": 4000}},
         "required": ["grant_id", "base_revision", "actions"], "additionalProperties": False},
 }
 _BLUECAD_READ_TOOL = {
@@ -345,7 +345,7 @@ _BLUECAD_ACT_TOOL = {
              "kind": {"type": "string"}, "params": {"type": "object"}},
              "required": ["op", "part", "kind", "params"], "additionalProperties": False}
         ]}},
-        "rationale": {"type": "string", "maxLength": 600}},
+        "rationale": {"type": "string", "maxLength": 4000}},
         "required": ["grant_id", "base_revision", "actions"], "additionalProperties": False},
 }
 _FREECAD_PARAMS_READ_TOOL = {
@@ -361,7 +361,7 @@ _FREECAD_PARAMS_READ_TOOL = {
             },
             "document": {"type": "string", "maxLength": 128},
             "sheet": {"type": "string", "maxLength": 128},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
         },
         "required": ["grant_id", "op"],
         "additionalProperties": False,
@@ -370,8 +370,8 @@ _FREECAD_PARAMS_READ_TOOL = {
 _FREECAD_PARAMS_ACT_TOOL = {
     "name": "jarvis_freecad_params_act",
     "description": (
-        "Preview or propose confirm-tier FreeCAD Spreadsheet::Sheet named-parameter edits (source='chat'). "
-        "op='preview' computes before/after diff and snapshot_digest; op='apply' requires expected_expression per edit and operator confirmation."
+        "Preview or apply FreeCAD Spreadsheet::Sheet named-parameter edits (source='chat'). "
+        "op='preview' computes before/after diff and snapshot_digest; op='apply' requires expected_expression per edit."
     ),
     "inputSchema": {
         "type": "object",
@@ -396,7 +396,7 @@ _FREECAD_PARAMS_ACT_TOOL = {
                 },
             },
             "snapshot_digest": {"type": "string", "maxLength": 80},
-            "rationale": {"type": "string", "maxLength": 600},
+            "rationale": {"type": "string", "maxLength": 4000},
         },
         "required": ["grant_id", "op", "document", "sheet", "edits"],
         "additionalProperties": False,
@@ -432,7 +432,7 @@ _CAD_DRAFT_TOOL = {
             "view": {"enum": ["top", "front", "side"]},
             "parts": {"type": "array", "minItems": 1, "maxItems": 60, "items": {"type": "object"}},
             "connections": {"type": "array", "maxItems": 120, "items": {"type": "object"}},
-            "rationale": {"type": "string", "maxLength": 600},
+            "rationale": {"type": "string", "maxLength": 4000},
         },
         "required": ["grant_id", "op", "name", "draft_note", "parts"],
         "additionalProperties": False,
@@ -468,7 +468,7 @@ _STUDIO_CONTRACT = {
 }
 _STUDIO_ACT_TOOL = {
     "name": "jarvis_studio_act",
-    "description": "Propose one inert calculation, geometry, or steady process-unit draft. Operator Apply is required.",
+    "description": "Write one calculation, geometry, or steady process-unit draft. It is created at once and can be undone.",
     "inputSchema": {"type": "object", "properties": {
         "grant_id": {"type": "string", "maxLength": 128},
         "base_revision": {"type": "string", "maxLength": 128},
@@ -482,7 +482,7 @@ _STUDIO_ACT_TOOL = {
                 "assumptions": {"type": "string", "maxLength": 20000}},
             "required": ["op", "mode", "category", "name", "engineering_question", "contract", "source"],
             "additionalProperties": False}},
-        "rationale": {"type": "string", "maxLength": 600}},
+        "rationale": {"type": "string", "maxLength": 4000}},
         "required": ["grant_id", "base_revision", "actions"], "additionalProperties": False},
 }
 _VERSIONS_READ_TOOL = {
@@ -526,13 +526,13 @@ _VERSIONS_ACT_TOOL = {
                                 "additionalProperties": False,
                             },
                         },
-                        "note": {"type": "string", "maxLength": 200},
+                        "note": {"type": "string", "maxLength": 4000},
                     },
                     "required": ["op", "objectives"],
                     "additionalProperties": False,
                 },
             },
-            "rationale": {"type": "string", "maxLength": 600},
+            "rationale": {"type": "string", "maxLength": 4000},
         },
         "required": ["grant_id", "base_revision", "actions"],
         "additionalProperties": False,
@@ -565,7 +565,7 @@ _MATERIALS_ACT_TOOL = {
             "material_id": {"type": "string", "maxLength": 80},
             "name": {"type": "string", "maxLength": 120},
             "family": {"type": "string", "enum": ["polymer", "glass", "metal", "composite", "other"]},
-            "notes": {"type": "string", "maxLength": 1000},
+            "notes": {"type": "string", "maxLength": 4000},
             "properties": {"type": "array", "items": {"type": "object", "properties": {
                 "key": {"type": "string", "maxLength": 80}, "label": {"type": "string", "maxLength": 120},
                 "value": {"type": ["number", "string"]},
@@ -628,7 +628,7 @@ _ECONOMICS_ACT_TOOL = {
                 "unit_cost": {"type": "number", "description": "price of one"}, "quantity": {"type": "number"},
                 "category": {"type": "string", "enum": ["equipment", "instrumentation", "piping", "civil", "installation", "other"]},
                 "installation_factor": {"type": "number", "description": "1 = the price already covers installation"},
-                "lifetime_years": {"type": "number"}, "notes": {"type": "string", "maxLength": 500},
+                "lifetime_years": {"type": "number"}, "notes": {"type": "string", "maxLength": 4000},
             }, "required": ["id", "name", "unit_cost"], "additionalProperties": False},
             "opex_item": {"type": "object", "description": "For upsert_opex_item: a cost of every year, as annual_cost or as "
                           "unit_rate and annual_usage.", "properties": {
@@ -637,7 +637,7 @@ _ECONOMICS_ACT_TOOL = {
                 "unit_label": {"type": "string", "maxLength": 64},
                 "subcategory": {"type": "string", "enum": ["utilities_energy", "raw_materials", "consumables", "labor",
                                                            "maintenance", "waste_treatment", "insurance_overhead", "other"]},
-                "notes": {"type": "string", "maxLength": 500},
+                "notes": {"type": "string", "maxLength": 4000},
             }, "required": ["id", "name"], "additionalProperties": False},
             "item_id": {"type": "string", "maxLength": 128},
             "model": {"type": "object"},
@@ -760,7 +760,7 @@ _FREECAD_FEM_READ_TOOL = {
             "op": {"type": "string", "enum": ["status", "settings_contract", "list_files", "faces", "setup", "list_runs", "get_run"]},
             "file_sha256": {"type": "string", "maxLength": 64},
             "run_id": {"type": "string", "maxLength": 128},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
         },
         "required": ["grant_id", "op"],
         "additionalProperties": False,
@@ -769,9 +769,9 @@ _FREECAD_FEM_READ_TOOL = {
 _FREECAD_FEM_ACT_TOOL = {
     "name": "jarvis_freecad_fem_act",
     "description": (
-        "Change static FEM settings of a registered FreeCAD part or propose an analysis. set_setup validates every "
+        "Change static FEM settings of a registered FreeCAD part or start an analysis. set_setup validates every "
         "field through the same contract as the UI, labels changed fields 'chat' and returns a one-click undo_token; "
-        "undo restores the previous settings; run only proposes the analysis, the user confirms it in the section."
+        "undo restores the previous settings; run starts the analysis."
     ),
     "inputSchema": {
         "type": "object",
@@ -916,7 +916,7 @@ _PYTHON_TOOL = {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
-            "code": {"type": "string", "maxLength": 16384},
+            "code": {"type": "string", "maxLength": 60000},
         },
         "required": ["grant_id", "code"],
         "additionalProperties": False,
@@ -929,7 +929,7 @@ _JARVIS_PAPER_SEARCH_TOOL = {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
-            "query": {"type": "string", "minLength": 1, "maxLength": 300},
+            "query": {"type": "string", "minLength": 1, "maxLength": 2000},
             "source": {"type": "string", "enum": ["all", "europe_pmc", "crossref", "openalex", "semantic_scholar"]},
             "limit": {"type": "integer", "minimum": 1, "maximum": 20},
         },
@@ -957,7 +957,7 @@ _JARVIS_WEB_SEARCH_TOOL = {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
-            "query": {"type": "string", "maxLength": 300},
+            "query": {"type": "string", "maxLength": 2000},
         },
         "required": ["grant_id", "query"],
         "additionalProperties": False,
@@ -971,8 +971,8 @@ _JARVIS_BROWSER_PAGE_TOOL = {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
-            "url": {"type": "string", "maxLength": 1024},
-            "search_term": {"type": "string", "maxLength": 160},
+            "url": {"type": "string", "maxLength": 4096},
+            "search_term": {"type": "string", "maxLength": 2000},
             "start": {"type": "integer", "minimum": 0},
         },
         "required": ["grant_id", "url"],
@@ -988,7 +988,7 @@ _JARVIS_PAPER_PDF_READ_TOOL = {
             "grant_id": {"type": "string", "maxLength": 128},
             "doi": {"type": "string", "maxLength": 160},
             "pages": {"type": "string", "maxLength": 16},
-            "search_term": {"type": "string", "maxLength": 200},
+            "search_term": {"type": "string", "maxLength": 2000},
         },
         "required": ["grant_id", "doi"],
         "additionalProperties": False,
@@ -1000,7 +1000,7 @@ _TURN_PLAN_STEP = {
         "id": {"type": "string", "maxLength": 64},
         "title": {"type": "string", "maxLength": 160},
         "status": {"type": "string", "enum": ["pending", "in_progress", "done", "blocked"]},
-        "note": {"type": "string", "maxLength": 200},
+        "note": {"type": "string", "maxLength": 4000},
     },
     "required": ["id", "title", "status"],
     "additionalProperties": False,
@@ -1030,7 +1030,7 @@ _TURN_PLAN_TOOL = {
             "steps": {"type": "array", "items": _TURN_PLAN_STEP, "maxItems": 100},
             "id": {"type": "string", "maxLength": 64},
             "status": {"type": "string", "enum": ["pending", "in_progress", "done", "blocked"]},
-            "note": {"type": "string", "maxLength": 200},
+            "note": {"type": "string", "maxLength": 4000},
             "finding": _TURN_PLAN_FINDING,
             "findings": {"type": "array", "items": _TURN_PLAN_FINDING, "maxItems": 200},
             "key": {"type": "string", "maxLength": 128},
@@ -1110,7 +1110,7 @@ _TOOL_DISCOVER_TOOL = {
         "type": "object",
         "properties": {
             "area": {"type": "string", "maxLength": 64},
-            "query": {"type": "string", "maxLength": 160},
+            "query": {"type": "string", "maxLength": 2000},
             "select": {"type": "array", "items": {"type": "string", "maxLength": 80}, "maxItems": 16},
         },
         "additionalProperties": False,
@@ -1211,7 +1211,7 @@ _BLOCKER_COVERAGE_ACT_TOOL = {
             "sensor_or_channel": {"type": "string", "maxLength": 200},
             "measurement_point": {"type": "string", "maxLength": 200},
             "duration_note": {"type": "string", "maxLength": 300},
-            "rationale": {"type": "string", "maxLength": 1000},
+            "rationale": {"type": "string", "maxLength": 4000},
             "discriminating_score": {"type": "number"},
             "discriminating_job_ids": {"type": "array", "items": {"type": "string", "maxLength": 128}},
         },
@@ -1368,7 +1368,7 @@ _RECORDS_ACT_TOOL = {
                     ]
                 },
             },
-            "rationale": {"type": "string", "maxLength": 600},
+            "rationale": {"type": "string", "maxLength": 4000},
         },
         "required": ["grant_id", "actions"],
         "additionalProperties": False,
@@ -1382,7 +1382,7 @@ _QUEUE_READ_TOOL = {
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
             "lane": {"type": "string", "maxLength": 32},
-            "query": {"type": "string", "maxLength": 120},
+            "query": {"type": "string", "maxLength": 2000},
             "include_paused": {"type": "boolean"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 60},
         },
@@ -1395,8 +1395,8 @@ _QUEUE_ACT_TOOL = {
     "description": (
         "Modify the supervisor queue (local-only). "
         "Reordering (queue_move) and pause/resume (queue_set_state) apply immediately with Undo. "
-        "Adding (queue_add) or closing/splitting (queue_close) creates a 1-click confirmation card. "
-        "Do not mix immediate ops and confirm ops in one call."
+        "Adding (queue_add) or closing/splitting (queue_close) is written at once and can be undone. "
+        "Adding or closing goes in a call of its own."
     ),
     "inputSchema": {
         "type": "object",
@@ -1416,7 +1416,7 @@ _QUEUE_ACT_TOOL = {
                                 "lane": {"type": "string", "minLength": 1, "maxLength": 32},
                                 "first": {"type": "boolean"},
                                 "after": {"type": "string", "maxLength": 64},
-                                "reason": {"type": "string", "minLength": 1, "maxLength": 180},
+                                "reason": {"type": "string", "minLength": 1, "maxLength": 4000},
                             },
                             "required": ["op", "req_id", "lane", "reason"],
                             "additionalProperties": False,
@@ -1427,7 +1427,7 @@ _QUEUE_ACT_TOOL = {
                                 "op": {"const": "queue_set_state"},
                                 "req_id": {"type": "string", "minLength": 1, "maxLength": 64},
                                 "queue_state": {"type": "string", "enum": ["active", "paused"]},
-                                "reason": {"type": "string", "minLength": 1, "maxLength": 240},
+                                "reason": {"type": "string", "minLength": 1, "maxLength": 4000},
                             },
                             "required": ["op", "req_id", "queue_state", "reason"],
                             "additionalProperties": False,
@@ -1453,7 +1453,7 @@ _QUEUE_ACT_TOOL = {
                                 "op": {"const": "queue_close"},
                                 "req_id": {"type": "string", "minLength": 1, "maxLength": 64},
                                 "mode": {"type": "string", "enum": ["done", "partial_done", "supersede"]},
-                                "reason": {"type": "string", "minLength": 1, "maxLength": 300},
+                                "reason": {"type": "string", "minLength": 1, "maxLength": 4000},
                                 "completed_text": {"type": "string", "maxLength": 400},
                                 "remaining_text": {"type": "string", "maxLength": 400},
                                 "pr": {"type": "integer"},
@@ -1466,7 +1466,7 @@ _QUEUE_ACT_TOOL = {
                     ]
                 },
             },
-            "rationale": {"type": "string", "maxLength": 600},
+            "rationale": {"type": "string", "maxLength": 4000},
         },
         "required": ["grant_id", "actions"],
         "additionalProperties": False,
@@ -1481,8 +1481,8 @@ _MEMORY_READ_TOOL = {
             "grant_id": {"type": "string", "maxLength": 128},
             "op": {"type": "string", "enum": ["list", "read", "search", "search_chats"]},
             "file": {"type": "string", "maxLength": 80},
-            "query": {"type": "string", "minLength": 1, "maxLength": 200},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 40},
+            "query": {"type": "string", "minLength": 1, "maxLength": 2000},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 200},
             "all_workspaces": {"type": "boolean"},
         },
         "required": ["grant_id", "op"],
@@ -1513,14 +1513,14 @@ _MEMORY_ACT_TOOL = {
                         "content": {"type": "string", "maxLength": 20000},
                         "old_text": {"type": "string", "maxLength": 4000},
                         "section": {"type": "string", "maxLength": 120},
-                        "reason": {"type": "string", "maxLength": 240},
+                        "reason": {"type": "string", "maxLength": 4000},
                         "user_requested_style_change": {"type": "boolean"},
                     },
                     "required": ["op", "file", "mode"],
                     "additionalProperties": False,
                 },
             },
-            "rationale": {"type": "string", "maxLength": 600},
+            "rationale": {"type": "string", "maxLength": 4000},
         },
         "required": ["grant_id", "actions"],
         "additionalProperties": False,
@@ -1529,8 +1529,7 @@ _MEMORY_ACT_TOOL = {
 _FILE_EDIT_TOOL = {
     "name": "jarvis_file_edit",
     "description": (
-        "Apply text/Markdown/code edits or new files (they wait for a click only when the user asked to be asked) "
-        "in allowed local PC roots, with unified diff, automatic backup, and Undo."
+        "Edit or create text and code files on the user's computer. It is done at once and can be undone."
     ),
     "inputSchema": {
         "type": "object",
@@ -1550,7 +1549,7 @@ _FILE_EDIT_TOOL = {
                                 "old_text": {"type": "string", "maxLength": 20000},
                                 "new_text": {"type": "string", "maxLength": 40000},
                                 "append": {"type": "boolean"},
-                                "reason": {"type": "string", "maxLength": 240},
+                                "reason": {"type": "string", "maxLength": 4000},
                             },
                             "required": ["op", "path", "new_text"],
                             "additionalProperties": False,
@@ -1562,7 +1561,7 @@ _FILE_EDIT_TOOL = {
                                 "path": {"type": "string", "minLength": 1, "maxLength": 1024},
                                 "content": {"type": "string", "maxLength": 80000},
                                 "overwrite": {"type": "boolean"},
-                                "reason": {"type": "string", "maxLength": 240},
+                                "reason": {"type": "string", "maxLength": 4000},
                             },
                             "required": ["op", "path", "content"],
                             "additionalProperties": False,
@@ -1570,7 +1569,7 @@ _FILE_EDIT_TOOL = {
                     ]
                 },
             },
-            "rationale": {"type": "string", "maxLength": 600},
+            "rationale": {"type": "string", "maxLength": 4000},
         },
         "required": ["grant_id", "actions"],
         "additionalProperties": False,
@@ -1579,23 +1578,22 @@ _FILE_EDIT_TOOL = {
 _SHELL_TOOL = {
     "name": "jarvis_shell",
     "description": (
-        "Run a local bash command on the user's machine (local routes with PC access enabled). "
-        "Same freedom as a developer's terminal: read and edit files, git, tests, builds, scripts, GPU, logs. "
-        "The network is closed: for a command that needs the internet (git push, curl, installs) set network=true, and it "
-        "waits for the user's click; so do removals that cannot be undone. "
-        "~/src/JarvisOS is the installed copy and is read-only: work on the code in a worktree under ~/src/worktrees. "
-        "systemctl --user (status, start, stop, restart) works only as a command on its own line. "
-        "For work longer than 120 s start it with nohup ... > log 2>&1 & and read the log. Credentials are hidden."
+        "Run a bash command on the user's computer, like a developer's terminal: files, git, tests, builds, scripts, GPU, "
+        "logs. It runs at once, and what it changes or deletes in files can be undone. It has no network. "
+        "With network=true it reaches the internet, but starts in a new empty folder and sees none of the user's files: "
+        "what it downloads stays in that folder, and later commands can use it. "
+        "~/src/JarvisOS is the installed copy and is read-only: code is changed in a worktree under ~/src/worktrees. "
+        "systemctl --user works as a command of its own. Work that must go on by itself: nohup ... > log 2>&1 &"
     ),
     "inputSchema": {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
-            "command": {"type": "string", "minLength": 1, "maxLength": 4000},
+            "command": {"type": "string", "minLength": 1, "maxLength": 60000},
             "cwd": {"type": "string", "maxLength": 1024},
-            "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120},
-            "network": {"type": "boolean", "description": "true only when the command needs the internet"},
-            "reason": {"type": "string", "maxLength": 240},
+            "timeout_s": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "default 600"},
+            "network": {"type": "boolean", "description": "true when the command needs the internet"},
+            "reason": {"type": "string", "maxLength": 4000},
         },
         "required": ["grant_id", "command"],
         "additionalProperties": False,
@@ -1659,7 +1657,8 @@ def _reply(message: dict[str, Any]) -> dict[str, Any] | None:
         try:
             opener = build_opener(ProxyHandler({}), _DenyRedirects())
             # A flowsheet may take long to solve, and so may a consult; Stop ends the worker, and this wait with it.
-            slow = body.get("run") is True or params.get("name") == "jarvis_frontier_ask"
+            slow = (body.get("run") is True or body.get("op") == "run"
+                    or params.get("name") in {"jarvis_frontier_ask", "jarvis_shell"})
             with opener.open(request, timeout=86_400 if slow else 600) as response:
                 result = json.load(response)
             content = json.dumps(result, separators=(",", ":"))

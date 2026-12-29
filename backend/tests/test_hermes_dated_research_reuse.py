@@ -316,11 +316,11 @@ def test_literature_sources_dated_research_reuse(isolated_db) -> None:
     assert res_inv is None
     assert err_inv == "invalid_arguments"
 
-    # Reject state on non-sources view (e.g. literature_entries)
+    # A view that has no states answers, and says that it did not filter by it
     call_invalid_view = _make_call({"grant_id": "g-1", "view": "literature_entries", "state": "accepted"})
     res_inv_v, err_inv_v = dispatch_knowledge_read_tool(call_invalid_view, "workspace-test", "default_error")
-    assert res_inv_v is None
-    assert err_inv_v == "invalid_arguments"
+    assert err_inv_v == "default_error"
+    assert res_inv_v is not None and "does not take state" in res_inv_v["not_used"]
 
 
 def test_literature_sources_zero_accepted(isolated_db) -> None:

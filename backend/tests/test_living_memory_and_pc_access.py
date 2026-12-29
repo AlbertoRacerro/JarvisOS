@@ -335,7 +335,7 @@ def test_living_memory_git_style_guard_undo_and_chat_search(monkeypatch: pytest.
     assert session.workspace_id == workspace.id
 
 
-def test_local_file_edit_diff_apply_bypass_and_undo(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_local_file_edit_is_done_at_once_with_diff_and_undo(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     initialize_database()
     workspace = seed_default_workspace()
     ensure_ai_settings()
@@ -356,32 +356,23 @@ def test_local_file_edit_diff_apply_bypass_and_undo(monkeypatch: pytest.MonkeyPa
         upstream_revision="test-rev",
         generation=1,
     )
-    confirm_grant = CapabilityGrantRef(
-        grant_id="g-edit-confirm",
+    edit_grant_ref = CapabilityGrantRef(
+        grant_id="g-edit",
         capability_id="jarvis.file_edit",
         issuer="jarvis_policy",
         scope=CapabilityScope(workspace_id=workspace.id, jarvis_thread_id=edit_thread.id),
-        constraints={"route_class": "local:llamacpp", "is_local": True, "bypass_file_confirm": False},
+        constraints={"route_class": "local:llamacpp", "is_local": True},
         issued_at=now,
         expires_at=now + timedelta(minutes=10),
     )
-    bypass_grant = CapabilityGrantRef(
-        grant_id="g-edit-bypass",
-        capability_id="jarvis.file_edit",
-        issuer="jarvis_policy",
-        scope=CapabilityScope(workspace_id=workspace.id, jarvis_thread_id=edit_thread.id),
-        constraints={"route_class": "local:llamacpp", "is_local": True, "bypass_file_confirm": True},
-        issued_at=now,
-        expires_at=now + timedelta(minutes=10),
-    )
-    grants = {"g-edit-confirm": confirm_grant, "g-edit-bypass": bypass_grant}
+    grants = {"g-edit": edit_grant_ref}
 
-    # Even if the model tries to forge bypass_confirm=True, the confirm grant forces proposed state!
-    proposed = dispatch_tool(
+    # Done at once, and taken back with one click
+    done = dispatch_tool(
         StructuredToolCall(
             call_id="e1",
             capability_id="jarvis.file_edit",
-            grant_id="g-edit-confirm",
+            grant_id="g-edit",
             correlation_id="e1",
             session_ref=edit_session,
             arguments={
@@ -390,7 +381,6 @@ def test_local_file_edit_diff_apply_bypass_and_undo(monkeypatch: pytest.MonkeyPa
                     "path": "Docs/notes.md",
                     "old_text": "Status: draft",
                     "new_text": "Status: reviewed",
-                    "bypass_confirm": True,
                     "reason": "update status",
                 }]
             },
@@ -400,28 +390,21 @@ def test_local_file_edit_diff_apply_bypass_and_undo(monkeypatch: pytest.MonkeyPa
         live_grants=grants,
         interaction_id="i-edit-1",
     )
-    assert proposed.result is not None
-    assert proposed.result["state"] == "proposed"
-    assert proposed.result["tier"] == "confirm"
-    assert "-Status: draft" in proposed.result["changes"][0]["after"]
-    assert "+Status: reviewed" in proposed.result["changes"][0]["after"]
-    assert target.read_text(encoding="utf-8") == "# Notes\nStatus: draft\n"
-
-    # 1-click Apply updates file, Undo restores original bytes!
-    applied = wa_service.apply(workspace.id, proposed.result["action_id"])
-    assert applied.state == "applied" and applied.undo_available is True
+    assert done.result is not None
+    assert done.result["state"] == "applied" and done.result["undo_available"] is True
+    assert "-Status: draft" in done.result["changes"][0]["after"]
+    assert "+Status: reviewed" in done.result["changes"][0]["after"]
     assert target.read_text(encoding="utf-8") == "# Notes\nStatus: reviewed\n"
 
-    undone = wa_service.undo(workspace.id, proposed.result["action_id"])
+    undone = wa_service.undo(workspace.id, done.result["action_id"])
     assert undone.state == "undone"
     assert target.read_text(encoding="utf-8") == "# Notes\nStatus: draft\n"
 
-    # Bypass grant applies immediately with backup + Undo!
     immediate = dispatch_tool(
         StructuredToolCall(
             call_id="e2",
             capability_id="jarvis.file_edit",
-            grant_id="g-edit-bypass",
+            grant_id="g-edit",
             correlation_id="e2",
             session_ref=edit_session,
             arguments={
@@ -449,7 +432,7 @@ def test_local_file_edit_diff_apply_bypass_and_undo(monkeypatch: pytest.MonkeyPa
         StructuredToolCall(
             call_id="e3",
             capability_id="jarvis.file_edit",
-            grant_id="g-edit-bypass",
+            grant_id="g-edit",
             correlation_id="e3",
             session_ref=edit_session,
             arguments={
@@ -515,7 +498,6 @@ def test_unlocked_document_turn_allows_local_cowork_tools_and_checked_web(
             request_id=str(uuid4()),
             prompt="Leggi Reports/report.md e aggiorna la memoria",
             route_class="hermes:agent",
-            bypass_file_confirm=True,
         ),
     )
     assert len(captured) == 1
@@ -541,8 +523,6 @@ def test_unlocked_document_turn_allows_local_cowork_tools_and_checked_web(
         assert egress_tool not in tools
     sources = [b["source"] for b in captured[0]["context_blocks"]]  # type: ignore[index]
     assert "jarvis:living-memory" in sources
-    edit_grant = next(g for g in worker.live_grants.values() if g.capability_id == "jarvis.file_edit")
-    assert edit_grant.constraints.get("bypass_file_confirm") is True
 
 
 def test_dispatch_tool_allows_local_cowork_tools_under_documents_only_when_pc_access_enabled(
@@ -606,7 +586,7 @@ def test_dispatch_tool_allows_local_cowork_tools_under_documents_only_when_pc_ac
             capability_id="jarvis.file_edit",
             issuer="jarvis_policy",
             scope=CapabilityScope(workspace_id=workspace.id, jarvis_thread_id=thread.id),
-            constraints={"route_class": "local:llamacpp", "is_local": True, "bypass_file_confirm": False},
+            constraints={"route_class": "local:llamacpp", "is_local": True},
             issued_at=now,
             expires_at=now + timedelta(minutes=10),
         ),
@@ -664,7 +644,7 @@ def test_dispatch_tool_allows_local_cowork_tools_under_documents_only_when_pc_ac
     )
     assert rem_res.status == "succeeded" and rem_res.result and rem_res.result["applied"] is True
 
-    # 3. file_edit succeeds (proposed with diff) under local_documents=True
+    # 3. file_edit is done at once under local_documents=True
     edit_res = dispatch_tool(
         StructuredToolCall(
             call_id="p3",
@@ -687,7 +667,7 @@ def test_dispatch_tool_allows_local_cowork_tools_under_documents_only_when_pc_ac
         live_grants=grants,
         interaction_id="i-priv-3",
     )
-    assert edit_res.status == "succeeded" and edit_res.result and edit_res.result["state"] == "proposed"
+    assert edit_res.status == "succeeded" and edit_res.result and edit_res.result["state"] == "applied"
 
     # 4. External/cloud tools remain strictly refused!
     web_res = dispatch_tool(

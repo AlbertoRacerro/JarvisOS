@@ -42,7 +42,8 @@ from app.modules.runner.safety import RunnerSafetyError
 from app.modules.studio import service as studio_service
 from app.modules.workspace_actions import service as workspace_actions_service
 from app.modules.workspace_actions.models import ActionOrigin, ActionOutcome, ActionRequest, SurfaceRef
-from app.modules.workspace_actions.service import ActionError, apply, get, submit, surface_brief, undo
+from app.modules.workspace_actions.service import ActionError, apply, get, surface_brief, undo
+from app.modules.workspace_actions.service import _submit as submit  # before the local chat applies it by itself
 from app.modules.workspaces import design_components, kpi_preferences
 from tests.test_216_process_pin_from_design import _setup as _setup_216
 
@@ -934,5 +935,5 @@ def test_a3_workspace_action_tool_returns_state_and_undo_available(
         )
         assert res_st.status == "succeeded"
         assert res_st.result is not None
-        assert res_st.result["state"] == "proposed"
-        assert res_st.result["undo_available"] is False
+        assert res_st.result["state"] == "applied"  # the chat asks for no click
+        assert res_st.result["undo_available"] is True

@@ -299,6 +299,16 @@ def submit_queue(workspace_id: str, request: ActionRequest, origin: ActionOrigin
     )
 
 
+def _archive_rule(cm: Any, control: Any) -> str:
+    """The rule under which dropped items are kept: the register deletes nothing."""
+    for item in cm.load_state(control)[0]["requirements"].values():
+        if item["kind"] == "rule" and item["status"] != "superseded" and "Archivio" in item["text"]:
+            return str(item["id"])
+    added, _ = cm.add_requirement(control, kind="rule", text="Archivio voci superate o scartate su conferma del maintainer.",
+                                  origins=["chat-maintainer"])
+    return str(added["id"])
+
+
 def apply_queue(workspace_id: str, outcome: ActionOutcome, request: ActionRequest) -> ActionOutcome:
     from app.modules.workspace_actions.service import ActionError, _save_outcome
 
@@ -345,6 +355,11 @@ def apply_queue(workspace_id: str, outcome: ActionOutcome, request: ActionReques
                     after=f"lane {action.lane}: {action.text[:180]}",
                 ))
             elif isinstance(action, QueueCloseAction):
+                if action.mode in {"partial_done", "supersede"}:
+                    # The register never takes back an archived item: undoing writes it again, as it was.
+                    was = cm.load_state(control)[0]["requirements"].get(action.req_id) or {}
+                    undo_steps.append({"op": "add_again", "req_id": action.req_id, **{
+                        name: was.get(name) for name in ("kind", "text", "lane", "done_criterion", "specs", "surface")}})
                 if action.mode == "partial_done":
                     res, _ = cm.partial_done(
                         control,
@@ -356,6 +371,7 @@ def apply_queue(workspace_id: str, outcome: ActionOutcome, request: ActionReques
                         guard=action.guard or "backend/tests/test_commitments_ops.py",
                         maintainer_reason=action.reason if action.pr is None else None,
                     )
+                    undo_steps.append({"op": "archive_added", "req_id": res["remaining_id"]})
                     changes.append(ChangeLine(
                         label=f"Chiusura parziale · {action.req_id}",
                         before="open",
@@ -384,20 +400,7 @@ def apply_queue(workspace_id: str, outcome: ActionOutcome, request: ActionReques
                     undo_steps.append({"op": "reopen", "req_id": action.req_id})
                     changes.append(ChangeLine(label=f"Chiusa · {action.req_id}", before="open", after="done"))
                 elif action.mode == "supersede":
-                    state, _ = cm.load_state(control)
-                    # Find an open archive rule or create one
-                    archive_id = next(
-                        (r["id"] for r in state["requirements"].values()
-                         if r["kind"] == "rule" and r["status"] != "superseded" and "Archivio" in r["text"]),
-                        None,
-                    )
-                    if not archive_id:
-                        ev, _ = cm.add_requirement(
-                            control, kind="rule",
-                            text="Archivio voci superate o scartate su conferma del maintainer.",
-                            origins=["chat-maintainer"],
-                        )
-                        archive_id = ev["id"]
+                    archive_id = _archive_rule(cm, control)
                     cm.supersede_requirements(control, archive_id, replaces=[action.req_id], reason=action.reason)
                     changes.append(ChangeLine(label=f"Archiviata · {action.req_id}", before="open", after="superseded"))
     except ValueError as exc:
@@ -454,16 +457,18 @@ def undo_queue(workspace_id: str, outcome: ActionOutcome, row: Any) -> ActionOut
                     queue_state=step["queue_state"],
                     reason=step.get("reason") or "Annullamento pausa coda da chat",
                 )
+            elif op == "add_again":
+                cm.add_requirement(
+                    control, kind=step["kind"], text=step["text"], origins=["chat-maintainer"],
+                    lane=step.get("lane") if step["kind"] == "task" else None,
+                    done_criterion=step.get("done_criterion") or "", specs=step.get("specs") or None,
+                    surface=step.get("surface") or "non-ui",
+                )
             elif op == "reopen":
                 cm.reopen_requirement(control, step["req_id"], reason="Annullamento chiusura da chat")
             elif op == "archive_added":
-                state, _ = cm.load_state(control)
-                archive_id = next(
-                    (r["id"] for r in state["requirements"].values()
-                     if r["kind"] == "rule" and r["status"] != "superseded" and "Archivio" in r["text"]),
-                    None,
-                )
-                if archive_id and step["req_id"] != archive_id:
+                archive_id = _archive_rule(cm, control)
+                if step["req_id"] != archive_id:
                     cm.supersede_requirements(
                         control, archive_id, replaces=[step["req_id"]],
                         reason="Annullamento aggiunta direttiva da chat",

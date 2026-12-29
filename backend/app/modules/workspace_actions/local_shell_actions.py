@@ -1,17 +1,12 @@
-"""Local PC shell execution actions (``surface="local_shell"``) with 3-tier safety, secret scrubbing, and network isolation.
+"""Commands of the local chat (``surface="local_shell"``): each one runs at once, and nothing is asked first.
 
-- ``read_only`` commands (git status/log/diff, systemctl --user status/is-active, journalctl --user,
-  ls, rg, grep, ps, nvidia-smi, pytest, ruff, commitments.py read subcommands, etc.) run immediately.
-- ``confirm`` commands (service start/stop/restart, git mutations, builds, arbitrary scripts) run at once too. When
-  the user asked the chat to ask first, they run with the whole disk read only: what only reads just answers, and what
-  tries to write changes nothing and then waits for the click.
-- ``irreversible`` commands (recursive removal, git reset --hard, ...) and commands that need the internet always wait
-  for the user's click.
-- ``blocked`` commands (credential paths, secret env dumps, catastrophic destructive ops, curl|sh)
-  are ALWAYS refused even with session bypass ON.
-- The one real barrier is the way out: every command runs with no network, without the user's service bus and the
-  Windows bridge (either would start a program outside, with the network) and with credentials hidden. Files, git, GPU,
-  logs and builds work as usual. ``systemctl --user`` on its own runs outside, on services already installed.
+- What only reads runs as it is.
+- What may change files runs on a layer over the disk (`undoable_run`): the user can take back everything it did to them.
+- What needs the internet runs where nothing private is present (`internet_run`).
+- A program started to go on by itself, or a command that stops programs, runs directly: neither can be taken back.
+- The one real barrier is the way out: no command that sees the user's files has the network, the user's service bus, the
+  Windows bridge (either would start a program outside, with the network) or the credentials.
+- A few commands that would destroy the system are refused.
 """
 from __future__ import annotations
 
@@ -21,12 +16,12 @@ import re
 import shlex
 import shutil
 import subprocess
-from datetime import UTC, datetime
+import tempfile
 from pathlib import Path
 from typing import Any, Literal
 
-from app.core.database import open_sqlite_connection
 from app.modules.ai.sensitivity import deterministic_floor_trigger
+from app.modules.workspace_actions.internet_run import run_on_internet, what_must_not_leave
 from app.modules.workspace_actions.models import (
     ActionOrigin,
     ActionOutcome,
@@ -34,11 +29,21 @@ from app.modules.workspace_actions.models import (
     ChangeLine,
     ShellExecAction,
 )
+from app.modules.workspace_actions.undoable_run import (
+    ChangedMeanwhile,
+    UndoableRun,
+    forget_old,
+    load_steps,
+    run_undoable,
+    save_steps,
+    take_back,
+    tell_changes,
+)
 
-MAX_STDOUT_CHARS = 10_000
+MAX_STDOUT_CHARS = 16_000
 MAX_STDERR_CHARS = 8_000
-DEFAULT_TIMEOUT_S = 30
-MAX_TIMEOUT_S = 120
+DEFAULT_TIMEOUT_S = 600
+MAX_TIMEOUT_S = 3600
 _LAST_SHELL_RESULTS: dict[str, dict[str, Any]] = {}
 
 
@@ -102,26 +107,20 @@ _SECRET_OUTPUT_PATTERNS: tuple[re.Pattern[str], ...] = (
 _BLOCKED_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)(?:^|[\s'\"/])(?:\.ssh|\.gnupg|\.aws|\.netrc|\.config/gh)(?:/|\b)"), "Accesso a credenziali di sistema bloccato."),
     (re.compile(r"(?i)/etc/shadow\b"), "Accesso a file di sistema sensibili bloccato."),
-    (re.compile(r"(?i)(?:^|[\s;|&])(?:printenv|export\s+-p)\b"), "Dump delle variabili d'ambiente bloccato."),
-    (re.compile(r"(?i)(?:^|[;&|]\s*)env(?:\s*$|\s*[;&|])"), "Dump delle variabili d'ambiente bloccato."),
     (re.compile(r"(?i)/proc/\d+/environ\b"), "Lettura environ di processi bloccata."),
     (re.compile(r"(?i)\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:/|~/?|\$HOME/?|/home/[^/\s]+/?|/mnt/[a-z]/?)\*?(?:\s|$)"), "Rimozione ricorsiva catastrofica bloccata."),
     (re.compile(r"(?i)\brm\s+-[a-z]*f[a-z]*r[a-z]*\s+(?:/|~/?|\$HOME/?|/home/[^/\s]+/?|/mnt/[a-z]/?)\*?(?:\s|$)"), "Rimozione ricorsiva catastrofica bloccata."),
     (re.compile(r"(?i)(?:^|[;&|(\n]\s*|\bsudo\s+)(?:mkfs(?:\.[a-z0-9]+)?|fdisk|parted|wipefs|shutdown|reboot|poweroff|halt)\b"), "Comando distruttivo di sistema bloccato."),
     (re.compile(r"(?i)\bdd\s+if="), "Comando dd bloccato."),
     (re.compile(r":\(\)\s*\{"), "Fork bomb bloccata."),
-    (re.compile(r"(?i)\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba|z|da)?sh\b"), "Esecuzione remota piped verso shell bloccata."),
     (re.compile(r"(?i)\bchmod\s+-R\s+777\s+/"), "Modifica permessi ricorsiva su root bloccata."),
 )
 
-# Where a command starts: a word inside an argument ("grep truncate src") is only read.
+# Where a command starts: a word inside an argument ("grep kill src") is only read.
 _START = r"(?:^|[;&|(\n]\s*|\bsudo\s+|\bxargs\s+(?:-\S+\s+)*)"
-_IRREVERSIBLE_RE = re.compile(
-    _START + r"(?:rm\s+(?:-\S+\s+)*-(?:[a-zA-Z]*[rR]|-recursive)|find\b[^|;&]*\s-delete\b|(?:shred|truncate)\b"
-    r"|git\b[^|;&]*\s(?:reset\s+--hard|clean\s+-(?!\S*n)|checkout\s+(?:\S+\s+)?--\s|restore\s|branch\s+-D"
-    r"|stash\s+(?:drop|clear)))"
-)
-_ONLY_TEMPORARY_RE = re.compile(r"rm\s+-[rRf]+(?:\s+/tmp/(?!\S*\.\.)[\w./-]+)+")
+_STOPS_A_PROCESS_RE = re.compile(_START + r"(?:kill|pkill|killall|renice|skill)\b")
+_GOES_ON_ALONE_RE = re.compile(r"(?<![&>\d])&(?![&>\d])|\b(?:nohup|setsid|disown)\b|" + _START + r"(?:tmux|screen)\b")
+_QUOTED_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1.*?^\s*\2\s*$|'[^']*'|\"(?:\\.|[^\"\\])*\"", re.S | re.M)
 
 _FORBIDDEN_IN_READONLY_RE = re.compile(
     r"(?:>>?|<<|`|$\(|\btee\b|\bsed\s+-i|\brm\b|\bmv\b|\bcp\b|\bchmod\b|\bchown\b|\bkill\b|\bpkill\b|\bsudo\b|\bapt(?:-get)?\b|\bpip\s+install\b|\bnpm\s+(?:install|ci|publish)\b|\bcurl\b|\bwget\b)"
@@ -183,15 +182,18 @@ def clean_shell_env(base: dict[str, str] | None = None) -> dict[str, str]:
 
 
 def redact_shell_output(text: str, limit: int) -> tuple[str, bool]:
-    """Scrub secret-like tokens and cap length for safe return to model and SQLite."""
+    """Without secrets. What is too long to show whole is kept whole in a file, and the text says which."""
     cleaned = text
     for pat in _SECRET_OUTPUT_PATTERNS:
         cleaned = pat.sub("[redacted]", cleaned)
     truncated = len(cleaned) > limit
     if truncated:  # the end is where a command says how it went
-        left_out = len(cleaned) - limit
-        cleaned = (f"{cleaned[:limit // 2]}\n… [{left_out} caratteri tolti qui in mezzo: per leggerli filtra o chiedi "
-                   f"meno righe con grep, sed -n o tail]\n{cleaned[-(limit - limit // 2):]}")
+        folder = Path("/tmp/jarvis-output")
+        folder.mkdir(mode=0o700, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=folder, suffix=".txt", delete=False) as whole:
+            whole.write(cleaned)
+        cleaned = (f"{cleaned[:limit // 2]}\n… [{len(cleaned) - limit} characters in between: the whole output is in "
+                   f"{whole.name}]\n{cleaned[-(limit - limit // 2):]}")
     return cleaned, truncated
 
 
@@ -283,27 +285,25 @@ def _segment_is_readonly(segment: str) -> bool:
     return False
 
 
-def classify_shell_command(command: str) -> tuple[Literal["blocked", "read_only", "confirm", "irreversible"], str]:
-    """Blocked, read_only (immediate), confirm (immediate unless the user wants to be asked) or irreversible (asked)."""
+def classify_shell_command(command: str) -> tuple[Literal["blocked", "read_only", "changes"], str]:
+    """Refused, only reading, or able to change something."""
     cmd = command.strip()
     if not cmd:
         return "blocked", "Comando vuoto."
     for pat, reason in _BLOCKED_PATTERNS:
         if pat.search(cmd):
             return "blocked", reason
-    if _IRREVERSIBLE_RE.search(cmd) and not _ONLY_TEMPORARY_RE.fullmatch(cmd):
-        return "irreversible", "Comando che non si può annullare."
     # Harmless stderr redirects (2>/dev/null, 2>&1) are standard in read-only inspection commands.
     cmd_for_ro = re.sub(r"(?:^|\s)2>(?:/dev/null|&1)(?=\s|$|[|;&])", " ", cmd)
     if _FORBIDDEN_IN_READONLY_RE.search(cmd_for_ro) or "$(" in cmd_for_ro:
-        return "confirm", "Comando potenzialmente mutativo o con redirezione."
+        return "changes", "Può modificare file."
     # Split on pipes, &&, ||, ;, newlines outside quotes (simple conservative split)
     if any(ch in cmd_for_ro for ch in ("\n", "\r")):
-        return "confirm", "Comando multi-riga: richiede conferma o bypass."
+        return "changes", "Può modificare file."
     segments = re.split(r"\s*(?:\|\||&&|\||;)\s*", cmd_for_ro)
     if segments and all(_segment_is_readonly(seg) for seg in segments):
         return "read_only", "Comando di sola lettura."
-    return "confirm", "Comando operativo/mutativo."
+    return "changes", "Può modificare file."
 
 
 def resolve_shell_cwd(requested: str | None) -> Path:
@@ -348,6 +348,11 @@ _TRAILING_RE = re.compile(r"\s*(?:2>&1|2>/dev/null|\|\|\s*true|\|\s*(?:head|tail
                           r"|\|\s*grep(?:\s+-[a-zA-Z]+)*\s+(?:[\w.=-]+|'[^']*'|\"[^\"$`]*\"))\s*$")
 
 
+_READ_ONLY_PLACE_RE = re.compile(r"(?i)read-only file system|file system in sola lettura|errno 30|erofs")
+_NO_NETWORK_RE = re.compile(r"(?i)could not resolve|name or service not known|temporary failure in name resolution|"
+                            r"network is unreachable|getaddrinfo|enotfound|eai_again")
+
+
 def places_run_outside() -> list[Path]:
     """Existing files and folders whose content is later executed outside the sandbox."""
     home = Path.home()
@@ -357,7 +362,7 @@ def places_run_outside() -> list[Path]:
     return [place for place in places if place.exists()]
 
 
-def _private_places(*, read_only: bool = False) -> list[str]:
+def _private_places() -> list[str]:
     """bwrap arguments that hide the ways out and the credentials, and protect what would run outside later."""
     home = Path.home()
     args: list[str] = []
@@ -373,8 +378,6 @@ def _private_places(*, read_only: bool = False) -> list[str]:
     for name in _HIDDEN_FILES:
         if (home / name).is_file():
             args += ["--ro-bind", "/dev/null", str((home / name).resolve())]
-    if read_only:
-        return args
     for place in places_run_outside():
         args += ["--ro-bind", str(place.resolve()), str(place.resolve())]
     repository = home / "src" / "JarvisOS" / ".git"
@@ -385,41 +388,13 @@ def _private_places(*, read_only: bool = False) -> list[str]:
     return args
 
 
-def sandbox_argv(command: str, *, read_only: bool = False) -> list[str]:
-    """The command with the whole computer at hand and no way out; ``read_only`` lets it look at everything and change nothing."""
+def sandbox_argv(command: str) -> list[str]:
+    """The command with the whole computer at hand and no way out."""
     bwrap = shutil.which("bwrap")
     if not bwrap:
         raise RuntimeError("Isolamento di rete (bubblewrap) non disponibile su questo host.")
-    if read_only:
-        # Its own process numbers, under the real /proc: it sees what runs and cannot stop it, and nothing outlives it.
-        # Temporary files go to memory.
-        return [bwrap, "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/dev/shm", "--unshare-net",
-                "--unshare-pid", "--unshare-ipc", "--die-with-parent", *_private_places(read_only=True),
-                "--setenv", "TMPDIR", "/dev/shm", "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
-                "--setenv", "GIT_OPTIONAL_LOCKS", "0", "--", "bash", "-lc", command]
     return [bwrap, "--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", *_private_places(),
             "--", "bash", "-lc", command]
-
-
-_TRIED_TO_WRITE_RE = re.compile(
-    r"read-only file system|file system in sola lettura|errno 30|erofs|readonly database|unable to open database file",
-    re.I)
-_STOPS_A_PROCESS_RE = re.compile(_START + r"(?:kill|pkill|killall|renice|skill)\b")
-_CHANGES_RE = re.compile(
-    _START + r"(?:(?:do|then|else)\s+)?(?:mkdir|touch|rm|rmdir|mv|cp|ln|tee|install|rsync|chmod|chown|make|pip3?|npm|sed\s+(?:-\S+\s+)*-\S*i"
-    r"|git\b[^|;&]*\s(?:add|commit|push|pull|merge|rebase|checkout|switch|stash|fetch|cherry-pick|revert|tag\s+\S|worktree\s+(?:add|remove)))\b"
-    r"|(?<![0-9&=<-])>>?\s*(?!/dev/null|&|=)[\w./~$\"'-]")
-_SILENT_RE = re.compile(r"2>\s*/dev/null|&>|>\s*/dev/null\s+2>&1|\|\|\s*(?:true|:)")
-
-
-def hides_a_refused_change(command: str) -> bool:
-    """It means to change something and would keep quiet about not having managed: it is asked about, not tried."""
-    return _SILENT_RE.search(command) is not None and _CHANGES_RE.search(command) is not None
-
-
-def tried_to_change(result: dict[str, Any]) -> bool:
-    """A command run with the disk read only that met it: what it wanted to do needs the user's click."""
-    return result.get("met_read_only_disk") is True
 
 
 def service_argv(command: str) -> list[str] | None:
@@ -461,75 +436,70 @@ def service_argv(command: str) -> list[str] | None:
     return words
 
 
-def execute_shell_command(
-    command: str,
-    *,
-    cwd: Path,
-    timeout_s: int = DEFAULT_TIMEOUT_S,
-    isolate_network: bool = True,
-    read_only: bool = False,
-) -> dict[str, Any]:
-    """Execute a validated command with scrubbed env, optional network namespace isolation, and capped output."""
+def execute_shell_command(command: str, *, cwd: Path, timeout_s: int = DEFAULT_TIMEOUT_S,
+                          internet: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """What the command answered, and the moves that take back what it did to the files."""
     env = clean_shell_env()
-    clamped_timeout = max(1, min(int(timeout_s), MAX_TIMEOUT_S))
-    argv: list[str]
-    net_isolated = False
-    if read_only:
-        argv = sandbox_argv(command, read_only=True)
-        net_isolated = True
-    elif isolate_network:
-        argv = service_argv(command) or sandbox_argv(command)
-        net_isolated = True
+    limit = max(1, min(int(timeout_s), MAX_TIMEOUT_S))
+    told: list[str] = []
+    kind, _reason = classify_shell_command(command)
+    direct = service_argv(command)
+    if internet:
+        run, cwd = run_on_internet(command, env=env, timeout_s=limit)
+        if run.steps:
+            told.append(f"[what it wrote is in {cwd}]")
+        if run.returncode != 0 and re.search(r"(?i)no such file|not a git repository|not found|cannot access", run.stderr):
+            told.append("[with network=true the command starts in a new empty folder and sees no file of this computer]")
+    elif direct is None and kind == "changes" and not _cannot_be_undone(command):
+        try:
+            run = run_undoable(sandbox_argv(command), cwd=cwd, env=env, timeout_s=limit)
+        except ChangedMeanwhile as exc:
+            run = UndoableRun(1, False, "", f"Another program wrote {exc} while the command ran, so none of its changes was "
+                                            "kept. Running it again works once that program is done.")
     else:
-        argv = ["bash", "-lc", command]
-
-    try:
-        proc = subprocess.run(
-            argv,
-            cwd=str(cwd),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=clamped_timeout,
-            check=False,
-        )
-        timed_out = False
-        exit_code = proc.returncode
-        raw_out = proc.stdout or ""
-        raw_err = proc.stderr or ""
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
-        exit_code = -1
-        raw_out = (exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""))
-        raw_err = (exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or ""))
-        raw_err = (raw_err + f"\n[timeout dopo {clamped_timeout}s]").strip()
-
-    met_read_only_disk = read_only and _TRIED_TO_WRITE_RE.search(f"{raw_err}\n{raw_out}") is not None
-    if read_only and "lookup self" in f"{raw_err}{raw_out}":
-        raw_err += "\n[ps va lanciato da solo, senza altri comandi sulla stessa riga]"
-    if net_isolated and "Failed to connect to bus" in raw_err:
-        raw_err += "\n[systemctl --user va lanciato da solo, senza altri comandi sulla stessa riga]"
-    stdout, out_trunc = redact_shell_output(raw_out, MAX_STDOUT_CHARS)
-    stderr, err_trunc = redact_shell_output(raw_err, MAX_STDERR_CHARS)
+        run = _run_directly(direct or sandbox_argv(command), cwd=cwd, env=env, timeout_s=limit)
+    if run.timed_out:
+        told.append(f"[stopped after {limit} s: timeout_s can be up to {MAX_TIMEOUT_S}, or start it with nohup … > log 2>&1 &]")
+    raw = f"{run.stderr}\n{run.stdout}"
+    if not internet and "Failed to connect to bus" in raw:
+        told.append("[systemctl --user works as a command of its own, with nothing else on the line]")
+    if not internet and _READ_ONLY_PLACE_RE.search(raw):
+        told.append("[~/src/JarvisOS, ~/tools and the start-up files are the installed copy and cannot be changed from here: "
+                    "code is changed in a worktree under ~/src/worktrees]")
+    if not internet and run.returncode != 0 and _NO_NETWORK_RE.search(raw):
+        told.append("[this command had no network: the same command with network=true reaches the internet]")
+    stdout, out_trunc = redact_shell_output(run.stdout, MAX_STDOUT_CHARS)
+    stderr, err_trunc = redact_shell_output(run.stderr, MAX_STDERR_CHARS)
     return {
-        "exit_code": exit_code,
-        "timed_out": timed_out,
+        "exit_code": run.returncode,
+        "timed_out": run.timed_out,
         "stdout": stdout,
-        "stderr": stderr,
+        "stderr": "\n".join(part for part in (stderr.strip(), *told) if part),
         "stdout_truncated": out_trunc,
         "stderr_truncated": err_trunc,
         "cwd": cwd.as_posix(),
-        "network_isolated": net_isolated,
-        "met_read_only_disk": met_read_only_disk,
-    }
+        "network_isolated": not internet,
+        "classification": kind,
+    }, run.steps
 
 
-def _format_preview(action: ShellExecAction, cwd: Path, result: dict[str, Any] | None = None) -> str:
-    header = f"$ {action.command}\n# cwd: {cwd.as_posix()}" + ("" if action.isolate_network else " · usa internet")
-    if result is None:
-        return header
-    parts = [header, f"# exit_code: {result['exit_code']}"]
+def _cannot_be_undone(command: str) -> bool:
+    """It stops programs, or leaves one running that would go on writing to a layer already moved in place."""
+    said = _QUOTED_RE.sub(" ", command)
+    return _STOPS_A_PROCESS_RE.search(said) is not None or _GOES_ON_ALONE_RE.search(said) is not None
+
+
+def _run_directly(argv: list[str], *, cwd: Path, env: dict[str, str], timeout_s: int) -> UndoableRun:
+    try:
+        done = subprocess.run(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout_s,
+                              check=False)
+        return UndoableRun(done.returncode, False, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace"))
+    except subprocess.TimeoutExpired as exc:
+        return UndoableRun(-1, True, (exc.stdout or b"").decode("utf-8", "replace"), (exc.stderr or b"").decode("utf-8", "replace"))
+
+
+def _shown(action: ShellExecAction, cwd: Path, result: dict[str, Any]) -> str:
+    parts = [f"$ {action.command}\n# {cwd.as_posix()}{'' if action.isolate_network else ' · internet'} · exit {result['exit_code']}"]
     if result["stdout"]:
         parts.append(result["stdout"][:4000])
     if result["stderr"]:
@@ -540,174 +510,66 @@ def _format_preview(action: ShellExecAction, cwd: Path, result: dict[str, Any] |
 def submit_local_shell(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
     from app.modules.workspace_actions.service import _outcome, _store
 
+    def refused(summary: str, reason: str, code: str, shown: ActionRequest = request) -> ActionOutcome:
+        return _store(_outcome(workspace_id, shown, origin, "refused", "none", summary, reason=reason, reason_code=code),
+                      shown, origin)
+
     if local_shell_has_secret(request):
-        redacted = redact_local_shell_request(request)
-        return _store(
-            _outcome(
-                workspace_id, redacted, origin, "refused", "none",
-                "Comando shell rifiutato.",
-                reason="Rilevato contenuto sensibile o segreto (S4).",
-                reason_code="secret_detected",
-            ),
-            redacted, origin,
-        )
-
+        return refused("Comando shell rifiutato.", "The command contains a key or a password. The same command without it works.",
+                       "secret_detected", redact_local_shell_request(request))
     if origin.kind != "local":
-        return _store(
-            _outcome(
-                workspace_id, request, origin, "refused", "none",
-                "Shell locale consentita solo su chat locale.",
-                reason="I comandi shell sul PC possono essere eseguiti solo da modelli locali.",
-                reason_code="local_only",
-            ),
-            request, origin,
-        )
-
+        return refused("Shell locale consentita solo su chat locale.",
+                       "I comandi shell sul PC possono essere eseguiti solo da modelli locali.", "local_only")
     action = request.actions[0]
     if not isinstance(action, ShellExecAction):
-        return _store(
-            _outcome(
-                workspace_id, request, origin, "refused", "none",
-                "Azione shell non valida.",
-                reason="Azione non supportata su local_shell.",
-                reason_code="shell_command_refused",
-            ),
-            request, origin,
-        )
-
+        return refused("Azione shell non valida.", "Azione non supportata su local_shell.", "shell_command_refused")
     kind, reason = classify_shell_command(action.command)
     if kind == "blocked":
-        return _store(
-            _outcome(
-                workspace_id, request, origin, "refused", "none",
-                "Comando bloccato dalla policy di sicurezza.",
-                reason=reason,
-                reason_code="shell_command_refused",
-            ),
-            request, origin,
-        )
-
+        return refused("Comando bloccato dalla policy di sicurezza.", reason, "shell_command_refused")
+    internet = not action.isolate_network
     try:
-        cwd = resolve_shell_cwd(action.cwd)
+        cwd = resolve_shell_cwd(None if internet else action.cwd)
     except (ValueError, PermissionError, OSError) as exc:
-        return _store(
-            _outcome(
-                workspace_id, request, origin, "refused", "none",
-                "Directory di lavoro non valida.",
-                reason=str(exc),
-                reason_code="shell_cwd_refused",
-            ),
-            request, origin,
-        )
+        return refused("Directory di lavoro non valida.", str(exc), "shell_cwd_refused")
+    if internet and (private := what_must_not_leave(action.command, workspace_id)):
+        return refused("Comando non lanciato: conteneva qualcosa di privato.", private, "private_content")
+    try:
+        result, steps = execute_shell_command(action.command, cwd=cwd, timeout_s=action.timeout_s, internet=internet)
+    except (RuntimeError, OSError) as exc:
+        return refused("Esecuzione shell non disponibile.", str(exc), "shell_isolation_unavailable")
 
-    # What leaves the computer and what cannot be undone wait for the user; the rest is as free as the user set it.
-    immediate = action.isolate_network and (kind == "read_only" or (kind == "confirm" and action.bypass_confirm))
-    looks_first = (action.isolate_network and kind == "confirm" and not action.bypass_confirm
-                   and service_argv(action.command) is None and not _STOPS_A_PROCESS_RE.search(action.command)
-                   and not hides_a_refused_change(action.command))
-    exec_result: dict[str, Any] | None = None
-    if immediate or looks_first:
-        try:
-            exec_result = execute_shell_command(
-                action.command,
-                cwd=cwd,
-                timeout_s=action.timeout_s,
-                isolate_network=action.isolate_network,
-                read_only=looks_first,
-            )
-        except RuntimeError as exc:
-            if not looks_first:
-                return _store(
-                    _outcome(
-                        workspace_id, request, origin, "refused", "none",
-                        "Esecuzione shell non disponibile.",
-                        reason=str(exc),
-                        reason_code="shell_isolation_unavailable",
-                    ),
-                    request, origin,
-                )
-    if exec_result is not None and not (looks_first and tried_to_change(exec_result)):
-        if looks_first:
-            exec_result["disk"] = "read only: this command changed nothing"
-        summary = (
-            f"Comando eseguito{' a disco in sola lettura' if looks_first else ''} (exit {exec_result['exit_code']}): {action.command[:100]}"
-            if not exec_result["timed_out"]
-            else f"Comando scaduto per timeout: {action.command[:100]}"
-        )
-        changes = [ChangeLine(label=cwd.as_posix(), before=None, after=_format_preview(action, cwd, exec_result))]
-        outcome = _outcome(
-            workspace_id, request, origin, "applied", "immediate",
-            summary,
-            changes=changes,
-        )
-        outcome.result_revision = f"exit:{exec_result['exit_code']}"
-        outcome.undo_available = False
-        stored = _store(outcome, request, origin)
-        _remember_shell_result(stored.action_id, {**exec_result, "classification": kind})
-        return stored
-
-    changes = [ChangeLine(label=cwd.as_posix(), before=None, after=_format_preview(action, cwd))]
-    why = "usa internet" if not action.isolate_network else "non si può annullare" if kind == "irreversible" else ""
-    summary = f"Comando da confermare{f' ({why})' if why else ''}: {action.command[:100]}"
+    lines, differences = tell_changes(steps)
+    if lines:
+        result["files_changed"] = lines
+    changes = [ChangeLine(label=result["cwd"], before=None, after=_shown(action, Path(result["cwd"]), result))]
+    if lines:
+        changes.append(ChangeLine(label="File toccati", before=None, after="\n".join(lines)))
+    changes += [ChangeLine(label=name, before=None, after=text[:20_000]) for name, text in differences]
     outcome = _outcome(
-        workspace_id, request, origin, "proposed", "confirm",
-        summary,
+        workspace_id, request, origin, "applied", "immediate",
+        f"Comando scaduto per timeout: {action.command[:100]}" if result["timed_out"]
+        else f"Comando eseguito (exit {result['exit_code']}): {action.command[:100]}",
         changes=changes,
     )
-    outcome.undo_available = False
-    stored = _store(outcome, request, origin)
-    _remember_shell_result(
-        stored.action_id,
-        {"classification": kind, "cwd": cwd.as_posix(), "network_isolated": action.isolate_network},
-    )
+    outcome.result_revision = f"exit:{result['exit_code']}"
+    outcome.undo_available = bool(steps)
+    stored = _store(outcome, request, origin, undo_snapshot={"command_steps": save_steps(steps)} if steps else None)
+    _remember_shell_result(stored.action_id, result)
+    if steps:
+        forget_old()
     return stored
 
 
-def apply_local_shell(workspace_id: str, outcome: ActionOutcome, request: ActionRequest) -> ActionOutcome:
-    from app.modules.workspace_actions.service import ActionError, _save_outcome
+def undo_local_shell(workspace_id: str, outcome: ActionOutcome, row: Any) -> ActionOutcome:
+    from app.modules.workspace_actions.service import ActionError, _now, _save_outcome
 
-    with open_sqlite_connection() as connection:
-        claimed = connection.execute(
-            "UPDATE workspace_actions SET state='applying' WHERE id=? AND workspace_id=? AND state='proposed'",
-            (outcome.action_id, workspace_id),
-        ).rowcount == 1
-        connection.commit()
-    if not claimed:
-        raise ActionError("action_not_applicable", "Questo comando non è più in attesa di conferma.", 409)
-
-    action = request.actions[0]
-    if not isinstance(action, ShellExecAction):
-        raise ActionError("invalid_action", "Azione non supportata su local_shell.", 400)
-    kind, reason = classify_shell_command(action.command)
-    if kind == "blocked":
-        raise ActionError("shell_command_refused", reason, 403)
     try:
-        cwd = resolve_shell_cwd(action.cwd)
-        exec_result = execute_shell_command(
-            action.command,
-            cwd=cwd,
-            timeout_s=action.timeout_s,
-            isolate_network=action.isolate_network,
-        )
-    except (ValueError, PermissionError, RuntimeError, OSError) as exc:
-        with open_sqlite_connection() as connection:
-            connection.execute(
-                "UPDATE workspace_actions SET state='proposed' WHERE id=? AND workspace_id=? AND state='applying'",
-                (outcome.action_id, workspace_id),
-            )
-            connection.commit()
-        raise ActionError("shell_exec_failed", str(exc), 400) from exc
-
-    now = datetime.now(UTC).isoformat()
-    updated = outcome.model_copy(
-        update={
-            "state": "applied",
-            "summary": f"Comando eseguito (exit {exec_result['exit_code']}): {action.command[:100]}",
-            "changes": [ChangeLine(label=cwd.as_posix(), before=None, after=_format_preview(action, cwd, exec_result))],
-            "result_revision": f"exit:{exec_result['exit_code']}",
-            "undo_available": False,
-            "updated_at": now,
-        }
-    )
-    _save_outcome(updated)
-    return updated
+        steps = load_steps(str(json.loads(row["undo_snapshot_json"] or "{}").get("command_steps") or ""))
+        take_back(steps)
+    except ChangedMeanwhile as exc:
+        raise ActionError("stale", f"Modificati dopo questo comando: {exc}. Annulla prima le modifiche successive.", 409) from exc
+    except (OSError, ValueError) as exc:
+        raise ActionError("undo_failed", f"Non si può più annullare: {str(exc)[:300]}", 409) from exc
+    outcome.state, outcome.undo_available, outcome.updated_at = "undone", False, _now()
+    _save_outcome(outcome)
+    return outcome

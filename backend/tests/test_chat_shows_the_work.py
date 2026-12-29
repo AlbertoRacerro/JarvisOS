@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -276,3 +277,47 @@ def test_every_declared_field_is_one_the_tool_takes() -> None:
     for form, model in ((costs["capex_item"], CapexItem), (costs["opex_item"], OpexItem),
                         (costs["assumptions"], EconomicsAssumptions), (cards["properties"]["items"], MaterialPropertyWrite)):
         assert not set(form["properties"]) - set(model.model_fields), model.__name__
+
+
+def test_the_form_of_a_call_is_no_reason_to_lose_it() -> None:
+    from app.modules.agents.hermes.supervisor import _tool_forms
+    from app.modules.agents.hermes.tool_arguments import as_declared, fitted, what_does_not_fit
+
+    forms = _tool_forms()
+    for tool, given, fit in (
+        ("jarvis_dev_read", {"op": "Recent_Work", "limit": "900", "nota": 1}, {"op": "recent_work", "limit": 500}),
+        ("jarvis_repo_read", {"OP": "read", "path": "a.py", "max-lines": 99_999, "query": None}, {"op": "read", "path": "a.py", "max_lines": 5000}),
+        ("jarvis_shell", {"command": "ls", "timeout_s": 60.0, "network": "false"}, {"command": "ls", "timeout_s": 60, "network": False}),
+    ):
+        read, told = fitted(as_declared(given, forms[tool]), forms[tool])
+        assert read == fit
+        assert len(told) == len([word for word in ("nota", "900", 99_999) if word in given or word in given.values()])
+    # A physical value out of its range is a mistake to tell, never to move.
+    form = {"properties": {"latitude": {"type": "number", "minimum": -90, "maximum": 90}}}
+    assert fitted({"latitude": 95}, form) == ({"latitude": 95}, []) and "from -90 to 90" in what_does_not_fit({"latitude": 95}, form)
+
+
+def test_a_file_that_is_not_there_is_answered_with_the_nearest(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from app.modules.agents.hermes import repo_read_tool
+
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "509-generic-cfd-fields.md").write_text("".join(f"line {n} of the page\n" for n in range(2000)))
+    monkeypatch.setattr(repo_read_tool, "_repo_root", lambda: tmp_path)
+
+    def ask(**arguments: Any) -> dict[str, Any]:
+        call = SimpleNamespace(capability_id="jarvis.repo_read", arguments=arguments, session_ref=None)
+        answer, _ = repo_read_tool.dispatch_repo_read_tool(call, "ws", "ok", route_class="local:llamacpp")  # type: ignore[arg-type]
+        assert answer is not None
+        return answer
+
+    missing = ask(op="read", path="JarvisOS/docs/509-cfd-3d-field-display.md")
+    assert missing["found"] is False and missing["nearest"] == ["docs/509-generic-cfd-fields.md"]
+    assert ask(op="find", query="509 cfd")["files"] == ["docs/509-generic-cfd-fields.md"]
+    assert ask(op="read", path="docs")["files"] == ["docs/509-generic-cfd-fields.md"]
+    first = ask(op="read", path=str(tmp_path / "docs/509-generic-cfd-fields.md"), max_lines=5000)
+    after = ask(op="read", path="docs/509-generic-cfd-fields.md", start_line=first["next_start_line"], max_lines=5000)
+    assert first["content"].endswith("of the page") and after["content"].startswith(f"line {first['end_line']} ")  # no line lost
+    assert ask(op="search", query="^line 7 of")["matches"][0]["line"] == 8
+    assert ask(op="search", query="page 1999")["matched_by"] == "every word"

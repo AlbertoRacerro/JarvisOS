@@ -233,7 +233,7 @@ def test_knowledge_read_simulation_reports_scope_and_bounds() -> None:
     )
     assert limited is not None and limited["count"] == 1 and limited["total"] == 2
 
-    for bad_args in ({"limit": 0}, {"limit": 51}):
+    for bad_args in ({"limit": True}, {"limit": "many"}):
         refused, error = dispatch_knowledge_read_tool(
             _call({"grant_id": "g-1", "view": "simulation_reports", **bad_args}, ws), ws, "err"
         )

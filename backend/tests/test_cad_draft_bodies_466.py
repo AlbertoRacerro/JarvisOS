@@ -33,7 +33,7 @@ from app.modules.bluecad.mesh_adapter import mesh_analysis_spec
 from app.modules.bluecad.sketch_render import render_sketch
 from app.modules.bluecad.spec import SpecValidationError, canonicalize_geometry_spec
 from app.modules.workspace_actions.models import ActionOrigin, ActionRequest, SurfaceBrief, SurfaceRef
-from app.modules.workspace_actions.service import apply, submit, undo
+from app.modules.workspace_actions.service import _submit, apply, submit, undo
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "schemas" / "bluecad_geometry_spec_v0_1.schema.json"
 
@@ -346,7 +346,7 @@ def test_create_draft_undo_replace_starting_point_and_refusals(isolated_env: str
             ],
         }
     )
-    proposed = submit(ws_id, req_prop, ActionOrigin(kind="local", thread_id="t1", interaction_id="int-p"))
+    proposed = _submit(ws_id, req_prop, ActionOrigin(kind="local", thread_id="t1", interaction_id="int-p"))
     assert proposed.state == "proposed"
     assert proposed.child_candidate_id is None
 
