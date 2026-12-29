@@ -70,7 +70,8 @@ def test_url_scheme_validation() -> None:
         "example.com/datasheet",
         "",
         "https://",
-        "https://" + "a" * 1020 + ".com",  # Exceeds MAX_URL_LENGTH (1024)
+        "https://example.com/" + "a" * 4096,  # Exceeds MAX_URL_LENGTH
+        "https://" + "a" * 1020 + ".com",  # no such host name can exist
     ]:
         res = execute_browser_page_read(bad_url, runner=runner, dns_resolver=_public_dns)
         assert res.get("status") == "error"
@@ -212,11 +213,11 @@ def test_egress_sanitization_blocks_secrets_and_pack_terms_in_search_term(monkey
 
 
 def test_search_term_max_length_and_type_check() -> None:
-    """search_term exceeding 160 characters or invalid type is rejected."""
+    """search_term exceeding 1000 characters or invalid type is rejected."""
     runner = _make_html_runner("<html><body>OK</body></html>")
     res_toolong = execute_browser_page_read(
         "https://example.com/spec",
-        search_term="x" * 161,
+        search_term="x" * 1001,
         runner=runner,
         dns_resolver=_public_dns,
     )

@@ -41,7 +41,7 @@ def submit(action_value, *, revision="new", draft_id=None, workspace="main", int
                             actions=[action_value])
     origin = ActionOrigin(kind=kind, thread_id="thread-193", interaction_id=interaction if kind == "local" else None,
                           relay_run_id=interaction if kind == "relay" else None)
-    return service.submit(workspace, request, origin)
+    return service._submit(workspace, request, origin)  # what waits for a click: the local chat applies at once
 
 
 def test_create_is_inert_and_requires_explicit_apply(client, tmp_path):
@@ -357,9 +357,9 @@ def test_hermes_studio_grant_owns_target_draft_and_revision(client, monkeypatch)
     update = action(mode="update", source=SOURCE + "# hermes\n")
     ok = call({"base_revision": revision, "actions": [update]}, "ok")
     assert ok.status == "succeeded", ok
-    assert ok.result["state"] == "proposed" and ok.result["applied"] is False
+    assert ok.result["state"] == "applied" and ok.result["applied"] is True
     wrong_revision = call({"base_revision": "sha256:other", "actions": [update]}, "rev")
-    assert wrong_revision.status != "succeeded" or wrong_revision.result["state"] != "proposed"
+    assert wrong_revision.status != "succeeded" or wrong_revision.result["applied"] is False
     # The model cannot re-target another draft: the grant, not the arguments, names the draft.
     call({"base_revision": revision, "draft_id": "other-draft", "actions": [update]}, "retarget")
     with open_sqlite_connection() as connection:
@@ -367,7 +367,7 @@ def test_hermes_studio_grant_owns_target_draft_and_revision(client, monkeypatch)
             "SELECT json_extract(request_json, '$.draft_id') FROM workspace_actions WHERE surface='studio' "
             "AND interaction_id LIKE 'turn-%'")}
     assert targets == {model_id}
-    assert client.get(f"/workspaces/main/studio/models/{model_id}").json()["source"] == SOURCE
+    assert client.get(f"/workspaces/main/studio/models/{model_id}").json()["source"] == SOURCE + "# hermes\n"
 
 
 def test_auto_route_on_studio_surface_never_calls_external_provider(client, monkeypatch):

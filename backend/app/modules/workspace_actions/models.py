@@ -425,7 +425,7 @@ class SetKpiPreferences(BaseModel):
     model_config = _STRICT
     op: Literal["set_kpi_preferences"]
     objectives: list[KpiObjectiveInput] = Field(max_length=200)
-    note: str | None = Field(default=None, max_length=200)
+    note: str | None = Field(default=None, max_length=4000)
 
 
 class FetchEnvironmentProfile(BaseModel):
@@ -543,7 +543,7 @@ class QueueMoveAction(BaseModel):
     lane: str = Field(min_length=1, max_length=32)
     first: bool = False
     after: str | None = Field(default=None, max_length=64)
-    reason: str = Field(min_length=1, max_length=180)
+    reason: str = Field(min_length=1, max_length=4000)
 
 
 class QueueSetStateAction(BaseModel):
@@ -551,7 +551,7 @@ class QueueSetStateAction(BaseModel):
     op: Literal["queue_set_state"]
     req_id: str = Field(min_length=1, max_length=64)
     queue_state: Literal["active", "paused"]
-    reason: str = Field(default="", max_length=240)
+    reason: str = Field(default="", max_length=4000)
 
 
 class QueueAddAction(BaseModel):
@@ -571,7 +571,7 @@ class QueueCloseAction(BaseModel):
     op: Literal["queue_close"]
     req_id: str = Field(min_length=1, max_length=64)
     mode: Literal["done", "partial_done", "supersede"]
-    reason: str = Field(min_length=1, max_length=300)
+    reason: str = Field(min_length=1, max_length=4000)
     completed_text: str | None = Field(default=None, max_length=400)
     remaining_text: str | None = Field(default=None, max_length=400)
     pr: int | None = None
@@ -593,7 +593,7 @@ class MemoryUpdateAction(BaseModel):
     content: str = Field(default="", max_length=20000)
     old_text: str | None = Field(default=None, max_length=4000)
     section: str | None = Field(default=None, max_length=120)
-    reason: str = Field(default="", max_length=240)
+    reason: str = Field(default="", max_length=4000)
     user_requested_style_change: bool = False
 
 
@@ -607,8 +607,8 @@ class FilePatchAction(BaseModel):
     old_text: str | None = Field(default=None, max_length=20000)
     new_text: str = Field(default="", max_length=40000)
     append: bool = False
-    reason: str = Field(default="", max_length=240)
-    bypass_confirm: bool = False
+    reason: str = Field(default="", max_length=4000)
+    bypass_confirm: bool = False  # only in actions stored before 2026-12-29
 
 
 class FileCreateAction(BaseModel):
@@ -617,8 +617,8 @@ class FileCreateAction(BaseModel):
     path: str = Field(min_length=1, max_length=1024)
     content: str = Field(default="", max_length=80000)
     overwrite: bool = False
-    reason: str = Field(default="", max_length=240)
-    bypass_confirm: bool = False
+    reason: str = Field(default="", max_length=4000)
+    bypass_confirm: bool = False  # only in actions stored before 2026-12-29
 
 
 LocalFileAction = Annotated[FilePatchAction | FileCreateAction, Field(discriminator="op")]
@@ -627,12 +627,12 @@ LocalFileAction = Annotated[FilePatchAction | FileCreateAction, Field(discrimina
 class ShellExecAction(BaseModel):
     model_config = _STRICT
     op: Literal["shell_exec"]
-    command: str = Field(min_length=1, max_length=4000)
+    command: str = Field(min_length=1, max_length=60000)
     cwd: str | None = Field(default=None, max_length=1024)
-    timeout_s: int = Field(default=30, ge=1, le=120)
+    timeout_s: int = Field(default=600, ge=1, le=3600)
     isolate_network: bool = True
-    bypass_confirm: bool = False
-    reason: str | None = Field(default=None, max_length=240)
+    bypass_confirm: bool = False  # only in actions stored before 2026-12-29
+    reason: str | None = Field(default=None, max_length=4000)
 
 
 # ---------------------------------------------------------------- requests and outcomes
@@ -656,7 +656,7 @@ class ActionRequest(BaseModel):
         | LocalFileAction
         | ShellExecAction
     ] = Field(min_length=1, max_length=40)
-    rationale: str | None = Field(default=None, max_length=600)
+    rationale: str | None = Field(default=None, max_length=4000)
 
     @model_validator(mode="after")
     def actions_match_surface(self) -> ActionRequest:

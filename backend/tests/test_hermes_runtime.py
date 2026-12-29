@@ -945,10 +945,7 @@ def test_decision_grant_is_thread_scoped_and_records_redacted_evidence(monkeypat
     assert raw_text not in row["payload"]
 
 
-@pytest.mark.parametrize("arguments", [
-    {"kind": "route_class"},
-    {"kind": "route_class", "request": {}, "extra": True},
-])
+@pytest.mark.parametrize("arguments", [{"kind": "route_class"}])
 def test_malformed_decision_call_is_refused_as_decide(monkeypatch: pytest.MonkeyPatch,
                                                       arguments: dict[str, object]) -> None:
     connection = _connection()

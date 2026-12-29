@@ -25,12 +25,11 @@ logger = logging.getLogger(__name__)
 
 NOT_CHECKED = "outgoing_check_unavailable"
 NOT_CHECKED_MESSAGE = (
-    "The local model that checks what leaves this computer did not answer, so nothing was searched. "
-    "Try once more; if it happens again, go on without the web and say so."
+    "The search did not start: the check of what leaves this computer did not answer. The web is not available now."
 )
 NOTHING_LEFT = "outgoing_all_private"
 NOTHING_LEFT_MESSAGE = (
-    "Nothing was searched: the whole query described this project. Ask for the general problem or kind of device instead."
+    "Nothing was searched: the query described only this project. A query on the general problem or kind of device works."
 )
 _LOCAL_ROUTE = "local:llamacpp"
 # A second request of the same session ends the first, so searches asked together used to refuse each other.
@@ -73,6 +72,15 @@ _QUERY_SCHEMA: dict[str, object] = {
     **_SCHEMA, "properties": {"tells_the_design": {"type": "boolean"}, **_SCHEMA["properties"]},  # type: ignore[dict-item]
     "required": ["tells_the_design", "changes"],
 }
+_COMMAND_INSTRUCTIONS = (
+    "A command is about to run with the internet, on a computer that holds a private engineering project. It sees no file: "
+    "all it can send out is its own text. Say whether that text tells the project.\n"
+    "`tells_the_design` is true only if the text itself says how the device of this project is made or works, gives its "
+    "sizes, working numbers, results or prices, or holds one of its names, people or places, also inside code, a message or "
+    "data to send. It is false for downloading, installing, cloning, reading a page or a manual, asking a public "
+    "service, a general calculation, a product, a material, a standard: most commands are like this. "
+    "When it is false, `changes` is empty; when it is true, `cut` holds the exact private words and `put` stays empty."
+)
 _QUESTION_INSTRUCTIONS = (
     "A private engineering project asks outside experts a general question. It goes to outside companies, which keep it. "
     "They may know the field, all of it: the kind of plant and where it works (a closed loop, at sea, floating, in waves), "
@@ -126,6 +134,7 @@ class OutgoingQuery:
 
     text: str | None
     removed: str = ""
+    told_the_design: bool = False  # the verdict, also when no words were named or found
 
 
 def _round(number: str) -> str:
@@ -229,6 +238,10 @@ def widen_numbers(question: str) -> str:
 def _measures(text: str) -> set[tuple[float, str]]:
     return {(_value(number), match.group(6).lower()) for match in _POINT.finditer(text)
             for number in re.findall(_N, match.group(0)[: match.start(6) - match.start()])}
+
+
+def has_quantity(text: str) -> bool:
+    return bool(_measures(text))
 
 
 def _piece(text: str) -> re.Pattern[str] | None:
@@ -377,5 +390,14 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
         safe = soften(text)
         if safe != text or text != before:
             done.append("numbers made less precise")
-        return OutgoingQuery(safe if _TOKEN.search(safe) else None, "; ".join(done))
+        return OutgoingQuery(safe if _TOKEN.search(safe) else None, "; ".join(done),
+                             bool(show_sheet and answer.get("tells_the_design", True)))
     return OutgoingQuery(None)
+
+
+def tells_something_private(command: str, workspace_id: str | None) -> str | None:
+    """What a command would tell of the project: nothing (""), or its words. None when the check did not answer."""
+    checked = prepare_outgoing_query(command, workspace_id, instructions=_COMMAND_INSTRUCTIONS, soften=lambda text: text)
+    if checked.text is None and not checked.removed:
+        return None
+    return checked.removed or ("its design" if checked.told_the_design else "")

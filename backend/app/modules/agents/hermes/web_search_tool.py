@@ -45,7 +45,7 @@ def dispatch_web_search_tool(
     if not isinstance(args, dict) or set(args) - {"query"}:
         return None, "invalid_arguments"
     query = args.get("query")
-    if (not isinstance(query, str) or not query.strip() or len(query) > 300):
+    if (not isinstance(query, str) or not query.strip() or len(query) > 2000):
         return None, "invalid_arguments"
     tokens = {workspace_id, call.grant_id, getattr(grant, "grant_id", "")}
     if call.session_ref:

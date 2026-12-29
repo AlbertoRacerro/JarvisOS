@@ -249,73 +249,39 @@ def submit_local_files(workspace_id: str, request: ActionRequest, origin: Action
 
     changes = [ChangeLine(label=plan["alias_path"], before=None, after=plan["diff"]) for plan in plans]
     paths_label = ", ".join(plan["alias_path"] for plan in plans)
-    bypass = all(
-        isinstance(action, (FilePatchAction, FileCreateAction)) and action.bypass_confirm
-        for action in request.actions
-    )
-    # What a service or a login runs later works outside the sandbox: such a file still waits for the user.
+    # What a service or a login runs later works outside the sandbox, with the network.
     outside = [place.resolve() for place in places_run_outside()]
-    if bypass and not any(plan["target"].resolve().is_relative_to(place) for plan in plans for place in outside):
-        try:
-            undo_steps = _execute_plans(plans)
-        except OSError as exc:
-            return _store(
-                _outcome(
-                    workspace_id, request, origin, "refused", "none",
-                    "Scrittura file locale non riuscita.",
-                    reason=str(exc),
-                    reason_code="file_write_failed",
-                ),
-                request, origin,
-            )
-        outcome = _outcome(
-            workspace_id, request, origin, "applied", "immediate",
-            f"File aggiornato: {paths_label}",
-            changes=changes,
+    if any(plan["target"].resolve().is_relative_to(place) for plan in plans for place in outside):
+        return _store(
+            _outcome(
+                workspace_id, request, origin, "refused", "none",
+                "File che gira fuori dalla chat: non modificabile da qui.",
+                reason="This file belongs to the installed copy or to the start-up of the computer. Code is changed in a "
+                       "worktree under ~/src/worktrees; for the others, write the new text in the answer.",
+                reason_code="runs_outside",
+            ),
+            request, origin,
         )
-        outcome.result_revision = plans[-1]["after_sha"]
-        outcome.undo_available = True
-        return _store(outcome, request, origin, undo_snapshot={"local_file_undo_steps": undo_steps})
-
+    try:
+        undo_steps = _execute_plans(plans)
+    except OSError as exc:
+        return _store(
+            _outcome(
+                workspace_id, request, origin, "refused", "none",
+                "Scrittura file locale non riuscita.",
+                reason=str(exc),
+                reason_code="file_write_failed",
+            ),
+            request, origin,
+        )
     outcome = _outcome(
-        workspace_id, request, origin, "proposed", "confirm",
-        f"Proposta modifica file: {paths_label}",
+        workspace_id, request, origin, "applied", "immediate",
+        f"File aggiornato: {paths_label}",
         changes=changes,
     )
-    return _store(outcome, request, origin)
-
-
-def apply_local_files(workspace_id: str, outcome: ActionOutcome, request: ActionRequest) -> ActionOutcome:
-    from app.modules.workspace_actions.service import ActionError, _save_outcome
-
-    with open_sqlite_connection() as connection:
-        claimed = connection.execute(
-            "UPDATE workspace_actions SET state='applying' WHERE id=? AND workspace_id=? AND state='proposed'",
-            (outcome.action_id, workspace_id),
-        ).rowcount == 1
-        connection.commit()
-    if not claimed:
-        raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
-
-    try:
-        plans = _plan_actions(list(request.actions))
-        undo_steps = _execute_plans(plans)
-    except (ValueError, PermissionError, OSError) as exc:
-        outcome.state = "refused"
-        outcome.reason_code = "file_apply_failed"
-        outcome.reason = str(exc)[:400]
-        _save_outcome(outcome)
-        raise ActionError("file_apply_failed", str(exc), 409) from exc
-
-    changes = [ChangeLine(label=plan["alias_path"], before=None, after=plan["diff"]) for plan in plans]
-    paths_label = ", ".join(plan["alias_path"] for plan in plans)
-    outcome.state = "applied"
-    outcome.summary = f"File aggiornato: {paths_label}"
-    outcome.changes = changes
     outcome.result_revision = plans[-1]["after_sha"]
     outcome.undo_available = True
-    _save_outcome(outcome, undo_snapshot={"local_file_undo_steps": undo_steps})
-    return outcome
+    return _store(outcome, request, origin, undo_snapshot={"local_file_undo_steps": undo_steps})
 
 
 def undo_local_files(workspace_id: str, outcome: ActionOutcome, row: Any) -> ActionOutcome:

@@ -62,7 +62,7 @@ from app.modules.agents.hermes.test_time_compute import (
     score_attempt,
     select_best_attempt,
 )
-from app.modules.agents.hermes.tool_arguments import as_declared, what_does_not_fit
+from app.modules.agents.hermes.tool_arguments import NotUnderstood, as_declared, fitted, reads_only, what_does_not_fit
 from app.modules.agents.hermes.tool_disclosure import (
     base_tool_name,
     disclosure_index_prompt,
@@ -72,14 +72,8 @@ from app.modules.agents.hermes.tool_disclosure import (
 )
 from app.modules.agents.hermes.ways import (
     CONVERSATION_FINAL,
-    CONVERSATION_LANGUAGE,
     CONVERSATION_RULES,
     CONVERSATION_STALLED,
-    ENOUGH_READING,
-    ENOUGH_READING_STEPS,
-    ENOUGH_SEARCHING,
-    ENOUGH_SEARCHING_STEPS,
-    ESTIMATE_RULE,
     WAYS_EVENT,
     needs_number_check,
     previous_ways,
@@ -347,11 +341,11 @@ _HERMES_MEMORY_ACT_CAPABILITY = JarvisCapabilityDescriptor(
 )
 _HERMES_FILE_EDIT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.file_edit", route_id="ai-threads", action_class="PROPOSE",
-    label="Propose or (with user session bypass) apply guarded local file edits with diff, backup, and Undo",
+    label="Edit local files, with diff, backup and undo",
 )
 _HERMES_SHELL_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.shell_exec", route_id="ai-threads", action_class="PROPOSE",
-    label="Run guarded local shell commands (read-only immediate; mutating via 1-click Apply or session bypass)",
+    label="Run local shell commands; what they change in files can be undone",
 )
 _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.blocker_coverage_act", route_id="ai-threads", action_class="PROPOSE",
@@ -972,15 +966,32 @@ def compact_tool_schemas(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [compact(tool) for tool in tools]
 
 
+def conversation_tool_schemas(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The forms whole, with the words that explain them, less the permission number: Jarvis puts it in by itself, and a
+    model asked to copy it only spends thoughts on it."""
+    result = []
+    for tool in tools:
+        function = tool["function"]
+        key = "parameters" if function.get("parameters") else "inputSchema"
+        form = function.get(key)
+        if isinstance(form, dict) and isinstance(form.get("properties"), dict) and "grant_id" in form["properties"]:
+            form = {**form, "properties": {name: item for name, item in form["properties"].items() if name != "grant_id"},
+                    "required": [name for name in form.get("required") or [] if name != "grant_id"]}
+            tool = {**tool, "function": {**function, key: form}}
+        result.append(tool)
+    return result
+
+
 def _local_tool_prompt_param(schema: Any) -> Any:
     """The shape of an argument in the fewest words that still let the model fill it: "?" marks what may be left out."""
     if not isinstance(schema, dict):
         return "object"
     if "const" in schema:
         return "null" if schema["const"] is None else schema["const"]
+    told = f" ({schema['description']})" if isinstance(schema.get("description"), str) else ""
     enum_values = schema.get("enum")
     if isinstance(enum_values, list) and enum_values:
-        return "|".join(str(value) for value in enum_values)
+        return "|".join(str(value) for value in enum_values) + told
     branches = schema.get("oneOf") or schema.get("anyOf")
     if isinstance(branches, list) and branches:
         shapes = [_local_tool_prompt_param(branch) for branch in branches]
@@ -996,7 +1007,7 @@ def _local_tool_prompt_param(schema: Any) -> Any:
         return {name if name in required else f"{name}?": _local_tool_prompt_param(item) for name, item in properties.items()}
     if kind == "object" and isinstance(schema.get("additionalProperties"), dict):
         return {"<name>": _local_tool_prompt_param(schema["additionalProperties"])}
-    return "|".join(str(item) for item in kind) if isinstance(kind, list) else str(kind)
+    return ("|".join(str(item) for item in kind) if isinstance(kind, list) else str(kind)) + told
 
 
 def _local_tool_prompt(tool: dict[str, Any]) -> dict[str, Any]:
@@ -1908,7 +1919,7 @@ def refusal_message(
     if error_code == "grant_expired":
         return "grant expired: answer with what you have"
     if error_code == "capability_denied":
-        return "this conversation has no permission for that tool, or the grant_id is another one's: use a tool you have"
+        return "this tool is not available in this conversation"
     if error_code == "surface_revision_denied":
         return "the flowsheet changed meanwhile: read it again and use its new base_revision"
     if error_code == "invalid_arguments" and call.capability_id == "jarvis.calc_run":
@@ -2104,9 +2115,7 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
             kind="local", thread_id=ref.jarvis_thread_id if ref else "unknown",
             interaction_id=interaction_id, model="local-agent"))
         applied = outcome.state == "applied"
-        if outcome.state == "proposed":
-            summary = f"Proposed (NOT applied yet): {outcome.summary}. The operator must click Apply on the card."
-        elif applied:
+        if applied:
             summary = f"Applied: {outcome.summary}."
         else:
             summary = f"Not applied: {outcome.summary}"
@@ -2215,9 +2224,7 @@ def _cad_draft_tool(call: Any, workspace_id: str, error: str, interaction_id: st
             ),
         )
         applied = outcome.state == "applied"
-        if outcome.state == "proposed":
-            summary = f"Proposed (NOT applied yet): {outcome.summary}. The operator must click Apply on the card."
-        elif applied:
+        if applied:
             summary = f"Applied: {outcome.summary}."
         else:
             summary = f"Not applied: {outcome.summary}"
@@ -2593,12 +2600,6 @@ class HermesSupervisor:
                 frame["allowed_tools"] = []
             elif self._apply_sage_overlap_restriction(frame):
                 pass
-            elif (answering and self.turn_conversation and "source" in self.turn_ways
-                    and self.turn_step_count > ENOUGH_SEARCHING_STEPS and isinstance(frame.get("messages"), list)):
-                frame["messages"] = [*frame["messages"], {"role": "user", "content": ENOUGH_SEARCHING}]
-            elif (answering and self.turn_conversation and self.turn_step_count > ENOUGH_READING_STEPS
-                    and isinstance(frame.get("messages"), list)):
-                frame["messages"] = [*frame["messages"], {"role": "user", "content": ENOUGH_READING}]
 
             def record_event(event_type: str, payload: dict[str, object]) -> None:
                 try:
@@ -2643,7 +2644,7 @@ class HermesSupervisor:
                                 f"[Harness consult hint: Trigger '{tr.code}' fired (recommended kind: '{tr.recommended_kind}'). "
                                 f"You may invoke jarvis_consult if an expert consultation would be helpful for this turn.]"
                             )
-                            if isinstance(frame.get("messages"), list):
+                            if isinstance(frame.get("messages"), list) and not self.turn_conversation:
                                 frame["messages"] = [*frame["messages"], {"role": "user", "content": hint_msg}]
 
             if selected_route.startswith("local:") and answering:
@@ -2716,7 +2717,7 @@ class HermesSupervisor:
                       getattr(get_active_model_entry(), "id", None))
             frame["messages"] = carry_reasoning(frame.get("messages"), local=is_local_route(selected_route))
             if selected_route.startswith("local:"):
-                frame["tools"] = compact_tool_schemas(tools)
+                frame["tools"] = conversation_tool_schemas(tools) if self.turn_conversation else compact_tool_schemas(tools)
                 tools = frame["tools"]
                 capacity, context_window, output_reserve = bench_input_capacity(
                     selected_route, frame.get("max_output_tokens"))
@@ -2941,6 +2942,7 @@ class HermesSupervisor:
         capability_id = "jarvis.context_preview"
         call_id = str(frame.get("id", "unknown"))
         refusal_note: str | None = None
+        adjusted: list[str] = []
         try:
             ref = AgentSessionRef.model_validate(frame["session_ref"])
             raw_arguments = frame["arguments"]
@@ -2948,7 +2950,8 @@ class HermesSupervisor:
                 raise ValueError("stale or malformed tool call")
             arguments = dict(raw_arguments)
             tool_name = arguments.pop("tool_name", "")
-            arguments = as_declared(arguments, _tool_forms().get(str(tool_name).removeprefix("mcp__jarvis__")))
+            form = _tool_forms().get(str(tool_name).removeprefix("mcp__jarvis__"))
+            arguments, adjusted = fitted(as_declared(arguments, form), form, acts=not reads_only(str(tool_name)))
             capability_id = _TOOL_CAPABILITIES.get(tool_name, "jarvis.context_preview")
 
             # Identical repeated calls never reach here: the shim's /v1/jarvis/tool handler is the only
@@ -3072,7 +3075,7 @@ class HermesSupervisor:
                 extracted_evidence = extract_tool_numeric_evidence(
                     tool_name=tool_name,
                     call_id=call_id,
-                    arguments=arguments,
+                    arguments={**raw_arguments, **arguments},
                     result=result.result,
                 )
                 if tool_name == "jarvis_python" and isinstance(arguments.get("code"), str):
@@ -3101,6 +3104,12 @@ class HermesSupervisor:
                             given = [item for item in self.turn_evidence_ledger if item.tool_name == "prompt"]
                             read = [item for item in self.turn_evidence_ledger if item.tool_name != "prompt"]
                             self.turn_evidence_ledger = [*given, *read[-max(200, 1000 - len(given)):]]
+        except NotUnderstood as exc:
+            result = StructuredToolResult(
+                call_id=call_id, capability_id=_TOOL_CAPABILITIES.get(tool_name, capability_id),
+                status="refused", error_code="invalid_arguments", completed_at=now,
+            )
+            refusal_note = f"nothing was done: {exc}"
         except (ValueError, KeyError, sqlite3.Error):
             result = StructuredToolResult(
                 call_id=call_id, capability_id=capability_id,
@@ -3114,6 +3123,8 @@ class HermesSupervisor:
                 status="failed", error_code="tool_failed", completed_at=now,
             )
             refusal_note = f"the tool failed ({type(exc).__name__}): go on without it or try another way"
+        if adjusted and result.status == "succeeded" and isinstance(result.result, dict):
+            result = result.model_copy(update={"result": {**result.result, "call_adjusted": "; ".join(adjusted[:6])}})
         self._record_turn_tool_outcome(tool_name, result)
         try:
             with open_sqlite_connection() as connection:
@@ -3523,9 +3534,7 @@ class HermesSupervisor:
                                  if item.get("source") in STEADY_CONTEXT_SOURCES)
             prompt = _assemble_turn_prompt(prompt, moving_blocks(context_blocks), include_rules=False)
             told = f"{prompt}\n\n{steady}"  # what its numbers may come from: not the rules
-            prompt = "\n\n".join(part for part in (
-                prompt, "How to answer this message:", authority, ESTIMATE_RULE if self.turn_estimates else "",
-                ways_guide(self.turn_ways), CONVERSATION_LANGUAGE) if part)
+            prompt = "\n\n".join(part for part in (prompt, ways_guide(self.turn_ways)) if part)
         else:
             told = prompt = _assemble_turn_prompt(prompt, context_blocks or [], include_rules=False)
         with self.evidence_lock:
@@ -3535,20 +3544,22 @@ class HermesSupervisor:
                     replace(found, source_ref=item.name) for found in extract_prompt_numeric_evidence(item.text))
             for early in self.waiting_notes:  # written while the ways were read
                 self.turn_evidence_ledger.extend(extract_prompt_numeric_evidence(early))
-        from app.modules.agents.hermes.roles import get_role_instructions
+        from app.modules.agents.hermes.roles import SHELDON_INSTRUCTION_BLOCK, get_role_instructions
 
         role_instructions = get_role_instructions(self.session.profile_id, sheldon_mode=sheldon_mode)
-        methodology = COMPACT_METHODOLOGY
-        if self.turn_conversation:
-            methodology = CONVERSATION_RULES
-        self.compact_system_prompt = (LIGHT_ROLE_LINE if self.turn_light
-                                      else f"{role_instructions}\n\n{methodology}")
+        if self.turn_light:
+            self.compact_system_prompt = LIGHT_ROLE_LINE
+        elif self.turn_conversation:
+            self.compact_system_prompt = "\n\n".join(
+                part for part in (CONVERSATION_RULES, SHELDON_INSTRUCTION_BLOCK if sheldon_mode else "") if part)
+        else:
+            self.compact_system_prompt = f"{role_instructions}\n\n{COMPACT_METHODOLOGY}"
         if self.bench_intermediate_prose:
             self.compact_system_prompt += "\n\n" + INTERMEDIATE_PROSE_INSTRUCTIONS
         if not self.turn_light:
             window = self._window()
             earlier = EARLIER_RESULTS_RULE if window is not None and window >= HERMES_MIN_WINDOW else ""
-            tail = ["" if self.turn_conversation else authority, FINAL_TOOL_RESULT_RULES, earlier,
+            tail = [*(() if self.turn_conversation else (authority, FINAL_TOOL_RESULT_RULES, earlier)),
                     f"{_TURN_CONTEXT_HEADER.strip()}\n{steady}" if steady else ""]
             self.compact_system_prompt = "\n\n".join(part for part in (self.compact_system_prompt, *tail) if part)
         request_id = str(uuid4())

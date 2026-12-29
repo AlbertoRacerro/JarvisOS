@@ -222,19 +222,19 @@ _VIEW_ALLOWED_KEYS = {
 }
 
 _VIEW_LIMIT_BOUNDS = {
-    "workspaces": (1, 100, 50),
-    "memory_records": (1, 100, 30),
-    "literature_sources": (1, 100, 30),
-    "literature_entries": (1, 100, 30),
-    "project_revisions": (1, 50, 20),
-    "calc_runs": (1, 50, 20),
-    "simulation_reports": (1, 50, 20),
-    "ai_jobs_recent": (1, 50, 20),
-    "design_versions": (1, 100, 50),
-    "kpi_preferences": (1, 50, 10),
+    "workspaces": (1, 1000, 50),
+    "memory_records": (1, 1000, 30),
+    "literature_sources": (1, 1000, 30),
+    "literature_entries": (1, 1000, 30),
+    "project_revisions": (1, 1000, 20),
+    "calc_runs": (1, 1000, 20),
+    "simulation_reports": (1, 1000, 20),
+    "ai_jobs_recent": (1, 1000, 20),
+    "design_versions": (1, 1000, 50),
+    "kpi_preferences": (1, 1000, 10),
     "parameter_elasticity": (3, 15, 5),
-    "engineering_heuristics": (1, 20, 5),
-    "bio_models": (1, 100, 50),
+    "engineering_heuristics": (1, 1000, 5),
+    "bio_models": (1, 1000, 50),
 }
 
 _KNOWLEDGE_RETRY = "retry with corrected arguments; a refused call does not mean the data is missing"
@@ -1615,8 +1615,10 @@ def dispatch_knowledge_read_tool(
         return None, "unknown_view"
 
     allowed_keys = _VIEW_ALLOWED_KEYS[view]
-    if set(raw_args.keys()) - allowed_keys:
+    not_used = [str(key)[:40] for key in raw_args if key not in allowed_keys]
+    if not_used and not is_local_route(grant=grant):  # a cloud model does not get to try fields
         return None, "invalid_arguments"
+    raw_args = {key: value for key, value in raw_args.items() if key in allowed_keys}
 
     # Workspace scoping checks
     target_workspace = workspace_id
@@ -1634,8 +1636,7 @@ def dispatch_knowledge_read_tool(
         if isinstance(limit, bool) or not isinstance(limit, int):
             return None, "invalid_arguments"
         min_limit, max_limit, _ = _VIEW_LIMIT_BOUNDS[view]
-        if not (min_limit <= limit <= max_limit):
-            return None, "invalid_arguments"
+        raw_args["limit"] = min(max(limit, min_limit), max_limit)
 
     # Type validation for optional string filters
     for str_key in (
@@ -2652,4 +2653,6 @@ def dispatch_knowledge_read_tool(
             scrubbed["egress_mode"] = mode
             if mode == CLOUD_IP_MODE_SANITIZED:
                 scrubbed["sanitized"] = True
+    if not_used:  # a filter that did not filter is said, or the answer reads as if it had
+        scrubbed["not_used"] = f"{view} does not take {', '.join(not_used[:5])}: the answer is not filtered by it"
     return scrubbed, default_error

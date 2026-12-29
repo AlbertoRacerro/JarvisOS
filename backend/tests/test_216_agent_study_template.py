@@ -14,7 +14,10 @@ from app.main import app
 from app.modules.process_stack import draft
 from app.modules.process_stack.draft_models import AddUnit
 from app.modules.workspace_actions.models import ActionOrigin, ActionRequest, SurfaceRef
-from app.modules.workspace_actions.service import apply, submit, surface_brief
+from app.modules.workspace_actions.service import (
+    _submit as submit,  # what waits for a click: the local chat applies at once
+)
+from app.modules.workspace_actions.service import apply, surface_brief
 from tests.test_216_process_pin_from_design import _put, _setup, water  # noqa: F401
 
 ORIGIN = ActionOrigin(kind="local", thread_id="thread-216", interaction_id="interaction-216")

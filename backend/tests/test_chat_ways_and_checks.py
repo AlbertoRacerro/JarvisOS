@@ -18,7 +18,7 @@ from app.modules.agents.hermes import supervisor as hermes
 from app.modules.agents.hermes.calc_run_tool import run_script
 from app.modules.agents.hermes.supervisor import HERMES_TOOL_ALLOWLIST, is_unlabelled_answer, run_governed_inference
 from app.modules.agents.hermes.ways import (
-    CONVERSATION_LANGUAGE,
+    CONVERSATION_RULES,
     NEEDS,
     WAYS,
     WAYS_EVENT,
@@ -126,8 +126,9 @@ def test_each_way_brings_its_tools_whatever_words_were_used() -> None:
         assert set(tools) <= HERMES_TOOL_ALLOWLIST and len(tools) == len(set(tools))
 
 
-def test_a_conversation_ends_with_the_language_of_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    for ways in ([], None):  # None: not a conversation, so the fixed format keeps its own language
+def test_a_conversation_is_sent_the_question_and_few_instructions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A small model argues with every rule it is given: what the user asked must be most of what it reads."""
+    for ways in ([], ["source"]):
         worker, sent = hermes.HermesSupervisor("python"), []
         monkeypatch.setattr(worker, "session", SimpleNamespace(
             jarvis_thread_id="t", hermes_session_id="h", profile_id="isaac", workspace_id="loop"))
@@ -137,8 +138,10 @@ def test_a_conversation_ends_with_the_language_of_the_answer(monkeypatch: pytest
         with pytest.raises(ValueError, match="sent"):
             worker.turn("Che pompa serve?", ways=ways, context_blocks=[{"source": "jarvis:method-sheets", "content": "SHEET"}])
         prompt = next(item["prompt"] for item in sent if item.get("type") == "turn")
-        assert "Che pompa serve?" in prompt and "SHEET" in prompt
-        assert prompt.endswith(CONVERSATION_LANGUAGE) is (ways is not None)
+        assert "Che pompa serve?" in prompt and "SHEET" in prompt and "grant_id" not in prompt
+        assert len(prompt) < 600
+    assert len(CONVERSATION_RULES) < 700
+    assert all(len(way.guide) < 260 for way in WAYS.values())
 
 
 def test_asking_to_be_told_is_not_the_announcement_of_an_action() -> None:

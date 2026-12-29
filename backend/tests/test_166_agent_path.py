@@ -247,7 +247,7 @@ def test_dispatch_submits_typed_action_to_workspace_executor(monkeypatch) -> Non
     result = dispatch_tool(call, live_grants={grant.grant_id: grant}, interaction_id="interaction-166")
     assert result.status == "succeeded"
     assert result.result == {"state": "proposed", "applied": False,
-                             "summary": "Proposed (NOT applied yet): Move PFR. The operator must click Apply on the card.",
+                             "summary": "Not applied: Move PFR",
                              "reason": None,
                              "changes": [], "result_revision": None, "child_candidate_id": None,
                              "undo_available": False}

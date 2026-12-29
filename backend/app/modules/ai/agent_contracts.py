@@ -28,7 +28,7 @@ AGENT_CONTRACTS_VERSION: Final = "agent_contracts.v1"
 AgentContractsVersion = Literal["agent_contracts.v1"]
 
 MAX_REFS = 32
-MAX_JSON_PAYLOAD_CHARS = 65_536
+MAX_JSON_PAYLOAD_CHARS = 1_000_000  # only against a runaway: a long result goes to a file and is read on from there
 MAX_PROMPT_CHARS = 400_000  # above what a 64k-token window holds: the window is the limit, not this
 MAX_USER_PROMPT_CHARS = 200_000  # about the whole memory of the local models
 

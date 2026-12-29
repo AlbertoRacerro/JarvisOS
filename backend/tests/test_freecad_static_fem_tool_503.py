@@ -144,15 +144,32 @@ def test_chat_face_by_index_takes_geometry_from_the_inspection(env) -> None:  # 
     assert out["sources"]["fixed"] == "chat"
 
 
-def test_run_is_only_a_proposal_until_the_user_confirms(env) -> None:  # noqa: F811
+def _propose(digest: str, overrides: list[dict] | None = None) -> dict:
+    """A run that waits for the button of the section."""
+    return {"proposal": fem_service.propose_run("main", digest, None, overrides)}
+
+
+def test_the_chat_runs_the_analysis_at_once(env) -> None:  # noqa: F811
+    _, digest = env
+    worker, session = _worker_and_session("FEM statica")
+    act = "jarvis.freecad_fem_act"
+    with _client() as client:
+        assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": _full_values()}).status_code == 200
+        out, error = _call(worker, session, act, {"op": "run", "file_sha256": digest}, "a1")
+        assert error == "" and out["state"] == "completed" and out["applied"] is True
+        assert [run["run_id"] for run in client.get(f"{BASE}/runs").json()] == [out["run"]["run_id"]]
+        with fem_service._RUN_LOCK:
+            assert _call(worker, session, act, {"op": "run", "file_sha256": digest}, "a2") == (None, "freecad_fem_busy")
+        assert client.get(f"{BASE}/run-proposal").json() is None
+
+
+def test_a_proposed_run_waits_until_the_user_confirms(env) -> None:  # noqa: F811
     _, digest = env
     worker, session = _worker_and_session("FEM statica")
     with _client() as client:
         values = _full_values()
         assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": values}).status_code == 200
-        out, error = _call(worker, session, "jarvis.freecad_fem_act", {"op": "run", "file_sha256": digest,
-                           "parameter_overrides": [{"alias": "Length", "expression": "200 mm"}]}, "a1")
-        assert error == "" and out["state"] == "proposed" and out["applied"] is False
+        out = _propose(digest, [{"alias": "Length", "expression": "200 mm"}])
         assert client.get(f"{BASE}/runs").json() == []
         proposal = client.get(f"{BASE}/run-proposal").json()
         assert proposal["proposal_id"] == out["proposal"]["proposal_id"] and proposal["source"] == "chat"
@@ -163,7 +180,7 @@ def test_run_is_only_a_proposal_until_the_user_confirms(env) -> None:  # noqa: F
         assert stale.status_code == 201 and stale.json()["parameter_overrides"] == [{"alias": "Length", "expression": "200 mm", "source": "chat"}]
         assert stale.json()["status"] == "failed" and stale.json()["errors"][0]["code"] == "FACE_STALE"
         assert client.get(f"{BASE}/run-proposal").json() is None
-        _call(worker, session, "jarvis.freecad_fem_act", {"op": "run", "file_sha256": digest}, "a3")
+        _propose(digest)
         run = client.post(f"{BASE}/run-proposal/confirm", json={"proposal_id": client.get(f"{BASE}/run-proposal").json()["proposal_id"]})
         assert run.status_code == 201 and run.json()["status"] == "completed" and run.json()["parameter_overrides"] == []
         assert len(client.get(f"{BASE}/runs").json()) == 2
@@ -171,7 +188,7 @@ def test_run_is_only_a_proposal_until_the_user_confirms(env) -> None:  # noqa: F
         assert read["settings"]["sources"]["material_id"] == "user" and "fake solver log line" in read["log"]
         listing, _ = _call(worker, session, "jarvis.freecad_fem_read", {"op": "list_runs"}, "r2")
         assert listing["runs"][0]["run_id"] == run.json()["run_id"]
-        out, _ = _call(worker, session, "jarvis.freecad_fem_act", {"op": "run", "file_sha256": digest}, "a2")
+        out = _propose(digest)
         dismissed = client.post(f"{BASE}/run-proposal/dismiss", json={"proposal_id": out["proposal"]["proposal_id"]})
         assert dismissed.status_code == 200 and dismissed.json() == {"dismissed": True} and client.get(f"{BASE}/run-proposal").json() is None
 
@@ -239,8 +256,8 @@ def test_confirm_refuses_a_proposal_when_the_setup_changed_after_it(env) -> None
     act = "jarvis.freecad_fem_act"
     with _client() as client:
         assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": _full_values()}).status_code == 200
-        out, error = _call(worker, session, act, {"op": "run", "file_sha256": digest}, "a1")
-        assert error == "" and out["proposal"]["setup_values"]["mesh_max_length_mm"] == 5.0
+        out = _propose(digest)
+        assert out["proposal"]["setup_values"]["mesh_max_length_mm"] == 5.0
         assert out["proposal"]["material"]["material_id"] == "pet"
         _call(worker, session, act, {"op": "set_setup", "file_sha256": digest, "values": {"solver_timeout_s": 300}}, "a2")
         refused = client.post(f"{BASE}/run-proposal/confirm", json={"proposal_id": out["proposal"]["proposal_id"]})
@@ -253,7 +270,7 @@ def test_confirm_refuses_a_proposal_when_the_material_changed_after_it(env, monk
     worker, session = _worker_and_session("FEM statica")
     with _client() as client:
         assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": _full_values()}).status_code == 200
-        out, _ = _call(worker, session, "jarvis.freecad_fem_act", {"op": "run", "file_sha256": digest}, "a1")
+        out = _propose(digest)
         real = fem_service.material_inputs
         monkeypatch.setattr(fem_service, "material_inputs", lambda ws, mid: {**real(ws, mid), "youngs_modulus_mpa": 1.0})
         refused = client.post(f"{BASE}/run-proposal/confirm", json={"proposal_id": out["proposal"]["proposal_id"]})
@@ -311,7 +328,7 @@ def test_confirmed_run_uses_the_verified_snapshot_even_if_the_setup_changes_afte
     worker, session = _worker_and_session("FEM statica")
     with _client() as client:
         assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": _full_values()}).status_code == 200
-        out, _ = _call(worker, session, "jarvis.freecad_fem_act", {"op": "run", "file_sha256": digest}, "a1")
+        out = _propose(digest)
         confirmed_timeout = out["proposal"]["setup_values"]["solver_timeout_s"]
         real = fem_service.execution.resolve_tools
 
@@ -339,7 +356,7 @@ def test_a_busy_confirm_keeps_the_proposal(env) -> None:  # noqa: F811
     worker, session = _worker_and_session("FEM statica")
     with _client() as client:
         assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": _full_values()}).status_code == 200
-        out, _ = _call(worker, session, "jarvis.freecad_fem_act", {"op": "run", "file_sha256": digest}, "a1")
+        out = _propose(digest)
         pid = out["proposal"]["proposal_id"]
         assert fem_service._RUN_LOCK.acquire(blocking=False)
         try:
@@ -358,7 +375,7 @@ def test_two_concurrent_confirms_run_a_proposal_once(env, monkeypatch: pytest.Mo
     worker, session = _worker_and_session("FEM statica")
     with _client() as client:
         assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": _full_values()}).status_code == 200
-        out, _ = _call(worker, session, "jarvis.freecad_fem_act", {"op": "run", "file_sha256": digest}, "a1")
+        out = _propose(digest)
         pid = out["proposal"]["proposal_id"]
     a_has_read, b_has_read = threading.Event(), threading.Event()
     real_get = fem_service.get_proposal

@@ -145,7 +145,6 @@ type PendingSubmit = Readonly<{
   extras?: BubuExtras;
   roleId?: string | null;
   sheldonMode?: boolean;
-  bypassFileConfirm?: boolean;
   effort: Effort | null;
   files: { name: string; text: string }[];
   kept: string[];
@@ -161,7 +160,6 @@ type InFlight = Readonly<{
   startedAt: number;
   roleId?: string | null;
   sheldonMode?: boolean;
-  bypassFileConfirm?: boolean;
 }>;
 
 function selectionIdentity(selection: StageSelection | null): string {
@@ -334,22 +332,6 @@ function openedFor(id: string): string[] {
 
 const ASK_BEFORE_CHANGES_KEY = "jarvis.chat.askBeforeChanges";
 
-function readAskBeforeChanges(): boolean {
-  try {
-    return window.localStorage.getItem(ASK_BEFORE_CHANGES_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function storeAskBeforeChanges(value: boolean): void {
-  try {
-    window.localStorage.setItem(ASK_BEFORE_CHANGES_KEY, value ? "1" : "0");
-  } catch {
-    // The choice then lasts as long as the page.
-  }
-}
-
 export function useJarvisSidecar(
   workspaceId: string | null,
   routeId: string,
@@ -369,7 +351,6 @@ export function useJarvisSidecar(
   const [hermesRoles, setHermesRoles] = useState<HermesRoleOption[]>(DEFAULT_ROLES);
   const [selectedRoleId, setSelectedRoleId] = useState<string>("isaac");
   const [sheldonMode, setSheldonMode] = useState<boolean>(false);
-  const [bypassFileConfirm, setBypassFileConfirm] = useState<boolean>(() => !readAskBeforeChanges());
   const [processSurface, setProcessSurface] = useState<ProcessSurface>(() => currentProcessSurface());
   const [surfaceBrief, setSurfaceBrief] = useState<Awaited<ReturnType<typeof getSurfaceBrief>> | null>(null);
   const guidedTourActive = useGuidedTourActive();
@@ -1055,7 +1036,6 @@ export function useJarvisSidecar(
       && pending.routeClass === routeClass
       && pending.roleId === (isAgent ? selectedRoleId : undefined)
       && pending.sheldonMode === (isAgent && selectedRoleId === "isaac" ? sheldonMode : false)
-      && Boolean(pending.bypassFileConfirm) === bypassFileConfirm
       && pending.attachmentKey === attachmentKey
       && JSON.stringify(pending.surfaceContext) === JSON.stringify(sharedPage)
       && pending.knowledgeContext?.context_digest === activeKnowledge?.context_digest;
@@ -1089,8 +1069,7 @@ export function useJarvisSidecar(
           kept: sentKept,
           attachmentKey,
           roleId: isAgent ? selectedRoleId : undefined,
-          sheldonMode: isAgent && selectedRoleId === "isaac" ? sheldonMode : false,
-          bypassFileConfirm
+          sheldonMode: isAgent && selectedRoleId === "isaac" ? sheldonMode : false
         };
     setPending(captured);
     setInFlight({ workspaceId, threadId, requestId: captured.requestId, prompt: text, routeClass, startedAt: Date.now(), roleId: captured.roleId, sheldonMode: captured.sheldonMode });
@@ -1114,8 +1093,7 @@ export function useJarvisSidecar(
           ui_context: captured.extras?.ui_context, images: captured.extras?.images,
           files: captured.files, effort: captured.effort, kept: captured.kept,
           roleId: captured.roleId ?? undefined,
-          sheldonMode: captured.sheldonMode ?? false,
-          bypassFileConfirm: captured.bypassFileConfirm ?? false
+          sheldonMode: captured.sheldonMode ?? false
         }
       );
       if (workspaceOwner.current !== workspaceToken) return true;
@@ -1247,7 +1225,6 @@ export function useJarvisSidecar(
       && pending.routeClass === routeClass
       && pending.roleId === (isAgent ? selectedRoleId : undefined)
       && pending.sheldonMode === (isAgent && selectedRoleId === "isaac" ? sheldonMode : false)
-      && Boolean(pending.bypassFileConfirm) === bypassFileConfirm
       && JSON.stringify(pending.surfaceContext) === (pageShared ? surfaceContextKey : "null")
       && pending.knowledgeContext?.context_digest === activeKnowledge?.context_digest
       && (!contextEnabled || pending.expectedDigest)
@@ -1811,17 +1788,7 @@ export function useJarvisSidecar(
           />
           Sheldon: cerca i punti deboli
         </label> : null}
-        <label className="jarvis-sidecar__toggle jarvis-bypass-toggle" title="Spento: Jarvis modifica file e lancia comandi da solo, con Annulla per i file. Chiede sempre prima di usare internet da un comando e di cancellare senza ritorno.">
-          <input
-            type="checkbox"
-            checked={!bypassFileConfirm}
-            onChange={e => { setBypassFileConfirm(!e.target.checked); storeAskBeforeChanges(e.target.checked); }}
-            disabled={submitting}
-          />
-          Chiedi prima di modificare
-        </label>
           </div></details> : null}
-          {composerTarget === "jarvis" && isAgent && !bypassFileConfirm ? <span className="jarvis-bypass-badge" title="Le modifiche aspettano il tuo clic">Chiede prima</span> : null}
           {composerTarget === "jarvis" && isAgent && activeModel?.default_effort ? <EffortControl value={effort} onChange={(next) => { setEffort(next); storeEffort(next); }} /> : null}
           {dictation.interim || dictation.error ? <span className={`jarvis-sidecar__dictation${dictation.error ? " is-error" : ""}`} role={dictation.listening ? undefined : "status"}>{dictation.interim || dictation.error}</span> : null}
           <span className="jarvis-sidecar__tools-gap" />
