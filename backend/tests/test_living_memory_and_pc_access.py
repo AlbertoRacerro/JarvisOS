@@ -841,3 +841,12 @@ def test_background_capture_saves_only_what_the_user_said() -> None:
     assert _stated_by_user(None, said) == []
     for name in ("memory_updates", "reminders", "roadmap_items", "decisions"):
         assert "user_words" in _CAPTURE_SCHEMA["properties"][name]["items"]["required"]
+
+
+def test_a_found_chat_shows_the_place_where_the_words_stand() -> None:
+    from app.modules.memory.living_memory import _around
+
+    text = "Opening words. " * 80 + "The seal of the pump leaks at 3 bar. " + "Closing words. " * 80
+    part = _around(text, ["pump", "leaks"], 260)
+    assert "The seal of the pump leaks at 3 bar." in part and part.startswith("…") and part.endswith("…")
+    assert _around("short", ["x"], 260) == "short" and _around(text, ["absent"], 20) == "Opening words. Openi…"
