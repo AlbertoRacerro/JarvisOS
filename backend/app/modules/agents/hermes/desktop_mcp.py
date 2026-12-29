@@ -117,7 +117,7 @@ def _design(surface: Any) -> dict[str, Any]:
 def _may_leave(text: str, kind: str, target_url: str | None = None) -> tuple[bool, str]:
     """The search guard, refused outright when no private terms are loaded: it could not recognise any."""
     from app.modules.consult.mcp_server import evaluate_search_guard
-    from app.modules.consult.outgoing_query import prepare_outgoing_query, search_words_in
+    from app.modules.consult.outgoing_query import NOTHING_LEFT, prepare_outgoing_query, search_words_in
 
     if not packs.sensitivity_terms():
         return False, "private_terms_not_loaded"
@@ -125,7 +125,9 @@ def _may_leave(text: str, kind: str, target_url: str | None = None) -> tuple[boo
     if asked:
         outgoing = prepare_outgoing_query(asked, _WORKSPACE)
         if outgoing.text is None or outgoing.removed:
-            return False, f"too_specific: send this instead: {outgoing.text}" if outgoing.text else "outgoing_check_unavailable"
+            if outgoing.text:
+                return False, f"too_specific: send this instead: {outgoing.text}"
+            return False, NOTHING_LEFT if outgoing.removed else "outgoing_check_unavailable"
     return evaluate_search_guard(text, kind=kind, target_url=target_url)
 
 

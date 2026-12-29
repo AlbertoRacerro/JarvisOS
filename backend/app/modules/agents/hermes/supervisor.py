@@ -74,6 +74,7 @@ from app.modules.agents.hermes.ways import (
     CONVERSATION_FINAL,
     CONVERSATION_LANGUAGE,
     CONVERSATION_RULES,
+    CONVERSATION_STALLED,
     ENOUGH_READING,
     ENOUGH_READING_STEPS,
     ENOUGH_SEARCHING,
@@ -93,12 +94,14 @@ from app.modules.agents.hermes.worker_shim import (
     COMPACT_METHODOLOGY,
     DEFAULT_LOCAL_OUTPUT_CAP,
     EARLIER_RESULTS_RULE,
+    EMPTY_TOOL_STALL_NOTICE_MESSAGE,
     FINAL_TOOL_RESULT_RULES,
     HERMES_MIN_WINDOW,
     LOCAL_STEP_SECONDS,
     PC_WRITE_AUTHORITY,
     PRESENTATION_INSTRUCTIONS,
     RESEARCH_BUDGET_NOTICE,
+    STALL_NOTICE_MESSAGE,
     STEP_CAP_MESSAGE,
     bench_intermediate_prose_enabled,
     bench_preserve_context_enabled,
@@ -1195,6 +1198,9 @@ def _admitted_tools(frame: dict[str, Any]) -> list[dict[str, Any]]:
 
 def user_note(text: str) -> str:
     return f"The user wrote this while you were working. It counts as part of the request:\n{text}"
+
+
+_STALL_NOTICES = (STALL_NOTICE_MESSAGE, EMPTY_TOOL_STALL_NOTICE_MESSAGE)
 
 
 def with_user_notes(messages: Any, notes: list[tuple[int, str]]) -> Any:
@@ -2551,6 +2557,10 @@ class HermesSupervisor:
             conversation_length = len(frame["messages"]) if isinstance(frame.get("messages"), list) else 0
             answering = frame.get("task_kind", "general") == "general"
             aside = frame.get("task_kind") in AUXILIARY_TASKS
+            if self.turn_conversation and isinstance(frame.get("messages"), list):
+                # The worker's notice asks for the fixed form of an analysis: in a conversation, plain words.
+                frame["messages"] = [{**message, "content": CONVERSATION_STALLED} if message.get("content") in _STALL_NOTICES else message
+                                     for message in frame["messages"]]
             if self.active_turn_files and is_local_route(selected_route) and answering:
                 frame["messages"] = with_files(
                     frame.get("messages", []), self.active_turn_files,

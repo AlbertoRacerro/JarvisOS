@@ -182,6 +182,10 @@ ESTIMATE_RULE = (
     "could be wrong by more than the decision allows."
 )
 CONVERSATION_FINAL = "Stop using tools now and give your final answer, in the language of the user's message."
+CONVERSATION_STALLED = (
+    "(From Jarvis, not the user: your last calls gave nothing new, so the tools stop here. Answer now with what you have, in the "
+    "language of the user's message, and say in one line what you could not get.)"
+)
 # At the end of the message, where it is not lost: a small model slips words of other languages into its Italian.
 CONVERSATION_LANGUAGE = "(Think in English. Answer in the language I wrote in, every word of it, unless I asked for another.)"
 

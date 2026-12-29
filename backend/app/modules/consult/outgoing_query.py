@@ -28,6 +28,10 @@ NOT_CHECKED_MESSAGE = (
     "The local model that checks what leaves this computer did not answer, so nothing was searched. "
     "Try once more; if it happens again, go on without the web and say so."
 )
+NOTHING_LEFT = "outgoing_all_private"
+NOTHING_LEFT_MESSAGE = (
+    "Nothing was searched: the whole query described this project. Ask for the general problem or kind of device instead."
+)
 _LOCAL_ROUTE = "local:llamacpp"
 # A second request of the same session ends the first, so searches asked together used to refuse each other.
 _one_check = threading.Lock()
@@ -52,6 +56,10 @@ _INSTRUCTIONS = (
     "- Look at the queries already sent: cut only a detail of the design that would complete its picture, never a field.\n"
     "`cut`: the exact words of the query to take away. `put`: what goes in their place, usually empty; a wider range, or a "
     "more general word. Never add anything the query does not say."
+    "\n\nFirst `tells_the_design`: true only if the query itself describes how this project's own device is made or works, even "
+    "one solution of its own (a part doing an unusual job), gives its working numbers, says who asks or why, or holds one of its "
+    "names, people or places. False for a product, a software, a model, a material, a standard, a method, a general phenomenon or kind "
+    "of device, also when the project uses it. When it is false, `changes` is empty."
 )
 _SCHEMA: dict[str, object] = {
     "type": "object",
@@ -59,6 +67,11 @@ _SCHEMA: dict[str, object] = {
         "type": "object", "properties": {"cut": {"type": "string"}, "put": {"type": "string"}},
         "required": ["cut", "put"], "additionalProperties": False}}},
     "required": ["changes"], "additionalProperties": False,
+}
+# Asked only for the pieces to cut, a small model always finds some: "EPDM vs NBR seal lifetime" lost both materials.
+_QUERY_SCHEMA: dict[str, object] = {
+    **_SCHEMA, "properties": {"tells_the_design": {"type": "boolean"}, **_SCHEMA["properties"]},  # type: ignore[dict-item]
+    "required": ["tells_the_design", "changes"],
 }
 _QUESTION_INSTRUCTIONS = (
     "A private engineering project asks outside experts a general question. It goes to outside companies, which keep it. "
@@ -109,7 +122,7 @@ _TOKEN = re.compile(r"[^\W_]+")
 
 @dataclass(frozen=True)
 class OutgoingQuery:
-    """`text` is None when it could not be checked, and then nothing may leave."""
+    """`text` is None when nothing may leave: it could not be checked, or, with `removed`, all of it was private."""
 
     text: str | None
     removed: str = ""
@@ -211,6 +224,11 @@ def widen_numbers(question: str) -> str:
     text = _COUNT.sub(counted, _PH.sub(acid, text))
     text = re.sub(r"\s+([,.;:?!])", r"\1", text)
     return re.sub(r"([,;:])[,;:]+", r"\1", text)  # what a cut leaves behind
+
+
+def _measures(text: str) -> set[tuple[float, str]]:
+    return {(_value(number), match.group(6).lower()) for match in _POINT.finditer(text)
+            for number in re.findall(_N, match.group(0)[: match.start(6) - match.start()])}
 
 
 def _piece(text: str) -> re.Pattern[str] | None:
@@ -338,20 +356,26 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
         "Queries already sent in the last day:\n" + ("\n".join(f"- {text}" for text in earlier) or "- none"),
         f"Query to prepare:\n{query}",
     ])
+    private = f"{sheet} {read_here} {' '.join(private_words)}"
     for _attempt in range(2):
         try:
             with _one_check:
                 outcome = (runner or run_ai_task)(user_prompt=prompt, task_kind="general", route_class=_LOCAL_ROUTE, workspace_id=workspace_id,
-                                 max_output_tokens=answer_tokens, temperature=0.0, structured_output_schema=_SCHEMA,
+                                 max_output_tokens=answer_tokens, temperature=0.0,
+                                 structured_output_schema=_QUERY_SCHEMA if show_sheet else _SCHEMA,
                                  metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query", "give_up_after_s": 120})
             response = outcome.response
             answer = json.loads(response.text or "" if response is not None else "")
-            text, done = _apply(query, answer["changes"], f"{sheet} {read_here} {' '.join(private_words)}")
+            changes = answer["changes"] if answer.get("tells_the_design", True) else []
+            text, done = _apply(query, changes, private)
         except Exception as exc:  # noqa: BLE001 - asked once more, then nothing leaves
             logger.warning("Outgoing query not checked: %s", type(exc).__name__)
             continue
+        before = text
+        if soften is loosen_numbers and _measures(text) & _measures(private):  # a number of the project, whatever the model says
+            text = widen_numbers(text)
         safe = soften(text)
-        if safe != text:
+        if safe != text or text != before:
             done.append("numbers made less precise")
         return OutgoingQuery(safe if _TOKEN.search(safe) else None, "; ".join(done))
     return OutgoingQuery(None)
