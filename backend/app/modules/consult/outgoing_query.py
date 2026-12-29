@@ -11,8 +11,9 @@ import logging
 import re
 import sqlite3
 import threading
+import time
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -126,6 +127,96 @@ _TIMES = re.compile(rf"(?:{_N}\s*(?:x|×|\*)\s*)+(?={_N})")
 _UNIT = re.compile(r"[^\d\s.,x×*/-]+[²³]?$")
 _STEEL = re.compile(r"\s*L\b(?!/)", re.I)
 _TOKEN = re.compile(r"[^\W_]+")
+
+
+# Queries written together reach the check at the same moment: one model call judges them all, a verdict for each.
+_GATHER_S = 0.1
+_queue_lock = threading.Lock()
+_BATCH_NOTE = ("Several queries follow, numbered. Give one verdict for each, judged on its own by the same rules; "
+               "`n` is its number.")
+_BATCH_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {"verdicts": {"type": "array", "items": {
+        "type": "object", "properties": {"n": {"type": "integer"}, **_QUERY_SCHEMA["properties"]},  # type: ignore[dict-item]
+        "required": ["n", "tells_the_design", "changes"], "additionalProperties": False}}},
+    "required": ["verdicts"], "additionalProperties": False,
+}
+
+
+@dataclass(eq=False)
+class _Waiting:
+    """One query that waits to be judged, with the others written with it."""
+
+    key: tuple[Any, ...]
+    query: str
+    read_here: str
+    answer: dict[str, Any] | None = None
+    judged: bool = False
+
+
+_waiting: list[_Waiting] = []
+
+
+def _clear_verdict(verdict: Any) -> dict[str, Any] | None:
+    """The verdict as the single check gives it, or None when it is not clear."""
+    if not isinstance(verdict, dict) or not isinstance(verdict.get("tells_the_design"), bool):
+        return None
+    changes = verdict.get("changes")
+    if not isinstance(changes, list) or any(
+            not isinstance(change, dict) or not isinstance(change.get("cut"), str) or not isinstance(change.get("put"), str)
+            for change in changes):
+        return None
+    return {"tells_the_design": verdict["tells_the_design"], "changes": changes}
+
+
+def _judged_together(me: _Waiting, *, instructions: str, sheet: str, private_words: Sequence[str], earlier: list[str],
+                     answer_tokens: int, runner: Callable[..., Any] | None, workspace_id: str | None) -> dict[str, Any] | None:
+    """The verdict for this query, made with every query waiting with it by one model call; None when it must be judged alone."""
+    with _queue_lock:
+        _waiting.append(me)
+    time.sleep(_GATHER_S)  # the others written in the same step arrive now
+    with _one_check:
+        with _queue_lock:
+            if me.judged:  # the call of another query judged it
+                return me.answer
+            group = [other for other in _waiting if other.key == me.key and not other.judged]
+            if len(group) < 2:  # nobody with it: judged alone, as before
+                if me in _waiting:
+                    _waiting.remove(me)
+                return None
+            for other in group:
+                _waiting.remove(other)
+        try:
+            reads = "\n".join(dict.fromkeys(line for other in group for line in other.read_here.splitlines() if line))
+            prompt = "\n\n".join([
+                instructions, _BATCH_NOTE,
+                *([f"The project, private, only to recognise its design; never cut from here:\n{sheet}"] if sheet else []),
+                *([f"Read on this computer, private, only to recognise it; never cut from here:\n{reads}"] if reads else []),
+                *([f"Words that never leave: {', '.join(private_words)}"] if private_words else []),
+                "Queries already sent in the last day:\n" + ("\n".join(f"- {text}" for text in earlier) or "- none"),
+                "Queries to prepare:\n" + "\n".join(f"{number}. {other.query}" for number, other in enumerate(group, 1)),
+            ])
+            outcome = (runner or run_ai_task)(
+                user_prompt=prompt, task_kind="general", route_class=_LOCAL_ROUTE, workspace_id=workspace_id,
+                max_output_tokens=answer_tokens * len(group), temperature=0.0, structured_output_schema=_BATCH_SCHEMA,
+                metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query", "give_up_after_s": 120})
+            response = outcome.response
+            verdicts = json.loads(response.text or "" if response is not None else "")["verdicts"]
+            by_number: dict[int, list[Any]] = {}
+            for verdict in verdicts:
+                number = verdict.get("n") if isinstance(verdict, dict) else None
+                if isinstance(number, int) and not isinstance(number, bool):
+                    by_number.setdefault(number, []).append(verdict)
+            for number, other in enumerate(group, 1):
+                found = by_number.get(number, [])
+                other.answer = _clear_verdict(found[0]) if len(found) == 1 else None  # no clear verdict: judged alone
+        except Exception as exc:  # noqa: BLE001 - each is then judged alone, as before
+            logger.warning("Outgoing queries not checked together: %s", type(exc).__name__)
+            for other in group:
+                other.answer = None
+        for other in group:
+            other.judged = True
+        return me.answer
 
 
 @dataclass(frozen=True)
@@ -370,15 +461,22 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
         f"Query to prepare:\n{query}",
     ])
     private = f"{sheet} {read_here} {' '.join(private_words)}"
+    together = _Waiting((workspace_id, instructions, answer_tokens, id(runner)), query, read_here) if show_sheet else None
     for _attempt in range(2):
         try:
-            with _one_check:
-                outcome = (runner or run_ai_task)(user_prompt=prompt, task_kind="general", route_class=_LOCAL_ROUTE, workspace_id=workspace_id,
-                                 max_output_tokens=answer_tokens, temperature=0.0,
-                                 structured_output_schema=_QUERY_SCHEMA if show_sheet else _SCHEMA,
-                                 metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query", "give_up_after_s": 120})
-            response = outcome.response
-            answer = json.loads(response.text or "" if response is not None else "")
+            answer = None
+            if together is not None and _attempt == 0:
+                answer = _judged_together(together, instructions=instructions, sheet=sheet, private_words=private_words,
+                                          earlier=earlier, answer_tokens=answer_tokens, runner=runner,
+                                          workspace_id=workspace_id)
+            if answer is None:  # alone, as every query was before
+                with _one_check:
+                    outcome = (runner or run_ai_task)(user_prompt=prompt, task_kind="general", route_class=_LOCAL_ROUTE, workspace_id=workspace_id,
+                                     max_output_tokens=answer_tokens, temperature=0.0,
+                                     structured_output_schema=_QUERY_SCHEMA if show_sheet else _SCHEMA,
+                                     metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query", "give_up_after_s": 120})
+                response = outcome.response
+                answer = json.loads(response.text or "" if response is not None else "")
             changes = answer["changes"] if answer.get("tells_the_design", True) else []
             text, done = _apply(query, changes, private)
         except Exception as exc:  # noqa: BLE001 - asked once more, then nothing leaves

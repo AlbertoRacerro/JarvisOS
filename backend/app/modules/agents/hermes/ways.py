@@ -57,7 +57,7 @@ WAYS: dict[str, Way] = {
         "Facciamo i conti",
         'explicitly asks to calculate carefully or to check a number ("facciamo i conti", "calcola bene"); not a rough '
         'estimate ("a spanne", "circa", "più o meno")',
-        "The user wants a careful calculation: do it with jarvis_python and check it a second way."),
+        "The user wants a careful calculation: do it with jarvis_python, then check the result with a quick independent estimate (a balance, an order of magnitude or a limit case)."),
     "source": Way(
         "Cerchiamo il pezzo",
         'wants to choose or buy a real component, instrument or material: which type, which model, where, at what price '

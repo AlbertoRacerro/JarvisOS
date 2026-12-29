@@ -1851,7 +1851,7 @@ def dispatch_tool(
                 elif call.capability_id == "jarvis.calc_run":
                     from app.modules.agents.hermes.calc_run_tool import dispatch_calc_run_tool
 
-                    result, error = dispatch_calc_run_tool(call, scope.workspace_id, error)
+                    result, error = dispatch_calc_run_tool(call, scope.workspace_id, error, stopped)
                 elif call.capability_id == "jarvis.dev_read":
                     from app.modules.agents.hermes.dev_read_tool import dispatch_dev_read_tool
 
