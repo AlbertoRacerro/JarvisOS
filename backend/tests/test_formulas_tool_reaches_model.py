@@ -64,3 +64,9 @@ def test_formulas_reach_the_model_in_a_conversation_without_a_project(monkeypatc
 def test_formulas_reach_the_model_in_a_turn_with_private_documents(monkeypatch: pytest.MonkeyPatch, pc_access: bool) -> None:
     prompt = _prompt_of_one_step(monkeypatch, private=True, pc_access=pc_access)
     assert "jarvis_formulas" in prompt
+
+
+def test_the_conversation_is_told_once_that_the_library_exists() -> None:
+    from app.modules.agents.hermes.ways import CONVERSATION_RULES
+
+    assert CONVERSATION_RULES.count("jarvis_formulas") == 1
