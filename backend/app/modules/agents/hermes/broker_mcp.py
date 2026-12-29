@@ -1065,12 +1065,13 @@ _CONSULT_TOOL = {
     },
 }
 def _formula_subjects() -> list[str]:
-    """Branch titles of the engineering library with their entry counts, read from its files (this script is stdlib only)."""
+    """Areas of the engineering library (first folder of its tree) with their entry counts, read from its files (this
+    script is stdlib only). Grouped by area so that the tool description does not grow with every branch."""
     import tomllib
     from pathlib import Path
 
     folder = Path(__file__).resolve().parents[2] / "engineering_library" / "entries"
-    found: list[str] = []
+    counts: dict[str, int] = {}
     for path in sorted(folder.rglob("*.toml")):
         if path.name.startswith("_"):
             continue
@@ -1078,10 +1079,12 @@ def _formula_subjects() -> list[str]:
             document = tomllib.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        count = len(document.get("entry", []))
-        if count:
-            found.append(f"{document.get('branch', {}).get('title', path.stem).lower()} ({count})")
+        parts = path.relative_to(folder).parts
+        area = (parts[0] if len(parts) > 1 else path.stem).replace("-", " ")
+        counts[area] = counts.get(area, 0) + len(document.get("entry", []))
+    found = [f"{area} ({n})" for area, n in sorted(counts.items()) if n]
     return found or ["formulas and correlations"]
+
 
 
 _FORMULAS_TOOL = {

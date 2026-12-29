@@ -1,0 +1,17 @@
+[
+ {
+  "kind": "source_read",
+  "who": "second reader (fresh context, seconda lettura 2026-12-29)",
+  "when": "2026-12-29",
+  "how": "equation and range read on Bergman eq 8.57 via BYU ME340 table 8.4; result in seconda-lettura esito.md (agrees with the function)"
+ },
+ {
+  "kind": "independent_rewrite_compared",
+  "who": "second reader (fresh context, seconda lettura 2026-12-29)",
+  "when": "2026-12-29",
+  "how": "independent rewrite written from the sources only (seconda-lettura second.py) and compared at 60 points over the validity range",
+  "points": 60,
+  "max_rel_diff": 2.361140852526619e-16,
+  "tolerance": 1e-06
+ }
+]

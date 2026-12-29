@@ -12,10 +12,11 @@ import pytest
 
 from app.modules import engineering_library as lib
 from app.modules.engineering_library import equation_check, evaluate, local, registry
-from tests.engineering_library_requests import EXACT_SETS, INSERT_REQUESTS, NOT_IN_LIBRARY, REQUESTS
+from tests.engineering_library_requests import EXACT_SETS, INSERT_REQUESTS, NEW_AREA_REQUESTS, NOT_IN_LIBRARY, REQUESTS
 
 CATALOG = registry.load()
 ENTRIES = list(CATALOG.entries.values())
+REVIEWED_ONLY = CATALOG.entries["helical-critical-re-schmidt"]  # one reader so far, so it never reaches official
 
 
 def test_there_are_entries_and_problem_types():
@@ -30,7 +31,7 @@ def test_entry_format_and_level_are_supported_by_recorded_checks(entry):
 
 
 def test_a_level_without_the_checks_that_support_it_is_refused():
-    entry = dict(ENTRIES[0])
+    entry = dict(REVIEWED_ONLY)
     assert registry.level_problems({**entry, "checks": []})
     official = {**entry, "level": "official"}
     assert any("two readers" in p for p in registry.level_problems(official))
@@ -43,7 +44,7 @@ def test_a_level_without_the_checks_that_support_it_is_refused():
 
 
 def test_official_needs_two_readers_and_an_independent_rewrite_compared():
-    entry = dict(ENTRIES[0])
+    entry = dict(REVIEWED_ONLY)
     checks = [c for c in entry["checks"] if c["kind"] != "source_read"] + [
         {"kind": "source_read", "who": "reader-b", "when": "2026-12-29", "how": "read the source cold"},
         {"kind": "source_read", "who": "reader-c", "when": "2026-12-29", "how": "read the source cold"}]
@@ -55,11 +56,26 @@ def test_official_needs_two_readers_and_an_independent_rewrite_compared():
     assert registry.level_problems({**official, "checks": checks + [{**compared, "points": 10}]})
 
 
-def test_a_reported_problem_demotes_the_entry():
-    entry = CATALOG.entries["blasius"]
-    assert registry.effective_level(entry, []) == "reviewed"
-    assert registry.effective_level(entry, [{"id": "blasius", "text": "wrong exponent"}]) == "draft"
+def test_the_authors_reading_counts_as_the_first_of_the_two_readers_of_an_official_entry():
+    entry = dict(REVIEWED_ONLY)
+    own = [c for c in entry["checks"] if c["kind"] == "source_read"][0]
+    second = {"kind": "source_read", "who": "reader-b", "when": "2026-12-29", "how": "read the source cold"}
+    compared = {"kind": "independent_rewrite_compared", "who": "reader-b", "when": "2026-12-29",
+                "how": "rewritten from source and name only", "points": 60, "max_rel_diff": 1e-9, "tolerance": 1e-6}
+    rest = [c for c in entry["checks"] if c["kind"] != "independent_rewrite_compared"]
     official = {**entry, "level": "official"}
+    assert registry.level_problems({**official, "checks": [*rest, second, compared]}) == []
+    assert any("two readers" in p for p in registry.level_problems({**official, "checks": [*rest, compared]}))
+    assert any("independent rewrite" in p for p in registry.level_problems({**official, "checks": [*rest, second]}))
+    assert own["who"] == entry["author"]
+
+
+def test_a_reported_problem_demotes_the_entry():
+    entry = CATALOG.entries["nu-petukhov"]
+    assert registry.effective_level(entry, []) == "reviewed"
+    assert registry.effective_level(entry, [{"id": "nu-petukhov", "text": "wrong exponent"}]) == "draft"
+    official = CATALOG.entries["blasius"]
+    assert registry.effective_level(official, []) == "official"
     assert registry.effective_level(official, [{"id": "blasius"}]) == "reviewed"
 
 
@@ -140,6 +156,23 @@ def test_retrieval_of_the_inserts_and_the_coil_words():
     misses = [(r, sorted(w), _ids(lib.find(r))[:3]) for r, w in INSERT_REQUESTS if not w & set(_ids(lib.find(r))[:3])]
     print(f"\ninsert retrieval: {len(INSERT_REQUESTS) - len(misses)}/{len(INSERT_REQUESTS)}")
     assert len(INSERT_REQUESTS) >= 15 and not misses, misses
+
+
+def test_retrieval_of_fittings_pumps_stirred_vessels_mechanics_and_external_convection():
+    misses = [(r, sorted(w), _ids(lib.find(r))[:3]) for r, w in NEW_AREA_REQUESTS if not w & set(_ids(lib.find(r))[:3])]
+    print(f"\nnew-area retrieval: {len(NEW_AREA_REQUESTS) - len(misses)}/{len(NEW_AREA_REQUESTS)}")
+    assert len(NEW_AREA_REQUESTS) >= 30 and len(misses) <= 0.1 * len(NEW_AREA_REQUESTS), misses
+
+
+def test_a_wide_request_in_a_new_area_answers_with_branches_and_counts_not_a_cut_list():
+    answer = lib.find("stirred tank")
+    assert answer.get("branches") or answer["found"] <= lib.search.BROAD, answer.get("found")
+    assert not (answer["found"] > answer["shown"] and not answer.get("branches"))
+
+
+def test_the_subjects_line_groups_by_area_and_stays_short():
+    line = "; ".join(lib.subjects())
+    assert "mechanics of materials (" in line and "stirred tanks (" in line and len(line) < 300, line
 
 
 def test_coil_alone_shows_both_groups_and_says_so():
@@ -232,9 +265,9 @@ def test_drafts_are_only_reported_as_already_found(tmp_path: Path):
 
 
 def test_a_reported_problem_takes_the_entry_off_the_formula_list(tmp_path: Path):
-    local.report_problem(tmp_path, "blasius", "exponent looks wrong")
-    answer = lib.find("blasius smooth pipe", local_dir=tmp_path)
-    assert "blasius" not in _ids(answer)
+    local.report_problem(tmp_path, "nu-petukhov", "exponent looks wrong")
+    answer = lib.find("petukhov kirillov popov nusselt", local_dir=tmp_path)
+    assert "nu-petukhov" not in _ids(answer)
     assert any(d["level"] == "draft" for d in answer["drafts_found"])
 
 
@@ -278,7 +311,7 @@ def test_the_tool_finds_uses_browses_records_and_refuses_bad_arguments(isolated_
     assert history["example"]["origin"] and history["checks"]
     tree, _ = dispatch_formulas_tool(_call({"branch": "heat-transfer"}))
     assert tree["sub_branches"]
-    reported, _ = dispatch_formulas_tool(_call({"id": "blasius", "report": "check the exponent"}))
+    reported, _ = dispatch_formulas_tool(_call({"id": "nu-petukhov", "report": "check the exponent"}))
     assert reported["level"] == "draft"
     saved, _ = dispatch_formulas_tool(_call({"draft": {"title": "X correlation", "source": "Y 1999"}}))
     assert "saved" in saved
@@ -364,3 +397,32 @@ def test_the_review_script_compares_an_independent_rewrite_and_records_only_a_pa
     assert review.main(["compare", "nu-dittus-boelter", str(bad), "f", "--who", "reader-b"]) == 1
     assert len(json.loads((tmp_path / "nu-dittus-boelter.json").read_text())) == 1
     assert review.main(["compare", "nu-dittus-boelter", str(good), "f", "--who", "claude-sonnet-5.6 builder session"]) == 2
+
+
+def test_geometry_that_cannot_exist_is_refused_with_a_clear_message():
+    got = evaluate.run(CATALOG.entries["k-sudden-expansion"], {"D_small": 0.2, "D_large": 0.1})
+    assert got["status"] == "error" and "D_large" in got["error"] and "larger" in got["error"]
+    got = evaluate.run(CATALOG.entries["thick-wall-cylinder-lame"], {"P_int": 1e6, "r_in": 0.05, "r_out": 0.08, "r_at": 0.1})
+    assert got["status"] == "error" and "between r_in" in got["error"]
+    got = evaluate.run(CATALOG.entries["thick-wall-cylinder-lame"], {"P_int": 1e6, "r_in": 0.08, "r_out": 0.05, "r_at": 0.06})
+    assert got["status"] == "error" and "r_out" in got["error"]
+
+
+def test_a_range_flags_the_value_and_never_blocks_it():
+    bend = evaluate.run(CATALOG.entries["k-bend-rounded-crane"], {"D": 0.1, "r_bend": 2.5, "bend_angle": 90.0})  # r/D = 25
+    assert bend["status"] == "ok" and bend["values"][0]["value"] > 0 and not bend["in_range"]
+    assert any(item["on"] == "r_over_D" for item in bend["outside_range"])
+    cylinder = evaluate.run(CATALOG.entries["nu-churchill-bernstein-cylinder"], {"Re": 0.1, "Pr": 0.5})  # Re Pr = 0.05
+    assert cylinder["status"] == "ok" and not cylinder["in_range"]
+    plate = evaluate.run(CATALOG.entries["nu-flat-plate-turbulent-schlichting"], {"Re": 2e7, "Pr": 0.7})
+    assert plate["status"] == "ok" and not plate["in_range"]
+    ft = evaluate.run(CATALOG.entries["ft-crane-fully-turbulent-friction-factor"], {"D": 2.0})
+    assert ft["status"] == "ok" and not ft["in_range"]
+
+
+def test_the_second_reading_of_the_new_entries_is_recorded_only_where_the_source_is_firm():
+    official = {e["id"] for e in ENTRIES if e["level"] == "official"}
+    assert {"k-sudden-expansion", "euler-critical-load", "nu-churchill-chu-vertical-plate"} <= official
+    for weak in ("k-bend-rounded-crane", "ft-crane-fully-turbulent-friction-factor", "k-sudden-contraction",
+                 "blend-time-turbulent", "power-number-turbulent-rushton", "k-entrance-sharp"):
+        assert CATALOG.entries[weak]["level"] == "reviewed", weak

@@ -53,6 +53,7 @@ export type LocalModels = {
 export type LocalWorkerActive = {
   worker: string;
   model: string;
+  task?: string;
   step: number;
   max_steps: number;
   state: string;
@@ -65,6 +66,8 @@ export type LocalWorkerPauseStatus = {
   reason: string | null;
   active_worker: LocalWorkerActive | null;
   checkpointing: boolean;
+  supervisor_using_model?: boolean;
+  chat_answering?: boolean | null;
   safe_to_use_gpu: boolean;
   model_loaded: boolean;
   loaded_model_ids: string[];

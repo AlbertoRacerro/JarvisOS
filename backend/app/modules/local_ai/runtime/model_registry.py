@@ -935,6 +935,7 @@ def _read_active_local_worker() -> dict[str, Any] | None:
     return {
         "worker": str(raw.get("worker") or ""),
         "model": str(raw.get("model") or ""),
+        "task": str(raw.get("task") or ""),
         "step": int(raw.get("step") or 0),
         "max_steps": int(raw.get("max_steps") or 0),
         "state": str(raw.get("state") or "running"),
@@ -1180,6 +1181,12 @@ def get_local_worker_pause_status() -> dict[str, Any]:
         for m in models_info.get("models", [])
         if isinstance(m, dict) and m.get("state") in ("ready", "loading")
     ]
+    from app.modules.local_ai.runtime import away_worker
+
+    try:  # for the light on the GPU button: None when the chat cannot be read
+        chat_answering: bool | None = away_worker.seconds_without_chat() == 0
+    except Exception:  # noqa: BLE001 - the status must still answer
+        chat_answering = None
     threshold_s = auto_resume_idle_seconds()
     auto_resume_in_s: int | None = None
     if paused and active is None and threshold_s > 0 and gpu_idle_since:
@@ -1193,6 +1200,8 @@ def get_local_worker_pause_status() -> dict[str, Any]:
         "reason": reason,
         "active_worker": active,
         "checkpointing": paused and active is not None,
+        "supervisor_using_model": active is not None or (away_worker.on_loan() and not paused),
+        "chat_answering": chat_answering,
         "safe_to_use_gpu": paused and active is None,
         "model_loaded": bool(loaded_ids),
         "loaded_model_ids": loaded_ids,

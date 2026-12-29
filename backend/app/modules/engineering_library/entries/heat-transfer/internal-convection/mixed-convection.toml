@@ -18,7 +18,7 @@ how = "equation read from the rendered page 4 of the Garcia et al. author copy; 
 [[entry]]
 id = "nu-laminar-mixed-convection-smooth-tube"
 title = "Nusselt number, laminar flow in a smooth tube with natural convection, uniform heat flux (Petukhov form)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "regression"
 gives = [{ name = "Nu", unit = "1", what = "Nusselt number on the tube diameter, laminar flow with buoyancy" }]

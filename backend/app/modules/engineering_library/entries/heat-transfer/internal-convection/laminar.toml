@@ -18,7 +18,7 @@ how = "equations, argument meaning and validity read in the ht 1.2.0 docstrings 
 [[entry]]
 id = "nu-laminar-const-wall-temperature"
 title = "Nusselt number, fully developed laminar tube flow, constant wall temperature"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "Nu", unit = "1", what = "Nusselt number on the inside diameter" }]
@@ -41,7 +41,7 @@ examples = [
 [[entry]]
 id = "nu-laminar-const-heat-flux"
 title = "Nusselt number, fully developed laminar tube flow, constant wall heat flux"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "Nu", unit = "1", what = "Nusselt number on the inside diameter" }]
@@ -64,7 +64,7 @@ examples = [
 [[entry]]
 id = "nu-hausen-laminar-entry"
 title = "Nusselt number, laminar tube flow with thermal entry, Hausen (mean over length L)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "semi-empirical"
 gives = [{ name = "Nu", unit = "1", what = "mean Nusselt number on the inside diameter" }]
@@ -101,7 +101,7 @@ ranges = [{ on = "Re", max = 2300, note = "laminar" }]
 accuracy = "not stated in the source read"
 words_en = "Nusselt laminar combined entry developing velocity and temperature short tube Baehr Stephan mean"
 words_it = "Nusselt laminare ingresso combinato profili in sviluppo tubo corto Baehr Stephan medio"
-pitfalls = "Mean over length L; approaches 3.66 for long tubes."
+pitfalls = "Second reading (2026-12-29): DIFFERENT correlation found. The VDI Heat Atlas form (Ga4 eq 19, 3.66^3 + 0.7^3 + ...)^(1/3) is 3.6% off for Pr >= 0.7 and 11% at Pr 0.1; the tanh form here could not be matched to the book (Baehr-Stephan not opened). Mean over length L; approaches 3.66 for long tubes."
 source = [
   { author = "Baehr and Stephan", year = 2013, title = "Heat and Mass Transfer", ref = "Springer (book)", eq = "Baehr-Stephan", opened = true, via = "ht 1.2.0 docstring and code" },
 ]
@@ -112,7 +112,7 @@ examples = [
 [[entry]]
 id = "nu-seider-tate-laminar"
 title = "Nusselt number, laminar tube flow, Sieder-Tate (mean, viscosity correction)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "semi-empirical"
 gives = [{ name = "Nu", unit = "1", what = "mean Nusselt number on the inside diameter" }]
@@ -121,7 +121,7 @@ equation = "Nu = 1.86 Gz^(1/3) mu_ratio^0.14 ; Gz = (D/L) Re Pr"
 function = "convection.nu_seider_tate_laminar"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "L", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "mu_ratio", unit = "1", def = "", default = 1.0 }]
 requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "L", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }]
-ranges = [{ on = "Re", max = 10000.0, note = "ht: Re below 10000" }, { on = "Pr", min = 0.7, max = 16700, note = "ht docstring" }]
+ranges = [{ on = "Re", max = 2300, note = "laminar flow: Bergman table (BYU ME340 8.4) applies it below Re 2300; the ht docstring says Re below 10000, which is not a laminar limit" }, { on = "Pr", min = 0.7, max = 16700, note = "ht docstring; Bergman gives 0.48-16700" }, { on = "mu_ratio", min = 0.0044, max = 9.75, note = "Bergman eq 8.57 range of mu/mu_s" }]
 accuracy = "not stated in the source read"
 words_en = "Nusselt laminar Sieder Tate viscosity correction wall tube mean heat transfer oil viscous"
 words_it = "Nusselt laminare Sieder Tate correzione viscosita parete tubo medio olio viscoso"

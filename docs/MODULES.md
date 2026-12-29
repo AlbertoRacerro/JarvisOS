@@ -31,7 +31,7 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/development` | live | Roadmap items and calendar allocations for the Development workspace. | 10 / 16 | — (+31 through imports) | 6 / 0 / 0 | yes (9) | no (0) | n/a | meets | 1200 |
 | `backend/app/modules/economics` | live | Deterministic techno-economic analysis (TEA): equipment CAPEX, subcategory OPEX, annualized depreciation/allowances, completeness tracking, and ranked cost hotspots. | 4 / 4 | — (+34 through imports) | 4 / 0 / 0 | yes (8) | yes (1) | n/a | meets | 1100 |
 | `backend/app/modules/engineering` | live | Shared engineering contracts: evaluator and evidence contracts, multi-fidelity selection, deterministic inner-loop studies, process-to-CAD handoff and operator projections. | 24 / 24 | `bench_read`, `bench_run` (+48 through imports) | 21 / 0 / 1 | yes (47) | yes (3) | n/a | meets | 8600 |
-| `backend/app/modules/engineering_library` | in-development | Engineering library: a tree of standard formulas and correlations with ranges, sources, worked examples and honest levels, found by words and calculated for the values given; one tool (jarvis_formulas) and one import in jarvis_python. | 0 / 0 | — (+32 through imports) | 9 / 0 / 7 | yes (2) | no (0) | n/a | partial | 1800 |
+| `backend/app/modules/engineering_library` | in-development | Engineering library: a tree of standard formulas and correlations with ranges, sources, worked examples and honest levels, found by words and calculated for the values given; one tool (jarvis_formulas) and one import in jarvis_python. | 0 / 0 | — (+32 through imports) | 9 / 0 / 11 | yes (2) | no (0) | n/a | partial | 2300 |
 | `backend/app/modules/environment` | live | Immutable workspace environment profiles (site, weather and irradiance series): import, offline generators and provenance. | 13 / 13 | `environment_fetch` (+49 through imports) | 4 / 0 / 0 | yes (9) | yes (3) | n/a | meets | 2600 |
 | `backend/app/modules/events` | live | Audit event log with redaction of secret-bearing keys. | 0 / 0 | — (+50 through imports) | 2 / 0 / 0 | yes (58) | yes (8) | n/a | meets | 100 |
 | `backend/app/modules/files` | live | Artifact records and a small artifact registry. | 0 / 0 | — (+50 through imports) | 4 / 0 / 0 | no (0) | no (0) | n/a | meets | <100 |
@@ -121,8 +121,12 @@ Each item is declared in its module's `[backend_only]` table; the reason is the 
 | `backend/app/modules/engineering_library/equation_check.py` | orphan | test and review helper: parses the readable equation and compares it with the function | — |
 | `backend/app/modules/engineering_library/fns/__init__.py` | orphan | package marker of the function modules loaded by name from the data files | — |
 | `backend/app/modules/engineering_library/fns/convection.py` | orphan | functions loaded by name from the data files (heat transfer entries) | — |
+| `backend/app/modules/engineering_library/fns/external.py` | orphan | functions loaded by name from the data files (external convection, radiation, cylinder wall entries) | — |
 | `backend/app/modules/engineering_library/fns/inserts.py` | orphan | functions loaded by name from the data files (twisted tape and wire coil entries) | — |
+| `backend/app/modules/engineering_library/fns/losses.py` | orphan | functions loaded by name from the data files (local losses and pump duty entries) | — |
+| `backend/app/modules/engineering_library/fns/mechanics.py` | orphan | functions loaded by name from the data files (mechanics of materials entries) | — |
 | `backend/app/modules/engineering_library/fns/pipe.py` | orphan | functions loaded by name from the data files (pipe flow entries) | — |
+| `backend/app/modules/engineering_library/fns/stirred.py` | orphan | functions loaded by name from the data files (stirred tank entries) | — |
 | `backend/app/modules/engineering_library/fns/tube.py` | orphan | functions loaded by name from the data files (tube energy balance entries) | — |
 | `backend/app/modules/engineering_library/review.py` | orphan | offline command-line script of the second reader (compares an independent rewrite and records the check) | — |
 | `backend/app/modules/local_ai/runtime/lifecycle.py` | backend-only | service started by backend/app/main.py at startup | `startup:backend/app/main.py` → `backend/app/main.py` → `backend/app/modules/local_ai/runtime/lifecycle.py` |
@@ -154,7 +158,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 - `backend/app/modules/bluecad`: 5 non-UI route(s), 0 backend-only file(s), 8 orphan file(s)
 - `backend/app/modules/development`: 6 non-UI route(s), 0 backend-only file(s), 0 orphan file(s)
 - `backend/app/modules/engineering`: 0 non-UI route(s), 0 backend-only file(s), 1 orphan file(s)
-- `backend/app/modules/engineering_library`: 0 non-UI route(s), 0 backend-only file(s), 7 orphan file(s)
+- `backend/app/modules/engineering_library`: 0 non-UI route(s), 0 backend-only file(s), 11 orphan file(s)
 - `backend/app/modules/flowsheet`: 5 non-UI route(s), 0 backend-only file(s), 0 orphan file(s)
 - `backend/app/modules/local_ai`: 1 non-UI route(s), 1 backend-only file(s), 0 orphan file(s)
 - `backend/app/modules/local_ai_eval`: 0 non-UI route(s), 0 backend-only file(s), 6 orphan file(s)
@@ -215,7 +219,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `backend/app/api` | live | System routes: health check, system info and storage initialization. | `/health`, `/system/info`, `/system/initialize` | 400 |
 | `backend/app/core` | live | Configuration, data-root paths, the SQLite database with additive schema (one `*_schema.py` per owner), the project-pack loader, the optional private vault overlay, bootstrap, errors and static serving of the built frontend. | `database.py`, `schema.py`, `packs.py`, `paths.py`, `config.py`, `theme_loader.py`, `appearance_profiles.py` | 6100 |
 | `backend/app/schemas` | backlog-candidate | One shared dataclass (ServiceStatus) with no consumer in the app; delete it or give it a purpose. | `common.py` | <100 |
-| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 231700 |
+| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 231900 |
 | `configs` | live | Declarative configuration: AI provider catalog, cloud escalation and egress policy, architecture-enforcement rules, BLUECAD tool registry, relay gateway. | `ai_providers.yaml`, `ai_egress_policy.json`, `architecture_enforcement.json` | <100 |
 | `e2e` | in-development | End-to-end browser walks (Playwright) over the built frontend; the required check for UI-changing PRs. Seed suite, to be developed (shared runner, CI, generated app path map). | `README.md`, `design_discovery_walk.mjs`, `case_walk.mjs` | 28400 |
 | `eval` | in-development | Local-model re-evaluation: classification and intake quality, latency, llama.cpp qualification and the second-brain retrieval benchmark. Everything here is marked to improve. | `local/README.md`, `local/llamacpp_qualification.py` | 1000 |
@@ -244,7 +248,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `frontend/src/pages` | live | Page-level screens: Design project, Studio, Runs, Coding, Settings, Literature, Model dossier, Engineering Data, Development roadmap, AI threads, and the CFD panels. | `DesignProject.tsx`, `Studio.tsx`, `CodingWorkbench.tsx` | 16400 |
 | `frontend/src/stages` | live | Stage containers for the Design workspace (process, studies, model, review), the environment panel and the process draft editor. | `registry.ts`, `ProcessStage.tsx`, `ModelStage.tsx` | 7200 |
 | `frontend/src/styles` | live | Design tokens and style sheets for the shell and each surface. | `tokens.css`, `global.css`, `lumen.css` | 6100 |
-| `frontend/tests` | live | Static frontend tests (node .mjs) run by `npm run build`; they assert literal strings and source patterns. | `package.json (scripts.build)` | 14400 |
+| `frontend/tests` | live | Static frontend tests (node .mjs) run by `npm run build`; they assert literal strings and source patterns. | `package.json (scripts.build)` | 14500 |
 | `schemas` | live | JSON schemas for BLUECAD specs, results and tool registry, and Jarvis records. | `bluecad_geometry_spec_v0_1.schema.json` | <100 |
 | `scripts` | live | Repository tooling: CI gates, spec-status check, frontend contract codegen, module-table generator, code index and code-facts check, launcher, supervisor (Relay continuity, jobs, observer, host ops), worker routing, Copilot CLI delegation and control-room recovery (devctx). | `relay_continuity.py`, `devctx.py`, `worker_routing.py`, `copilot_worker.py`, `jarvisos_launcher.py`, `check_spec_status.py`, `check_never8_guard.py`, `search_guard.py` | 38300 |
 | `scripts/benchmarks` | in-development | Solver benchmarks against real OpenFOAM, DWSIM and process libraries; today scripts that record evidence, to be turned into pinned regression tests. | `README.md`, `pageindex_bench.py` | 4000 |
