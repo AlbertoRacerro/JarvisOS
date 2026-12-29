@@ -477,6 +477,18 @@ def test_the_tools_a_conversation_needed_stay_for_a_short_follow_up() -> None:
     assert "mcp__jarvis__jarvis_dev_read" in _turn_tools("none", "e gli altri?", ["memory", "code"])
 
 
+def test_auto_never_asks_more_reasoning_than_the_model_is_worth(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.local_ai.runtime import model_registry
+
+    worker = hermes.HermesSupervisor("python", route_for_role=lambda _role: "local:fake", runner=_model([], []))
+    worker.session = SimpleNamespace(jarvis_thread_id=_thread(), hermes_session_id="h", profile_id="isaac",  # type: ignore[assignment]
+                                     workspace_id="loop")
+    for ceiling, chosen in ((None, "high"), ("high", "high"), ("medium", "medium"), ("low", "low")):
+        monkeypatch.setattr(model_registry, "get_active_model_entry", lambda ceiling=ceiling: SimpleNamespace(auto_effort_max=ceiling))
+        worker.read_effort = "high"
+        assert worker._choose_effort("Which one is better?", None, "local:fake") == chosen
+
+
 def test_one_question_reads_the_ways_and_the_reasoning_and_its_instructions_are_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[dict[str, Any]] = []
     worker = hermes.HermesSupervisor("python", route_for_role=lambda _role: "local:fake",

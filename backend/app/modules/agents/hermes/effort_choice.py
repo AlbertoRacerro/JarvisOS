@@ -29,6 +29,12 @@ def level(answer: object) -> str:
     return "high" if answer == "high" else IN_DOUBT
 
 
+def at_most(effort: str, ceiling: str | None) -> str:
+    """The level chosen by Auto, within what its model is worth being asked."""
+    order = ("low", "medium", "high")
+    return ceiling if ceiling in order and effort in order and order.index(effort) > order.index(ceiling) else effort
+
+
 def choose_effort(question: str, earlier: Sequence[dict[str, str]], *, runner: Callable[..., Any],
                   route_class: str | None, workspace_id: str | None, session: str) -> str:
     """The level for this question, asked by itself. In a conversation it is read together with the ways of working."""
