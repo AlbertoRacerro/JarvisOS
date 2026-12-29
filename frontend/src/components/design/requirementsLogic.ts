@@ -56,3 +56,40 @@ export function findNumbers(numbers: readonly DesignNumber[], text: string): Des
   const words = text.toLowerCase().split(/\s+/).filter(Boolean);
   return numbers.filter((item) => { const line = `${SOURCE_LABEL[item.source]} ${item.where} ${item.label}`.toLowerCase(); return words.every((word) => line.includes(word)); });
 }
+
+/** What a flowsheet node shows of the requirements set on it: the worst state, and one line per requirement. */
+export type FlowMarkState = "violated" | "at_limit" | "pending" | "met";
+export type FlowMark = { state: FlowMarkState; label: string };
+export const MARK_LABEL: Record<FlowMarkState, string> = { met: "Rispettato", at_limit: "Poco margine", violated: "Non rispettato", pending: "Non ancora valutato" };
+const MARK_ORDER: readonly FlowMarkState[] = ["violated", "at_limit", "pending", "met"];
+const markState = (verdict: RequirementVerdict): FlowMarkState => (verdict === "no_result" || verdict === "unit_mismatch" ? "pending" : verdict);
+
+/** The tag of the unit or stream a process requirement sits on; null for plant-wide, flow, structure or cost numbers. */
+export function requirementTag(key: string): string | null {
+  const parts = key.split("/");
+  return parts[0] === "process" && (parts[1] === "unit" || parts[1] === "stream") && parts.length >= 4 ? parts.slice(2, -1).join("/") : null;
+}
+
+export function requirementLine(row: RequirementCheck): string {
+  const state = markState(row.verdict);
+  const limit = `${SIGN[row.operator]} ${shownLimit(row.limit, row.unit)}`;
+  const margin = row.margin_percent ? `, margine ${shown(row.margin_percent, "%")}` : "";
+  if (state === "pending" || row.value === null) return `${row.label}: ${limit}${margin}. ${MARK_LABEL.pending}`;
+  const room = row.room_percent === null ? "" : `, spazio ${shown(Math.round(row.room_percent), "%")}`;
+  return `${row.label}: ${shownBeside(row.value, row.unit, row.limit)}, ${limit}${margin}${room}. ${MARK_LABEL[state]}`;
+}
+
+/** One mark per tag that has at least one requirement; a tag without requirements is absent. */
+export function requirementMarks(rows: readonly RequirementCheck[]): Map<string, FlowMark> {
+  const byTag = new Map<string, RequirementCheck[]>();
+  for (const row of rows) {
+    const tag = requirementTag(row.key);
+    if (tag !== null) byTag.set(tag, [...(byTag.get(tag) ?? []), row]);
+  }
+  const marks = new Map<string, FlowMark>();
+  byTag.forEach((list, tag) => {
+    const state = MARK_ORDER.find((item) => list.some((row) => markState(row.verdict) === item)) ?? "met";
+    marks.set(tag, { state, label: `${tag}: ${MARK_LABEL[state]}\n${list.map(requirementLine).join("\n")}` });
+  });
+  return marks;
+}

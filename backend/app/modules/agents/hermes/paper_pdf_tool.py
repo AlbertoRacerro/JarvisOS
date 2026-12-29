@@ -35,7 +35,7 @@ from app.modules.agents.hermes.ip_boundary import (
 )
 from app.modules.agents.hermes.refusals import note_kept_in
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
-from app.modules.memory.pdf_text import PdfTextError, read_pdf_pages
+from app.modules.memory.pdf_text import SCRAMBLED_FORMULAS, PdfTextError, read_pdf_pages, scrambled_formulas
 
 UNPAYWALL_BASE_URL = "https://api.unpaywall.org/v2"
 UNPAYWALL_EMAIL = "hermes@jarvis.local"
@@ -696,6 +696,7 @@ def execute_paper_pdf_read(
             remaining_chars -= len(text_to_add)
 
         ret_pages = [item["page"] for item in excerpts]
+        scrambled = [item["page"] for item in excerpts if scrambled_formulas(all_pages[item["page"] - 1])]
         return {
             "status": "succeeded",
             "doi": cleaned_doi,
@@ -703,6 +704,7 @@ def execute_paper_pdf_read(
             "page_count": total_pages,
             "returned_pages": ret_pages,
             "excerpts": excerpts,
+            **({"formulas_scrambled_on_pages": scrambled, "note": SCRAMBLED_FORMULAS} if scrambled else {}),
             **({"next_pages": f"{next_page}-{min(total_pages, next_page + 8)}"} if next_page <= total_pages else {}),
             "observed_at": now_iso,
         }

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -27,6 +28,9 @@ MAX_LOG_BYTES = 16_384
 PROFILES: dict[str, dict[str, int]] = {
     "calculation": {"wall_seconds": 15, "cpu_seconds": 12, "memory_bytes": 1_073_741_824, "processes": 32,
                     "file_bytes": 131_072, "scratch_bytes": 4 * 1024 * 1024, "artifact_bytes": 0},
+    # Scripts the local assistant writes for long calculations: ten minutes; the user's Stop ends a run at once.
+    "python": {"wall_seconds": 600, "cpu_seconds": 600, "memory_bytes": 1_073_741_824, "processes": 32,
+               "file_bytes": 131_072, "scratch_bytes": 4 * 1024 * 1024, "artifact_bytes": 0},
     # CPU is four times wall time: the OCCT mesher may use several threads; wall time binds.
     "geometry": {"wall_seconds": 120, "cpu_seconds": 480, "memory_bytes": 4 * 1_073_741_824, "processes": 32,
                  "file_bytes": 64 * 1024 * 1024, "scratch_bytes": 256 * 1024 * 1024,
@@ -85,7 +89,7 @@ class RunRecord(BaseModel):
     stdout: str = ""
     stderr: str = ""
     logs_truncated: bool = False
-    profile: Literal["calculation", "geometry"] = "calculation"
+    profile: Literal["calculation", "python", "geometry"] = "calculation"
     # Which limit stopped the run and its configured value (spec 189); None when no limit was hit.
     limit: str | None = None
     limit_value: int | None = None
@@ -142,19 +146,24 @@ def _args(bwrap: str, venv: Path, worker: Path, scratch: Path, scratch_bytes: in
     return args
 
 
-def _launch(args: list[str], scratch: Path, limits: AppliedLimits) -> tuple[int | None, bool]:
+def _launch(args: list[str], scratch: Path, limits: AppliedLimits,
+            stopped: Callable[[], bool] | None = None) -> tuple[int | None, bool]:
     with (scratch / "stdout.log").open("wb") as stdout, (scratch / "stderr.log").open("wb") as stderr:
         process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
                                    env={}, start_new_session=True)
-        try:
-            return process.wait(timeout=limits.wall_seconds), False
-        except subprocess.TimeoutExpired:
+        deadline = time.monotonic() + limits.wall_seconds
+        while True:
             try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.wait()
-            return process.returncode, True
+                return process.wait(timeout=max(0.0, min(0.25, deadline - time.monotonic()))), False
+            except subprocess.TimeoutExpired:
+                if time.monotonic() < deadline and not (stopped is not None and stopped()):
+                    continue
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+                return process.returncode, True
 
 
 def _log(path: Path) -> tuple[str, bool]:
@@ -286,20 +295,22 @@ def _admit(source: Path, destination: Path, profile: dict[str, int]) -> tuple[li
             os.close(fd)
 
 
-def run(request: RunRequest, profile: Literal["calculation", "geometry"] = "calculation",
-        artifact_dir: Path | None = None) -> RunRecord:
+def run(request: RunRequest, profile: Literal["calculation", "python", "geometry"] = "calculation",
+        artifact_dir: Path | None = None, stopped: Callable[[], bool] | None = None) -> RunRecord:
     """Run user source in a fresh sandbox.
 
     The caller selects the profile. A geometry run uses the fixed geometry limits, ignores
     request limits, and copies its verified artifacts into ``artifact_dir``, which must not exist.
+    The ``python`` profile also uses its own fixed limits. ``stopped``, when given, is polled while the run is
+    going: when it returns True the sandbox is killed at once.
     """
     started = time.monotonic()
     digest = hashlib.sha256(request.source.encode("utf-8")).hexdigest()
     table = PROFILES[profile]
     limits: AppliedLimits = request.limits
-    if profile == "geometry":
-        if artifact_dir is None:
-            raise ValueError("A geometry run needs a host artifact directory.")
+    if profile == "geometry" and artifact_dir is None:
+        raise ValueError("A geometry run needs a host artifact directory.")
+    if profile != "calculation":
         limits = AppliedLimits(**{name: table[name] for name in AppliedLimits.model_fields})
     record = RunRecord(source_sha256=digest, limits=limits, mechanism=MECHANISM,
                        duration_seconds=0, classification="unavailable", profile=profile)
@@ -335,7 +346,7 @@ def run(request: RunRequest, profile: Literal["calculation", "geometry"] = "calc
                 (scratch / "artifacts" / name).touch(mode=0o600)
         try:
             code, timed_out = _launch(_args(*paths, scratch, table["scratch_bytes"], profile == "geometry"),
-                                      scratch, limits)
+                                      scratch, limits, *([stopped] if stopped is not None else []))
         except OSError:
             record.duration_seconds = time.monotonic() - started
             return record
