@@ -105,9 +105,28 @@ _ADDRESS_RE = re.compile(r"(?:https?://)?[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:/[^\s?#@
 _PACKAGE_RE = re.compile(r"@?[\w.-]+(?:/[\w.-]+)?(?:\[[\w,]+\])?(?:(?:==|>=|<=|~=|@)[\w.^~]+)?")
 
 
+def _expands(command: str) -> bool:
+    """Whether the shell could build other text from this one: `$`, backticks, heredocs, an escape. Inside single quotes
+    nothing expands, and in double quotes a backslash before an ordinary character is only itself (`grep -E "\\bNu\\b"`)."""
+    single = double = False
+    for index, char in enumerate(command):
+        if single:
+            single = char != "'"
+        elif char == "'" and not double:
+            single = True
+        elif char == '"':
+            double = not double
+        elif char == "`" or command.startswith("<<", index) or (
+                char == "$" and re.match(r"[\w{(?!@*#$-]", command[index + 1:index + 2])):  # a closing "$" is only itself
+            return True
+        elif char == "\\" and not (double and command[index + 1:index + 2] not in {"$", "`", '"', "\\", "\n", ""}):
+            return True
+    return False
+
+
 def _says_something(command: str) -> bool:
     """False only for fetching from plain addresses and installing by name. Anything else may carry words or numbers."""
-    if re.search(r"[$`\\]|<<", command):
+    if _expands(command):
         return True
     try:
         reader = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
@@ -299,6 +318,17 @@ def _new_folder(parent: Path) -> Path:
             name += "b"
 
 
+def _pdf_reader_folders() -> list[Path]:
+    """The folders of pypdfium2, the library that reads every PDF here: public code, mounted read-only."""
+    import importlib.util
+
+    found = importlib.util.find_spec("pypdfium2")
+    if found is None or not found.origin:
+        return []
+    packages = Path(found.origin).resolve().parent.parent
+    return [folder for name in ("pypdfium2", "pypdfium2_raw", "pypdfium2_cfg") if (folder := packages / name).is_dir()]
+
+
 def run_on_internet(command: str, *, env: dict[str, str], timeout_s: float,
                     connect: Callable[[str, int], socket.socket] = _connect) -> tuple[UndoableRun, Path]:
     """The run and the folder where it worked. An empty folder is not left behind."""
@@ -322,11 +352,14 @@ def run_on_internet(command: str, *, env: dict[str, str], timeout_s: float,
         node = Path.home() / ".nvm" / "versions"
         if node.is_dir():
             argv += ["--ro-bind", str(node), str(node)]
+        readers = _pdf_reader_folders()
+        for reader in readers:  # the PDF reader this program uses, read-only: nothing to install before opening a paper
+            argv += ["--ro-bind", str(reader), f"/tmp/readers/{reader.name}"]
         (way / "door.py").write_text(_DOOR, encoding="utf-8")
         argv += ["--ro-bind", str(way), "/tmp/way", "--bind", str(work), str(folder), "--chdir", str(folder)]
         through = f"http://127.0.0.1:{_PORT}"
         inside = {**{name: value for name, value in env.items() if name in {"PATH", "LANG", "TERM", "TZ"}},
-                  "HOME": "/tmp/home", "PYTHONUNBUFFERED": "1", "GIT_TERMINAL_PROMPT": "0", "PAGER": "cat",
+                  "HOME": "/tmp/home", "PYTHONUNBUFFERED": "1", **({"PYTHONPATH": "/tmp/readers"} if readers else {}), "GIT_TERMINAL_PROMPT": "0", "PAGER": "cat",
                   **{name: through for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")}}
         argv += ["--clearenv", *(part for name, value in inside.items() for part in ("--setenv", name, value))]
         start = (f"/usr/bin/python3 -I /tmp/way/door.py /tmp/way/way-out {_PORT} </dev/null >/dev/null 2>&1 & "

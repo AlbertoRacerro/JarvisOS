@@ -104,7 +104,7 @@ _REPO_READ_TOOL = {
 }
 _KNOWLEDGE_READ_TOOL = {
     "name": "jarvis_knowledge_read",
-    "description": "Read facts. Prefer bench_run/paper_search or dated_research_summary.",
+    "description": "Read facts. Prefer bench_run/paper_search or dated_research_summary. engineering_heuristics: usual sizes, common mistakes, when a formula holds (pipes, pumps, heat, mixing); look here before the web.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -911,7 +911,7 @@ _BENCH_RUN_TOOL = {
 }
 _PYTHON_TOOL = {
     "name": "jarvis_python",
-    "description": "Run Python 3 (numpy, scipy, pint). Use for every calculation, unit conversion, and data fit; always print results.",
+    "description": "Run Python 3 (numpy, scipy, sympy, pandas, pint, CoolProp, fluids, ht). Use for every calculation, unit conversion, and data fit; always print results. Formulas are in code, not on the web: `[n for n in dir(ht) if 'Nu' in n]`, `help(ht.turbulent_Gnielinski)` (sources are in the docstrings), `ht.Nu_conv_internal(Re=2e4, Pr=5, fd=0.03, Method='Gnielinski')`; same in `fluids`.",
     "inputSchema": {
         "type": "object",
         "properties": {
