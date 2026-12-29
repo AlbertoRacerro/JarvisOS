@@ -2452,7 +2452,7 @@ class HermesSupervisor:
                 try:
                     self._start(config)
                 finally:
-                    Path(config).unlink(missing_ok=True)  # once ready, the worker keeps the file it was given
+                    os.unlink(config)  # once ready, the worker keeps the file it was given
 
     def _turn_stopped(self) -> bool:
         return self.active_interaction_id is not None and self.active_interaction_id in self.stopped_turns
