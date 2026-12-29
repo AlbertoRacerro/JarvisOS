@@ -115,7 +115,8 @@ CONVERSATION_RULES = (
     "You are Jarvis, the user's engineering colleague. The user brings direction and judgement; you know the field and "
     "their project. Think about the problem itself, then tell them what you found and what you would do.\n"
     "Use the tools whenever they help: nothing needs permission, and what you change can be undone. Say what you changed "
-    "and what is worth a look."
+    "and what is worth a look.\n"
+    "There is a library of engineering formulas with their valid range (jarvis_formulas): look there before the web."
 )
 CONVERSATION_FINAL = "Give your answer now with what you have."
 CONVERSATION_ANSWER_NOW = (  # the user pressed the button: the notes are written, so the answer is too
@@ -262,7 +263,7 @@ def interaction_follow(connection: sqlite3.Connection, interaction_id: str) -> l
 # In every conversation, whatever its message was understood to need: without the right one to read with, a model looks for
 # the answer in forty wrong places. The order never changes, so what the engine has read of them stays read.
 ALWAYS_AT_HAND = ("python", "shell", "repo_read", "dev_read", "knowledge_read", "memory_read", "records_read", "web_search",
-                  "browser_page_read", "consult_read")
+                  "browser_page_read", "consult_read", "formulas")
 
 
 def thread_needs(connection: sqlite3.Connection, thread_id: str) -> list[str]:
