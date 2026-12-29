@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from types import SimpleNamespace
@@ -547,3 +548,10 @@ def test_every_conversation_has_the_same_things_to_read_with(monkeypatch: pytest
     monkeypatch.setattr("app.modules.memory.living_memory.is_living_memory_active", lambda: False)
     # What this computer does not allow is not offered.
     assert set(everything) - set(thread_service._always_at_hand()) == {"mcp__jarvis__jarvis_shell", "mcp__jarvis__jarvis_memory_read"}
+
+
+def test_every_tool_the_conversation_is_told_about_is_really_offered() -> None:
+    from app.modules.agents.hermes.ways import CONVERSATION_RULES
+
+    told = set(re.findall(r"jarvis_[a-z_]+", CONVERSATION_RULES))
+    assert told and {f"mcp__jarvis__{name}" for name in told} <= set(thread_service._always_at_hand())

@@ -800,6 +800,7 @@ def _run_document_turn(
     folders = ", ".join(roots) or "(none configured)"
     allowed_tools = ["mcp__jarvis__jarvis_repo_read"]
     if pc_unlocked:
+        allowed_tools.append("mcp__jarvis__jarvis_formulas")
         local_route_constraints: dict[str, str | int | float | bool] = {"route_class": route, "is_local": True}
         extra_specs = [
             ("jarvis.dev_read", "mcp__jarvis__jarvis_dev_read", local_route_constraints),
@@ -898,6 +899,8 @@ def _run_work_turn(
     tools = _turn_tools(surface_brief.surface, prompt, at_hand)
     if ways is not None:
         tools = list(dict.fromkeys([*_always_at_hand(), *tools]))
+    else:
+        tools = list(dict.fromkeys([*tools, "mcp__jarvis__jarvis_formulas"]))  # its instructions point to the library too
     if ways is not None and changes_to_take_back(workspace_id, thread_id):
         tools.append("mcp__jarvis__jarvis_take_back")
     workspace = get_workspace(workspace_id)
