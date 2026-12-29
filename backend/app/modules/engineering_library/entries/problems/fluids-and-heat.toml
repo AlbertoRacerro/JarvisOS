@@ -1,0 +1,55 @@
+# Problem types: short descriptions of how a usual problem is solved. Optional help; the data of the question win.
+# The links to formulas are stored here only; a formula's list of problems is computed by reverse lookup.
+
+[branch]
+title = "Usual problems of internal flow and heat transfer"
+
+[[problem]]
+id = "problem-pipe-line-pressure-drop"
+title = "Pressure drop of a pipe line (size a pump or check a flow)"
+words_en = "pressure drop pipe line pump head size diameter flow rate friction fittings valves system curve"
+words_it = "perdita di carico linea tubazione prevalenza pompa dimensionare diametro portata attrito raccordi valvole curva del sistema"
+steps = [
+  "Write down fluid, flow, inside diameters and lengths; get density and viscosity at the working temperature.",
+  "Compute velocity and Reynolds number in each diameter; that decides laminar or turbulent.",
+  "Friction: Darcy factor for the regime and roughness, then dP = f (L/D) rho u^2 / 2 for each straight run.",
+  "Fittings and valves add a loss coefficient K each, dP = K rho u^2 / 2 (entries for them come later).",
+  "Add the static (height) difference and the pressure needed at the end; the sum is what the pump supplies.",
+]
+mistakes = [
+  "Nominal pipe size used instead of the inside diameter.",
+  "Fanning and Darcy friction factors mixed (factor 4).",
+  "K applied at the wrong velocity after a change of diameter.",
+]
+magnitudes = [
+  "Water in pipes: 1-3 m/s is usual; friction loss of a few hundred Pa per metre at that speed.",
+  "A 90 degree elbow K about 0.3-1; a fully open gate valve below 0.3; a sharp entrance 0.5.",
+]
+formulas = ["reynolds", "friction-any-regime", "darcy-laminar", "colebrook", "haaland", "swamee-jain", "blasius", "mcadams-smooth", "pressure-drop-straight-pipe", "helical-fd-laminar-schmidt", "helical-fd-turbulent-mori-nakayama"]
+method_sheet = "method-pressure-drop"
+
+[[problem]]
+id = "problem-tube-heat-transfer"
+title = "Heat a stream in a tube: longer, larger or with an insert"
+words_en = "heat a stream tube longer larger insert twisted tape wire coil heat transfer tube heat exchanger size length duty heating cooling film coefficient Nusselt wall"
+words_it = "riscaldare una corrente tubo piu lungo piu grande inserto nastro ritorto scambio termico tubo scambiatore dimensionare lunghezza potenza termica riscaldamento raffreddamento coefficiente di film Nusselt parete"
+steps = [
+  "Fix fluid, flow, diameter and the inlet and wall (or outlet) temperatures; take properties at the mean temperature.",
+  "Reynolds and Prandtl numbers; Re says laminar, transitional or turbulent.",
+  "Pick the Nusselt correlation that matches the regime, the geometry (straight or coiled) and the Prandtl range.",
+  "Convert to a heat transfer coefficient h = Nu k / D; add the wall and outside resistances for an overall U.",
+  "Outlet temperature and duty from an energy balance along the tube; for a target outlet, vary length or diameter.",
+  "An insert (twisted tape, wire coil) raises h and the pressure drop together: compare the two for each option.",
+]
+mistakes = [
+  "A turbulent correlation used below Re of about 2300, where the answer can be off by a large factor.",
+  "Laminar flow treated as fully developed in a short tube: check the thermal entry length.",
+  "Viscosity at the wall ignored for oils and other viscous liquids.",
+]
+magnitudes = [
+  "Water in turbulent flow in a small tube: h of several thousand W/m2K; oils and gases much lower (tens to hundreds).",
+  "Fully developed laminar flow: Nu 3.66 (constant wall temperature) or 4.36 (constant heat flux).",
+]
+formulas = ["reynolds", "prandtl", "graetz", "entry-length-thermal-laminar", "nu-laminar-const-wall-temperature", "nu-laminar-const-heat-flux", "nu-hausen-laminar-entry", "nu-baehr-stephan-laminar-entry", "nu-seider-tate-laminar", "nu-dittus-boelter", "nu-gnielinski", "nu-sieder-tate-turbulent", "nu-petukhov", "nu-colburn", "nu-hausen-turbulent-entry", "nu-helical-schmidt", "nu-helical-mori-nakayama", "nu-helical-xin-ebadian", "h-from-nusselt", "helical-critical-re-schmidt", "tube-outlet-temperature-isothermal-wall", "fouled-overall-coefficient", "pressure-drop-straight-pipe"]
+method_sheet = "method-heat"
+

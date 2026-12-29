@@ -40,6 +40,8 @@ def evaluate(entry: dict[str, Any], res: Resolution) -> dict[str, Any]:
             except ValueError as error:
                 out.update(status="error", error=str(error))
                 return out
+        elif item.get("optional"):
+            continue  # not needed for the main result; the function leaves its extra output out
         elif "default" in item:
             args[symbol] = float(item["default"])
             assumed.append(f"{symbol} = {item['default']:g} assumed")

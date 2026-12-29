@@ -1,0 +1,90 @@
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Tube with a wire coil insert"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "equations read from the rendered pages 2-5 of the author copy of Garcia et al. 2005. Eq 1 is printed with Re to the positive power 0.217 but eq 2, Fig. 5 and the ratio in eq 3 (118.35 = 9.35/0.079 with the Blasius f_s = 0.079 Re^-0.25) show it is negative; the text prints e/d 0.75 to 0.1 where the figure legends give 0.0744 to 0.1011"
+
+[[entry]]
+id = "wire-coil-friction-garcia"
+title = "Friction factor and pressure drop, tube with a wire coil insert, Re 2000-30000 (Garcia et al. 2005)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "regression"
+gives = [{ name = "f_F", unit = "1", what = "FANNING friction factor on the tube diameter and the empty-tube velocity" }, { name = "f_D", unit = "1", what = "Darcy friction factor, 4 f_F" }, { name = "p_e", unit = "1", what = "pitch over wire diameter" }, { name = "p_d", unit = "1", what = "pitch over tube diameter" }, { name = "e_d", unit = "1", what = "wire diameter over tube diameter" }, { name = "dP", unit = "Pa", what = "pressure drop over L, only when rho, u and L are given" }]
+filters = { quantity = ["friction-factor", "pressure-drop"], geometry = ["wire-coil"], regime = ["turbulent"] }
+equation = "f_F = 9.35 (p_coil/e_wire)^(-1.16) Re^(-0.217)"
+function = "inserts.wire_coil_friction"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "p_coil", unit = "1", def = "" }, { symbol = "e_wire", unit = "1", def = "" }, { symbol = "rho", unit = "1", def = "", optional = true }, { symbol = "u", unit = "1", def = "", optional = true }, { symbol = "L", unit = "1", def = "", optional = true }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "p_coil", min = 1e-09, note = "must be positive" }, { on = "e_wire", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "Re", min = 2000, max = 30000, note = "stated range of eq 2 (8% on 95% of the data); 30000-80000 over-predicts up to 15%" }, { on = "p_e", min = 13.9, max = 33.4, note = "from the tested wires W01-W06 (Fig. 5 legend)" }, { on = "p_d", min = 1.17, max = 2.68, note = "stated" }, { on = "e_d", min = 0.0744, max = 0.1011, note = "Fig. 5-6 legends (the text prints 0.75 to 0.1, a misprint)" }]
+accuracy = "8% for 95% of the data for Re 2000-30000 (stated)"
+words_en = "friction factor pressure drop wire coil insert helical wire spring turbulent tube Garcia pitch wire diameter"
+words_it = "fattore di attrito perdita di carico inserto a filo elicoidale molla turbolento tubo Garcia passo diametro del filo"
+pitfalls = "FANNING factor (f_D = 4 f_F is also returned); below Re about 500 the coil acts almost as a plain tube (factor 1.2-1.8 over it), transition is gradual from about Re 700."
+source = [
+  { author = "Garcia, Vicente and Viedma", year = 2005, title = "Experimental study of heat transfer enhancement with wire coil inserts in laminar-transitional-turbulent regimes at different Prandtl numbers", ref = "Int. J. Heat Mass Transfer 48 (author copy, UPCT), pp.3-5, eqs 2-8", eq = "wire coil friction and Nusselt", opened = true, via = "rendered pages read by eye" },
+]
+examples = [
+  { inputs = { Re = 10000.0, D = 0.01, p_coil = 0.0186, e_wire = 0.001 }, expect = { f_F = 0.04267530125452193 }, tol = 1e-09, kind = "by-hand", origin = "eq 2 of Garcia et al. (exponent of Re negative, see checks) evaluated by hand" },
+  { inputs = { Re = 10000.0, D = 0.016, p_coil = 0.01872, e_wire = 0.0011903999999999999 }, expect = { f_F = 0.05 }, tol = 0.2, kind = "published", origin = "Fig. 5, wire W01 (p/d 1.17, e/d 0.0744) read at Re 1e4: about 0.05 on a log axis, reading tolerance 20%" },
+  { inputs = { Re = 10000.0, D = 0.01, p_coil = 0.0186, e_wire = 0.001, rho = 1000.0, u = 0.5, L = 1.5 }, expect = { dP = 3200.6475940891446 }, tol = 1e-09, kind = "by-hand", origin = "dP = 4 f_F (L/D) rho u^2/2 by hand" },
+]
+
+[[entry]]
+id = "wire-coil-nusselt-garcia"
+title = "Nusselt number, tube with a wire coil insert, general equation in p/d (Garcia et al. 2005)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "regression"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number on the tube diameter" }, { name = "p_d", unit = "1", what = "pitch over tube diameter" }]
+filters = { quantity = ["nusselt"], geometry = ["wire-coil"], regime = ["turbulent"] }
+equation = "Nu = 0.132 (p_coil/D)^(-0.372) Re^0.72 Pr^0.37"
+function = "inserts.wire_coil_nusselt"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "p_coil", unit = "1", def = "" }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "p_coil", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "Re", min = 3000, note = "NOT stated for the equation: the text puts the Re^0.72 Pr^0.37 dependence above about Re 3000; the tests covered Re 80-90000" }, { on = "Pr", min = 2.8, max = 160, note = "range of the tests (stated)" }, { on = "p_d", min = 1.17, max = 2.68, note = "tested geometry (stated)" }]
+accuracy = "9% for 95% of the experimental data (stated)"
+words_en = "Nusselt wire coil insert helical wire spring heat transfer tube Garcia pitch Prandtl turbulent transition"
+words_it = "Nusselt inserto a filo elicoidale molla scambio termico tubo Garcia passo Prandtl turbolento transizione"
+pitfalls = "The pages do not state a Re range for it; the text places the Re^0.72 Pr^0.37 behaviour above about Re 3000; below Re 500 Nu is below 1.4 times the plain tube."
+source = [
+  { author = "Garcia, Vicente and Viedma", year = 2005, title = "Experimental study of heat transfer enhancement with wire coil inserts in laminar-transitional-turbulent regimes at different Prandtl numbers", ref = "Int. J. Heat Mass Transfer 48 (author copy, UPCT), pp.3-5, eqs 2-8", eq = "wire coil friction and Nusselt", opened = true, via = "rendered pages read by eye" },
+]
+examples = [
+  { inputs = { Re = 10000.0, Pr = 7.0, D = 0.01, p_coil = 0.0186 }, expect = { Nu = 163.30571775033255 }, tol = 1e-09, kind = "by-hand", origin = "eq 8 of Garcia et al. evaluated by hand" },
+]
+
+[[entry]]
+id = "wire-coil-nusselt-garcia-with-wire-diameter"
+title = "Nusselt number, tube with a wire coil insert, with wire diameter e/d and pitch p/d (Garcia et al. 2005)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "regression"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number on the tube diameter" }, { name = "p_d", unit = "1", what = "pitch over tube diameter" }, { name = "e_d", unit = "1", what = "wire diameter over tube diameter" }]
+filters = { quantity = ["nusselt"], geometry = ["wire-coil"], regime = ["turbulent"] }
+equation = "Nu = 0.303 (e_wire/D)^0.12 (p_coil/D)^(-0.377) Re^0.72 Pr^0.37"
+function = "inserts.wire_coil_nusselt_with_wire"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "p_coil", unit = "1", def = "" }, { symbol = "e_wire", unit = "1", def = "" }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "p_coil", min = 1e-09, note = "must be positive" }, { on = "e_wire", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "Re", min = 3000, note = "NOT stated for the equation (see the general equation)" }, { on = "Pr", min = 2.8, max = 160, note = "range of the tests (stated)" }, { on = "p_d", min = 1.17, max = 2.68, note = "stated" }, { on = "e_d", min = 0.0744, max = 0.1011, note = "legends of Fig. 5-6" }]
+accuracy = "not stated for this form; the general equation (p/d only) is 9% for 95% of the data"
+words_en = "Nusselt wire coil insert helical wire spring heat transfer tube Garcia wire diameter pitch Prandtl"
+words_it = "Nusselt inserto a filo elicoidale molla scambio termico tubo Garcia diametro del filo passo Prandtl"
+pitfalls = "Same data as the general equation (e/d has a weak effect); no Re range stated on the pages."
+source = [
+  { author = "Garcia, Vicente and Viedma", year = 2005, title = "Experimental study of heat transfer enhancement with wire coil inserts in laminar-transitional-turbulent regimes at different Prandtl numbers", ref = "Int. J. Heat Mass Transfer 48 (author copy, UPCT), pp.3-5, eqs 2-8", eq = "wire coil friction and Nusselt", opened = true, via = "rendered pages read by eye" },
+]
+examples = [
+  { inputs = { Re = 10000.0, Pr = 7.0, D = 0.01, p_coil = 0.0186, e_wire = 0.001 }, expect = { Nu = 283.48006478279655 }, tol = 1e-09, kind = "by-hand", origin = "eq 7 of Garcia et al. evaluated by hand" },
+]

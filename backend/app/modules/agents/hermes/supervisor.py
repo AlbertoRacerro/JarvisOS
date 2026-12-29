@@ -288,6 +288,10 @@ _HERMES_MATERIALS_READ_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.materials_read", route_id="ai-threads", action_class="READ",
     label="Read the project's material cards and what they miss",
 )
+_HERMES_FORMULAS_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.formulas", route_id="ai-threads", action_class="READ",
+    label="Look up standard formulas and correlations in the engineering library (no project data read)",
+)
 _HERMES_MATERIALS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.materials_act", route_id="ai-threads", action_class="PROPOSE",
     label="Add or change material cards with their source, with Undo",
@@ -506,7 +510,7 @@ for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABIL
                     _HERMES_STUDIO_ACT_CAPABILITY, _HERMES_VERSIONS_READ_CAPABILITY,
                     _HERMES_VERSIONS_ACT_CAPABILITY, _HERMES_ECONOMICS_READ_CAPABILITY,
                     _HERMES_ECONOMICS_ACT_CAPABILITY,
-                    _HERMES_MATERIALS_READ_CAPABILITY, _HERMES_MATERIALS_ACT_CAPABILITY,
+                    _HERMES_MATERIALS_READ_CAPABILITY, _HERMES_MATERIALS_ACT_CAPABILITY, _HERMES_FORMULAS_CAPABILITY,
                     _HERMES_GENERIC_CFD_READ_CAPABILITY, _HERMES_GENERIC_CFD_ACT_CAPABILITY,
                     _HERMES_DESIGN_DATASHEET_READ_CAPABILITY,
                     _HERMES_STRUCTURAL_SCREENING_READ_CAPABILITY,

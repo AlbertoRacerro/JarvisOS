@@ -4,7 +4,7 @@
 
 The rewrite receives the same keyword arguments (registry symbols, SI) and returns the value of the entry's first output.
 The two are compared at 60 points over the validity range of the entry (the example values scaled within the ranges, wide
-where the entry states none). The result is appended to ``data/_checks/<id>.json`` as an ``independent_rewrite_compared``
+where the entry states none). The result is appended to ``entries/_checks/<id>.json`` as an ``independent_rewrite_compared``
 check; ``official`` needs it (see registry.level_problems). Nothing is recorded when the comparison does not pass.
 """
 

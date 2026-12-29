@@ -1,0 +1,88 @@
+# Generated once from a script; edit this file by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Entry lengths of tube flow"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "equations read on the rendered Wikipedia page (which cites Bergman and Incropera 2011 and Cengel); the books themselves were not opened"
+
+[[entry]]
+id = "entry-length-hydrodynamic-laminar"
+title = "Hydrodynamic entry length of laminar tube flow"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "L_e", unit = "m", what = "length over which the velocity profile develops" }]
+filters = { quantity = ["entry-length"], regime = ["laminar"] }
+equation = "L_e = 0.0575 Re D"
+function = "pipe.entry_length_hydrodynamic_laminar"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "Re", max = 2300, note = "laminar" }]
+accuracy = "Constant differs by about 15% between textbooks"
+words_en = "entry length hydrodynamic laminar developing velocity profile fully developed entrance region tube"
+words_it = "lunghezza di ingresso idrodinamica laminare sviluppo profilo di velocita completamente sviluppato imbocco tubo"
+pitfalls = "Texts differ in the constant (0.05, 0.0575, 0.06): expect +-15%."
+source = [
+  { author = "Wikipedia contributors", year = 2026, title = "Entrance length (fluid dynamics)", ref = "en.wikipedia.org, page read 2026-12-29 (PDF rendering)", eq = "L_h = 0.0575 Re D", opened = true, via = "rendered page read by eye; cites Bergman and Incropera 2011" },
+]
+examples = [
+  { inputs = { Re = 1000.0, D = 0.01 }, expect = { L_e = 0.575 }, tol = 1e-09, kind = "exact", origin = "0.0575*1000*0.01 = 0.575 m by hand" },
+]
+
+[[entry]]
+id = "entry-length-thermal-laminar"
+title = "Thermal entry length of laminar tube flow"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "L_t", unit = "m", what = "length over which the temperature profile develops" }]
+filters = { quantity = ["entry-length"], regime = ["laminar"] }
+equation = "L_t = 0.05 Re Pr D"
+function = "pipe.entry_length_thermal_laminar"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "Re", max = 2300, note = "laminar" }]
+accuracy = "not stated in the source read"
+words_en = "entry length thermal laminar developing temperature profile fully developed heat transfer tube Graetz"
+words_it = "lunghezza di ingresso termica laminare sviluppo profilo di temperatura scambio termico tubo"
+pitfalls = "Valid for a constant-temperature wall started at the tube inlet; unheated starting length changes it."
+source = [
+  { author = "Wikipedia contributors", year = 2026, title = "Entrance length (fluid dynamics)", ref = "en.wikipedia.org, page read 2026-12-29 (PDF rendering)", eq = "L_t ~ 0.05 Re Pr D", opened = true, via = "rendered page read by eye; cites Bergman and Incropera 2011" },
+]
+examples = [
+  { inputs = { Re = 1000.0, Pr = 7.0, D = 0.01 }, expect = { L_t = 3.5 }, tol = 1e-09, kind = "exact", origin = "0.05*1000*7*0.01 = 3.5 m by hand" },
+]
+
+[[entry]]
+id = "entry-length-hydrodynamic-turbulent"
+title = "Hydrodynamic entry length of turbulent tube flow"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "L_e", unit = "m", what = "length over which the velocity profile develops" }]
+filters = { quantity = ["entry-length"], regime = ["turbulent"] }
+equation = "L_e = 1.359 D Re^(1/4)"
+function = "pipe.entry_length_hydrodynamic_turbulent"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "Re", min = 4000, note = "turbulent" }]
+accuracy = "not stated in the source read"
+words_en = "entry length turbulent developing velocity profile fully developed entrance region tube"
+words_it = "lunghezza di ingresso idrodinamica turbolenta sviluppo profilo di velocita imbocco tubo"
+pitfalls = "A rule of thumb 10-60 D is also quoted; the correlation gives about 14 D at Re 1e4."
+source = [
+  { author = "Wikipedia contributors", year = 2026, title = "Entrance length (fluid dynamics)", ref = "en.wikipedia.org, page read 2026-12-29 (PDF rendering)", eq = "L_h = 1.359 D Re^(1/4)", opened = true, via = "rendered page read by eye; cites Cengel" },
+]
+examples = [
+  { inputs = { Re = 10000.0, D = 0.01 }, expect = { L_e = 0.1359 }, tol = 1e-09, kind = "exact", origin = "1.359*0.01*(1e4)^0.25 = 0.1359 m by hand" },
+]

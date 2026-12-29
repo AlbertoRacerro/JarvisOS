@@ -1,13 +1,13 @@
 # Engineering library
 
-A tree of standard formulas and correlations (`backend/app/modules/engineering_library/data/<branch>/<leaf>.toml`), found
+A tree of standard formulas and correlations (`backend/app/modules/engineering_library/entries/<branch>/<leaf>.toml`), found
 by words and calculated for the values given. Tool: `jarvis_formulas`. In `jarvis_python`: `import engineering_library as lib`,
 then `lib.calc(id, ...)`, `lib.find(words, known={...})`, `lib.source(id)` (the function itself, to adapt it).
 
 ## One source per formula
 
 An entry is a short Python function (`fns/<module>.py`) and the fields beside it in the TOML file: outputs, inputs (symbols
-from the single variable registry `data/_variables.toml`: one unit and one definition per symbol), `requires` (impossible
+from the single variable registry `entries/_variables.toml`: one unit and one definition per symbol), `requires` (impossible
 inputs), `ranges` (outside: still calculated, with a warning), `basis`, accuracy, source (author, year, title, reference,
 equation, `opened`), English and Italian search words, one pitfall, worked examples (`kind` exact, published or by-hand: the
 expected value never comes from our own function) and recorded checks. The readable `equation` is a text field of the same

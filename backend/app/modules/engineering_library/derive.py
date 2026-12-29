@@ -23,7 +23,8 @@ ALIASES = {
     "inlet_temperature": "T_in", "t_inlet": "T_in", "pressure": "P", "p": "P", "roughness": "eps",
     "epsilon": "eps", "coil_diameter": "Dc", "dc": "Dc", "reynolds": "Re", "re": "Re", "prandtl": "Pr", "pr": "Pr",
     "graetz": "Gz", "gz": "Gz", "ed": "eD", "e_d": "eD", "relative_roughness": "eD", "mu_w": "mu_w", "muw": "mu_w",
-    "fluid": "fluid", "liquid": "fluid", "pressure_drop": "dP", "span": "Lb", "load": "F", "force": "F",
+    "tape_thickness": "delta_t", "thickness": "delta_t", "twist_ratio": "y", "twist": "y", "wire_diameter": "e_wire",
+    "wire_pitch": "p_coil", "fluid": "fluid", "liquid": "fluid", "pressure_drop": "dP", "span": "Lb", "load": "F", "force": "F",
 }
 FLUID_NAMES = {"water": "Water", "acqua": "Water", "air": "Air", "aria": "Air", "ethanol": "Ethanol",
                "etanolo": "Ethanol", "methanol": "Methanol", "glycerol": "Glycerol", "nitrogen": "Nitrogen",

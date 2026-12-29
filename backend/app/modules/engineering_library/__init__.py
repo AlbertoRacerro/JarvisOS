@@ -121,6 +121,13 @@ def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = N
             out["they_differ_by"] = differ + ["(read each title: it states the assumption)"]
         if resolution:
             out["spread_among_valid"] = _spread(lines)
+    if found["ambiguous"]:
+        words = " and ".join(f"'{w}'" for w in found["ambiguous"])
+        out["ambiguous"] = (f"{words} alone does not say which device: wire coil inside a straight tube, helically coiled tube "
+                            "or twisted tape. Entries of all the groups that fit are shown; say which one is meant to narrow it.")
+    left_out = search.not_listed(catalog, found["filters"], set(found["ids"]))
+    if left_out:
+        out["not_listed"] = left_out
     if resolution and resolution.notes:
         out["derived"] = resolution.notes
     if resolution and resolution.errors:

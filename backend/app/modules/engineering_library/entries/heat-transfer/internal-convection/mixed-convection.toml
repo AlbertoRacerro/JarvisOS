@@ -1,0 +1,41 @@
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Mixed convection in laminar tube flow"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "equation read from the rendered page 4 of the Garcia et al. author copy; the Petukhov original and the Rayleigh number definition were not read"
+
+[[entry]]
+id = "nu-laminar-mixed-convection-smooth-tube"
+title = "Nusselt number, laminar flow in a smooth tube with natural convection, uniform heat flux (Petukhov form)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "regression"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number on the tube diameter, laminar flow with buoyancy" }]
+filters = { quantity = ["nusselt", "mixed-convection"], geometry = ["circular-tube"], regime = ["laminar"] }
+equation = "Nu = 4.36 (1 + (Ra/18000)^4)^0.045"
+function = "inserts.laminar_mixed_convection_nusselt"
+inputs = [{ symbol = "Ra", unit = "1", def = "" }]
+requires = [{ on = "Ra", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "not stated; the paper reports good agreement of its smooth-tube data with it for Ra 2e7-3.5e7"
+words_en = "mixed convection natural convection buoyancy laminar smooth tube Nusselt Rayleigh number uniform heat flux horizontal"
+words_it = "convezione mista convezione naturale galleggiamento laminare tubo liscio Nusselt Rayleigh flusso termico uniforme orizzontale"
+pitfalls = "Ra is defined in the source's experimental section, which is not on the pages read; the orientation is not stated there either."
+source = [
+  { author = "Garcia, Vicente and Viedma", year = 2005, title = "Experimental study of heat transfer enhancement with wire coil inserts (smooth tube comparison)", ref = "Int. J. Heat Mass Transfer 48 (author copy), p.4, eq 4", eq = "Petukhov correlation as quoted", opened = true, via = "rendered page read by eye" },
+]
+examples = [
+  { inputs = { Ra = 20000000.0 }, expect = { Nu = 15.4 }, tol = 0.01, kind = "published", origin = "the paper states Nu 15.4 to 17.0 for Ra 2e7 to 3.5e7 (p.4); eq 4 by hand at 2e7 gives 15.41" },
+  { inputs = { Ra = 35000000.0 }, expect = { Nu = 17.0 }, tol = 0.01, kind = "published", origin = "same statement, upper end" },
+]

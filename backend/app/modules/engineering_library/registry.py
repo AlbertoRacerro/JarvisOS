@@ -24,7 +24,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-DATA_DIR = Path(__file__).resolve().parent / "data"
+DATA_DIR = Path(__file__).resolve().parent / "entries"
 CHECKS_DIR = DATA_DIR / "_checks"
 REPO_LEVELS = ("reviewed", "official")
 CHECK_KINDS = ("example_reproduced", "source_read", "independent_rewrite_compared")

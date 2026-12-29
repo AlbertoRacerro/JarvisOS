@@ -46,8 +46,9 @@ FACET_PATTERNS: dict[str, dict[str, str]] = {
         "transition": r"critical reynolds|reynolds critic|transition reynolds|reynolds di transizione|passaggio a turbolen|diventa turbolen|become\w* turbulent",
     },
     "geometry": {
-        "helical-coil": r"elicoidal|serpentin|\bcoil|helic|spiral|tubo curvo|tubazione curva|curved (pipe|tube)",
-        "twisted-tape": r"nastro|twisted|\btape|inserto|\binsert|ritorto|\btorto|swirl",
+        "helical-coil": r"serpentin|coiled (tube|pipe)|helical(ly)? coil|elicoidal|helic|spiral|tubo curvo|tubazione curva|curved (pipe|tube)",
+        "wire-coil": r"\bmoll[ae]\b|\bspring|filo elicoidal|elicoid\w* di filo|wire[- ]?coil|coil insert|helical wire|wire insert|inserto a filo|inserto elicoidal",
+        "twisted-tape": r"nastro|twisted|\btape|ritorto|\btorto|swirl",
         "beam": r"\btrave|\bbeam|mensola|cantilever|appoggiat|supported|incastrat",
     },
     "regime": {
@@ -55,7 +56,12 @@ FACET_PATTERNS: dict[str, dict[str, str]] = {
         "turbulent": r"turbolen|turbulen",
     },
 }
-SPECIAL_GEOMETRIES = ("helical-coil", "twisted-tape")  # an entry for these is offered only when the request names it
+SPECIAL_GEOMETRIES = ("helical-coil", "twisted-tape", "wire-coil")
+GEOMETRY_NAMES = {"helical-coil": "helically coiled tube", "twisted-tape": "twisted tape", "wire-coil": "wire coil",
+                  "beam": "beam", "circular-tube": "circular tube", "fin": "fin"}
+# Words that alone do not say which insert is meant: both groups are shown, and the answer says so.
+AMBIGUOUS = {"coil": ("wire-coil", "helical-coil"), "insert": ("twisted-tape", "wire-coil")}
+AMBIGUOUS_PATTERNS = {"coil": r"\bcoil|\bcoils\b", "insert": r"\binsert|\binserto|\binserti"}  # an entry for these is offered only when the request names it
 ANY = "any"
 
 
@@ -148,12 +154,25 @@ def read_filters(text: str) -> dict[str, list[str]]:
         for value, pattern in patterns.items():
             if re.search(pattern, text):
                 found.setdefault(facet, []).append(value)
+    geometry = found.get("geometry", [])
+    if "wire-coil" in geometry and "helical-coil" in geometry and not re.search(r"serpentin|coiled (tube|pipe)|helical(ly)? coil", text):
+        geometry.remove("helical-coil")  # "filo elicoidale" is the wire, not a coiled tube
+    ambiguous = []
+    if not geometry:
+        for word, values in AMBIGUOUS.items():
+            if re.search(AMBIGUOUS_PATTERNS[word], text):
+                geometry.extend(v for v in values if v not in geometry)
+                ambiguous.append(word)
+        if geometry:
+            found["geometry"] = geometry
+    if ambiguous:
+        found["_ambiguous"] = ambiguous
     if "transition" in found.get("quantity", []):
         found.pop("regime", None)  # "when does it become turbulent" names the regime it asks about, not one it wants
     return found
 
 
-def satisfies(entry: dict[str, Any], wanted: dict[str, list[str]]) -> bool:
+def satisfies(entry: dict[str, Any], wanted: dict[str, list[str]], special_ok: bool = False) -> bool:
     for facet, values in wanted.items():
         have = registry.facet_values(entry, facet)
         if facet == "regime":
@@ -161,9 +180,41 @@ def satisfies(entry: dict[str, Any], wanted: dict[str, list[str]]) -> bool:
                 return False
         elif not set(values) & set(have):
             return False
-    if not set(registry.facet_values(entry, "geometry")) & set(SPECIAL_GEOMETRIES) <= set(wanted.get("geometry", [])):
+    if not special_ok and not set(registry.facet_values(entry, "geometry")) & set(SPECIAL_GEOMETRIES) <= set(wanted.get("geometry", [])):
         return False
     return True
+
+
+def not_listed(catalog: registry.Catalog, wanted: dict[str, list[str]], listed: set[str]) -> list[str]:
+    """One line per reason for entries that give the wanted quantity but were left out by a facet read from the request,
+    so that a wrongly read word cannot hide the right formula."""
+    if "quantity" not in wanted:
+        return []
+    quantity_only = {"quantity": wanted["quantity"]}
+    by_geometry: dict[str, int] = {}
+    by_regime: dict[str, int] = {}
+    for entry_id, entry in catalog.entries.items():
+        if entry_id in listed or not satisfies(entry, quantity_only, special_ok=True):
+            continue
+        geometries = set(registry.facet_values(entry, "geometry")) & set(SPECIAL_GEOMETRIES)
+        if geometries and not geometries <= set(wanted.get("geometry", [])):
+            for name in sorted(geometries):
+                by_geometry[name] = by_geometry.get(name, 0) + 1
+        elif satisfies(entry, {k: v for k, v in wanted.items() if k != "regime"}):
+            for value in registry.facet_values(entry, "regime"):
+                by_regime[value] = by_regime.get(value, 0) + 1
+        else:
+            for value in registry.facet_values(entry, "geometry"):
+                if value not in wanted.get("geometry", []):
+                    by_geometry[value] = by_geometry.get(value, 0) + 1
+    lines = []
+    if by_geometry:
+        names = ", ".join(f"{GEOMETRY_NAMES.get(g, g)} ({n})" for g, n in sorted(by_geometry.items()))
+        lines.append(f"not listed because the request does not name them: {names}")
+    if by_regime:
+        names = ", ".join(f"{r} ({n})" for r, n in sorted(by_regime.items()))
+        lines.append(f"not listed because the request names regime {'/'.join(wanted.get('regime', []))}: {names}")
+    return lines
 
 
 def lexical(idx: Index, item_id: str, query_tokens: list[str]) -> float:
@@ -209,7 +260,8 @@ def match(q: str, *, known_re: float | None = None) -> dict[str, Any]:
         if hit >= 3.0 or (wanted and set(problem.get("formulas", [])) & set(scores) and hit >= 1.5):
             problems.append((hit, problem_id))
     problems.sort(key=lambda item: (-item[0], item[1]))
-    return {"ids": ordered, "problems": [p for _, p in problems], "filters": wanted, "typos": typos,
+    ambiguous = wanted.pop("_ambiguous", [])
+    return {"ids": ordered, "ambiguous": ambiguous, "catalog": idx.catalog, "problems": [p for _, p in problems], "filters": wanted, "typos": typos,
             "tokens": query_tokens}
 
 

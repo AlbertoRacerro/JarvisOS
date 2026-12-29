@@ -1,0 +1,95 @@
+# Generated once from a script; edit this file by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Internal convection in helical (coiled) tubes"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "equations, argument meaning and validity read in the ht 1.2.0 docstrings and code; the original papers were not opened"
+
+[[entry]]
+id = "nu-helical-schmidt"
+title = "Nusselt number, helical coil, Schmidt"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "regression"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number on the inside diameter" }]
+filters = { quantity = ["nusselt"], geometry = ["helical-coil"], regime = ["turbulent"] }
+equation = "Re <= 2.2e4: Nu = 0.023 (1 + 14.8 (1 + D/Dc)(D/Dc)^(1/3)) Re^(0.8 - 0.22 (D/Dc)^0.1) Pr^(1/3); above: Nu = 0.023 (1 + 3.6 (1 - D/Dc)(D/Dc)^0.8) Re^0.8 Pr^(1/3)"
+equation_check = "reader"
+equation_check_note = "piecewise"
+function = "convection.helical_nu_schmidt"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "Dc", unit = "1", def = "" }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "Dc", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "not stated in the source read"
+words_en = "Nusselt helical coil coiled tube serpentine heat transfer coefficient curved pipe turbulent"
+words_it = "Nusselt serpentina elicoidale tubo avvolto coefficiente di scambio tubo curvo turbolento"
+pitfalls = "Good results also at very low curvature; check against Mori-Nakayama and Xin-Ebadian for the spread."
+source = [
+  { author = "Schmidt", year = 1967, title = "Waermeuebergang und Druckverlust in Rohrschlangen", ref = "Chem. Ing. Tech. 39(13):781-789, doi:10.1002/cite.330391302", eq = "Schmidt", opened = true, via = "fluids 1.3.1 docstring and code" },
+  { author = "El-Genk and Schriener", year = 2016, title = "A Review and Correlations for Convection Heat Transfer and Pressure Losses in Toroidal and Helically Coiled Tubes", ref = "Heat Transfer Eng., doi:10.1080/01457632.2016.1194693", eq = "review", opened = true, via = "fluids 1.3.1 docstring and code" },
+]
+examples = [
+  { inputs = { Re = 200000.0, Pr = 0.7, D = 0.01, Dc = 0.2 }, expect = { Nu = 466.2569996832083 }, tol = 1e-09, kind = "published", origin = "ht 1.2.0 docstring example helical_turbulent_Nu_Schmidt(2E5, 0.7, 0.01, .2)" },
+]
+
+[[entry]]
+id = "nu-helical-mori-nakayama"
+title = "Nusselt number, helical coil, Mori-Nakayama"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "regression"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number on the inside diameter" }]
+filters = { quantity = ["nusselt"], geometry = ["helical-coil"], regime = ["turbulent"] }
+equation = "Pr < 1: Nu = Pr/(26.2 (Pr^(2/3) - 0.074)) Re^0.8 (D/Dc)^0.1 (1 + 0.098 (Re (D/Dc)^2)^(-0.2)); Pr >= 1: Nu = Pr^0.4/41 Re^(5/6) (D/Dc)^(1/12) (1 + 0.061 / (Re (D/Dc)^2.5)^(1/6))"
+equation_check = "reader"
+equation_check_note = "piecewise"
+function = "convection.helical_nu_mori_nakayama"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "Dc", unit = "1", def = "" }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "Dc", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "not stated in the source read"
+words_en = "Nusselt helical coil coiled tube serpentine heat transfer coefficient curved pipe turbulent"
+words_it = "Nusselt serpentina elicoidale tubo avvolto coefficiente di scambio tubo curvo turbolento"
+pitfalls = "Applicable for Re (D/Dc)^2 > 0.1; grows without bound at very low curvature."
+source = [
+  { author = "Mori and Nakayama", year = 1967, title = "Study on Forced Convective Heat Transfer in Curved Pipes (turbulent region)", ref = "Int. J. Heat Mass Transfer 10(5):681-695, doi:10.1016/0017-9310(67)90113-5", eq = "Mori-Nakayama", opened = true, via = "ht 1.2.0 docstring and code" },
+  { author = "El-Genk and Schriener", year = 2016, title = "A Review and Correlations for Convection Heat Transfer and Pressure Losses in Toroidal and Helically Coiled Tubes", ref = "Heat Transfer Eng., doi:10.1080/01457632.2016.1194693", eq = "review", opened = true, via = "fluids 1.3.1 docstring and code" },
+]
+examples = [
+  { inputs = { Re = 200000.0, Pr = 0.7, D = 0.01, Dc = 0.2 }, expect = { Nu = 496.2522480663327 }, tol = 1e-09, kind = "published", origin = "ht 1.2.0 docstring example helical_turbulent_Nu_Mori_Nakayama(2E5, 0.7, 0.01, .2)" },
+]
+
+[[entry]]
+id = "nu-helical-xin-ebadian"
+title = "Nusselt number, helical coil, Xin-Ebadian"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "regression"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number on the inside diameter" }]
+filters = { quantity = ["nusselt"], geometry = ["helical-coil"], regime = ["turbulent"] }
+equation = "Nu = 0.00619 Re^0.92 Pr^0.4 (1 + 3.455 D/Dc)"
+function = "convection.helical_nu_xin_ebadian"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "Dc", unit = "1", def = "" }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "Dc", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "Pr", min = 0.7, max = 5, note = "ht docstring" }, { on = "Di_Dc", min = 0.0267, max = 0.0884, note = "ht docstring" }]
+accuracy = "not stated in the source read"
+words_en = "Nusselt helical coil coiled tube serpentine heat transfer coefficient curved pipe turbulent"
+words_it = "Nusselt serpentina elicoidale tubo avvolto coefficiente di scambio tubo curvo turbolento"
+pitfalls = "Developed with data for 0.7<Pr<5 and 0.0267<D/Dc<0.0884."
+source = [
+  { author = "Xin and Ebadian", year = 1997, title = "The Effects of Prandtl Numbers on Local and Average Convective Heat Transfer Characteristics in Helical Pipes", ref = "J. Heat Transfer 119(3):467-473, doi:10.1115/1.2824120", eq = "Xin-Ebadian", opened = true, via = "ht 1.2.0 docstring and code" },
+  { author = "El-Genk and Schriener", year = 2016, title = "A Review and Correlations for Convection Heat Transfer and Pressure Losses in Toroidal and Helically Coiled Tubes", ref = "Heat Transfer Eng., doi:10.1080/01457632.2016.1194693", eq = "review", opened = true, via = "fluids 1.3.1 docstring and code" },
+]
+examples = [
+  { inputs = { Re = 200000.0, Pr = 0.7, D = 0.01, Dc = 0.2 }, expect = { Nu = 474.11413424344755 }, tol = 1e-09, kind = "published", origin = "ht 1.2.0 docstring example helical_turbulent_Nu_Xin_Ebadian(2E5, 0.7, 0.01, .2)" },
+]

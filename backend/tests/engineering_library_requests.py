@@ -52,9 +52,30 @@ REQUESTS: list[tuple[str, set[str]]] = [
     ("ok dunque, dittatura: tubo da dieci millimetri, acqua che scorre piano, laminare, voglio il coefficiente di scambio con flusso costante", {"nu-laminar-const-heat-flux"}),
 ]
 
+# Inserts (written before the search rules were touched for them; first-run result is reported separately)
+INSERT_REQUESTS: list[tuple[str, set[str]]] = [
+    ("Nusselt number in a tube with a twisted tape, laminar", {"twisted-tape-laminar-nusselt-uwt", "twisted-tape-laminar-nusselt-uhf-local"}),
+    ("pressure drop of a tube with a twisted tape insert, Re 20000", {"twisted-tape-turbulent-friction"}),
+    ("perdita di carico con nastro ritorto nel tubo, flusso turbolento", {"twisted-tape-turbulent-friction"}),
+    ("ho un nastro ritorto, mezzo giro ogni 3 diametri, come calcolo lo scambio termico in laminare", {"twisted-tape-laminar-nusselt-uwt", "twisted-tape-laminar-nusselt-uhf-local"}),
+    ("fattore di attrito laminare con inserto a nastro ritorto Manglik", {"twisted-tape-laminar-friction"}),
+    ("wire coil insert friction factor", {"wire-coil-friction-garcia"}),
+    ("inserto a molla nel tubo, Nusselt", {"wire-coil-nusselt-garcia", "wire-coil-nusselt-garcia-with-wire-diameter"}),
+    ("filo elicoidale dentro il tubo: perdita di carico", {"wire-coil-friction-garcia"}),
+    ("coil insert heat transfer in a straight tube", {"wire-coil-nusselt-garcia", "wire-coil-nusselt-garcia-with-wire-diameter"}),
+    ("spring insert pressure drop turbolento", {"wire-coil-friction-garcia"}),
+    ("serpentina: Nusselt in flusso turbolento", {"nu-helical-schmidt", "nu-helical-mori-nakayama", "nu-helical-xin-ebadian"}),
+    ("coiled tube friction factor turbulent", {"helical-fd-turbulent-schmidt", "helical-fd-turbulent-mori-nakayama"}),
+    ("quale inserto aumenta di piu lo scambio in un tubo, nastro o molla", {"twisted-tape-laminar-nusselt-uwt", "wire-coil-nusselt-garcia"}),
+    ("natural convection effect on laminar Nusselt in a horizontal tube", {"nu-laminar-mixed-convection-smooth-tube"}),
+    ("convezione mista in un tubo liscio, laminare", {"nu-laminar-mixed-convection-smooth-tube"}),
+    ("efficienza di un'aletta sottile", {"fin-efficiency-thin-strip"}),
+    ("thin fin efficiency tanh", {"fin-efficiency-thin-strip"}),
+]
+
 NOT_IN_LIBRARY = [
-    "twisted tape insert Nusselt Manglik Bergles",
-    "nastro ritorto in un tubo, aumento dello scambio",
+    "heat of vaporisation of ethanol at 60 C",
+    "perdita di carico di una valvola a sfera completamente aperta",
     "deflection of a cantilever beam",
     "what is the capital of France",
 ]

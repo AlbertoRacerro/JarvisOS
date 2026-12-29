@@ -1,0 +1,147 @@
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Tube with a twisted tape insert"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "equations read from the rendered pages (Yang et al. 2020 pp.10-11; thesis p.20; OSTI report p.7; Dewan et al. p.12); the original Manglik-Bergles papers were not opened. Re-derived: friction in swirl variables f_s = f/(phi^2 k^3), Re_s = Re phi k, k^2 = 1 + (pi/2y)^2 gives f_s Re_s = 15.767 psi^2 (...)^(1/6), so the thesis eq 1.4 (psi to the power 1) is a misprint and psi squared (Yang eq 9) is right; with delta = 0 and y -> infinity the half tube is a semicircular duct (f Re = 15.767 on its hydraulic diameter D/psi)"
+
+[[entry]]
+id = "twisted-tape-laminar-friction"
+title = "Friction factor and pressure drop, laminar flow in a tube with a twisted tape (Manglik-Bergles 1993a)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "f_F", unit = "1", what = "FANNING friction factor on the tube inside diameter and the EMPTY-tube velocity" }, { name = "f_D", unit = "1", what = "Darcy friction factor, 4 f_F, same basis" }, { name = "Sw", unit = "1", what = "swirl parameter" }, { name = "dP", unit = "Pa", what = "pressure drop over L, only when rho, u and L are given" }]
+filters = { quantity = ["friction-factor", "pressure-drop"], geometry = ["twisted-tape"], regime = ["laminar"] }
+equation = "f_F = 15.767 psi^2 (1 + 1e-6 Sw^2.55)^(1/6) phi (1 + (pi/(2 y))^2) / Re ; Sw = Re phi sqrt((1 + (pi/(2 y))^2)/y) ; phi = pi/(pi - 4 delta_t/D) ; psi = (pi + 2 - 2 delta_t/D)/(pi - 4 delta_t/D)"
+function = "inserts.twisted_tape_laminar_friction"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "y", unit = "1", def = "" }, { symbol = "delta_t", unit = "1", def = "" }, { symbol = "rho", unit = "1", def = "", optional = true }, { symbol = "u", unit = "1", def = "", optional = true }, { symbol = "L", unit = "1", def = "", optional = true }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "y", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "Sw", min = 300, max = 1400, note = "stated range of the correlation (Yang et al., Manglik and Bergles 1993a)" }]
+accuracy = "within +-10% of data for the friction factor (thesis); Sw 300-1400; outside it still calculated and flagged"
+words_en = "friction factor pressure drop laminar twisted tape insert swirl Manglik Bergles tube viscous flow Fanning Darcy"
+words_it = "fattore di attrito perdita di carico laminare nastro ritorto inserto swirl Manglik Bergles tubo flusso viscoso Fanning Darcy"
+pitfalls = "Re and u are those of the EMPTY tube; the factor is FANNING (f_D = 4 f_F is also returned); y is the length of a half turn over D."
+source = [
+  { author = "Yang, Zhang, Tang and others", year = 2020, title = "Heat transfer with twisted tapes (FLiBe, water, lubricating oil)", ref = "Front. Energy Res. 8:178, doi:10.3389/fenrg.2020.00178 (open access), pp.10-11, eqs 9-14", eq = "Manglik-Bergles 1993a, eqs 9-14", opened = true, via = "rendered pages read by eye" },
+  { author = "Doctoral thesis (University of Cincinnati)", year = 2008, title = "Swirl flow and laminar heat transfer in tubes with twisted-tape inserts", ref = "OhioLINK ucin1029525889, PDF p.20, eqs 1.2-1.6", eq = "same correlation in swirl variables; Hong-Bergles 1976 local Nusselt", opened = true, via = "rendered page read by eye" },
+  { author = "Manglik and Bergles", year = 1993, title = "Heat transfer and pressure drop correlations for twisted-tape inserts in isothermal tubes: Part I - Laminar flows", ref = "J. Heat Transfer 115(4):881-889", eq = "named by the sources; paper not opened", opened = true, via = "not opened (read through the two sources above)" },
+]
+examples = [
+  { inputs = { Re = 1000.0, D = 0.01, y = 3.0, delta_t = 0.0005 }, expect = { f_F = 0.10270551780362878, Sw = 696.0139754474261 }, tol = 1e-09, kind = "by-hand", origin = "eq 9 of Yang et al. evaluated by hand (phi = pi/(pi - 4 delta/D), psi = (pi + 2 - 2 delta/D)/(pi - 4 delta/D))" },
+  { inputs = { Re = 100.0, D = 0.01, y = 1000000000000.0, delta_t = 0.0 }, expect = { f_F = 0.4223229231179427 }, tol = 1e-06, kind = "exact", origin = "limit y -> infinity, zero thickness: the tape is a plain divider and each half is a semicircular duct with f Re = 15.767 on its hydraulic diameter, i.e. 15.767 ((pi + 2)/pi)^2 on D, by hand" },
+  { inputs = { Re = 1000.0, D = 0.01, y = 3.0, delta_t = 0.0005, rho = 1000.0, u = 0.1, L = 1.5 }, expect = { dP = 308.11655341088635 }, tol = 1e-09, kind = "by-hand", origin = "dP = 4 f_F (L/D) rho u^2/2 by hand" },
+]
+
+[[entry]]
+id = "twisted-tape-laminar-nusselt-uwt"
+title = "Mean Nusselt number, laminar flow in a tube with a twisted tape, uniform wall temperature (Manglik-Bergles 1993a)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "mean Nusselt number on the tube inside diameter, h D / k" }, { name = "Sw", unit = "1", what = "swirl parameter" }, { name = "Gz", unit = "1", what = "Graetz number of this correlation, m cp/(k L)" }]
+filters = { quantity = ["nusselt"], geometry = ["twisted-tape"], regime = ["laminar"] }
+equation = "Nu = 4.612 (((1 + 0.0951 Gz^0.894)^2.5 + 6.413e-9 (Sw Pr^0.391)^3.835)^2)^0.1 mu_ratio^0.14 ; Gz = (pi/4) Re Pr D/L ; Sw = Re phi sqrt((1 + (pi/(2 y))^2)/y) ; phi = pi/(pi - 4 delta_t/D)"
+function = "inserts.twisted_tape_laminar_nusselt"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "L", unit = "1", def = "" }, { symbol = "y", unit = "1", def = "" }, { symbol = "delta_t", unit = "1", def = "" }, { symbol = "mu_ratio", unit = "1", def = "", default = 1.0 }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "L", min = 1e-09, note = "must be positive" }, { on = "y", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "Sw", min = 300, max = 1400, note = "stated range (Yang et al., Manglik and Bergles 1993a)" }]
+accuracy = "not stated in the pages read; Sw 300-1400. The Ra term of the source is left out (free convection negligible when Gr << Sw^2)"
+words_en = "Nusselt laminar twisted tape insert uniform wall temperature mean heat transfer swirl Manglik Bergles tube"
+words_it = "Nusselt laminare nastro ritorto inserto temperatura di parete uniforme scambio medio swirl Manglik Bergles tubo"
+pitfalls = "Re is the empty-tube Reynolds number; this Gz = (pi/4) Re Pr D/L is not the plain Graetz number; buoyancy term omitted (Gr << Sw^2)."
+source = [
+  { author = "Yang, Zhang, Tang and others", year = 2020, title = "Heat transfer with twisted tapes (FLiBe, water, lubricating oil)", ref = "Front. Energy Res. 8:178, doi:10.3389/fenrg.2020.00178 (open access), pp.10-11, eqs 9-14", eq = "Manglik-Bergles 1993a, eqs 9-14", opened = true, via = "rendered pages read by eye" },
+  { author = "Doctoral thesis (University of Cincinnati)", year = 2008, title = "Swirl flow and laminar heat transfer in tubes with twisted-tape inserts", ref = "OhioLINK ucin1029525889, PDF p.20, eqs 1.2-1.6", eq = "same correlation in swirl variables; Hong-Bergles 1976 local Nusselt", opened = true, via = "rendered page read by eye" },
+]
+examples = [
+  { inputs = { Re = 1000.0, Pr = 7.0, D = 0.01, L = 1.5, y = 3.0, delta_t = 0.0005 }, expect = { Nu = 28.78886403356474, Sw = 696.0139754474261 }, tol = 1e-09, kind = "by-hand", origin = "eq 10 of Yang et al. (buoyancy term left out) evaluated by hand" },
+  { inputs = { Re = 1.0, Pr = 1.0, D = 0.01, L = 1000000.0, y = 1000000000000.0, delta_t = 0.0 }, expect = { Nu = 4.612 }, tol = 1e-05, kind = "exact", origin = "limit: no swirl, zero thickness, Gz -> 0 gives the constant 4.612 of the semicircular-duct solution, as stated by Yang et al." },
+]
+
+[[entry]]
+id = "twisted-tape-laminar-nusselt-uhf-local"
+title = "Local Nusselt number, laminar flow in a tube with a twisted tape, uniform heat flux (Hong-Bergles 1976)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "regression"
+gives = [{ name = "Nu_z", unit = "1", what = "axially LOCAL Nusselt number (not the mean)" }]
+filters = { quantity = ["nusselt"], geometry = ["twisted-tape"], regime = ["laminar"] }
+equation = "Nu_z = 5.172 (1 + 5.484e-3 Pr^0.7 (Re/y)^1.25)^(1/2)"
+function = "inserts.twisted_tape_uhf_local_nusselt"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "y", unit = "1", def = "" }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "y", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "not stated in the page read"
+words_en = "Nusselt laminar twisted tape uniform heat flux local Hong Bergles electric heating swirl"
+words_it = "Nusselt laminare nastro ritorto flusso termico uniforme locale Hong Bergles riscaldamento elettrico swirl"
+pitfalls = "LOCAL value, not a mean; the thesis does not define Re here (taken as the empty-tube Reynolds number); no range stated."
+source = [
+  { author = "Doctoral thesis (University of Cincinnati)", year = 2008, title = "Swirl flow and laminar heat transfer in tubes with twisted-tape inserts", ref = "OhioLINK ucin1029525889, PDF p.20, eqs 1.2-1.6", eq = "same correlation in swirl variables; Hong-Bergles 1976 local Nusselt", opened = true, via = "rendered page read by eye" },
+  { author = "Hong and Bergles", year = 1976, title = "Augmentation of laminar flow heat transfer in tubes by means of twisted-tape inserts", ref = "J. Heat Transfer 98(2):251-256", eq = "named by the thesis; paper not opened", opened = true, via = "not opened" },
+]
+examples = [
+  { inputs = { Re = 1000.0, Pr = 7.0, y = 3.0 }, expect = { Nu_z = 29.026634686650418 }, tol = 1e-09, kind = "by-hand", origin = "eq 1.6 of the thesis evaluated by hand" },
+]
+
+[[entry]]
+id = "twisted-tape-turbulent-friction"
+title = "Friction factor and pressure drop, turbulent flow in a tube with a twisted tape (Manglik-Bergles 1993b)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "f_D", unit = "1", what = "DARCY friction factor on the tube inside diameter and the empty-tube velocity" }, { name = "f_F", unit = "1", what = "Fanning friction factor, f_D/4" }, { name = "dP", unit = "Pa", what = "pressure drop over L, only when rho, u and L are given" }]
+filters = { quantity = ["friction-factor", "pressure-drop"], geometry = ["twisted-tape"], regime = ["turbulent"] }
+equation = "f_D = 0.3164 Re^(-0.25) phi^1.75 psi^1.25 (1 + 2.752/y^1.29) ; phi = pi/(pi - 4 delta_t/D) ; psi = (pi + 2 - 2 delta_t/D)/(pi - 4 delta_t/D)"
+function = "inserts.twisted_tape_turbulent_friction"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "y", unit = "1", def = "" }, { symbol = "delta_t", unit = "1", def = "" }, { symbol = "rho", unit = "1", def = "", optional = true }, { symbol = "u", unit = "1", def = "", optional = true }, { symbol = "L", unit = "1", def = "", optional = true }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "y", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "Re", min = 10000, note = "stated range (OSTI report, Manglik and Bergles 1993b)" }]
+accuracy = "not stated in the pages read; Re > 10000. The review states that this pair of correlations describes most friction data within 10% for laminar, transitional and turbulent flows"
+words_en = "friction factor pressure drop turbulent twisted tape insert Manglik Bergles tube swirl Darcy"
+words_it = "fattore di attrito perdita di carico turbolento nastro ritorto inserto Manglik Bergles tubo swirl Darcy"
+pitfalls = "DARCY here (the laminar tape entry gives Fanning); y is the ratio of the 180-degree pitch to D, though the source text calls it 'the twist pitch'."
+source = [
+  { author = "Manglik and Bergles (as given in an OSTI report)", year = 2020, title = "Twisted-tape inserts: Nek5000 study", ref = "OSTI 3021341, PDF p.7, eqs 3a-3d", eq = "Manglik-Bergles 1993b, Darcy", opened = true, via = "rendered page read by eye" },
+  { author = "Dewan, Mahanta, Raju and Kumar", year = 2004, title = "Review of passive heat transfer augmentation techniques", ref = "Proc. IMechE Part A 218:509-527, p.12", eq = "same correlation with 0.079 (Fanning) = 0.3164/4", opened = true, via = "rendered page read by eye" },
+]
+examples = [
+  { inputs = { Re = 20000.0, D = 0.01, y = 3.0, delta_t = 0.0005 }, expect = { f_D = 0.09758957417390582 }, tol = 1e-09, kind = "by-hand", origin = "eq 3a of the OSTI report evaluated by hand; the review (0.079 Fanning) gives the same value / 4" },
+  { inputs = { Re = 20000.0, D = 0.01, y = 1000000000000.0, delta_t = 0.0 }, expect = { f_D = 0.04925084861680485 }, tol = 1e-09, kind = "exact", origin = "limit y -> infinity, zero thickness: Blasius times the blockage factor psi^1.25, by hand" },
+]
+
+[[entry]]
+id = "twisted-tape-turbulent-nusselt"
+title = "Mean Nusselt number, turbulent flow in a tube with a twisted tape (Manglik-Bergles 1993b)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number on the tube inside diameter" }]
+filters = { quantity = ["nusselt"], geometry = ["twisted-tape"], regime = ["turbulent"] }
+equation = "Nu = 0.023 Re^0.8 Pr^0.4 phi^0.8 psi^0.2 mu_ratio^n (1 + 0.769/y) ; n = 0.3 - 0.12 heating ; phi = pi/(pi - 4 delta_t/D) ; psi = (pi + 2 - 2 delta_t/D)/(pi - 4 delta_t/D)"
+function = "inserts.twisted_tape_turbulent_nusselt"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "y", unit = "1", def = "" }, { symbol = "delta_t", unit = "1", def = "" }, { symbol = "mu_ratio", unit = "1", def = "", default = 1.0 }, { symbol = "heating", unit = "1", def = "", default = 1.0 }]
+requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "y", min = 1e-09, note = "must be positive" }]
+ranges = [{ on = "Re", min = 10000, note = "stated (OSTI report)" }, { on = "Pr", min = 3.5, note = "stated (OSTI report)" }]
+accuracy = "not stated in the pages read"
+words_en = "Nusselt turbulent twisted tape insert Manglik Bergles heat transfer tube swirl liquid heating cooling"
+words_it = "Nusselt turbolento nastro ritorto inserto Manglik Bergles scambio termico tubo swirl liquido riscaldamento raffreddamento"
+pitfalls = "mu_ratio = bulk over wall viscosity, exponent 0.18 heating / 0.3 cooling; y is the 180-degree pitch over D."
+source = [
+  { author = "Manglik and Bergles (as given in an OSTI report)", year = 2020, title = "Twisted-tape inserts: Nek5000 study", ref = "OSTI 3021341, PDF p.7, eqs 3b-3d", eq = "Manglik-Bergles 1993b", opened = true, via = "rendered page read by eye" },
+  { author = "Dewan, Mahanta, Raju and Kumar", year = 2004, title = "Review of passive heat transfer augmentation techniques", ref = "Proc. IMechE Part A 218:509-527, p.12", eq = "same correlation, n = 0.18 heating and 0.3 cooling", opened = true, via = "rendered page read by eye" },
+]
+examples = [
+  { inputs = { Re = 20000.0, Pr = 7.0, D = 0.01, y = 3.0, delta_t = 0.0005, mu_ratio = 0.8 }, expect = { Nu = 195.84074178931837 }, tol = 1e-09, kind = "by-hand", origin = "eqs 3b-3d of the OSTI report evaluated by hand" },
+  { inputs = { Re = 20000.0, Pr = 7.0, D = 0.01, y = 1000000000000.0, delta_t = 0.0 }, expect = { Nu = 152.53889896159987 }, tol = 1e-09, kind = "exact", origin = "limit y -> infinity, zero thickness: Dittus-Boelter times the blockage factor psi^0.2, by hand" },
+]
