@@ -1,0 +1,267 @@
+"""Finding entries: structured filters first, then keyword ranking with synonyms in English and Italian.
+
+No embedding model. The filters (what is wanted, geometry, regime) are read from the request with phrase patterns after a
+light typo correction against the vocabulary of the library; an entry must satisfy every filter the request names. The
+filter decides what is shown, not a number: everything that applies is listed (one line each, best first). A request
+that matches a whole large branch gets the sub-branches with counts instead, and anything not shown is counted.
+"""
+
+from __future__ import annotations
+
+import difflib
+import math
+import re
+import unicodedata
+from functools import lru_cache
+from typing import Any
+
+from . import registry
+
+BROAD = 24  # more matching entries than this: show the branches, with counts, instead of one line each
+STOPWORDS = frozenset(
+    "a an the of for in on at to is are be it its and or with without from by as per how do does what which can i we "
+    "you my me our this that there them these those need want find calculate compute give show get please "
+    "il lo la i gli le un uno una di da del dello della dei degli delle in su per con senza tra fra e o ed che "
+    "come cosa quale quali mi ci vorrei voglio devo posso serve servono calcolare calcola calcolo trovare trova "
+    "trovami dammi fammi fai dimmi sapere nel nella nei nelle sul sulla sui sulle al alla ai alle ho ha hanno "
+    "sono questo questa questi queste quello quella piu poi allora ecco cioe tipo diciamo praticamente".split())
+
+FACET_PATTERNS: dict[str, dict[str, str]] = {
+    "quantity": {
+        "friction-factor": r"fattor\w* d\w* attrit|friction factor|\battrit|\bfriction|colebrook|haaland|moody|darcy|fanning|swamee|blasius|mcadams|nikuradse",
+        "pressure-drop": r"perdit\w* d\w* (carico|pression)|pressure (drop|loss)|caduta d\w* pression|head loss|delta ?p\b|\bdp\b|cadut\w* d\w* pression|perdit\w* (continue|distribuit)|pressure losses",
+        "loss-coefficient": r"minor loss|perdit\w* (concentrat|localizzat)|loss coefficient|coefficient\w* d\w* perdit|valvol|raccord|\bfitting|gomit|\bbend|elbow|curva a|restringiment|contraction|allargament|espansion|expansion|imbocc|entrance|sbocc|\bexit\b|riduzion\w* d\w* sezion|variazion\w* d\w* sezion",
+        "nusselt": r"nusselt|scambio termic|heat transfer|coefficient\w* d\w* (scambio|film|convezion)|convezion|convection|\bhtc\b|film coefficient|riscald|raffredd|\bheating|\bcooling|scambiat|trasferimento di calore",
+        "entry-length": r"lunghezza d\w* (ingresso|imbocco|sviluppo)|entry length|entrance length|entrance region|sviluppo (idrodinamico|termico)|fully developed|completamente sviluppat|hydrodynamic|developing|tratto d\w* (ingresso|imbocco)",
+        "dimensionless": r"reynolds|prandtl|graetz|dean number|numero di (reynolds|prandtl|graetz|dean)|\bdean\b|adimension|dimensionless",
+        "npsh": r"npsh|cavitaz|cavitat|aspirazion|\bsuction|battente|prevalenza netta",
+        "vapour-pressure": r"pression\w* d\w* vapor|tension\w* d\w* vapor|vapou?r pressure|antoine|saturazion|saturation|ebollizion|boiling",
+        "deflection": r"\bfreccia|deflection|inflession|deflession|abbassament|\bflessione|\bsag\b",
+        "stress": r"tension\w* (di |da )?flession|bending stress|\bstress\b|sforz|sollecitazion|\bsigma\b|navier",
+        "section-property": r"momento d\w* inerzia|second moment|moment of inertia|modulo di resistenza|section modulus|\binerzia",
+        "agitator-power": r"potenza (di |dell\w* )?(agitaz|miscel|girante)|agitat|miscelat|mixer|stirred|\bmixing|rushton|power number|numero di potenza|girante|impeller|mescolat|turbina",
+        "jacket": r"camicia|jacket|mantello",
+        "heat-duty": r"temperatur\w* d\w* uscita|outlet temp|exit temp|temperatura finale|potenza termica|heat duty|\bduty\b|bilancio (di )?(energia|entalpic)|energy balance|\bntu\b|quanto (si )?(scald|riscald)|scalda|isoterm|how (hot|warm)|leaving|\bleaves\b|\besce\b|escono|in uscita",
+        "fouling": r"foul|sporc|incrostaz|\bdeposit",
+        "transition": r"critical reynolds|reynolds critic|transition reynolds|reynolds di transizione|passaggio a turbolen|diventa turbolen|become\w* turbulent",
+    },
+    "geometry": {
+        "helical-coil": r"elicoidal|serpentin|\bcoil|helic|spiral|tubo curvo|tubazione curva|curved (pipe|tube)",
+        "twisted-tape": r"nastro|twisted|\btape|inserto|\binsert|ritorto|\btorto|swirl",
+        "beam": r"\btrave|\bbeam|mensola|cantilever|appoggiat|supported|incastrat",
+    },
+    "regime": {
+        "laminar": r"laminar",
+        "turbulent": r"turbolen|turbulen",
+    },
+}
+SPECIAL_GEOMETRIES = ("helical-coil", "twisted-tape")  # an entry for these is offered only when the request names it
+ANY = "any"
+
+
+def normalize(text: str) -> str:
+    text = unicodedata.normalize("NFKD", str(text).lower())
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9\s]+", " ", text.replace("'", " "))
+
+
+def stem(token: str) -> str:
+    if len(token) > 5 and token.endswith(("zione", "zioni")):
+        return token[:-5]
+    if len(token) > 4 and token.endswith(("ing", "ies")):
+        token = token[:-3]
+    elif len(token) > 3 and token.endswith("es"):
+        token = token[:-2]
+    elif len(token) > 3 and token.endswith("s"):
+        token = token[:-1]
+    if len(token) > 4 and token[-1] in "aeio":
+        token = token[:-1]
+    if len(token) > 4 and token[-1] in "aeio":
+        token = token[:-1]
+    return token
+
+
+def tokens(text: str) -> list[str]:
+    return [stem(t) for t in normalize(text).split() if t and t not in STOPWORDS and not t.isdigit() and len(t) > 1]
+
+
+def entry_text(entry: dict[str, Any]) -> str:
+    gives = " ".join(f"{item['name']} {item['what']}" for item in entry.get("gives", []))
+    parts = [entry["title"], entry["title"], str(entry.get("words_en", "")), str(entry.get("words_it", "")),
+             entry["id"].replace("-", " "), gives, entry.get("branch", "").replace("/", " ").replace("-", " ")]
+    return " ".join(parts)
+
+
+class Index:
+    """Everything the ranking needs, built once from the catalog."""
+
+    def __init__(self, catalog: registry.Catalog) -> None:
+        self.catalog = catalog
+        self.bags: dict[str, set[str]] = {}
+        self.title_bags: dict[str, set[str]] = {}
+        self.df: dict[str, int] = {}
+        for item_id, item in {**catalog.entries, **catalog.problems}.items():
+            bag = set(tokens(entry_text(item) if item_id in catalog.entries else problem_text(item)))
+            self.bags[item_id] = bag
+            self.title_bags[item_id] = set(tokens(item["title"]))
+            for token in bag:
+                self.df[token] = self.df.get(token, 0) + 1
+        facet_words = [w for patterns in FACET_PATTERNS.values() for p in patterns.values()
+                       for w in re.findall(r"[a-z]{5,}", p)]
+        self.vocabulary = sorted(set(self.df) | {stem(w) for w in facet_words})
+        self.raw_vocabulary = sorted({w for item in {**catalog.entries, **catalog.problems}.values()
+                                      for w in normalize(entry_text(item) if "equation" in item else problem_text(item)).split()
+                                      if len(w) > 3} | set(facet_words))
+        self.total = max(len(self.bags), 1)
+
+    def idf(self, token: str) -> float:
+        return math.log(1.0 + self.total / (1 + self.df.get(token, 0)))
+
+
+def problem_text(problem: dict[str, Any]) -> str:
+    return " ".join([problem["title"], problem["title"], str(problem.get("words_en", "")), str(problem.get("words_it", "")),
+                     problem["id"].replace("-", " ")])
+
+
+@lru_cache(maxsize=1)
+def index() -> Index:
+    return Index(registry.load())
+
+
+def correct_typos(text: str, idx: Index) -> tuple[str, list[str]]:
+    """Replace a word that is not in the vocabulary by its nearest word (ratio >= 0.8), only for words of 5+ letters."""
+    fixed, changes = [], []
+    known = set(idx.raw_vocabulary)
+    for word in normalize(text).split():
+        if len(word) >= 5 and word not in known and word not in STOPWORDS and not word.isdigit():
+            near = difflib.get_close_matches(word, idx.raw_vocabulary, n=1, cutoff=0.8)
+            if near:
+                changes.append(f"{word}->{near[0]}")
+                word = near[0]
+        fixed.append(word)
+    return " ".join(fixed), changes
+
+
+def read_filters(text: str) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {}
+    for facet, patterns in FACET_PATTERNS.items():
+        for value, pattern in patterns.items():
+            if re.search(pattern, text):
+                found.setdefault(facet, []).append(value)
+    if "transition" in found.get("quantity", []):
+        found.pop("regime", None)  # "when does it become turbulent" names the regime it asks about, not one it wants
+    return found
+
+
+def satisfies(entry: dict[str, Any], wanted: dict[str, list[str]]) -> bool:
+    for facet, values in wanted.items():
+        have = registry.facet_values(entry, facet)
+        if facet == "regime":
+            if not have or not (ANY in have or set(values) & set(have)):
+                return False
+        elif not set(values) & set(have):
+            return False
+    if not set(registry.facet_values(entry, "geometry")) & set(SPECIAL_GEOMETRIES) <= set(wanted.get("geometry", [])):
+        return False
+    return True
+
+
+def lexical(idx: Index, item_id: str, query_tokens: list[str]) -> float:
+    bag, title = idx.bags[item_id], idx.title_bags[item_id]
+    return sum(idx.idf(t) * (1.5 if t in title else 1.0) for t in set(query_tokens) if t in bag)
+
+
+def facet_only_query(query_tokens: list[str], text: str, wanted: dict[str, list[str]]) -> bool:
+    return bool(wanted)
+
+
+def match(q: str, *, known_re: float | None = None) -> dict[str, Any]:
+    """Entries and problem types that apply to the request, best first, with how the request was read."""
+    idx = index()
+    text, typos = correct_typos(q, idx)
+    wanted = read_filters(text)
+    query_tokens = tokens(text)
+    scores: dict[str, float] = {}
+    for entry_id, entry in idx.catalog.entries.items():
+        score = lexical(idx, entry_id, query_tokens)
+        if wanted:
+            if not satisfies(entry, wanted):
+                continue
+            score += 1.0
+        else:
+            if score <= 0:
+                continue
+            score += 0.0
+        scores[entry_id] = score
+    if not wanted and scores:
+        top = max(scores.values())
+        floor = max(1.2, 0.45 * top)
+        scores = {k: v for k, v in scores.items() if v >= floor}
+    if known_re is not None:
+        for entry_id in scores:
+            for item in idx.catalog.entries[entry_id].get("ranges", []):
+                if item["on"] == "Re" and (item.get("min", -1e99) <= known_re <= item.get("max", 1e99)):
+                    scores[entry_id] += 0.5
+    ordered = sorted(scores, key=lambda k: (-scores[k], k))
+    problems = []
+    for problem_id, problem in idx.catalog.problems.items():
+        hit = lexical(idx, problem_id, query_tokens)
+        if hit >= 3.0 or (wanted and set(problem.get("formulas", [])) & set(scores) and hit >= 1.5):
+            problems.append((hit, problem_id))
+    problems.sort(key=lambda item: (-item[0], item[1]))
+    return {"ids": ordered, "problems": [p for _, p in problems], "filters": wanted, "typos": typos,
+            "tokens": query_tokens}
+
+
+def branch_counts(ids: list[str]) -> list[dict[str, Any]]:
+    counts: dict[str, int] = {}
+    for entry_id in ids:
+        branch = registry.load().entries[entry_id]["branch"]
+        counts[branch] = counts.get(branch, 0) + 1
+    return [{"branch": b, "entries": n} for b, n in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
+
+
+def suggest(text: str) -> dict[str, Any]:
+    """Branches and problem types that match a user message; ``{}`` when nothing does. No model, no unit library."""
+    idx = index()
+    fixed, _ = correct_typos(text, idx)
+    found = match(fixed)
+    if not found["filters"]:
+        # without a structured hint, a single weak word must not trigger: ask for two stems on one entry
+        strong = [i for i in found["ids"] if lexical(idx, i, found["tokens"]) >= 2.4]
+        found["ids"] = strong
+        found["problems"] = found["problems"][:3]
+    if not found["ids"] and not found["problems"]:
+        return {}
+    catalog = registry.load()
+    return {
+        "branches": [{**row, "line": catalog.entries[next(i for i in found["ids"] if catalog.entries[i]["branch"] == row["branch"])]["branch_title"],
+                      "open": f"jarvis_formulas branch={row['branch']}"} for row in branch_counts(found["ids"])],
+        "problems": [{"id": p, "title": catalog.problems[p]["title"], "open": f"jarvis_formulas id={p}"}
+                     for p in found["problems"]],
+    }
+
+
+def browse(branch: str = "") -> dict[str, Any]:
+    """Sub-branches with counts, or entry titles when the branch holds entries directly."""
+    catalog = registry.load()
+    prefix = branch.strip("/ ")
+    items = [*(("entry", e) for e in catalog.entries.values()), *(("problem", p) for p in catalog.problems.values())]
+    here = [(kind, e) for kind, e in items if e["path"].rsplit("/", 1)[0] == prefix]
+    below: dict[str, int] = {}
+    for _, e in items:
+        parent = e["path"].rsplit("/", 1)[0]
+        if prefix == "" or parent == prefix or parent.startswith(prefix + "/"):
+            rest = parent[len(prefix):].strip("/") if prefix else parent
+            if rest:
+                below[rest.split("/")[0]] = below.get(rest.split("/")[0], 0) + 1
+    out: dict[str, Any] = {"branch": prefix or "(root)",
+                           "sub_branches": [{"name": n, "entries": c} for n, c in sorted(below.items())]}
+    if here:
+        out["entries"] = [{"id": e["id"], "title": e["title"], "kind": kind,
+                           **({"level": e["level"]} if kind == "entry" else {})} for kind, e in here]
+    if not prefix:
+        out["planned_empty_branches"] = list(registry.PLANNED_BRANCHES)
+    if not here and not below:
+        out["error"] = "no such branch"
+    return out

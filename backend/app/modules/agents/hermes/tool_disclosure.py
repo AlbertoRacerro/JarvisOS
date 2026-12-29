@@ -27,7 +27,7 @@ _ALIAS_TO_CANONICAL: dict[str, str] = {
 TOOL_AREAS: dict[str, dict[str, Any]] = {
     "physics_calc": {
         "description": "Engineering bench evaluators and physics calculation runs.",
-        "tools": ("jarvis_bench_read", "jarvis_bench_run"),
+        "tools": ("jarvis_bench_read", "jarvis_bench_run", "jarvis_formulas"),
     },
     "cad_fem": {
         "description": "BLUECAD geometry inspection, FreeCAD named-parameter spreadsheets, CAD/FEM candidate actions, generic CFD flow/heat setup and runs, and static FEM through FreeCAD.",

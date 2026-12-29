@@ -1064,6 +1064,29 @@ _CONSULT_TOOL = {
         "additionalProperties": False,
     },
 }
+_FORMULAS_TOOL = {
+    "name": "jarvis_formulas",
+    "description": ("Standard formulas and correlations of chemical and mechanical engineering (friction, minor losses, "
+                    "convection, helical coils, NPSH, stirred tanks, beams...). q: what you need, in words. known: values "
+                    "with units, e.g. {\"D\": \"10 mm\", \"Q\": \"0.5 L/min\"}. Each answer is already calculated, with the "
+                    "spread between the valid formulas. id opens one entry; branch browses. In jarvis_python: "
+                    "import engineering_library as lib."),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "q": {"type": "string", "maxLength": 600},
+            "known": {"type": "object", "additionalProperties": {"type": ["string", "number"]}},
+            "branch": {"type": "string", "maxLength": 200},
+            "id": {"type": "string", "maxLength": 120},
+            "report": {"type": "string", "maxLength": 400, "description": "With id: what is wrong with this entry"},
+            "draft": {"type": "object", "properties": {"title": {"type": "string"}, "source": {"type": "string"},
+                                                       "words": {"type": "string"}},
+                      "required": ["title", "source"], "additionalProperties": False,
+                      "description": "A formula you found yourself: title and source (kept locally, never offered as a formula)"},
+        },
+        "additionalProperties": False,
+    },
+}
 _CONSULT_READ_TOOL = {
     "name": "jarvis_consult_read",
     "description": ("Read again, in parts, a result shortened in this conversation (id: the file it names) or a "
@@ -1613,7 +1636,8 @@ _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOO
           _BLOCKER_COVERAGE_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_WEB_SEARCH_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
-          _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL, _FRONTIER_ASK_TOOL, _TAKE_BACK_TOOL]
+          _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL, _FRONTIER_ASK_TOOL, _TAKE_BACK_TOOL,
+          _FORMULAS_TOOL]
 _NAMED = ({tool["name"] for tool in _TOOLS if tool is not _TOOL}
           | {"paper_search", "patent_read", "browser_page_read", "paper_pdf_read", "turn_plan", "jarvis_tool_discover"})
 

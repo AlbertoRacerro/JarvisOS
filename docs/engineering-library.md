@@ -1,0 +1,46 @@
+# Engineering library
+
+A tree of standard formulas and correlations (`backend/app/modules/engineering_library/data/<branch>/<leaf>.toml`), found
+by words and calculated for the values given. Tool: `jarvis_formulas`. In `jarvis_python`: `import engineering_library as lib`,
+then `lib.calc(id, ...)`, `lib.find(words, known={...})`, `lib.source(id)` (the function itself, to adapt it).
+
+## One source per formula
+
+An entry is a short Python function (`fns/<module>.py`) and the fields beside it in the TOML file: outputs, inputs (symbols
+from the single variable registry `data/_variables.toml`: one unit and one definition per symbol), `requires` (impossible
+inputs), `ranges` (outside: still calculated, with a warning), `basis`, accuracy, source (author, year, title, reference,
+equation, `opened`), English and Italian search words, one pitfall, worked examples (`kind` exact, published or by-hand: the
+expected value never comes from our own function) and recorded checks. The readable `equation` is a text field of the same
+entry; a test parses it with sympy and compares it with the function, except where it is piecewise or implicit
+(`equation_check = "reader"` with a note: checked by the reader only).
+
+## Levels
+
+- `draft`: found by the local model; kept in the local data folder only and offered as "already found, source X", never as a formula.
+- `reviewed`: the equation was read from an opened source and the worked example is reproduced (recorded checks).
+- `official`: also read by two other fresh contexts and compared numerically with an independent rewrite
+  (`python -m app.modules.engineering_library.review compare <id> <rewrite.py> <function> --who <reader>`, 50+ points over the validity range).
+
+`tests/test_engineering_library.py` refuses a level the recorded checks do not support. A problem reported on an entry
+shows it as `draft` (from `official`: `reviewed`) until it is rechecked. Drafts, reported problems and the list of searches with no
+answer (search words only) live under `<data_root>/engineering_library/`, never in the repository.
+
+## Problem types
+
+`[[problem]]` entries are optional help: 3-6 short steps, typical mistakes, orders of magnitude, a link to the existing
+method sheet. The links to formulas are stored there only; the problems of a formula are computed by reverse lookup.
+`suggest(text)` returns branch and problem names with how to open them, never a body.
+
+## Coverage of Rohde, "Graphs, Formulas and Tables relevant to Transport Phenomena", 2nd ed. (TU Delft OPEN 2026, CC BY 4.0, doi:10.59490/mt.248)
+
+Read from the rendered pages 4, 11 and 12; its sections are the checklist of transport branches.
+
+| Section | State |
+| --- | --- |
+| Definitions: dimensionless numbers | Re, Pr, Gz, Dean covered; the rest missing |
+| Important correlations: heat (tube) | laminar 3.66, turbulent 0.027 Re^0.8 Pr^(1/3) covered, with the entry-region and other tube correlations |
+| Important correlations: species, combined, flow around bodies | missing (branch `mass-transfer` planned, empty) |
+| Drag and friction: Fanning in tubes, laminar, Blasius, McAdams | covered (Darcy convention, 4f) |
+| Drag and friction: drag coefficients, local restrictions, impellers, hydraulic diameters | missing (local restrictions and impellers follow in the next slice) |
+| Microscopic and macroscopic balances; non-stationary transport; radiation; mathematics | missing |
+| Properties of materials (water, air, other fluids) | missing (branch `properties` planned, empty) |

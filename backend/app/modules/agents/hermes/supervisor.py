@@ -212,6 +212,7 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_frontier_ask", "jarvis_frontier_ask",
                                   "mcp__jarvis__jarvis_take_back", "jarvis_take_back",
                                   "mcp__jarvis__jarvis_tool_discover", "jarvis_tool_discover",
+                                  "mcp__jarvis__jarvis_formulas", "jarvis_formulas",
                                   "memory", "session_search"})
 # "--die-with-parent" follows the thread that starts the worker, not the whole server: started from a request's
 # short-lived thread, the worker was killed in the middle of a later answer. This thread lasts as long as the server.
@@ -433,6 +434,8 @@ _TOOL_CAPABILITIES = {
     "mcp__jarvis__jarvis_consult": "jarvis.consult",
     "jarvis_consult_read": "jarvis.consult_read",
     "mcp__jarvis__jarvis_consult_read": "jarvis.consult_read",
+    "jarvis_formulas": "jarvis.formulas",  # the engineering library: read-only, session-scoped, no grant
+    "mcp__jarvis__jarvis_formulas": "jarvis.formulas",
     "jarvis_frontier_ask": "jarvis.frontier_ask",  # opened by the user's word, read in the turn's ways
     "mcp__jarvis__jarvis_frontier_ask": "jarvis.frontier_ask",
     "jarvis_take_back": "jarvis.take_back",
@@ -1572,6 +1575,16 @@ def dispatch_tool(
             result, error = dispatch_take_back_tool(call, error)
         else:
             result, error = dispatch_frontier_tool(call, turn_id=interaction_id, ways=ways, stopped=stopped)
+        return StructuredToolResult(
+            call_id=call.call_id, capability_id=call.capability_id,
+            status="succeeded" if result is not None else "refused",
+            result=result, error_code=None if result is not None else error,
+            completed_at=now,
+        )
+    if call.capability_id == "jarvis.formulas":
+        from app.modules.agents.hermes.formulas_tool import dispatch_formulas_tool
+
+        result, error = dispatch_formulas_tool(call)
         return StructuredToolResult(
             call_id=call.call_id, capability_id=call.capability_id,
             status="succeeded" if result is not None else "refused",
@@ -2982,7 +2995,7 @@ class HermesSupervisor:
             grant_id = (
                 arguments.pop("grant_id", None) or "session-turn"
                 if capability_id in {"jarvis.turn_plan", "jarvis.consult", "jarvis.consult_read", "jarvis.frontier_ask",
-                                     "jarvis.take_back", "jarvis.tool_discover"}
+                                     "jarvis.take_back", "jarvis.tool_discover", "jarvis.formulas"}
                 else own_grant_id(self.live_grants, capability_id, arguments.pop("grant_id", None), ref, now=now)
             )
             call = StructuredToolCall(

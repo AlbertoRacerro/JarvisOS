@@ -216,6 +216,7 @@ ADMITTED_TOOLS = frozenset({"mcp__jarvis__jarvis_context_preview",
                             "mcp__jarvis__jarvis_frontier_ask", "jarvis_frontier_ask",
                             "mcp__jarvis__jarvis_take_back", "jarvis_take_back",
                             "mcp__jarvis__jarvis_tool_discover", "jarvis_tool_discover",
+                            "mcp__jarvis__jarvis_formulas", "jarvis_formulas",
                             "memory", "session_search"})
 
 RESEARCH_TOOLS = frozenset({
@@ -254,6 +255,7 @@ ANSWER_FORMAT_TEXT = (
 COMPACT_METHODOLOGY = (
     "Do not calculate numbers mentally. Get every number and check from jarvis_python; print results. "
     "Read sources before citing; never invent a DOI or URL. "
+    "There is a library of engineering formulas and typical problems (jarvis_formulas): look there before searching the web. "
     "Use every input; explain omissions. If checks find inconsistencies, fix them before answering. "
     "For standalone generic engineering questions, do not pull active-workspace numbers unless the user refers to the project. "
     "When required native solver, contact, or kinetic settings are absent, stop and hand off to the engineer naming the missing settings instead of looping or inventing a result. "
@@ -851,7 +853,7 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
                                   "jarvis_paper_search", "jarvis_patent_read", "jarvis_web_search",
                                   "jarvis_browser_page_read", "jarvis_paper_pdf_read",
                                   "jarvis_turn_plan", "jarvis_consult", "jarvis_consult_read", "jarvis_frontier_ask",
-                                  "jarvis_take_back", "jarvis_tool_discover"]},
+                                  "jarvis_take_back", "jarvis_tool_discover", "jarvis_formulas"]},
         }},
         "model_catalog": {"enabled": False}, "updates": {"check": False},
         "telemetry": {"enabled": False, "send": False},
