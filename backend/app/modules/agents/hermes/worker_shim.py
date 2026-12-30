@@ -147,7 +147,8 @@ def completion_message(text: str, tools: Any) -> dict[str, Any]:
         proposal = json.loads(text)
     except (ValueError, TypeError):
         proposal = None
-    if isinstance(proposal, dict) and set(proposal) == {"answer"} and isinstance(proposal["answer"], str):
+    if isinstance(proposal, dict) and isinstance(proposal.get("answer"), str) and not proposal.get("tool_calls") \
+            and set(proposal) <= {"answer", "tool_calls"}:
         return {"role": "assistant", "content": proposal["answer"]}
     calls = proposal.get("tool_calls") if isinstance(proposal, dict) else None
     if not isinstance(calls, list) or any(isinstance(call, dict) and isinstance(call.get("arguments"), str)
@@ -168,7 +169,8 @@ def completion_message(text: str, tools: Any) -> dict[str, Any]:
             return {"role": "assistant", "content": text}
         promoted.append({"id": uuid.uuid4().hex, "type": "function", "function": {
             "name": admitted, "arguments": json.dumps(call["arguments"], separators=(",", ":"))}})
-    return {"role": "assistant", "content": None, "tool_calls": promoted}
+    said = proposal.get("answer")
+    return {"role": "assistant", "content": said if isinstance(said, str) and said else None, "tool_calls": promoted}
 
 
 def verify_upstream() -> None:

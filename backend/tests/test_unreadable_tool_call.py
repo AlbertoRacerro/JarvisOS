@@ -13,7 +13,7 @@ from tests.test_pre_answer_number_check_428 import TOOL, _envelope, _outcome
 GOOD = json.dumps({"tool_calls": [{"name": "jarvis_knowledge_read", "arguments": {}}]})
 
 
-def _run(replies: list[str]) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
+def _run(replies: list[str], **options: Any) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
     calls: list[dict[str, Any]] = []
     guards: list[str] = []
     waiting = iter(replies)
@@ -23,7 +23,7 @@ def _run(replies: list[str]) -> tuple[dict[str, Any], list[dict[str, Any]], list
         return _outcome(next(waiting))
 
     result = run_governed_inference(_envelope(), runner=runner, structured_output_schema=tool_response_schema([TOOL]),
-                                    on_guard=lambda kind, _usable: guards.append(kind))
+                                    on_guard=lambda kind, _usable: guards.append(kind), **options)
     return result, calls, guards
 
 
@@ -55,3 +55,19 @@ def test_a_model_that_never_writes_a_call_still_answers() -> None:
 def test_a_call_understood_is_a_call_run(text: str) -> None:
     called = completion_message(text, [TOOL])["tool_calls"][0]["function"]["name"]
     assert called == TOOL["function"]["name"]
+
+
+def test_an_answer_that_calls_nothing_is_an_answer() -> None:
+    said = '{"answer":"The pump gives 12 L/s.","tool_calls":[]}'
+    result, calls, _guards = _run([said])
+    assert len(calls) == 1 and completion_message(result["text"], [TOOL])["content"] == "The pump gives 12 L/s."
+
+
+def test_words_beside_a_call_are_kept() -> None:
+    message = completion_message('{"answer":"First I read the notes.",' + GOOD[1:], [TOOL])
+    assert message["content"] == "First I read the notes." and message["tool_calls"]
+
+
+def test_a_user_who_asks_for_the_answer_gets_it_at_the_next_reply() -> None:
+    result, calls, _guards = _run(['{"tool_calls":[]}', "Answer: in words."], answer_asked=lambda: True)
+    assert result["text"] == "Answer: in words." and len(calls) == 2

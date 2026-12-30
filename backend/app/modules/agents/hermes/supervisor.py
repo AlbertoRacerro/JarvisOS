@@ -934,7 +934,7 @@ def _tool_call_syntax(text: str, *, admitted: set[str]) -> bool:
     except (ValueError, TypeError):
         direct = None
     if isinstance(direct, dict) and "tool_calls" in direct:
-        return True
+        return bool(direct["tool_calls"]) or not isinstance(direct.get("answer"), str)  # an answer that calls nothing
     if proposal is not None:
         calls = proposal.get("tool_calls")
         if isinstance(calls, list) and any(
@@ -1253,6 +1253,7 @@ def run_governed_inference(
     session: str | None = None,
     room_tokens: int = 0,
     new_notes: Callable[[], list[str]] | None = None,
+    answer_asked: Callable[[], bool] = lambda: False,
     conversation: bool = False,
     keeps_limit: bool = False,
 ) -> dict[str, Any]:
@@ -1360,11 +1361,12 @@ def run_governed_inference(
                 response_text, admitted=active_tool_names) and not _tool_calls_can_be_promoted(
             response_text, structured_output_schema
         ):
-            if (at_hand := _tools_of(structured_output_schema)) and unread_calls < UNREAD_CALLS_IN_A_ROW:
+            if (at_hand := _tools_of(structured_output_schema)) and unread_calls < UNREAD_CALLS_IN_A_ROW \
+                    and not answer_asked():
                 # A call written badly is a call to write again, with every tool still there.
                 unread_calls += 1
                 reason = unread_call_reason(response_text, at_hand)
-                logger.warning("Hermes tool call not readable: %s", reason[:200])
+                logger.warning("Hermes tool call not readable, asked again (%d)", unread_calls)
                 if on_guard:
                     on_guard("call_again", None)
                 current = envelope.model_copy(update=going_on(
@@ -2923,6 +2925,7 @@ class HermesSupervisor:
                     room_tokens=room_tokens,
                     new_notes=(functools.partial(self._take_notes, conversation_length)
                                if envelope.task_kind == "general" else None),
+                    answer_asked=lambda: answering and self._answer_asked(turn),
                     conversation=self.turn_conversation,
                     keeps_limit=short_summary,
                 )
