@@ -113,8 +113,8 @@ def submit_memory(workspace_id: str, request: ActionRequest, origin: ActionOrigi
                 undo_steps.append({"file": action.file, "before_text": res["before_text"]})
                 last_sha = res["commit_sha"] or last_sha
                 label = action.file
-                before_snip = (action.old_text or "")[:120] or None
-                after_snip = (action.content or "(rimosso)")[:180]
+                before_snip = (action.old_text or "") or None
+                after_snip = action.content or "(rimosso)"
                 changes.append(ChangeLine(label=label, before=before_snip, after=after_snip))
     except (ValueError, PermissionError, OSError) as exc:
         # Roll back any earlier step in the batch on partial failure.
@@ -185,7 +185,7 @@ def undo_memory(workspace_id: str, outcome: ActionOutcome, row: Any) -> ActionOu
             last_sha = res.get("commit_sha") or last_sha
     except Exception as exc:
         _save_outcome(outcome)
-        raise ActionError("undo_failed", str(exc)[:400], 409) from exc
+        raise ActionError("undo_failed", str(exc), 409) from exc
 
     outcome.state = "undone"
     outcome.undo_available = False

@@ -601,7 +601,7 @@ def submit_development(workspace_id: str, request: ActionRequest, origin: Action
                 origin,
                 "applied",
                 "immediate",
-                "; ".join(summaries)[:400] or "Development records saved",
+                "; ".join(summaries) or "Development records saved",
                 changes=changes,
             )
             outcome.undo_available = True
@@ -979,7 +979,7 @@ def submit_decisions(workspace_id: str, request: ActionRequest, origin: ActionOr
                 origin,
                 "applied",
                 "immediate",
-                "; ".join(summaries)[:400] or "Project decisions updated",
+                "; ".join(summaries) or "Project decisions updated",
                 changes=changes,
             )
             outcome.undo_available = True
@@ -1091,7 +1091,7 @@ def undo_development(workspace_id: str, outcome: ActionOutcome, row: sqlite3.Row
             raise
         except Exception as exc:
             connection.rollback()
-            raise wa_service.ActionError("undo_failed", str(exc)[:500], 409) from exc
+            raise wa_service.ActionError("undo_failed", str(exc), 409) from exc
 
 
 def undo_decisions(workspace_id: str, outcome: ActionOutcome, row: sqlite3.Row) -> ActionOutcome:
@@ -1180,4 +1180,4 @@ def undo_decisions(workspace_id: str, outcome: ActionOutcome, row: sqlite3.Row) 
             raise
         except Exception as exc:
             connection.rollback()
-            raise wa_service.ActionError("undo_failed", str(exc)[:500], 409) from exc
+            raise wa_service.ActionError("undo_failed", str(exc), 409) from exc

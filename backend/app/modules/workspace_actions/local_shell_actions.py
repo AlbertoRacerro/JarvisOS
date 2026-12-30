@@ -43,6 +43,7 @@ from app.modules.workspace_actions.undoable_run import (
     without_places,
 )
 
+# cap: inline preview size; complete output is written verbatim to /tmp/jarvis-output/*.txt and its path is returned
 MAX_STDOUT_CHARS = 16_000
 MAX_STDERR_CHARS = 8_000
 DEFAULT_TIMEOUT_S = 600
@@ -51,6 +52,7 @@ _LAST_SHELL_RESULTS: dict[str, dict[str, Any]] = {}
 
 
 def _remember_shell_result(action_id: str, payload: dict[str, Any]) -> None:
+    # cap: bounded in-memory handoff cache to prevent RAM leak if callers fail to pop shell results
     if len(_LAST_SHELL_RESULTS) >= 64:
         _LAST_SHELL_RESULTS.pop(next(iter(_LAST_SHELL_RESULTS)))
     _LAST_SHELL_RESULTS[action_id] = payload
@@ -199,6 +201,7 @@ def redact_shell_output(text: str, limit: int) -> tuple[str, bool]:
         folder.mkdir(mode=0o700, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=folder, suffix=".txt", delete=False) as whole:
             whole.write(cleaned)
+        # cap: shows head/tail preview inline while linking the complete output file written above
         cleaned = (f"{cleaned[:limit // 2]}\n… [{len(cleaned) - limit} characters in between: the whole output is in "
                    f"{whole.name}]\n{cleaned[-(limit - limit // 2):]}")
     return cleaned, truncated
@@ -539,9 +542,9 @@ def _run_directly(argv: list[str], *, cwd: Path, env: dict[str, str], timeout_s:
 def _shown(action: ShellExecAction, cwd: Path, result: dict[str, Any]) -> str:
     parts = [f"$ {action.command}\n# {cwd.as_posix()}{'' if action.isolate_network else ' · internet'} · exit {result['exit_code']}"]
     if result["stdout"]:
-        parts.append(result["stdout"][:4000])
+        parts.append(result["stdout"])
     if result["stderr"]:
-        parts.append(f"[stderr]\n{result['stderr'][:1500]}")
+        parts.append(f"[stderr]\n{result['stderr']}")
     return "\n".join(parts)
 
 
@@ -584,11 +587,11 @@ def submit_local_shell(workspace_id: str, request: ActionRequest, origin: Action
         changes.append(ChangeLine(label="File toccati", before=None, after="\n".join(lines)))
     if result["not_undoable"]:
         changes.append(ChangeLine(label="Fuori dall'annulla", before=None, after="\n".join(result["not_undoable"])))
-    changes += [ChangeLine(label=name, before=None, after=text[:20_000]) for name, text in differences]
+    changes += [ChangeLine(label=name, before=None, after=text) for name, text in differences]
     outcome = _outcome(
         workspace_id, request, origin, "applied", "immediate",
-        f"Comando scaduto per timeout: {action.command[:100]}" if result["timed_out"]
-        else f"Comando eseguito (exit {result['exit_code']}): {action.command[:100]}",
+        f"Comando scaduto per timeout: {action.command}" if result["timed_out"]
+        else f"Comando eseguito (exit {result['exit_code']}): {action.command}",
         changes=changes,
     )
     outcome.result_revision = f"exit:{result['exit_code']}"
@@ -609,7 +612,7 @@ def undo_local_shell(workspace_id: str, outcome: ActionOutcome, row: Any) -> Act
     except ChangedMeanwhile as exc:
         raise ActionError("stale", f"Modificati dopo questo comando: {exc}. Annulla prima le modifiche successive.", 409) from exc
     except (OSError, ValueError) as exc:
-        raise ActionError("undo_failed", f"Non si può più annullare: {str(exc)[:300]}", 409) from exc
+        raise ActionError("undo_failed", f"Non si può più annullare: {exc}", 409) from exc
     outcome.state, outcome.undo_available, outcome.updated_at = "undone", False, _now()
     _save_outcome(outcome)
     return outcome
