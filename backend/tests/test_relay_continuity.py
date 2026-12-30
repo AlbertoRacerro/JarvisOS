@@ -5190,7 +5190,7 @@ def test_a_task_too_long_for_one_argument_reaches_the_agent_whole_in_a_file(tmp_
     sup.state["permissions_digest"] = env.host.permissions_digest()
     sup._launch("claude", "[relay-continuity attempt {nonce}]\nwork", previous=None)
     launched = env.relay.launches[0]["task"]
-    assert len(launched.encode("utf-8")) < rc.ARGUMENT_LIMIT_BYTES
+    assert len(launched.encode("utf-8")) < rc.INLINE_TASK_LIMIT_BYTES
     assert launched.startswith("[relay-continuity attempt rc-")
     path = sup.store.journal_path.parent / "current-task.md"
     assert str(path) in launched

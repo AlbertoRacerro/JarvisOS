@@ -62,3 +62,12 @@ def test_provider_auth_expired_notifier_delivery_and_deduplication() -> None:
     ok2 = notifier.send("provider_auth_expired", now, dedupe_key="auth_expired|claude", agent="claude")
     assert ok2 is False
     assert len(delivered) == 1
+
+
+def test_a_text_longer_than_slack_takes_goes_out_whole_in_several_messages() -> None:
+    import relay_continuity_notify as notify_module
+    lines = [f"riga {n} " + "x" * 300 for n in range(400)]
+    parts = notify_module.message_parts("\n".join(lines))
+    assert len(parts) > 1 and all(len(p) <= notify_module.SLACK_MESSAGE_LIMIT for p in parts)
+    assert "\n".join(parts).split("\n") == lines
+    assert notify_module.message_parts("breve") == ["breve"]

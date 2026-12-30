@@ -14,51 +14,86 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE = Path(__file__).with_name("no_new_caps_baseline.json")
-LIMIT_WORD = re.compile(r"(?i)(?:^|_)(?:max|limit|cap|budget|ceiling|top_?[kn])(?:_|$)")
-# Not a size: physical and numerical bounds, and the seconds after which a dead connection is given up.
-OTHER_BOUND = re.compile(r"(?i)timeout|seconds|_s$|_ms$|temp|press|veloc|flow|stress|strain|courant|_co$|_pa$|_k$|_m$|_mm$|ratio|frac|factor|error|toler|residual")
-DIGEST = re.compile(r"(?i)sha|digest|hash|uuid|hex|oid|nonce|iso|date|_id\b|\bid\b|\.id")
-JS_CUT = re.compile(r"\.(?:slice|substring|substr)\(\s*0\s*,\s*\d{2,}\s*\)")
+LIMIT_WORD = re.compile(r"(?i)(?:^|_)(?:max|limit|cap|budget|ceiling|top_?[kn]|keep)(?:_|$)")
+SIZE_KEYWORD = re.compile(r"(?i)^(?:limit|top_?[kn])$|(?:^|_)(?:max|limit|cap|budget|ceiling)_|_(?:max|limit|cap|budget|ceiling)$")
+# Not a size: physical and numerical bounds, how many threads work together, and the seconds after which a dead connection is given up.
+OTHER_BOUND = re.compile(r"(?i)timeout|seconds|_s$|_ms$|temp|press|veloc|flow|stress|strain|courant|_co$|_pa$|_k$|_m$|_mm$|ratio|frac|factor|error"
+                         r"|toler|residual|worker|thread|iter")
+# Codes and dates that people read in short form.
+SHORT_FORM = frozenset("sha digest hash hexdigest uuid hex oid headrefoid nonce iso isoformat date id stamp timestamp ts at mergedat version".split())
+SQL_LIMIT = re.compile(r"\bLIMIT\s+\d+", re.IGNORECASE)
+SQL = re.compile(r"\bSELECT\b", re.IGNORECASE)
+JS_CUT = re.compile(r"\.(?:slice|substring|substr)\(\s*\d+\s*,\s*(?:\d+|[A-Z][A-Z_]{2,})\s*\)|\.(?:slice|substr)\(\s*-\d{1,}\s*\)")
 JS_LIMIT = re.compile(r"\b(?:const|let)\s+(?:MAX|LIMIT)_?[A-Z_]*\s*=\s*[\d_]+|\b(?:const|let)\s+[A-Z_]+_(?:MAX|LIMIT|CAP)[A-Z_]*\s*=\s*[\d_]+")
+SMALLEST_LENGTH = 10  # `len(parts) > 3` asks for a shape; above this it is a size
 
 
 def _number(node: ast.AST | None) -> int | None:
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
         return _number(node.operand)
-    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Pow, ast.LShift)):
-        return 1000 if _number(node.left) is not None and _number(node.right) is not None else None
+    if isinstance(node, ast.BinOp):
+        parts = [n for n in (_number(node.left), _number(node.right)) if n is not None]
+        return max(parts) if parts else None
     if isinstance(node, ast.Constant) and type(node.value) is int:
         return node.value
+    if isinstance(node, ast.Name) and (node.id.isupper() or LIMIT_WORD.search(node.id)):
+        return 1000  # a named size
     return None
 
 
-def _is_limit(name: str | None, value: ast.AST | None) -> bool:
-    return bool(name and LIMIT_WORD.search(name) and not OTHER_BOUND.search(name) and (_number(value) or 0) > 1)
+def _name(node: ast.AST | None) -> str:
+    return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
+
+
+def _is_limit(name: str | None, value: ast.AST | None, words: re.Pattern[str] = LIMIT_WORD) -> bool:
+    literal = value is not None and not isinstance(value, ast.Name)
+    return bool(name and literal and words.search(name) and not OTHER_BOUND.search(name) and (_number(value) or 0) > 1)
+
+
+def _short_form(node: ast.AST) -> bool:
+    words = [w for part in re.findall(r"[A-Za-z_]+", ast.unparse(node)) for w in part.lower().split("_")]
+    return any(w in SHORT_FORM for w in words)
 
 
 def python_caps(source: str) -> list[int]:
     found: list[int] = []
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
-            if any(_is_limit(getattr(t, "id", None), node.value) for t in node.targets):
+            if any(_is_limit(_name(t), node.value) for t in node.targets):
                 found.append(node.lineno)
         elif isinstance(node, ast.AnnAssign):
-            if _is_limit(getattr(node.target, "id", None), node.value):
+            if _is_limit(_name(node.target), node.value):
                 found.append(node.lineno)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             args = node.args
             positional = [*args.posonlyargs, *args.args]
             pairs = [*zip(reversed(positional), reversed(args.defaults), strict=False), *zip(args.kwonlyargs, args.kw_defaults, strict=True)]
             found += [a.lineno for a, default in pairs if _is_limit(a.arg, default)]
-        elif isinstance(node, ast.keyword):
-            if _is_limit(node.arg, node.value):
-                found.append(node.value.lineno)
+        elif isinstance(node, ast.Call):
+            found += [k.value.lineno for k in node.keywords if _is_limit(k.arg, k.value, SIZE_KEYWORD)]
+            option = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str) else ""
+            if _name(node.func) == "add_argument" and LIMIT_WORD.search(option.lstrip("-").replace("-", "_")) and not OTHER_BOUND.search(option.replace("-", "_")):
+                found += [k.value.lineno for k in node.keywords if k.arg == "default" and (_number(k.value) or 0) > 1]
+            if (_name(node.func) in ("islice", "shorten") and len(node.args) > 1 and _number(node.args[-1])) or (
+                    _name(node.func) == "shorten" and any(k.arg == "width" for k in node.keywords)):
+                found.append(node.lineno)
+        elif isinstance(node, ast.Dict):
+            found += [v.lineno for k, v in zip(node.keys, node.values, strict=True)
+                      if isinstance(k, ast.Constant) and isinstance(k.value, str) and _is_limit(k.value, v, SIZE_KEYWORD)]
+        elif isinstance(node, ast.Compare) and len(node.ops) == 1:
+            left, right = node.left, node.comparators[0]
+            if (isinstance(left, ast.Call) and _name(left.func) == "len" and isinstance(node.ops[0], (ast.Gt, ast.GtE, ast.LtE, ast.Lt))
+                    and isinstance(right, ast.Constant) and (_number(right) or 0) >= SMALLEST_LENGTH):
+                found.append(node.lineno)
         elif isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
             cut = node.slice
-            head = cut.lower is None and (_number(cut.upper) or 0) > 2
+            ends = cut.upper is not None and (_number(cut.upper) or 0) > 2
             tail = cut.upper is None and isinstance(cut.lower, ast.UnaryOp) and (_number(cut.lower) or 0) > 2
-            if (head or tail) and not DIGEST.search(ast.unparse(node.value)):
+            if (ends or tail) and not _short_form(node.value):
                 found.append(node.lineno)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and SQL_LIMIT.search(node.value) and SQL.search(node.value):
+            found += [node.lineno] * sum(int(m.group().split()[1]) > 1 for m in SQL_LIMIT.finditer(node.value))
     return found
 
 
@@ -89,28 +124,39 @@ def scan() -> dict[str, list[int]]:
     return {str(p.relative_to(ROOT)): found for p in sorted(files) if (found := caps_in(p))}
 
 
+def write_baseline() -> int:
+    counts = {name: len(lines) for name, lines in scan().items()}
+    BASELINE.write_text(json.dumps(counts, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    return sum(counts.values())
+
+
 def test_no_new_cap() -> None:
     allowed = Counter(json.loads(BASELINE.read_text(encoding="utf-8")))
+    now = scan()
     more = [f"{name}: {len(lines)} caps, {allowed[name]} before; look at lines {', '.join(map(str, sorted(set(lines))))}"
-            for name, lines in scan().items() if len(lines) > allowed[name]]
+            for name, lines in now.items() if len(lines) > allowed[name]]
     assert not more, ("A new cap (AGENTS.md, first rule). Remove it and deliver everything another way; if it is extremely necessary, "
                       "write the evidence in a `cap:` comment beside it.\n" + "\n".join(more))
+    fewer = [name for name, count in allowed.items() if count > len(now.get(name, []))]
+    assert not fewer, ("Caps were removed: good. Lower the list, so that no new one takes their place: "
+                       "`python backend/tests/test_no_new_caps.py`.\n" + "\n".join(fewer))
 
 
 def test_the_check_sees_caps_and_nothing_else(tmp_path: Path) -> None:
     sample = tmp_path / "sample.py"
-    sample.write_text(
-        "MAX_TEXT_CHARS = 400\n"
-        "def f(rows, limit=30):\n"
-        "    title = rows[0][:160]\n"
-        "    return rows[-4:]\n"
-        "short = head_sha[:8]\n"
-        "MAX_VELOCITY_RATIO = 3\n"
-        "TIMEOUT_SECONDS = 30\n"
-        "# cap: the operating system refuses more\n"
-        "ARGUMENT_LIMIT_BYTES = 131_072\n"
-        "rest = rows[1:]\n", encoding="utf-8")
-    assert sorted(caps_in(sample)) == [1, 2, 3, 4]
+    caps = ["MAX_TEXT_CHARS = 400", "def f(rows, limit=30): pass", "a = rows[0][:160]", "a = rows[-4:]", "a = update_text[:300]",
+            "a = shared_rows[0:300]", "a = text[3:120]", "a = rows[:KEEP]", "a = text[:limit - 1]", "a = len(text) > 400",
+            'p.add_argument("--limit", default=10)', 'a = {"limit": 30}', "a = islice(rows, 20)", "a = textwrap.shorten(text, width=80)",
+            'a = "SELECT x FROM t LIMIT 50"', "self.max_chars = 500", "f(max_length=80)"]
+    fine = ["short = head_sha[:8]", "a = stamp[:16]", "MAX_VELOCITY_RATIO = 3", "TIMEOUT_SECONDS = 30", "a = rows[1:]", "a = len(parts) > 3",
+            "ThreadPoolExecutor(max_workers=4)", "f(max_iter=50)", "np.clip(v, max=5)", 'a = "SELECT x FROM t LIMIT 1"',
+            "# cap: the operating system refuses more", "ARGUMENT_LIMIT_BYTES = 131_072"]
+    sample.write_text("\n".join([*caps, *fine]) + "\n", encoding="utf-8")
+    assert sorted(set(caps_in(sample))) == list(range(1, len(caps) + 1))
     page = tmp_path / "page.tsx"
-    page.write_text("const MAX_ROWS = 6;\nrows.slice(0, 20)\nrows.slice(1)\n", encoding="utf-8")
-    assert caps_in(page) == [1, 2]
+    page.write_text("const MAX_ROWS = 6;\nrows.slice(0, 6)\nrows.slice(0, LIMIT)\nrows.slice(1)\nrows.slice(0, index)\n", encoding="utf-8")
+    assert caps_in(page) == [1, 2, 3]
+
+
+if __name__ == "__main__":
+    print(write_baseline(), "caps still listed")

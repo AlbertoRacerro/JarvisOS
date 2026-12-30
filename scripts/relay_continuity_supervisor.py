@@ -204,9 +204,10 @@ def worker_routing_block(repo: Path | None = None) -> str:
     return WORKER_ROUTING_BLOCK.format(summary=summary)
 
 
-# cap: Linux refuses a single command-line argument of 131,072 bytes (MAX_ARG_STRLEN), and Relay takes the task as one argument:
-# a longer task would not launch at all. It is not shortened, it is written whole to a file (see task_or_file).
-ARGUMENT_LIMIT_BYTES = 131_072
+# cap: Linux refuses a single command-line argument of 131,072 bytes (MAX_ARG_STRLEN): the program would not start. The task becomes
+# one argument together with the rules the agent programs add around it (up to 2.9 KB measured), so half of that is passed inline
+# and a longer task is written whole to a file (see task_or_file).
+INLINE_TASK_LIMIT_BYTES = 131_072 // 2
 BRIEF_HEADER = (
     "This is the operator's private mission brief; read it before the recovery packet; "
     "nothing from it may be copied into the repository, PRs, commits, issues or public notes; "
@@ -246,7 +247,7 @@ def new_directives_block(ledger: list[dict[str, Any]], since: str | None) -> tup
 def task_or_file(text: str, folder: Path) -> str:
     """The task as it is, or, when it is too long for one command-line argument, its first line (the attempt header) and the
     name of the file that holds all of it."""
-    if len(text.encode("utf-8")) < ARGUMENT_LIMIT_BYTES:
+    if len(text.encode("utf-8")) < INLINE_TASK_LIMIT_BYTES:
         return text
     path = folder / "current-task.md"
     partial = folder / f".current-task.{os.getpid()}"

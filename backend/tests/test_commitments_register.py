@@ -1379,7 +1379,7 @@ def test_regression_req_7ed542cb_overflow_preserves_mandatory_sections_in_order(
     assert "## Findings, failed attempts, notes" in rendered
     for i in range(20):
         assert f"Noisy finding {i:02d} " + ("detail " * 25).strip() in files["findings.md"]
-    assert rendered.splitlines()[-1].startswith(devctx.PACKET_END) and "Nothing was left out" in rendered
+    assert rendered.splitlines()[-1].startswith(devctx.PACKET_END)
 
 
 def test_regression_req_7ed542cb_zero_rules_open_tasks_overflow_and_bounded_tail(reg_env) -> None:

@@ -444,12 +444,12 @@ def test_packet_leaves_nothing_out_and_is_json_serialisable(world) -> None:
     packet = devctx.build_packet(env, fetch=True)
     json.dumps(packet)
     text, files = devctx.packet_parts(packet)
-    assert "- 80 entries, all in recovery/findings.md" in text
+    assert f"- 80 entries, all in {devctx.PARTS_DIR}/findings.md" in text
     assert all(f"finding {index} " + ("detail " * 40).strip() in files["findings.md"] for index in range(80))
     printed = devctx.deliver(env, packet)
     assert printed.startswith("COMPLETE PACKET:") and printed.splitlines()[-1].startswith(devctx.PACKET_END)
-    folder = env.control / devctx.PARTS_DIR
-    assert (folder / "packet.md").read_text(encoding="utf-8") == text + "\n"
+    folder = next((env.control / devctx.PARTS_DIR).iterdir())
+    assert f"all in {folder}/findings.md" in printed and str(folder / "packet.md") in printed
     assert (folder / "findings.md").read_text(encoding="utf-8").rstrip().endswith("END OF FILE: 80 entries.")
 
 
@@ -527,3 +527,12 @@ def test_handoff_is_latest_coordinator_entry_and_renders_before_directives(world
     rendered = devctx.render(packet)
     assert rendered.index("## Last cycle handoff") < rendered.index("## Maintainer directives")
     assert f"{last['id']} decision by test" in rendered
+
+
+def test_a_claim_held_now_is_in_the_packet_itself(world) -> None:
+    env = world["env"]
+    devctx.append_entry(env, devctx.make_entry(env, "claim", "Working on the pump screen", author="other",
+                                               claim={"expires": devctx.iso(env.now + timedelta(hours=2))}))
+    note(env, "note", "a later handoff")
+    text, files = devctx.packet_parts(devctx.build_packet(env, fetch=True))
+    assert "[CURRENT]" in text and "Working on the pump screen" in text and "Working on the pump screen" in files["claims.md"]

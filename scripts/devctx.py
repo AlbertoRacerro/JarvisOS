@@ -18,6 +18,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -111,7 +112,7 @@ class Env:
 
 
 def real_gh(args: list[str]) -> Any:
-    code, out = run(["gh", *args], timeout=12.0)
+    code, out = run(["gh", *args], timeout=60.0)
     if code != 0:
         raise RuntimeError(out.strip() or "gh failed")
     return json.loads(out) if out.strip() else None
@@ -785,8 +786,8 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
     active = [item for item in ledger if item["id"] not in superseded]
     relay_texts = None
     refs_fresh = bool(fetched.get("ok"))
-    # The ledger only grows and each check runs git: verify what a reader is shown (never more than 12 per kind), so the
-    # recovery stays quick. `show <id>` verifies an older entry on demand.
+    # The ledger only grows and each check runs git: verify the newest of each kind, so the
+    # recovery stays quick, and say on every other entry that it was not rechecked. `show <id>` verifies one on demand.
     recent: dict[tuple[str, bool], int] = {}
     checked = set()
     for item in reversed(active):
@@ -816,7 +817,7 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
         mtime = datetime.fromtimestamp(progress.stat().st_mtime, timezone.utc)
         if last_ledger_ts is None or mtime > last_ledger_ts + timedelta(seconds=5):
             heads = [line for line in progress.read_text(encoding="utf-8", errors="replace").splitlines() if line.startswith("## ")]
-            progress_note = {"path": str(progress), "modified_at": iso(mtime), "last_section": heads[-1][3:120] if heads else None}
+            progress_note = {"path": str(progress), "modified_at": iso(mtime), "last_section": heads[-1][3:] if heads else None}
     handoff_kinds = ("note", "decision", "proof", "claim", "blocker", "question")
     handoff = next((e for e in reversed(active) if e["kind"] in handoff_kinds
                     and not str(e.get("author", "")).startswith("relay-")), None)  # relay-* lines are automation
@@ -885,7 +886,7 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
     return {
         "schema": SCHEMA, "generated_at": iso(env.now), "repo": str(env.repo), "control_dir": str(env.control),
         "authority": {"fetch": fetched, "master": master_state(env), "github_ok": gh_state["ok"]},
-        "open_prs": open_prs, "recent_merged": gh_state["merged"][:10], "status_in_flight": in_flight,
+        "open_prs": open_prs, "recent_merged": gh_state["merged"], "status_in_flight": in_flight,
         "status_ready": ready, "worktrees": trees, "lanes": lanes, "processes": procs,
         "gpu": env.gpu() if env.gpu else None, "ledger": active, "handoff": handoff,
         "commitments": commitments_data, "plan": plan, "plan_warning": plan_warning,
@@ -900,14 +901,14 @@ def render(packet: dict[str, Any]) -> str:
     return packet_parts(packet)[0]
 
 
-def packet_parts(packet: dict[str, Any]) -> tuple[str, dict[str, str]]:
+def packet_parts(packet: dict[str, Any], folder: str = PARTS_DIR) -> tuple[str, dict[str, str]]:
     """The current state, and the longer lists as named files. Nothing is shortened or dropped to fit a length: what is
     not in the first text is complete in a file that the first text names with its number of entries."""
     files: dict[str, str] = {}
 
     def in_file(name: str, title: str, lines: list[str]) -> str:
         files[name] = "\n".join([f"# {title}", "", *lines, "", f"END OF FILE: {len(lines)} entries."])
-        return f"- {len(lines)} entries, all in {PARTS_DIR}/{name}"
+        return f"- {len(lines)} entries, all in {folder}/{name}"
 
     now = parse_ts(packet["generated_at"])
     auth, master = packet["authority"], packet["authority"]["master"]
@@ -927,9 +928,9 @@ def packet_parts(packet: dict[str, Any]) -> tuple[str, dict[str, str]]:
                    f"head {pr['headRefOid'][:8]} [{checks}] {pr['title']}")
     if not packet["open_prs"]:
         out.append("- open PRs: none" if auth["github_ok"] else "- open PRs: UNKNOWN (GitHub unavailable)")
-    merged = ", ".join(f"#{pr['number']} {pr['mergedAt'][:16]}" for pr in packet["recent_merged"])
-    if merged:
-        out.append(f"- recently merged: {merged}")
+    if packet["recent_merged"]:
+        out.append("- merged PRs, latest first: " + in_file("merged-prs.md", "Merged pull requests, latest first", [
+            f"- #{pr['number']} {pr['mergedAt']} {pr.get('headRefName', '')} {pr.get('title', '')}" for pr in packet["recent_merged"]])[2:])
     for row in packet["status_in_flight"]:
         out.append(f"- STATUS {row['spec']} {row['status']} {row['name']} PRs {row['prs'] or '-'}")
     for row in packet["status_ready"]:
@@ -1006,6 +1007,7 @@ def packet_parts(packet: dict[str, Any]) -> tuple[str, dict[str, str]]:
             continue
         open_items = kinds[0] == "blocker"  # still waiting for somebody: they belong to the current state
         lines: list[str] = []
+        held: list[str] = []  # claims another session holds now: they must be seen before starting work
         for entry in reversed(items):
             fresh = entry["freshness"]
             status = f" {entry['status']}" if entry.get("status") else ""
@@ -1013,8 +1015,10 @@ def packet_parts(packet: dict[str, Any]) -> tuple[str, dict[str, str]]:
             lines.append(f"- [{fresh['verdict'].upper()}] {entry['id']} {entry['kind']}{status} by {entry['author']} "
                        f"{age(parse_ts(entry['ts']), now)} ago: {entry['text']}"
                        + (f" ({refs})" if refs else "") + f" -- {fresh['why']}")
+            if entry["kind"] == "claim" and fresh["verdict"] == "current":
+                held.append(lines[-1])
         out += ["", f"## {title}"]
-        out += lines if open_items else [in_file(f"{kinds[0]}s.md", f"{title}, latest first", lines)]
+        out += lines if open_items else [*held, in_file(f"{kinds[0]}s.md", f"{title}, latest first", lines)]
     if packet["superseded_count"]:
         out.append(f"\n({packet['superseded_count']} superseded ledger entries hidden)")
     trees = [t for t in packet["worktrees"] if not t.get("missing") and not t.get("prunable")
@@ -1056,7 +1060,7 @@ def packet_parts(packet: dict[str, Any]) -> tuple[str, dict[str, str]]:
     counts = ""
     if (reg := packet.get("commitments")) is not None:
         counts = (f"{len(reg['live_rules'])} live rules, {sum(g['total_open'] for g in reg['open_tasks_by_lane'])} open tasks, ")
-    out += ["", f"{PACKET_END} {counts}{len(packet['open_prs'])} open PRs, {len(packet['warnings'])} warnings. Nothing was left out."]
+    out += ["", f"{PACKET_END} {counts}{len(packet['open_prs'])} open PRs, {len(packet['warnings'])} warnings. The lists named above are complete in their files."]
     return "\n".join(out), files
 
 
@@ -1064,10 +1068,14 @@ def deliver(env: Env, packet: dict[str, Any]) -> str:
     """Write the packet and its files under the control root and return the packet, opened by a line that says how long it
     is and where it is. Every agent program shortens long command output at its own length; a reader whose tool did that
     reads the file in parts."""
-    text, files = packet_parts(packet)
-    folder = env.control / PARTS_DIR
+    root = env.control / PARTS_DIR
+    folder = root / f"{env.now.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}"  # one per run: two sessions never mix their packets
+    text, files = packet_parts(packet, str(folder))
     try:
-        folder.mkdir(exist_ok=True)
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in root.iterdir():  # copies of what the ledger and the register hold
+            if old.is_dir() and re.fullmatch(r"\d{8}T\d{6}-\d+", old.name) and time.time() - old.stat().st_mtime > 2 * 86_400:
+                shutil.rmtree(old, ignore_errors=True)
         for name, body in {**files, "packet.md": text}.items():
             partial = folder / f".{name}.{os.getpid()}"
             partial.write_text(body + "\n", encoding="utf-8")

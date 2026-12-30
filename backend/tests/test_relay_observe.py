@@ -200,7 +200,6 @@ def test_digest_answers_what_delivered_next_problem(tmp_path: Path) -> None:
     assert "*Serve il tuo intervento:* no." in text
     assert "  • Un riepilogo Slack che dice a cosa serve il lavoro" in text and "Implement issue" in text
     assert "hooks.slack.com" not in text and "ghp_" not in text and "CI green" not in text
-    assert len(text.splitlines()) <= 14 and len(text) <= ro.MAX_MESSAGE
     # Nothing new since the last digest: said plainly.
     quiet = ro.digest_text(s, since=rc.iso(T0 + timedelta(hours=1)), merges=[])
     assert "nessuna novità" in quiet
@@ -346,9 +345,9 @@ def test_realistic_visible_digest_and_alerts_have_no_machine_markers(tmp_path: P
     assert "src/module" not in text and "abcdefa" not in text and "#900" not in text
 
 
-def test_clean_rejects_secrets_and_bounds_text() -> None:
+def test_clean_rejects_secrets_and_keeps_the_whole_text() -> None:
     assert ro.clean("token ghp_" + "b" * 36) is None
-    assert ro.clean("a\x1b[31mred\x00 " + "x" * 500, 50).endswith("…")
+    assert ro.clean("a\x1b[31mred\x00 " + "x" * 5000).endswith("x" * 5000)
     assert ro.clean(f"see {WEBHOOK} now") == "see [link] now"
     assert ro.clean(None) is None and ro.clean("   ") is None
 
@@ -525,7 +524,7 @@ def test_done_lines_say_what_the_work_is_for() -> None:
     assert not ro.machine_marker(_visible(text)) and "#" not in text and "Spec " not in text
 
 
-def test_done_lines_cap_the_supervisor_line_and_many_merges() -> None:
+def test_done_lines_say_each_sentence_once_over_many_merges() -> None:
     long = "il supervisore " + "x" * 140 + "."
     SPEC_FILES["207a-sup.md"] = f"Per il maintainer: {long}\n"
     try:
@@ -533,11 +532,10 @@ def test_done_lines_cap_the_supervisor_line_and_many_merges() -> None:
         lines = ro.done_lines(Path("."), rc.iso(T0), run=fake_git(merges))
     finally:
         SPEC_FILES["207a-sup.md"] = "# 207a\n\nPer il maintainer: il supervisore riprende da solo dopo un errore.\n"
-    assert lines[-1] == "e altre 5 modifiche"
-    assert lines[0].startswith("Supervisore: ") and len(lines[0]) <= ro.SUPERVISOR_LINE_MAX
+    assert lines == [f"Supervisore: {long}"]
 
 
-def test_supervisor_line_ends_in_e_altro_within_the_cap() -> None:
+def test_supervisor_line_names_every_change() -> None:
     names = ("207b-sup", "207c-sup", "207d-sup")
     for n, name in enumerate(names):
         SPEC_FILES[f"{name}.md"] = f"Per il maintainer: il supervisore {'abc'[n]} " + "x" * 125 + ".\n"
@@ -547,8 +545,7 @@ def test_supervisor_line_ends_in_e_altro_within_the_cap() -> None:
     finally:
         for name in names:
             del SPEC_FILES[f"{name}.md"]
-    assert lines[0].startswith("Supervisore: il supervisore a ") and lines[0].endswith("; e altro")
-    assert len(lines[0]) <= ro.SUPERVISOR_LINE_MAX
+    assert lines[0].startswith("Supervisore: il supervisore ") and all(f"il supervisore {n} xxx" in lines[0] for n in "abc")
 
 
 # ---------------------------------------------------------------------------
