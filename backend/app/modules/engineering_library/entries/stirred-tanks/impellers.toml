@@ -59,6 +59,7 @@ words_it = "potenza di agitazione assorbita dalla girante numero di potenza Np r
 pitfalls = "Np must belong to the same regime (turbulent constant, or Kp/Re in laminar flow); this is the power in the liquid, the shaft power is larger (seals, gearbox); aerated or very viscous fluids change Np."
 source = [
   { author = "checalc.com", year = 2026, title = "Mastering Agitator Design, Impeller Selection, and Scale-Up", ref = "https://checalc.com/agitator_guide.html", eq = "Eq. 2: P = Np rho N^3 D^5", opened = true, via = "page read on the web, 2026-12-29" },
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 23 (printed 18)", eq = "Po = P/(rho N^3 D^5)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
 ]
 examples = [
   { inputs = { Np = 5.0, rho = 1000.0, N = 2.0, Di = 0.3 }, expect = { Pw = 97.19999999999997 }, tol = 1e-09, kind = "exact", origin = "5 x 1000 x 8 x 0.00243 = 97.2 W by hand" },

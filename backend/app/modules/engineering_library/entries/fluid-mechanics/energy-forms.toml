@@ -1,0 +1,113 @@
+# Formulas of the transport phenomena data book (Rohde, TU Delft OPEN 2026): formulas and correlations only; its tables and charts
+# are copyrighted and are never stored here. Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Energy forms, Bernoulli energy and energy dissipation"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-30"
+how = "worked example run by backend/tests/test_engineering_library.py; the expected value is plain arithmetic of the printed equation"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-30"
+how = "equation read in the data book page and compared with two independent transcriptions of the page (page image reader and text-layer reader, fresh contexts; differences settled on the page)"
+
+[[entry]]
+id = "energy-dissipation-duct-and-restriction"
+title = "Energy dissipated by a duct and a local restriction, e_fr = 4 f (L/D_h) u^2/2 + K u^2/2 (per kg of fluid)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "e_fr", unit = "J/kg", what = "specific energy dissipated (energy loss per kg)" }]
+filters = { quantity = ["pressure-drop"], geometry = ["circular-tube"], regime = ["any"] }
+equation = "e_fr = 4 f_F (L/D_h) u^2/2 + K u^2/2"
+function = "fittings.energy_dissipation"
+inputs = [{ symbol = "f_F", unit = "1", def = "" }, { symbol = "L", unit = "m", def = "" }, { symbol = "D_h", unit = "m", def = "" }, { symbol = "u", unit = "m/s", def = "" }, { symbol = "K", unit = "1", def = "" }]
+requires = [{ on = "D_h", min = 1e-09, note = "must be positive" }, { on = "f_F", min = 0.0, note = "outside the range of the equation" }, { on = "K", min = 0.0, note = "outside the range of the equation" }]
+ranges = []
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "energy dissipation friction loss duct restriction mechanical energy balance data book Rohde Delft"
+words_it = "dissipazione di energia attrito perdita condotto restringimento bilancio di energia meccanica"
+pitfalls = "One duct and one restriction; the source sums over all ducts and restrictions, so add the terms. Fanning factor f_F (a quarter of the Darcy one); all on the same mean velocity u."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 9 (printed 4)", eq = "e_fr = sum_i(4*f*(L/D_h)*(1/2)*<v>**2) + sum_j(K_W*(1/2)*<v>**2)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { f_F = 0.005, L = 12.0, D_h = 0.05, u = 2.0, K = 1.5 }, expect = { e_fr = 12.6 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "bernoulli-energy-per-kg"
+title = "Bernoulli energy per kg of fluid, p/rho + g z + u^2/2 (constant along a streamline)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "law"
+gives = [{ name = "E_b", unit = "J/kg", what = "Bernoulli energy per kg: constant along a streamline without losses or work" }]
+filters = { quantity = ["pressure-drop"], regime = ["any"] }
+equation = "E_b = P/rho + g z_h + u^2/2"
+function = "basics.bernoulli_energy"
+inputs = [{ symbol = "P", unit = "Pa", def = "" }, { symbol = "rho", unit = "kg/m^3", def = "" }, { symbol = "z_h", unit = "m", def = "" }, { symbol = "u", unit = "m/s", def = "" }]
+requires = [{ on = "rho", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Bernoulli equation energy per kg streamline pressure height velocity data book Rohde Delft"
+words_it = "equazione di Bernoulli energia per kg linea di corrente pressione quota velocita"
+pitfalls = "Incompressible, steady, no friction and no work along the streamline; compare the value at two points."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 10 (printed 5)", eq = "p/rho + g*z + (1/2)*<v>**2 = constant", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { P = 200000.0, rho = 1000.0, z_h = 3.0, u = 2.0 }, expect = { E_b = 231.41995 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "total-energy-per-kg"
+title = "Total energy per kg of fluid, e = u + v^2/2 + g z (internal, kinetic, potential)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "e_tot", unit = "J/kg", what = "total energy per kg" }]
+filters = { quantity = ["dimensionless"], regime = ["any"] }
+equation = "e_tot = u_int + u^2/2 + g z_h"
+function = "basics.total_energy"
+inputs = [{ symbol = "u_int", unit = "J/kg", def = "" }, { symbol = "u", unit = "m/s", def = "" }, { symbol = "z_h", unit = "m", def = "" }]
+requires = []
+ranges = []
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "total energy internal kinetic potential energy balance data book Rohde Delft"
+words_it = "energia totale interna cinetica potenziale bilancio di energia"
+pitfalls = "Exactly as printed in the data book: read the title for the quantity, the length and the conditions it is written for."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 9 (printed 4)", eq = "e = u + (1/2)*<v>**2 + g*z", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { u_int = 83900.0, u = 2.0, z_h = 3.0 }, expect = { e_tot = 83931.41995 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "mechanical-energy-per-kg"
+title = "Mechanical energy per kg of fluid, e_m = u^2/2 + g z (kinetic and potential)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "e_mech", unit = "J/kg", what = "mechanical energy per kg" }]
+filters = { quantity = ["dimensionless"], regime = ["any"] }
+equation = "e_mech = u^2/2 + g z_h"
+function = "basics.mechanical_energy"
+inputs = [{ symbol = "u", unit = "m/s", def = "" }, { symbol = "z_h", unit = "m", def = "" }]
+requires = []
+ranges = []
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "mechanical energy kinetic potential energy balance data book Rohde Delft"
+words_it = "energia meccanica cinetica potenziale bilancio di energia"
+pitfalls = "Exactly as printed in the data book: read the title for the quantity, the length and the conditions it is written for."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 9 (printed 4)", eq = "e_m = (1/2)*<v>**2 + g*z", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { u = 2.0, z_h = 3.0 }, expect = { e_mech = 31.41995 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]

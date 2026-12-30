@@ -48,6 +48,8 @@ FACET_PATTERNS: dict[str, dict[str, str]] = {
         "pump-power": r"\bpomp|\bpump|prevalenz|\bhead\b|rendiment\w* (della |di )?pomp",
         "affinity": r"affinit|similitudin|similarity law|scaling law|leggi di scala",
         "cavitation": r"cavitaz|cavitat|\bthoma\b",
+        "sherwood": r"sherwood|mass transfer coeff|coefficient\w* d\w* trasferimento d\w* (materia|massa)|trasferimento di (materia|massa)|scambio di materia|\bsh\b",
+        "drag": r"\bdrag (force|coeff)|forza di resistenza|coefficiente di resistenza",
     },
     "geometry": {
         "helical-coil": r"serpentin|coiled (tube|pipe)|helical(ly)? coil|elicoidal|helic|spiral|tubo curvo|tubazione curva|curved (pipe|tube)",
@@ -56,6 +58,11 @@ FACET_PATTERNS: dict[str, dict[str, str]] = {
         "beam": r"\btrave|\bbeam|mensola|cantilever|appoggiat|supported|incastrat",
         "external-cylinder": r"horizontal cylinder|cilindro orizzontale|crossflow|cross flow|flusso trasversale|single cylinder|cilindro singolo|cilindro in flusso|cylinder in",
         "flat-plate": r"flat plate|\bplate\b|\blastr|\bpiastr|vertical wall|parete verticale",
+        "sphere": r"^(?=.*(nusselt|sherwood|heat transfer|mass transfer|convection|convezione|scambio termic|trasferimento))(?=.*(\bspher|\bsfer))",
+        "annulus": r"^(?=.*(nusselt|sherwood|heat transfer|mass transfer|conduction|diffusion|conduzione))(?=.*(\bannul|\banello|intercapedin))",
+        "conduction-limit": r"conduction only|pure conduction|diffusion only|conduction limit|conduzione pura|sola conduzione|long[- ]term|lungo termine",
+        "t-junction": r"\bt[- ]?junction|\btees?\b|giunzione a t|derivazione a t|raccordo a t",
+        "orifice": r"\borific|\borifizi|diaframma",
         "stirred-tank": r"^(?!.*(pomp|pump))(?=.*(stirred|agitat|\bimpeller|\bgirant|miscelator|\bmixer|\bmixing|mescolat|rushton|miscelazion|\bblend)).*",
     },
     "regime": {
@@ -63,11 +70,13 @@ FACET_PATTERNS: dict[str, dict[str, str]] = {
         "turbulent": r"turbolen|turbulen",
     },
 }
-SPECIAL_GEOMETRIES = ("helical-coil", "twisted-tape", "wire-coil", "external-cylinder", "flat-plate", "stirred-tank")
+SPECIAL_GEOMETRIES = ("helical-coil", "twisted-tape", "wire-coil", "external-cylinder", "flat-plate", "stirred-tank", "sphere", "annulus",
+                      "conduction-limit", "t-junction", "orifice")
 GEOMETRY_NAMES = {"helical-coil": "helically coiled tube", "twisted-tape": "twisted tape", "wire-coil": "wire coil",
                   "beam": "beam", "circular-tube": "circular tube", "fin": "fin",
                   "external-cylinder": "cylinder in crossflow or in natural convection", "flat-plate": "flat plate",
-                  "stirred-tank": "stirred vessel"}
+                  "stirred-tank": "stirred vessel", "sphere": "sphere", "annulus": "annulus", "conduction-limit": "conduction or diffusion only, transient",
+                  "t-junction": "T-junction", "orifice": "orifice"}
 # Words that alone do not say which insert is meant: both groups are shown, and the answer says so.
 AMBIGUOUS = {"coil": ("wire-coil", "helical-coil"), "insert": ("twisted-tape", "wire-coil")}
 AMBIGUOUS_PATTERNS = {"coil": r"\bcoil|\bcoils\b", "insert": r"\binsert|\binserto|\binserti"}  # an entry for these is offered only when the request names it

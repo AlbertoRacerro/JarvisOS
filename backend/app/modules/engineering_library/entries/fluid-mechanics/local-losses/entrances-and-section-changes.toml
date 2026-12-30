@@ -35,6 +35,7 @@ words_it = "perdita di carico localizzata concentrata raccordo valvola curva gom
 pitfalls = "K is tied to ONE velocity: use the velocity the entry of the fitting names (the smaller pipe for a change of section). Add the friction of the straight pipe separately."
 source = [
   { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "definition of the loss coefficient: dP = K rho u^2/2", opened = true, via = "textbook identity, derived by hand" },
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF pages 16, 17, 18, 19, 20 (printed 11, 12, 13, 14, 15)", eq = "dp = K_W rho w0^2/2 for sudden expansion and contraction, orifice, diffusor, pipe entrance and exit", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
 ]
 examples = [
   { inputs = { K = 0.5, rho = 1000.0, u = 2.0 }, expect = { dP = 1000.0, h_loss = 0.10197162129779283 }, tol = 1e-09, kind = "exact", origin = "0.5 x 1000 x 4/2 = 1000 Pa and 0.5 x 4/(2 x 9.80665) by hand" },
@@ -82,6 +83,7 @@ words_it = "perdita allo sbocco uscita del tubo in serbatoio atmosfera energia c
 pitfalls = "All the kinetic energy of the pipe flow is lost in the receiving volume, so K = 1 on the pipe velocity whatever the pipe shape; laminar flow can be about 2."
 source = [
   { author = "Rennels and Hudson", year = 2012, title = "Pipe Flow: A Practical and Comprehensive Guide", ref = "Wiley (book), as cited in the fluids 1.3.1 docstring", eq = "K = 1 for a flush-mounted exit", opened = true, via = "equation and note as printed in the fluids 1.3.1 docstring of exit_normal" },
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 20 (printed 15)", eq = "K_W = 1 for a turbulent exit into a large space", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
 ]
 examples = [
   { inputs = {  }, expect = { K = 1.0 }, tol = 1e-12, kind = "exact", origin = "fluids docstring example exit_normal() = 1.0" },
@@ -155,6 +157,7 @@ pitfalls = "D_large must be larger than D_small (the calculation says so and sto
 source = [
   { author = "Rennels and Hudson", year = 2012, title = "Pipe Flow: A Practical and Comprehensive Guide", ref = "Wiley (book), as cited in the fluids 1.3.1 docstring", eq = "K = (1 - beta^2)^2, beta = d1/d2", opened = true, via = "equation as printed in the fluids 1.3.1 docstring of diffuser_sharp (method Rennels)" },
   { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "momentum balance across the sudden expansion plus Bernoulli on the small-pipe velocity", opened = true, via = "textbook identity (Borda-Carnot), derived by hand" },
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 16 (printed 11)", eq = "K_W = (1 - F0/F2)^2 for Re >= 3.5e3", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
 ]
 examples = [
   { inputs = { D_small = 0.5, D_large = 1.0 }, expect = { K = 0.5625 }, tol = 1e-09, kind = "published", origin = "fluids docstring example diffuser_sharp(Di1=.5, Di2=1) = 0.5625; also (1 - 0.25)^2 by hand" },
