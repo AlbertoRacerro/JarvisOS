@@ -1103,6 +1103,7 @@ _FORMULAS_TOOL = {
             "id": {"type": "string", "maxLength": 120},
             "report": {"type": "string", "maxLength": 400, "description": "With id: what is wrong"},
             "history": {"type": "boolean", "description": "With id: also the record of the checks and the worked example"},
+            "weaker": {"type": "boolean", "description": "With q: also name the functions that share only part of the words"},
             "draft": {"type": "object", "properties": {"title": {"type": "string"}, "source": {"type": "string"},
                                                        "words": {"type": "string"}},
                       "required": ["title", "source"], "additionalProperties": False,

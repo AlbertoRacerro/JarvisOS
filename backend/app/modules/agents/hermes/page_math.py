@@ -6,6 +6,7 @@ Standard library only.
 from __future__ import annotations
 
 import re
+from html.parser import HTMLParser
 
 _INVISIBLE = dict.fromkeys(map(ord, "\u2061\u2062\u2063\u2064\u200b"), None)
 _SPACE = re.compile(r"\s+")
@@ -23,6 +24,12 @@ def tex_text(raw: str) -> str:
     if match:
         text = match.group(1).strip()
     return _STYLE.sub("", text).strip()
+
+
+def tex_of_article(raw: str) -> str:
+    """The formula of a ``<tex-math>`` element, which some publishers wrap in a whole LaTeX document."""
+    body = raw.partition(r"\begin{document}")[2].partition(r"\end{document}")[0] or raw
+    return tex_text(body.strip().strip("$"))
 
 
 class _Node:
@@ -87,7 +94,7 @@ def _args(node: _Node) -> list[str]:
 def _w(node: _Node) -> str:
     """The rendered node, in parentheses unless it is one token or already bracketed."""
     text = _render(node)
-    return text if _atomic(node, text) else f"({text})"
+    return text if not text or _atomic(node, text) else f"({text})"
 
 
 def _render(node: _Node | str) -> str:
@@ -182,3 +189,39 @@ class MathBuilder:
         if alt.strip():
             return tex_text(alt)
         return _SPACE.sub(" ", _render(self.root)).strip()
+
+
+class _MathReader(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.math: MathBuilder | None = None
+        self.done = ""
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = {name: value or "" for name, value in attrs}
+        name = plain_tag(tag)
+        if self.math is not None:
+            self.math.start(name, values)
+        elif name == "math":
+            self.math = MathBuilder(values)
+
+    def handle_data(self, data: str) -> None:
+        if self.math is not None:
+            self.math.data(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.math is not None and self.math.end(plain_tag(tag)):
+            self.done, self.math = self.math.result(), None
+
+
+def plain_tag(tag: str) -> str:
+    """``mml:mfrac``, as articles in XML write it, is ``mfrac``."""
+    prefix, colon, name = tag.lower().partition(":")
+    return name if colon and prefix in {"mml", "m"} else tag.lower()
+
+
+def mathml_text(source: str) -> str:
+    """A formula kept as MathML in an attribute, where MathJax leaves the original of what it draws."""
+    reader = _MathReader()
+    reader.feed(source)
+    return reader.done

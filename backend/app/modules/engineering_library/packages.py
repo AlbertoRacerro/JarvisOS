@@ -34,7 +34,9 @@ RANGE_WORDS = re.compile(r"\b(valid|applicab\w*|range|limit\w*|restrict\w*|only 
 ACCURACY_WORDS = re.compile(r"\b(error|accura\w*|deviation|uncertain\w*|within \d|\d\s*%)", re.I)
 SECTION = re.compile(r"^(Parameters|Returns|Notes|Examples|References|Other Parameters|See Also|Raises|Yields|Warns)\n-{3,}\s*$", re.M)
 NETWORK = re.compile(r"\b(urlopen|urllib|requests|geopy|geocoder|socket)\b")
-NUMERIC_TYPES = ("float", "int", "number")
+NUMERIC_TYPES = ("float", "floats", "int", "integer", "number")
+GUESSES_NAME = re.compile(r"\b(fuzzy_match|nearest_material\w*)\(")
+CALLABLE = re.compile(r"\b(function|callable)\b", re.I)
 FLAG_TYPES = ("bool", "str", "string")
 
 
@@ -70,8 +72,10 @@ def _unit(text: str) -> str | None:
 
 
 def _kind(type_text: str) -> str | None:
+    if CALLABLE.search(type_text):
+        return None
     base = re.split(r"[,\s(]", type_text.lower().rstrip(":"), maxsplit=1)[0]
-    if base.startswith(NUMERIC_TYPES):
+    if base in NUMERIC_TYPES:
         return "number"
     return "text" if base in FLAG_TYPES else None
 
@@ -119,8 +123,8 @@ def _example(name: str, block: str, params: list[str]) -> dict[str, Any]:
             continue  # not a plain call with literal values: the next one may be
         if not all(isinstance(v, (int, float, str)) for v in inputs.values()):
             continue
-        try:
-            expect = float(example.want)
+        try:  # +SKIP: the authors themselves do not check the printed value
+            expect = None if example.options.get(doctest.SKIP) else float(example.want)
         except ValueError:
             expect = None
         return {"inputs": inputs, "expect": expect}
@@ -179,6 +183,9 @@ def _entry(package: str, module: Any, name: str, function: Any, version: str) ->
     example = _example(name, parts.get("Examples", ""), list(signature.parameters))
     if example and not set(example["inputs"]) <= {i["symbol"] for i in inputs}:
         example = {}  # the doctest uses an argument that is not offered here: its printed value would not be ours
+    if GUESSES_NAME.search(inspect.getsource(function)):
+        sentences.insert(0, "A name that is not in the table is replaced, without a warning, by the one spelled most like it, which can be "
+                            "another material: check that the exact name is in the table (lib.source shows where it is).")
     short = module.__name__.split(".")[-1]
     return {
         "id": f"{package}.{short}.{name}", "title": summary, "level": "package", "author": f"{package} {version}",

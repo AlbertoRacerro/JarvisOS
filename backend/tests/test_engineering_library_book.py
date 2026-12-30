@@ -141,3 +141,22 @@ def test_the_data_book_is_a_source_of_new_entries_and_of_entries_that_already_he
     for entry_id in cited:
         entry = registry.load().entries[entry_id]
         assert entry["level"] in ("reviewed", "official") and all(s["opened"] for s in entry["source"])
+
+
+def test_a_search_says_how_many_share_only_part_of_the_words_and_names_them_all_when_asked() -> None:
+    answer = lib.find("bubble rise velocity")
+    count = answer["weaker_matches"]["found"]
+    assert count > 10 and "branches" not in answer["weaker_matches"]
+    named = lib.find("bubble rise velocity", weaker=True)["weaker_matches"]["branches"]
+    assert sum(len(row["ids"]) for row in named) == count
+
+
+def test_a_package_docstring_is_kept_whole_and_its_type_is_read_as_a_word() -> None:
+    from app.modules.engineering_library import packages
+
+    assert packages._kind("IntegratedSurfaceDatabaseStation") is None and packages._kind("float or None") == "number"
+    assert packages._kind("float function") is None
+    rows = {row["id"]: row for row in packages.entries()}
+    assert max(len(row["pitfalls"]) for row in rows.values()) > 2_000
+    assert rows["fluids.friction.material_roughness"]["pitfalls"].startswith("A name that is not in the table")
+    assert not any("geocode" in name for name in rows)

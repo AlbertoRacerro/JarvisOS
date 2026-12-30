@@ -1,5 +1,5 @@
-# Formulas of the transport phenomena data book (Rohde, TU Delft OPEN 2026): formulas and correlations only; its tables and charts
-# are copyrighted and are never stored here. Generated once from a script; edit by hand from now on. Format: see registry.py.
+# Formulas of the transport phenomena data book (Rohde, TU Delft OPEN 2026, CC BY 4.0): formulas and correlations only; its tables and charts
+# are kept on the user's computer, not here. Generated once from a script; edit by hand from now on. Format: see registry.py.
 
 [branch]
 title = "Geometry: areas, volumes and hydraulic diameters"

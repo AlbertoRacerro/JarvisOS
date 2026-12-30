@@ -97,7 +97,7 @@ def subjects() -> list[str]:
     return [f"{area} ({n})" for area, n in sorted(counts.items())]
 
 
-def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = None) -> dict[str, Any]:
+def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = None, weaker: bool = False) -> dict[str, Any]:
     """Everything in the library that applies to the request (see search.py), calculated when ``known`` is enough."""
     catalog = registry.load()
     reports = local.open_problems(local_dir) if local_dir else []
@@ -141,6 +141,10 @@ def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = N
             out["package_functions"] = {"found": len(rows) - len(curated),
                                         "note": "published open-source package functions, not re-read by us; open one with id=<name>",
                                         "branches": search.branch_counts([e["id"] for e, level in rows if level == "package"], name_them=True)}
+    if found["weaker"]:  # nothing the words touch is hidden: counted here, named when asked for
+        out["weaker_matches"] = {"found": len(found["weaker"]), "note": "they share only part of the words", **(
+            {"branches": search.branch_counts(found["weaker"], name_them=True)} if weaker
+            else {"list_them": "the same search with weaker=true"})}
     if found["ambiguous"]:
         words = " and ".join(f"'{w}'" for w in found["ambiguous"])
         out["ambiguous"] = (f"{words} alone does not say which device: wire coil inside a straight tube, helically coiled tube "
@@ -182,7 +186,7 @@ def _book_answer(hits: list[tuple[dict[str, Any], list[str]]]) -> dict[str, Any]
 
 def _source_short(entry: dict[str, Any]) -> str:
     first = entry["source"][0]
-    return f"{first['author']} {first['year']}, {first['title']}"[:200]
+    return f"{first['author']} {first['year']}, {first['title']}"
 
 
 def card(entry_id: str, local_dir: Path | None = None, known: dict[str, Any] | None = None,

@@ -262,6 +262,10 @@
   fill: var(--color-status-warning-text);
   font-style: italic;
 }
+/* From far only the names of the units stay, at a readable size; the rest comes back closer. */
+.draft-canvas.is-far .draft-node__tag { font-size: var(--far-name); paint-order: stroke; stroke: var(--color-bg-surface); stroke-width: 0.25em; stroke-linejoin: round; }
+.draft-canvas.is-far :is(.draft-node__type, .draft-node__result, .draft-owner-badge, .draft-port-label, .draft-studio-limits-label) { display: none; }
+.draft-canvas.is-far .draft-node--stream:not(:hover, :focus, .is-selected) .draft-node__tag { display: none; }
 .draft-proposal-badge rect {
   fill: var(--color-bg-subtle);
   stroke: var(--color-status-warning-text);

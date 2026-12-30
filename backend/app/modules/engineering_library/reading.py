@@ -25,7 +25,7 @@ def _number(value: float) -> float:
 
 def _source_line(entry: dict[str, Any]) -> str:
     first = entry["source"][0]
-    return f"{first['author']} {first['year']}, {first['title']}, {first['ref']}"[:300]
+    return f"{first['author']} {first['year']}, {first['title']}, {first['ref']}"
 
 
 def ready_call(entry: dict[str, Any], known: dict[str, Any] | None = None) -> str:

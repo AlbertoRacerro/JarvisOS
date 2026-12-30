@@ -275,14 +275,15 @@ def lexical(idx: Index, item_id: str, query_tokens: list[str]) -> float:
     return sum(idx.idf(t) * (1.5 if t in title else 1.0) for t in set(query_tokens) if t in bag)
 
 
-def package_scores(idx: Index, text: str, wanted: dict[str, list[str]]) -> dict[str, float]:
+def package_scores(idx: Index, text: str, wanted: dict[str, list[str]]) -> tuple[dict[str, float], list[str]]:
     """Package entries that answer the words of the request. They carry no facets, so words alone decide. The request is
     cut into word groups: each word of the request, with what SAME_AS says the docstrings call it, and each word of a
     quantity the filters understood in either language (the filter's own phrase is not counted twice). An entry needs 60 %
     of the groups, at least two when there are two or more, and a regime the request names must not contradict the
-    entry's. They are listed after the curated entries, never among them."""
+    entry's. They are listed after the curated entries, never among them. The second value names, best first, the others that
+    share a word with the request: nothing the words touch is hidden."""
     if not idx.pkg_bags:
-        return {}
+        return {}, []
     explained: set[str] = set()
     facet_words: list[str] = []
     for facet, values in wanted.items():
@@ -293,20 +294,16 @@ def package_scores(idx: Index, text: str, wanted: dict[str, list[str]]) -> dict[
     groups = [{t, *tokens(SAME_AS.get(t, ""))} for t in dict.fromkeys(tokens(text)) if t not in explained]
     groups += [{t} for t in dict.fromkeys(facet_words)]
     need = max(min(2, len(groups)), math.ceil(0.6 * len(groups)))
-    if not groups:
-        return {}
     found: dict[str, float] = {}
+    weaker: dict[str, float] = {}
     for item_id, bag in idx.pkg_bags.items():
         covered = [g & bag for g in groups if g & bag]
-        regimes = idx.pkg_regimes[item_id]
-        if len(covered) < need or (wanted.get("regime") and regimes and not regimes & set(wanted["regime"])):
+        if not covered:
             continue
-        title = idx.pkg_titles[item_id]
-        found[item_id] = sum(max(idx.idf(t) * (1.5 if t in title else 1.0) for t in g) for g in covered)  # the curated scale
-    if not found:
-        return {}
-    floor = max(1.2, 0.45 * max(found.values()))
-    return {k: v for k, v in found.items() if v >= floor}
+        regimes, title = idx.pkg_regimes[item_id], idx.pkg_titles[item_id]
+        away = len(covered) < need or (wanted.get("regime") and regimes and not regimes & set(wanted["regime"]))
+        (weaker if away else found)[item_id] = sum(max(idx.idf(t) * (1.5 if t in title else 1.0) for t in g) for g in covered)  # the curated scale
+    return found, sorted(weaker, key=lambda k: (-weaker[k], k))
 
 
 def facet_only_query(query_tokens: list[str], text: str, wanted: dict[str, list[str]]) -> bool:
@@ -336,6 +333,7 @@ def match(q: str, *, known_re: float | None = None) -> dict[str, Any]:
                 continue
             score += 0.0
         scores[entry_id] = score
+    weak_curated = [] if wanted else sorted(scores, key=lambda k: (-scores[k], k))
     if not wanted and scores:
         top = max(scores.values())
         floor = max(1.2, 0.45 * top)
@@ -350,7 +348,9 @@ def match(q: str, *, known_re: float | None = None) -> dict[str, Any]:
         best = max(words.values())
         if best >= REGIME_ONLY_NAME:
             scores = {k: v for k, v in scores.items() if words[k] >= max(1.2, 0.45 * best)}
-    scores.update(package_scores(idx, text, wanted))
+    left = [k for k in weak_curated if k not in scores]
+    strong, weaker = package_scores(idx, text, wanted)
+    scores.update(strong)
     if known_re is not None:
         for entry_id in scores:
             for item in idx.catalog.entries[entry_id].get("ranges", []):
@@ -364,7 +364,7 @@ def match(q: str, *, known_re: float | None = None) -> dict[str, Any]:
             problems.append((hit, problem_id))
     problems.sort(key=lambda item: (-item[0], item[1]))
     return {"ids": ordered, "ambiguous": ambiguous, "catalog": idx.catalog, "problems": [p for _, p in problems], "filters": wanted, "typos": typos,
-            "tokens": query_tokens}
+            "tokens": query_tokens, "weaker": [*left, *weaker]}
 
 
 def branch_counts(ids: list[str], name_them: bool = False) -> list[dict[str, Any]]:
@@ -389,7 +389,6 @@ def suggest(text: str) -> dict[str, Any]:
         strong = [i for i in found["ids"] if lexical(idx, i, found["tokens"]) >= 2.4
                   and (len(wanted_stems & idx.bags[i]) >= 2 or wanted_stems & idx.title_bags[i])]
         found["ids"] = strong
-        found["problems"] = found["problems"][:3]
     if not found["ids"] and not found["problems"]:
         return {}
     catalog = registry.load()
