@@ -1331,3 +1331,244 @@ def test_parallel_empty_sources_retry_does_not_write_through_links(
     assert sentinel.read_text(encoding="utf-8") == "untouched"
     if link_kind != "hardlink":
         assert "sources ();" in (case / "constant/phaseProperties").read_text(encoding="utf-8")
+
+
+def _run_parallel_fallback_case(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    rank_count: int = 2,
+    rank_phase_props: bool = True,
+    write_rank_times: callable | None = None,
+    write_reconstructed: callable | None = None,
+    postprocess_result: ToolRunResult | None = None,
+    parse_result: tuple[str | None, dict, tuple[str, ...]] = ("10", {}, ()),
+    drop_hook: callable | None = None,
+):
+    mesh_record, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    monkeypatch.setattr(euler_euler_execution, "resolve_tool", lambda _tool, _registry=None: {"version_pin": "v2412"})
+    pstream = tmp_path / "libPstream.so"
+    pstream.touch()
+    monkeypatch.setattr(euler_euler_execution, "mpi_solver_args",
+                        lambda _solver, _processors, _case: ["-genv", "LD_PRELOAD", str(pstream)])
+    finished = "Time = 10\nCourant Number mean: 0.1 max: 0.4\nEnd\n"
+    attempts: list[list[str]] = []
+    seen_ranks: dict[str, bool] = {}
+
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        if tool_id == "openfoam_decomposepar":
+            source = (cwd / "constant/phaseProperties").read_text(encoding="utf-8")
+            for rank in range(rank_count):
+                part = cwd / f"processor{rank}"
+                (part / "constant/polyMesh").mkdir(parents=True)
+                (part / "constant/polyMesh/cellProcAddressing").write_text("0\n", encoding="utf-8")
+                if rank_phase_props:
+                    (part / "constant/phaseProperties").write_text(source, encoding="utf-8")
+                (part / "0").mkdir(parents=True)
+                (part / "0/alpha.air").write_text("alpha0\n", encoding="utf-8")
+            return ToolRunResult(0, "ok\n", "")
+        if tool_id == "openfoam_mpiexec":
+            props_paths = ([(cwd / f"processor{rank}/constant/phaseProperties") for rank in range(rank_count)]
+                           if rank_phase_props else [cwd / "constant/phaseProperties"])
+            attempts.append([path.read_text(encoding="utf-8") for path in props_paths])
+            if len(attempts) == 1:
+                return ToolRunResult(1, _SOURCES_IO_ERROR, "")
+            if write_rank_times is not None:
+                write_rank_times(cwd)
+            else:
+                for rank in range(rank_count):
+                    tdir = cwd / f"processor{rank}/10"
+                    (tdir / "uniform").mkdir(parents=True)
+                    (tdir / "alpha.air").write_text("alpha\n", encoding="utf-8")
+                    (tdir / "d.air").write_text("diam\n", encoding="utf-8")
+                    (tdir / "uniform/time").write_text("10\n", encoding="utf-8")
+            return ToolRunResult(0, finished, "")
+        if tool_id == "openfoam_reconstructpar":
+            if write_reconstructed is not None:
+                write_reconstructed(cwd)
+            else:
+                tdir = cwd / "10"
+                (tdir / "uniform").mkdir(parents=True)
+                (tdir / "alpha.air").write_text("alpha\n", encoding="utf-8")
+                (tdir / "d.air").write_text("diam\n", encoding="utf-8")
+                (tdir / "uniform/time").write_text("10\n", encoding="utf-8")
+            return ToolRunResult(0, "ok\n", "")
+        if tool_id == "openfoam_postprocess":
+            seen_ranks["postprocess"] = all((cwd / f"processor{rank}").is_dir() for rank in range(rank_count))
+            return postprocess_result if postprocess_result is not None else ToolRunResult(0, "ok\n", "")
+        return ToolRunResult(0, "ok\n", "")
+
+    parsed_flags: list[bool] = []
+
+    def fake_parse(case_dir, *_args, iate_zero_coeff_fallback: bool = False):
+        seen_ranks["parse"] = all((case_dir / f"processor{rank}").is_dir() for rank in range(rank_count))
+        parsed_flags.append(iate_zero_coeff_fallback)
+        return parse_result
+
+    monkeypatch.setattr(euler_euler_execution, "run_tool", fake_run)
+    monkeypatch.setattr(euler_euler_execution, "parse_euler_observables", fake_parse)
+    if drop_hook is not None:
+        monkeypatch.setattr(euler_euler_execution, "drop_processor_copies", drop_hook)
+    case = tmp_path / "case"
+    result = execute_generic_flow(
+        _admit_iate(gravity_m_s2=[-9.81, 0, 0], processors=2,
+                    iate_source_wake_entrainment="no", iate_source_random_coalescence="no",
+                    iate_source_turbulent_breakup="no"),
+        mesh_run_id=mesh_record["run_id"], mesh_run_record=mesh_record, mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir, case_dir=case, current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+    )
+    return case, result, attempts, seen_ranks, parsed_flags
+
+
+def test_parallel_empty_sources_fallback_success_cleans_ranks_and_reconciles_manifest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    case, result, attempts, seen_ranks, parsed_flags = _run_parallel_fallback_case(monkeypatch, tmp_path)
+    assert result.status == "finished", result.reasons
+    assert len(attempts) == 2
+    assert all("sources ();" in text for text in attempts[0])
+    assert all("Cwe 0;" in text and "Crc 0;" in text and "Cti 0;" in text for text in attempts[1])
+    assert parsed_flags == [True]
+    assert seen_ranks == {"postprocess": True, "parse": True}
+    assert not (case / "processor0").exists()
+    assert not (case / "processor1").exists()
+    assert "processor0/constant/phaseProperties" not in result.files
+    assert "processor1/constant/phaseProperties" not in result.files
+    assert result.files["constant/phaseProperties"] == hashlib.sha256(
+        (case / "constant/phaseProperties").read_bytes()).hexdigest()
+    assert all((case / rel).is_file() for rel in result.files)
+
+
+def test_parallel_empty_sources_fallback_partial_cleanup_reconciles_retained_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    def drop_only_rank0(case_dir: Path) -> None:
+        import shutil
+        shutil.rmtree(case_dir / "processor0")
+
+    case, result, _attempts, _seen_ranks, _parsed_flags = _run_parallel_fallback_case(
+        monkeypatch, tmp_path, drop_hook=drop_only_rank0,
+    )
+    assert result.status == "finished", result.reasons
+    assert not (case / "processor0").exists()
+    assert (case / "processor1/constant/phaseProperties").is_file()
+    assert "processor0/constant/phaseProperties" not in result.files
+    assert result.files["processor1/constant/phaseProperties"] == hashlib.sha256(
+        (case / "processor1/constant/phaseProperties").read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("rank_name", "reconstructed_name"),
+    [
+        ("alpha.air", "alpha.air.gz"),
+        ("alpha.air.gz", "alpha.air"),
+        ("alpha.air.gz", "alpha.air.gz"),
+    ],
+)
+def test_parallel_cleanup_accepts_compressed_reconstructed_fields(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rank_name: str, reconstructed_name: str,
+) -> None:
+    def write_rank_times(cwd: Path) -> None:
+        for rank in range(2):
+            tdir = cwd / f"processor{rank}/10"
+            tdir.mkdir(parents=True)
+            (tdir / rank_name).write_bytes(b"compressed-or-plain")
+
+    def write_reconstructed(cwd: Path) -> None:
+        tdir = cwd / "10"
+        tdir.mkdir(parents=True)
+        (tdir / reconstructed_name).write_bytes(b"reconstructed")
+
+    case, result, _attempts, _seen_ranks, _parsed_flags = _run_parallel_fallback_case(
+        monkeypatch, tmp_path, write_rank_times=write_rank_times, write_reconstructed=write_reconstructed,
+    )
+    assert result.status == "finished", result.reasons
+    assert not (case / "processor0").exists() and not (case / "processor1").exists()
+    assert not any(key.startswith("processor") for key in result.files)
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "missing_reconstructed_field",
+        "empty_reconstructed_field",
+        "missing_rank",
+        "extra_processor_dir",
+        "symlinked_reconstructed_field",
+        "postprocess_failure",
+        "parse_validation_failure",
+        "unknown_processor_subdir",
+        "missing_uniform_file",
+    ],
+)
+def test_parallel_preserves_ranks_on_missing_field_postprocess_or_parse_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scenario: str,
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_field = outside / "d.air"
+    outside_field.write_text("external\n", encoding="utf-8")
+
+    def write_rank_times(cwd: Path) -> None:
+        count = 1 if scenario == "missing_rank" else 2
+        for rank in range(count):
+            tdir = cwd / f"processor{rank}/10"
+            (tdir / "uniform").mkdir(parents=True)
+            (tdir / "alpha.air").write_text("alpha\n", encoding="utf-8")
+            (tdir / "d.air").write_text("diam\n", encoding="utf-8")
+            (tdir / "uniform/time").write_text("10\n", encoding="utf-8")
+        if scenario == "extra_processor_dir":
+            extra = cwd / "processor2/10"
+            extra.mkdir(parents=True)
+            (extra / "alpha.air").write_text("alpha\n", encoding="utf-8")
+        if scenario == "unknown_processor_subdir":
+            unknown = cwd / "processor1/extraDir"
+            unknown.mkdir(parents=True)
+            (unknown / "field").write_text("x\n", encoding="utf-8")
+
+    def write_reconstructed(cwd: Path) -> None:
+        tdir = cwd / "10"
+        if scenario != "missing_uniform_file":
+            (tdir / "uniform").mkdir(parents=True)
+            (tdir / "uniform/time").write_text("10\n", encoding="utf-8")
+        else:
+            tdir.mkdir(parents=True)
+        (tdir / "alpha.air").write_text("alpha\n", encoding="utf-8")
+        if scenario == "missing_reconstructed_field":
+            return
+        if scenario == "empty_reconstructed_field":
+            (tdir / "d.air").write_text("", encoding="utf-8")
+            return
+        if scenario == "symlinked_reconstructed_field":
+            (tdir / "d.air").symlink_to(outside_field)
+            return
+        (tdir / "d.air").write_text("diam\n", encoding="utf-8")
+
+    postprocess_result = (ToolRunResult(1, "postProcess failed\n", "")
+                          if scenario == "postprocess_failure" else None)
+    parse_result = (("10", {}, ("d.air is missing at written time 10",))
+                    if scenario == "parse_validation_failure" else ("10", {}, ()))
+    rank_count = 1 if scenario == "missing_rank" else 2
+    rank_phase_props = scenario != "missing_rank"
+    case, result, _attempts, seen_ranks, _parsed_flags = _run_parallel_fallback_case(
+        monkeypatch, tmp_path, rank_count=rank_count, rank_phase_props=rank_phase_props,
+        write_rank_times=write_rank_times, write_reconstructed=write_reconstructed,
+        postprocess_result=postprocess_result, parse_result=parse_result,
+    )
+    if scenario in {"postprocess_failure", "parse_validation_failure"}:
+        assert result.status == "refused"
+    else:
+        assert result.status == "finished", result.reasons
+    if scenario != "postprocess_failure":
+        assert seen_ranks["postprocess"] is True and seen_ranks["parse"] is True
+    for rank in range(rank_count):
+        assert (case / f"processor{rank}/10/d.air").is_file()
+        relative = f"processor{rank}/constant/phaseProperties"
+        if rank_phase_props:
+            assert (case / relative).is_file()
+            assert result.files[relative] == hashlib.sha256((case / relative).read_bytes()).hexdigest()
+        else:
+            assert relative not in result.files
+    if scenario == "extra_processor_dir":
+        assert (case / "processor2/10/alpha.air").is_file()
