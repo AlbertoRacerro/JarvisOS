@@ -12,15 +12,21 @@ import hashlib
 import json
 import math
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from app.core.database import open_sqlite_connection
 from app.modules.bluecad.cfd_pipe.region_mapping import RegionMappingError, metres_per_unit
+from app.modules.runner.linked_parameters import require_linked_parameters_usable
+from app.modules.runner.safety import RunnerSafetyError, model_implementation_root, run_root
 
 STEP_VERIFICATION_METHOD = "studio_host_step_ocp_v1"
 MEASUREMENT_SCHEMA_VERSION = "studio_fluid_measurements_v1"
@@ -37,6 +43,9 @@ DEFAULT_ABS_LENGTH_TOL_M = 1e-9
 
 _SUPPORTED_EXPECTED_UNITS = ("mm", "m")
 _VERIFIER_SCRIPT = Path(__file__).with_name("step_verifier.py").resolve()
+_GEOMETRY_IMPLEMENTATION_KIND = "studio_geometry_v1"
+_REQUIRED_GEOMETRY_ARTIFACTS = frozenset({"model.glb", "model.step", "model.stl"})
+MAX_SOURCE_BYTES = 1024 * 1024
 
 
 class FluidMeasurementError(ValueError):
@@ -88,41 +97,88 @@ def _require_expected_unit(expected_unit: str) -> float:
         raise FluidMeasurementError("unit_unverified", str(exc)) from exc
 
 
-def _hash_pinned_step_file(step_path: Path, expected_step_sha256: str) -> str:
-    if not isinstance(expected_step_sha256, str) or len(expected_step_sha256) != 64:
-        raise FluidMeasurementError("step_hash_mismatch", "Expected STEP SHA-256 must be a 64-char hex digest.")
+def _is_unit_vector(vec: tuple[float, float, float]) -> bool:
+    if not all(_is_finite_number(v) for v in vec):
+        return False
+    norm = math.sqrt(vec[0] ** 2 + vec[1] ** 2 + vec[2] ** 2)
+    return math.isclose(norm, 1.0, rel_tol=0.0, abs_tol=1e-5)
+
+
+def _strict_json_loads(raw: str) -> Any:
+    def _reject_constant(token: str) -> Any:
+        raise ValueError(f"Non-finite JSON constant: {token}")
+
+    return json.loads(raw, parse_constant=_reject_constant)
+
+
+def _sha256_pinned_regular_file(
+    file_path: Path,
+    expected_sha256: str,
+    *,
+    mismatch_code: str,
+    invalid_code: str,
+    label: str,
+    max_bytes: int,
+) -> str:
+    if not isinstance(expected_sha256, str) or len(expected_sha256) != 64:
+        raise FluidMeasurementError(mismatch_code, f"Expected {label} SHA-256 must be a 64-char hex digest.")
     try:
-        fd = os.open(step_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(file_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
-        raise FluidMeasurementError("step_file_invalid", f"STEP file cannot be opened safely: {exc}") from exc
+        raise FluidMeasurementError(invalid_code, f"{label} file cannot be opened safely: {exc}") from exc
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
-            raise FluidMeasurementError("step_file_invalid", "STEP path must be a regular file.")
+            raise FluidMeasurementError(invalid_code, f"{label} path must be a regular file.")
         if info.st_size == 0:
-            raise FluidMeasurementError("step_file_invalid", "STEP file is empty.")
-        if info.st_size > MAX_STEP_BYTES:
-            raise FluidMeasurementError("step_file_invalid", f"STEP file exceeds {MAX_STEP_BYTES} byte limit.")
+            raise FluidMeasurementError(invalid_code, f"{label} file is empty.")
+        if info.st_size > max_bytes:
+            raise FluidMeasurementError(invalid_code, f"{label} file exceeds {max_bytes} byte limit.")
         digest = hashlib.sha256()
         total = 0
         while True:
-            chunk = os.read(fd, min(1 << 20, MAX_STEP_BYTES + 1 - total))
+            chunk = os.read(fd, min(1 << 20, max_bytes + 1 - total))
             if not chunk:
                 break
             digest.update(chunk)
             total += len(chunk)
-            if total > MAX_STEP_BYTES:
-                raise FluidMeasurementError("step_file_invalid", f"STEP file exceeds {MAX_STEP_BYTES} byte limit.")
+            if total > max_bytes:
+                raise FluidMeasurementError(invalid_code, f"{label} file exceeds {max_bytes} byte limit.")
     finally:
         os.close(fd)
     actual = digest.hexdigest()
-    if actual != expected_step_sha256:
+    if actual != expected_sha256:
         raise FluidMeasurementError(
-            "step_hash_mismatch",
-            "STEP file SHA-256 does not match the pinned digest.",
-            detail={"expected_sha256": expected_step_sha256, "actual_sha256": actual},
+            mismatch_code,
+            f"{label} file SHA-256 does not match the pinned digest.",
+            detail={"expected_sha256": expected_sha256, "actual_sha256": actual},
         )
     return actual
+
+
+def _hash_pinned_step_file(step_path: Path, expected_step_sha256: str) -> str:
+    return _sha256_pinned_regular_file(
+        step_path,
+        expected_step_sha256,
+        mismatch_code="step_hash_mismatch",
+        invalid_code="step_file_invalid",
+        label="STEP",
+        max_bytes=MAX_STEP_BYTES,
+    )
+
+
+def compute_input_digest(input_payload: dict[str, Any]) -> str:
+    """Canonical SHA-256 digest of a verified Studio generation input payload."""
+    return _sha256_json(input_payload)
+
+
+@contextmanager
+def _db_connection(connection: sqlite3.Connection | None):
+    if connection is not None:
+        yield connection
+        return
+    with open_sqlite_connection() as own_connection:
+        yield own_connection
 
 
 class FluidDomainSelection(BaseModel):
@@ -203,20 +259,94 @@ def validate_domain_selection(raw: FluidDomainSelection | dict[str, Any]) -> Flu
 
 
 class MeasurementProvenance(BaseModel):
-    """Source identity and integrity pins bound to a host-verified measurement."""
+    """Source identity and integrity pins bound to a verified published Studio generation."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     source_workspace_id: str = Field(min_length=1)
     source_run_id: str = Field(min_length=1)
     source_version_id: str = Field(min_length=1)
-    source_model_spec_id: str | None = None
+    source_model_spec_id: str = Field(min_length=1)
     step_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     input_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     selection_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-    source_contract_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-    source_code_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    source_contract_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    source_code_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     worker_hints_used: Literal[False] = False
+
+
+@dataclass(frozen=True)
+class VerifiedGeometryGeneration:
+    """Host-verified snapshot of a persisted published Studio geometry generation."""
+
+    workspace_id: str
+    simulation_run_id: str
+    model_spec_id: str
+    model_version_id: str
+    version_label: str
+    source_path: Path
+    source_sha256: str
+    contract: dict[str, Any]
+    contract_sha256: str
+    input_payload: dict[str, Any]
+    input_digest: str
+    step_path: Path
+    step_sha256: str
+    glb_sha256: str
+    stl_sha256: str
+    superseded: bool
+    linked_inputs_usable: bool
+    linked_inputs_reason: str | None
+    newer_run_ids: tuple[str, ...]
+
+    def to_provenance(self, selection_digest: str) -> MeasurementProvenance:
+        return MeasurementProvenance(
+            source_workspace_id=self.workspace_id,
+            source_run_id=self.simulation_run_id,
+            source_version_id=self.model_version_id,
+            source_model_spec_id=self.model_spec_id,
+            step_sha256=self.step_sha256,
+            input_digest=self.input_digest,
+            selection_digest=selection_digest,
+            source_contract_sha256=self.contract_sha256,
+            source_code_sha256=self.source_sha256,
+            worker_hints_used=False,
+        )
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "workspace_id": self.workspace_id,
+            "simulation_run_id": self.simulation_run_id,
+            "model_spec_id": self.model_spec_id,
+            "model_version_id": self.model_version_id,
+            "version_label": self.version_label,
+            "source_sha256": self.source_sha256,
+            "contract_sha256": self.contract_sha256,
+            "input_digest": self.input_digest,
+            "step_sha256": self.step_sha256,
+            "glb_sha256": self.glb_sha256,
+            "stl_sha256": self.stl_sha256,
+            "superseded": self.superseded,
+            "linked_inputs_usable": self.linked_inputs_usable,
+            "linked_inputs_reason": self.linked_inputs_reason,
+            "rebind_available": bool(self.newer_run_ids),
+            "newer_run_ids": list(self.newer_run_ids),
+        }
+
+
+class GenerationMeasurementCurrency(BaseModel):
+    """Result of re-verifying a measurement record against persisted Studio state."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    valid: bool
+    current: bool
+    stale: bool
+    superseded: bool
+    rebind_available: bool
+    newer_run_ids: tuple[str, ...] = ()
+    reasons: tuple[str, ...] = ()
+    detail: dict[str, Any] = Field(default_factory=dict)
 
 
 class UnitConversionEvidence(BaseModel):
@@ -273,8 +403,53 @@ class FaceGeometryDetail(BaseModel):
         for vec in (self.center_m, self.plane_origin_m, self.outward_normal, self.circle_center_m):
             if vec is not None and not all(_is_finite_number(v) for v in vec):
                 raise ValueError("Face coordinates and normals must be finite.")
+        if self.is_planar:
+            if self.plane_origin_m is None or self.outward_normal is None:
+                raise ValueError("Planar face requires plane_origin_m and outward_normal.")
+            if not _is_unit_vector(self.outward_normal):
+                raise ValueError("Planar face outward_normal must be a unit vector.")
+        else:
+            if self.plane_origin_m is not None or self.outward_normal is not None:
+                raise ValueError("Non-planar face must not carry plane_origin_m or outward_normal.")
         if self.circle_radius_m is not None and (not _is_finite_number(self.circle_radius_m) or self.circle_radius_m <= 0.0):
             raise ValueError("circle_radius_m must be finite and positive.")
+        return self
+
+
+class FaceSectionMeasure(BaseModel):
+    """Per-face cross-sectional measurement for one explicitly assigned inlet or outlet face."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    face_id: str = Field(min_length=1)
+    role: Literal["inlet", "outlet"]
+    surface_type: str = Field(min_length=1)
+    status: Literal["verified", "unavailable"]
+    value: float | None
+    unit: Literal["m2"] = "m2"
+    plane_origin_m: tuple[float, float, float] | None = None
+    outward_normal: tuple[float, float, float] | None = None
+    unavailable_code: str | None = None
+    unavailable_reason: str | None = None
+
+    @model_validator(mode="after")
+    def consistent_section(self) -> FaceSectionMeasure:
+        if self.status == "verified":
+            if self.value is None or not _is_finite_number(self.value) or self.value <= 0.0:
+                raise ValueError("Verified face section requires a finite positive area.")
+            if self.plane_origin_m is None or self.outward_normal is None:
+                raise ValueError("Verified face section requires plane_origin_m and outward_normal.")
+            if not all(_is_finite_number(v) for v in self.plane_origin_m) or not _is_unit_vector(self.outward_normal):
+                raise ValueError("Verified face section requires finite plane origin and unit normal.")
+            if self.unavailable_code is not None or self.unavailable_reason is not None:
+                raise ValueError("Verified face section must not carry an unavailable reason.")
+        else:
+            if self.value is not None:
+                raise ValueError("Unavailable face section must have value=None.")
+            if self.plane_origin_m is not None or self.outward_normal is not None:
+                raise ValueError("Unavailable face section must not carry plane_origin_m or outward_normal.")
+            if not self.unavailable_code or not self.unavailable_reason:
+                raise ValueError("Unavailable face section must carry a code and reason.")
         return self
 
 
@@ -343,11 +518,22 @@ class TypedFluidMeasure(BaseModel):
                 raise ValueError("Verified measure must carry a finite positive value.")
             if self.unavailable_reason is not None or self.unavailable_code is not None:
                 raise ValueError("Verified measure must not carry an unavailable reason.")
+            if self.quantity_kind == "cross_sectional_area":
+                if len(self.face_identities) != 1:
+                    raise ValueError("Verified cross_sectional_area must bind to exactly one planar face.")
+                if self.plane_origin_m is None or self.outward_normal is None:
+                    raise ValueError("Verified cross_sectional_area requires plane_origin_m and outward_normal.")
+                if not _is_unit_vector(self.outward_normal):
+                    raise ValueError("Verified cross_sectional_area outward_normal must be a unit vector.")
         else:
             if self.value is not None:
                 raise ValueError("Unavailable measure must have value=None.")
             if not self.unavailable_reason or not self.unavailable_code:
                 raise ValueError("Unavailable measure must explain why it is unavailable.")
+            if self.quantity_kind == "cross_sectional_area" and (
+                self.plane_origin_m is not None or self.outward_normal is not None
+            ):
+                raise ValueError("Unavailable cross_sectional_area must not carry plane_origin_m or outward_normal.")
         for vec in (self.plane_origin_m, self.outward_normal):
             if vec is not None and not all(_is_finite_number(v) for v in vec):
                 raise ValueError("Plane origin and normal must be finite.")
@@ -372,6 +558,7 @@ class FluidMeasurementRecord(BaseModel):
     bbox_min_m: tuple[float, float, float]
     bbox_max_m: tuple[float, float, float]
     faces: tuple[FaceGeometryDetail, ...]
+    face_sections: tuple[FaceSectionMeasure, ...]
     straight_circular_bore: StraightCircularBoreCheck
     inlet_area: TypedFluidMeasure
     outlet_area: TypedFluidMeasure
@@ -468,24 +655,348 @@ def list_step_faces(
     )
 
 
-def _cap_plane_metadata(face_details: list[FaceGeometryDetail]) -> tuple[tuple[float, float, float] | None, tuple[float, float, float] | None]:
-    """Return plane origin and outward normal only for a single planar cap face."""
-    if len(face_details) != 1 or not face_details[0].is_planar:
-        return None, None
-    return face_details[0].plane_origin_m, face_details[0].outward_normal
+def _build_face_section(face: FaceGeometryDetail) -> FaceSectionMeasure:
+    assert face.role in ("inlet", "outlet")
+    if face.is_planar and face.plane_origin_m is not None and face.outward_normal is not None:
+        return FaceSectionMeasure(
+            face_id=face.face_id,
+            role=face.role,
+            surface_type=face.surface_type,
+            status="verified",
+            value=face.area_m2,
+            plane_origin_m=face.plane_origin_m,
+            outward_normal=face.outward_normal,
+        )
+    return FaceSectionMeasure(
+        face_id=face.face_id,
+        role=face.role,
+        surface_type=face.surface_type,
+        status="unavailable",
+        value=None,
+        unavailable_code="non_planar_section",
+        unavailable_reason=(
+            f"Assigned {face.role} face {face.face_id!r} has non-planar surface type "
+            f"{face.surface_type!r}; curved surface area is not reported as a cross-sectional area."
+        ),
+    )
 
 
-def measure_fluid_step(
+def _build_role_section_measure(
+    *,
+    role: Literal["inlet", "outlet"],
+    face_details: list[FaceGeometryDetail],
+    assigned_ids: tuple[str, ...],
+    common: dict[str, Any],
+) -> TypedFluidMeasure:
+    measure_id: Literal["inlet_area", "outlet_area"] = "inlet_area" if role == "inlet" else "outlet_area"
+    if len(face_details) != 1:
+        return TypedFluidMeasure(
+            measure_id=measure_id,
+            quantity_kind="cross_sectional_area",
+            role=role,
+            status="unavailable",
+            value=None,
+            unit="m2",
+            unavailable_code="multi_face_section",
+            unavailable_reason=(
+                f"Multiple faces ({len(face_details)}) are assigned to {role}; cross-sectional area is "
+                "reported per planar face in face_sections, never summed across multiple faces."
+            ),
+            face_identities=assigned_ids,
+            measurement_basis=(
+                f"Single-face planar cross-sectional area unavailable because {len(face_details)} faces "
+                f"are assigned to {role}; inspect individual entries in face_sections."
+            ),
+            **common,
+        )
+    face = face_details[0]
+    if not face.is_planar or face.plane_origin_m is None or face.outward_normal is None:
+        return TypedFluidMeasure(
+            measure_id=measure_id,
+            quantity_kind="cross_sectional_area",
+            role=role,
+            status="unavailable",
+            value=None,
+            unit="m2",
+            unavailable_code="non_planar_section",
+            unavailable_reason=(
+                f"Assigned {role} face {face.face_id!r} has non-planar surface type "
+                f"{face.surface_type!r}; curved surface area is not reported as a cross-sectional area."
+            ),
+            face_identities=(face.face_id,),
+            measurement_basis=(
+                f"Cross-sectional area requires a single planar {role} face with a host-verified plane "
+                "origin and outward normal; non-planar surface area is never substituted."
+            ),
+            **common,
+        )
+    return TypedFluidMeasure(
+        measure_id=measure_id,
+        quantity_kind="cross_sectional_area",
+        role=role,
+        status="verified",
+        value=face.area_m2,
+        unit="m2",
+        plane_origin_m=face.plane_origin_m,
+        outward_normal=face.outward_normal,
+        face_identities=(face.face_id,),
+        measurement_basis=(
+            f"3D B-Rep cross-sectional area of the single planar {role} face in SI m2, "
+            "with host-verified plane origin and outward normal."
+        ),
+        **common,
+    )
+
+
+def verify_studio_geometry_generation(
+    workspace_id: str,
+    simulation_run_id: str,
+    *,
+    connection: sqlite3.Connection | None = None,
+    require_current_version: bool = False,
+    require_linked_inputs: bool = False,
+) -> VerifiedGeometryGeneration:
+    """Verify a persisted published Studio geometry generation and all pinned files/inputs."""
+    if not isinstance(workspace_id, str) or not workspace_id.strip():
+        raise FluidMeasurementError("studio_generation_unavailable", "workspace_id must be a non-empty string.")
+    if not isinstance(simulation_run_id, str) or not simulation_run_id.strip():
+        raise FluidMeasurementError("studio_generation_unavailable", "simulation_run_id must be a non-empty string.")
+
+    with _db_connection(connection) as conn:
+        row = conn.execute(
+            """SELECT sr.rowid AS run_rowid, sr.id, sr.model_version_id, sr.input_payload, sr.status,
+                      mv.model_spec_id, mv.version_label, sp.source_sha256, sp.contract_sha256,
+                      sp.contract_json, a.stored_path AS source_path, a.sha256 AS source_artifact_sha256,
+                      a.status AS source_artifact_status
+               FROM simulation_runs sr
+               JOIN model_versions mv ON mv.id = sr.model_version_id AND mv.workspace_id = sr.workspace_id
+               JOIN studio_published_versions sp ON sp.version_id = mv.id AND sp.model_spec_id = mv.model_spec_id
+               JOIN artifacts a ON a.id = mv.implementation_artifact_id AND a.workspace_id = sr.workspace_id
+               WHERE sr.id = ? AND sr.workspace_id = ? AND mv.implementation_kind = ?""",
+            (simulation_run_id, workspace_id, _GEOMETRY_IMPLEMENTATION_KIND),
+        ).fetchone()
+        if row is None or row["status"] != "succeeded":
+            raise FluidMeasurementError(
+                "studio_generation_unavailable",
+                "A succeeded published Studio geometry generation is required in this workspace.",
+            )
+        if row["source_artifact_status"] != "registered":
+            raise FluidMeasurementError("studio_source_invalid", "The pinned Studio source artifact is not registered.")
+        if row["source_artifact_sha256"] != row["source_sha256"]:
+            raise FluidMeasurementError(
+                "studio_source_invalid",
+                "The pinned Studio source artifact hash disagrees with the published version record.",
+            )
+
+        expected_source_path = model_implementation_root(workspace_id) / row["model_version_id"] / "studio_geometry.py"
+        source_path = Path(row["source_path"])
+        if source_path != expected_source_path:
+            raise FluidMeasurementError("studio_source_invalid", "The pinned Studio source path is invalid.")
+        _sha256_pinned_regular_file(
+            source_path,
+            row["source_sha256"],
+            mismatch_code="studio_source_invalid",
+            invalid_code="studio_source_invalid",
+            label="Studio source",
+            max_bytes=MAX_SOURCE_BYTES,
+        )
+
+        try:
+            contract = _strict_json_loads(row["contract_json"])
+            input_payload = _strict_json_loads(row["input_payload"])
+        except (TypeError, ValueError) as exc:
+            raise FluidMeasurementError(
+                "studio_contract_invalid",
+                "The published Studio contract or generation inputs are invalid JSON.",
+            ) from exc
+
+        if (
+            not isinstance(contract, dict)
+            or hashlib.sha256(_canonical_json(contract).encode("utf-8")).hexdigest() != row["contract_sha256"]
+            or contract.get("category") != "geometry"
+        ):
+            raise FluidMeasurementError("studio_contract_invalid", "The published Studio geometry contract is invalid.")
+
+        try:
+            raw_inputs = contract["inputs"]
+            if not isinstance(raw_inputs, list):
+                raise TypeError("inputs must be a list")
+            expected_units = {item["name"]: item["unit"] for item in raw_inputs}
+        except (KeyError, TypeError) as exc:
+            raise FluidMeasurementError("studio_contract_invalid", "The published Studio contract inputs are invalid.") from exc
+
+        if (
+            not isinstance(input_payload, dict)
+            or set(input_payload) != set(expected_units)
+            or any(
+                not isinstance(input_payload[name], dict)
+                or input_payload[name].get("unit") != unit
+                or not _is_finite_number(input_payload[name].get("value"))
+                for name, unit in expected_units.items()
+            )
+        ):
+            raise FluidMeasurementError(
+                "studio_inputs_invalid",
+                "Generation inputs do not match the published geometry contract.",
+            )
+
+        artifacts: dict[str, tuple[Path, str]] = {}
+        expected_run_dir = run_root(workspace_id, simulation_run_id) / "geometry"
+        for artifact in conn.execute(
+            """SELECT a.filename, a.stored_path, a.sha256, a.status
+               FROM run_artifacts ra
+               JOIN artifacts a ON a.id = ra.artifact_id AND a.workspace_id = ra.workspace_id
+               WHERE ra.workspace_id = ? AND ra.simulation_run_id = ?
+                 AND a.artifact_type = 'studio_geometry' AND a.source_ref = ?""",
+            (workspace_id, simulation_run_id, f"simulation_run:{simulation_run_id}"),
+        ):
+            name = artifact["filename"]
+            if name not in _REQUIRED_GEOMETRY_ARTIFACTS:
+                continue
+            if name in artifacts:
+                raise FluidMeasurementError(
+                    "studio_artifact_ambiguous",
+                    f"Generation {simulation_run_id!r} registers multiple {name!r} artifacts.",
+                )
+            if artifact["status"] != "registered":
+                raise FluidMeasurementError(
+                    "studio_artifact_invalid",
+                    f"Generated Studio artifact {name!r} is not registered.",
+                )
+            path = Path(artifact["stored_path"])
+            if path != expected_run_dir / name:
+                raise FluidMeasurementError(
+                    "studio_artifact_invalid",
+                    f"Generated Studio artifact {name!r} path is invalid.",
+                )
+            _sha256_pinned_regular_file(
+                path,
+                artifact["sha256"],
+                mismatch_code="studio_artifact_invalid",
+                invalid_code="studio_artifact_invalid",
+                label=f"Studio artifact {name}",
+                max_bytes=MAX_STEP_BYTES,
+            )
+            artifacts[name] = (path, artifact["sha256"])
+
+        missing = sorted(_REQUIRED_GEOMETRY_ARTIFACTS - set(artifacts))
+        if missing:
+            raise FluidMeasurementError(
+                "studio_artifact_missing",
+                f"The geometry generation lacks required artifact(s): {', '.join(missing)}.",
+            )
+
+        superseded = (
+            conn.execute(
+                """SELECT 1
+                   FROM studio_published_versions newer
+                   JOIN studio_published_versions pinned ON pinned.version_id = ?
+                   WHERE newer.model_spec_id = pinned.model_spec_id AND newer.rowid > pinned.rowid
+                   LIMIT 1""",
+                (row["model_version_id"],),
+            ).fetchone()
+            is not None
+        )
+
+        linked_usable = True
+        linked_reason: str | None = None
+        try:
+            require_linked_parameters_usable(conn, workspace_id, input_payload, studio_pint=True)
+        except RunnerSafetyError as exc:
+            linked_usable = False
+            linked_reason = f"{exc.code}: {exc.message}"
+
+        newer_run_ids: list[str] = []
+        for other in conn.execute(
+            """SELECT id, input_payload
+               FROM simulation_runs
+               WHERE workspace_id = ? AND model_version_id = ?
+                 AND status = 'succeeded' AND id != ? AND rowid > ?
+               ORDER BY rowid""",
+            (workspace_id, row["model_version_id"], simulation_run_id, row["run_rowid"]),
+        ):
+            try:
+                other_inputs = _strict_json_loads(other["input_payload"])
+            except (TypeError, ValueError):
+                continue
+            if other_inputs != input_payload:
+                newer_run_ids.append(str(other["id"]))
+
+    if require_current_version and superseded:
+        raise FluidMeasurementError(
+            "source_version_superseded",
+            "A newer published version of this Studio geometry model exists; select the current version.",
+            detail={"model_spec_id": row["model_spec_id"], "model_version_id": row["model_version_id"]},
+        )
+    if require_linked_inputs and not linked_usable:
+        raise FluidMeasurementError(
+            "linked_parameter_unusable",
+            linked_reason or "A linked Parameter for this Studio geometry generation is no longer usable.",
+        )
+
+    step_path, step_sha256 = artifacts["model.step"]
+    return VerifiedGeometryGeneration(
+        workspace_id=workspace_id,
+        simulation_run_id=simulation_run_id,
+        model_spec_id=str(row["model_spec_id"]),
+        model_version_id=str(row["model_version_id"]),
+        version_label=str(row["version_label"]),
+        source_path=source_path,
+        source_sha256=str(row["source_sha256"]),
+        contract=contract,
+        contract_sha256=str(row["contract_sha256"]),
+        input_payload=input_payload,
+        input_digest=compute_input_digest(input_payload),
+        step_path=step_path,
+        step_sha256=str(step_sha256),
+        glb_sha256=str(artifacts["model.glb"][1]),
+        stl_sha256=str(artifacts["model.stl"][1]),
+        superseded=superseded,
+        linked_inputs_usable=linked_usable,
+        linked_inputs_reason=linked_reason,
+        newer_run_ids=tuple(newer_run_ids),
+    )
+
+
+def inspect_generation_faces(
+    workspace_id: str,
+    simulation_run_id: str,
+    *,
+    expected_unit: Literal["mm", "m"],
+    domain_id: str = "fluid",
+    connection: sqlite3.Connection | None = None,
+    require_current_version: bool = False,
+    require_linked_inputs: bool = True,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Verify a persisted Studio geometry generation and inspect its STEP faces in isolation."""
+    _require_expected_unit(expected_unit)
+    generation = verify_studio_geometry_generation(
+        workspace_id,
+        simulation_run_id,
+        connection=connection,
+        require_current_version=require_current_version,
+        require_linked_inputs=require_linked_inputs,
+    )
+    inspected = list_step_faces(
+        generation.step_path,
+        expected_step_sha256=generation.step_sha256,
+        expected_unit=expected_unit,
+        domain_id=domain_id,
+        timeout_seconds=timeout_seconds,
+    )
+    return {**inspected, "generation": generation.summary()}
+
+
+def _measure_verified_step_file(
     step_path: Path,
     *,
-    selection: FluidDomainSelection | dict[str, Any],
+    selection: FluidDomainSelection,
     provenance: MeasurementProvenance,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> FluidMeasurementRecord:
-    """Independently verify a hash-pinned STEP solid and return typed fluid measurements."""
-    validated_selection = validate_domain_selection(selection)
-    _require_expected_unit(validated_selection.expected_unit)
-    if provenance.selection_digest != validated_selection.digest():
+    _require_expected_unit(selection.expected_unit)
+    if provenance.selection_digest != selection.digest():
         raise FluidMeasurementError(
             "selection_digest_mismatch",
             "Provenance selection_digest does not match the explicit fluid domain selection.",
@@ -497,11 +1008,11 @@ def measure_fluid_step(
             "mode": "measure",
             "step_path": str(step_path.resolve()),
             "expected_step_sha256": pinned_sha,
-            "expected_unit": validated_selection.expected_unit,
-            "domain_id": validated_selection.domain_id,
-            "inlet_faces": list(validated_selection.inlet_faces),
-            "outlet_faces": list(validated_selection.outlet_faces),
-            "wall_faces": list(validated_selection.wall_faces),
+            "expected_unit": selection.expected_unit,
+            "domain_id": selection.domain_id,
+            "inlet_faces": list(selection.inlet_faces),
+            "outlet_faces": list(selection.outlet_faces),
+            "wall_faces": list(selection.wall_faces),
         },
         timeout_seconds=timeout_seconds,
     )
@@ -515,15 +1026,15 @@ def measure_fluid_step(
     except (KeyError, ValidationError, TypeError) as exc:
         raise FluidMeasurementError("invalid_measurement", f"Verifier output violated typed contract: {exc}") from exc
 
-    if unit_conv.expected_unit != validated_selection.expected_unit:
+    if unit_conv.expected_unit != selection.expected_unit:
         raise FluidMeasurementError("step_unit_mismatch", "Verifier unit conversion does not match expected unit.")
 
     role_of: dict[str, Literal["inlet", "outlet", "wall"]] = {}
-    for fid in validated_selection.inlet_faces:
+    for fid in selection.inlet_faces:
         role_of[fid] = "inlet"
-    for fid in validated_selection.outlet_faces:
+    for fid in selection.outlet_faces:
         role_of[fid] = "outlet"
-    for fid in validated_selection.wall_faces:
+    for fid in selection.wall_faces:
         role_of[fid] = "wall"
 
     face_details: list[FaceGeometryDetail] = []
@@ -539,20 +1050,20 @@ def measure_fluid_step(
     if {f.face_id for f in face_details} != set(role_of):
         raise FluidMeasurementError("missing_assignment", "Verifier face set does not match the explicit face assignment.")
 
-    # Independently re-sum face areas on the host to reject any tampered/inconsistent verifier totals.
+    # Independently re-sum raw face areas on the host for partition conservation only.
     inlet_details = [f for f in face_details if f.role == "inlet"]
     outlet_details = [f for f in face_details if f.role == "outlet"]
     wall_details = [f for f in face_details if f.role == "wall"]
 
-    inlet_area = sum(f.area_m2 for f in inlet_details)
-    outlet_area = sum(f.area_m2 for f in outlet_details)
+    inlet_surface_area = sum(f.area_m2 for f in inlet_details)
+    outlet_surface_area = sum(f.area_m2 for f in outlet_details)
     wetted_wall_area = sum(f.area_m2 for f in wall_details)
     total_surface = float(summary["total_surface_area_m2"])
     volume_m3 = float(summary["volume_m3"])
 
     for label, host_val, reported_val in (
-        ("inlet_area_m2", inlet_area, raw_measurements.get("inlet_area_m2")),
-        ("outlet_area_m2", outlet_area, raw_measurements.get("outlet_area_m2")),
+        ("inlet_surface_area_m2", inlet_surface_area, raw_measurements.get("inlet_surface_area_m2")),
+        ("outlet_surface_area_m2", outlet_surface_area, raw_measurements.get("outlet_surface_area_m2")),
         ("wetted_wall_area_m2", wetted_wall_area, raw_measurements.get("wetted_wall_area_m2")),
         ("fluid_volume_m3", volume_m3, raw_measurements.get("fluid_volume_m3")),
     ):
@@ -561,47 +1072,57 @@ def measure_fluid_step(
         ):
             raise FluidMeasurementError("invalid_measurement", f"Host reconciliation failed for {label}.")
 
-    if not math.isclose(inlet_area + outlet_area + wetted_wall_area, total_surface, rel_tol=DEFAULT_AREA_REL_TOL, abs_tol=1e-15):
+    expected_inlet_section = (
+        inlet_details[0].area_m2 if len(inlet_details) == 1 and inlet_details[0].is_planar else None
+    )
+    expected_outlet_section = (
+        outlet_details[0].area_m2 if len(outlet_details) == 1 and outlet_details[0].is_planar else None
+    )
+    for label, host_sec, reported_sec in (
+        ("inlet_section_area_m2", expected_inlet_section, raw_measurements.get("inlet_section_area_m2")),
+        ("outlet_section_area_m2", expected_outlet_section, raw_measurements.get("outlet_section_area_m2")),
+    ):
+        if host_sec is None:
+            if reported_sec is not None:
+                raise FluidMeasurementError("invalid_measurement", f"Host reconciliation failed for {label}.")
+        elif not _is_finite_number(reported_sec) or not math.isclose(
+            float(reported_sec), host_sec, rel_tol=1e-9, abs_tol=1e-15
+        ):
+            raise FluidMeasurementError("invalid_measurement", f"Host reconciliation failed for {label}.")
+
+    if not math.isclose(
+        inlet_surface_area + outlet_surface_area + wetted_wall_area,
+        total_surface,
+        rel_tol=DEFAULT_AREA_REL_TOL,
+        abs_tol=1e-15,
+    ):
         raise FluidMeasurementError("invalid_measurement", "Assigned face areas do not sum to total solid surface area.")
 
     geom_id = str(response["geometry_identity"])
     kernel_version = str(response["kernel_version"])
-    inlet_origin, inlet_normal = _cap_plane_metadata(inlet_details)
-    outlet_origin, outlet_normal = _cap_plane_metadata(outlet_details)
-
     common = {
         "method": STEP_VERIFICATION_METHOD,
         "geometry_identity": geom_id,
-        "selected_domain": validated_selection.domain_id,
+        "selected_domain": selection.domain_id,
         "provenance": provenance,
         "unit_conversion": unit_conv,
     }
 
-    inlet_measure = TypedFluidMeasure(
-        measure_id="inlet_area",
-        quantity_kind="cross_sectional_area",
+    inlet_measure = _build_role_section_measure(
         role="inlet",
-        status="verified",
-        value=inlet_area,
-        unit="m2",
-        plane_origin_m=inlet_origin,
-        outward_normal=inlet_normal,
-        face_identities=validated_selection.inlet_faces,
-        measurement_basis="3D B-Rep surface area of explicitly assigned inlet face(s) in SI m2.",
-        **common,
+        face_details=inlet_details,
+        assigned_ids=selection.inlet_faces,
+        common=common,
     )
-    outlet_measure = TypedFluidMeasure(
-        measure_id="outlet_area",
-        quantity_kind="cross_sectional_area",
+    outlet_measure = _build_role_section_measure(
         role="outlet",
-        status="verified",
-        value=outlet_area,
-        unit="m2",
-        plane_origin_m=outlet_origin,
-        outward_normal=outlet_normal,
-        face_identities=validated_selection.outlet_faces,
-        measurement_basis="3D B-Rep surface area of explicitly assigned outlet face(s) in SI m2.",
-        **common,
+        face_details=outlet_details,
+        assigned_ids=selection.outlet_faces,
+        common=common,
+    )
+    face_sections = sorted(
+        (_build_face_section(f) for f in (*inlet_details, *outlet_details)),
+        key=lambda s: (s.role, s.face_id),
     )
     wall_measure = TypedFluidMeasure(
         measure_id="wetted_wall_area",
@@ -610,7 +1131,7 @@ def measure_fluid_step(
         status="verified",
         value=wetted_wall_area,
         unit="m2",
-        face_identities=validated_selection.wall_faces,
+        face_identities=selection.wall_faces,
         measurement_basis=(
             "3D B-Rep surface area of explicitly assigned wall face(s) under the "
             "fully enclosed, fully wetted assumption; excludes inlet and outlet caps."
@@ -630,6 +1151,12 @@ def measure_fluid_step(
     )
     if bore.verified:
         assert bore.radius_m is not None and bore.length_m is not None and bore.diameter_m is not None
+        if inlet_measure.status != "verified" or outlet_measure.status != "verified":
+            raise FluidMeasurementError(
+                "invalid_measurement",
+                "Verified straight circular bore requires verified single-face planar inlet and outlet sections.",
+            )
+        assert inlet_measure.value is not None and outlet_measure.value is not None
         reported_length = raw_measurements.get("flow_path_length_m")
         if not _is_finite_number(reported_length) or not math.isclose(
             float(reported_length), float(bore.length_m), rel_tol=1e-12, abs_tol=1e-15
@@ -639,8 +1166,8 @@ def measure_fluid_step(
         expected_wall = 2.0 * math.pi * bore.radius_m * bore.length_m
         expected_vol = expected_cap * bore.length_m
         if (
-            not math.isclose(inlet_area, expected_cap, rel_tol=DEFAULT_AREA_REL_TOL, abs_tol=1e-15)
-            or not math.isclose(outlet_area, expected_cap, rel_tol=DEFAULT_AREA_REL_TOL, abs_tol=1e-15)
+            not math.isclose(inlet_measure.value, expected_cap, rel_tol=DEFAULT_AREA_REL_TOL, abs_tol=1e-15)
+            or not math.isclose(outlet_measure.value, expected_cap, rel_tol=DEFAULT_AREA_REL_TOL, abs_tol=1e-15)
             or not math.isclose(wetted_wall_area, expected_wall, rel_tol=DEFAULT_AREA_REL_TOL, abs_tol=1e-15)
             or not math.isclose(volume_m3, expected_vol, rel_tol=DEFAULT_VOLUME_REL_TOL, abs_tol=1e-15)
             or not math.isclose(bore.diameter_m, 2.0 * bore.radius_m, rel_tol=1e-12, abs_tol=1e-15)
@@ -655,7 +1182,7 @@ def measure_fluid_step(
             unit="m",
             plane_origin_m=bore.axis_origin_m,
             outward_normal=bore.axis_direction,
-            face_identities=tuple(sorted((*validated_selection.inlet_faces, *validated_selection.outlet_faces, *validated_selection.wall_faces))),
+            face_identities=tuple(sorted((*selection.inlet_faces, *selection.outlet_faces, *selection.wall_faces))),
             measurement_basis=(
                 "Center-to-center distance between verified parallel circular inlet and outlet caps "
                 "connected by a coaxial constant-radius cylindrical wall."
@@ -672,7 +1199,7 @@ def measure_fluid_step(
             unit="m",
             unavailable_code=bore.code,
             unavailable_reason=bore.reason,
-            face_identities=tuple(sorted((*validated_selection.inlet_faces, *validated_selection.outlet_faces))),
+            face_identities=tuple(sorted((*selection.inlet_faces, *selection.outlet_faces))),
             measurement_basis=(
                 "Flow-path length is reported only for a host-verified straight constant circular bore; "
                 "bounding-box extent is never substituted."
@@ -690,6 +1217,8 @@ def measure_fluid_step(
     assumptions = (
         "Single closed solid explicitly declared as a fully enclosed, fully wetted fluid domain.",
         "Every solid face is explicitly assigned to inlet, outlet, or wall; no free surfaces.",
+        "Cross-sectional area is reported per single planar face with verified plane origin and outward normal.",
+        "Provenance was verified against a persisted published Studio geometry generation and linked inputs.",
         "STEP bytes were verified in a separate process without executing authored source.",
         "Worker-reported facts and ports are excluded from accepted measurements.",
     )
@@ -698,7 +1227,7 @@ def measure_fluid_step(
         "method": STEP_VERIFICATION_METHOD,
         "geometry_identity": geom_id,
         "kernel_version": kernel_version,
-        "selected_domain": validated_selection.model_dump(mode="json"),
+        "selected_domain": selection.model_dump(mode="json"),
         "provenance": provenance.model_dump(mode="json"),
         "unit_conversion": unit_conv.model_dump(mode="json"),
         "solid_count": 1,
@@ -707,6 +1236,7 @@ def measure_fluid_step(
         "bbox_min_m": list(summary["bbox_min_m"]),
         "bbox_max_m": list(summary["bbox_max_m"]),
         "faces": [item.model_dump(mode="json") for item in sorted(face_details, key=lambda f: f.face_id)],
+        "face_sections": [item.model_dump(mode="json") for item in face_sections],
         "straight_circular_bore": bore.model_dump(mode="json"),
         "inlet_area": inlet_measure.model_dump(mode="json"),
         "outlet_area": outlet_measure.model_dump(mode="json"),
@@ -719,6 +1249,160 @@ def measure_fluid_step(
     return FluidMeasurementRecord.model_validate({**partial, "record_digest": _sha256_json(partial)})
 
 
+def measure_generation_fluid(
+    workspace_id: str,
+    simulation_run_id: str,
+    *,
+    selection: FluidDomainSelection | dict[str, Any],
+    connection: sqlite3.Connection | None = None,
+    require_current_version: bool = True,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+) -> FluidMeasurementRecord:
+    """Measure a persisted published Studio geometry generation with host-derived provenance."""
+    validated_selection = validate_domain_selection(selection)
+    generation = verify_studio_geometry_generation(
+        workspace_id,
+        simulation_run_id,
+        connection=connection,
+        require_current_version=require_current_version,
+        require_linked_inputs=True,
+    )
+    provenance = generation.to_provenance(validated_selection.digest())
+    return _measure_verified_step_file(
+        generation.step_path,
+        selection=validated_selection,
+        provenance=provenance,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+def measure_fluid_step(
+    step_path: Path,
+    *,
+    selection: FluidDomainSelection | dict[str, Any],
+    provenance: MeasurementProvenance,
+    connection: sqlite3.Connection | None = None,
+    require_current_version: bool = True,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+) -> FluidMeasurementRecord:
+    """Verify caller provenance and STEP path against persisted Studio state, then measure."""
+    validated_selection = validate_domain_selection(selection)
+    _require_expected_unit(validated_selection.expected_unit)
+    if provenance.selection_digest != validated_selection.digest():
+        raise FluidMeasurementError(
+            "selection_digest_mismatch",
+            "Provenance selection_digest does not match the explicit fluid domain selection.",
+        )
+    generation = verify_studio_geometry_generation(
+        provenance.source_workspace_id,
+        provenance.source_run_id,
+        connection=connection,
+        require_current_version=require_current_version,
+        require_linked_inputs=True,
+    )
+    if step_path.resolve() != generation.step_path.resolve():
+        raise FluidMeasurementError(
+            "step_path_mismatch",
+            "Supplied STEP path does not belong to the verified Studio geometry generation.",
+        )
+    expected_provenance = generation.to_provenance(validated_selection.digest())
+    if provenance != expected_provenance:
+        raise FluidMeasurementError(
+            "provenance_mismatch",
+            "Supplied provenance does not match the persisted published Studio geometry generation.",
+        )
+    return _measure_verified_step_file(
+        generation.step_path,
+        selection=validated_selection,
+        provenance=expected_provenance,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+def check_measurement_currency(
+    workspace_id: str,
+    record: FluidMeasurementRecord,
+    *,
+    connection: sqlite3.Connection | None = None,
+) -> GenerationMeasurementCurrency:
+    """Recompute reference integrity, linked-input usability, and version currency for a record."""
+    if not record.digest_valid():
+        return GenerationMeasurementCurrency(
+            valid=False,
+            current=False,
+            stale=True,
+            superseded=False,
+            rebind_available=False,
+            reasons=("record_digest_mismatch",),
+        )
+    if record.provenance.selection_digest != record.selected_domain.digest():
+        return GenerationMeasurementCurrency(
+            valid=False,
+            current=False,
+            stale=True,
+            superseded=False,
+            rebind_available=False,
+            reasons=("selection_digest_mismatch",),
+        )
+    if record.provenance.source_workspace_id != workspace_id:
+        return GenerationMeasurementCurrency(
+            valid=False,
+            current=False,
+            stale=True,
+            superseded=False,
+            rebind_available=False,
+            reasons=("workspace_mismatch",),
+        )
+    try:
+        generation = verify_studio_geometry_generation(
+            workspace_id,
+            record.provenance.source_run_id,
+            connection=connection,
+            require_current_version=False,
+            require_linked_inputs=False,
+        )
+    except FluidMeasurementError as exc:
+        return GenerationMeasurementCurrency(
+            valid=False,
+            current=False,
+            stale=True,
+            superseded=False,
+            rebind_available=False,
+            reasons=(exc.code,),
+            detail={"message": exc.message, **exc.detail},
+        )
+    expected_provenance = generation.to_provenance(record.selected_domain.digest())
+    if record.provenance != expected_provenance:
+        return GenerationMeasurementCurrency(
+            valid=False,
+            current=False,
+            stale=True,
+            superseded=generation.superseded,
+            rebind_available=bool(generation.newer_run_ids),
+            newer_run_ids=generation.newer_run_ids,
+            reasons=("provenance_mismatch",),
+        )
+    reasons: list[str] = []
+    detail: dict[str, Any] = {}
+    if generation.superseded:
+        reasons.append("source_version_superseded")
+    if not generation.linked_inputs_usable:
+        reasons.append("linked_parameter_unusable")
+        if generation.linked_inputs_reason:
+            detail["linked_inputs_reason"] = generation.linked_inputs_reason
+    stale = bool(reasons)
+    return GenerationMeasurementCurrency(
+        valid=True,
+        current=not stale,
+        stale=stale,
+        superseded=generation.superseded,
+        rebind_available=bool(generation.newer_run_ids),
+        newer_run_ids=generation.newer_run_ids,
+        reasons=tuple(reasons),
+        detail=detail,
+    )
+
+
 def verify_pipe_inner_diameter(
     record: FluidMeasurementRecord,
     inner_diameter_m: float,
@@ -729,7 +1413,17 @@ def verify_pipe_inner_diameter(
 
     Never substitutes an equivalent or hydraulic diameter for a non-circular or tapered domain.
     """
-    if not record.straight_circular_bore.verified or record.flow_path_length.status != "verified":
+    if not record.digest_valid():
+        raise FluidMeasurementError(
+            "record_digest_mismatch",
+            "Measurement record digest is invalid; refusing consumer verification.",
+        )
+    if (
+        not record.straight_circular_bore.verified
+        or record.flow_path_length.status != "verified"
+        or record.inlet_area.status != "verified"
+        or record.outlet_area.status != "verified"
+    ):
         raise FluidMeasurementError(
             "straight_bore_required",
             "Straight constant circular bore verification is required before matching inner_diameter.",

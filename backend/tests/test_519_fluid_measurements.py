@@ -8,16 +8,210 @@ import math
 import os
 import re
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import build123d as bd
 import pytest
 from pydantic import ValidationError
 
+from app.core.bootstrap import initialize_storage
 from app.core.config import get_settings
+from app.core.database import open_sqlite_connection
+from app.modules.runner.safety import model_implementation_root, run_root
 from app.modules.studio import fluid_measurements as fm
+from app.modules.studio import geometry as studio_geometry
+from app.modules.studio import service as studio_service
 from app.modules.studio_runtime import runtime
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+@dataclass
+class _SeededGeneration:
+    workspace_id: str
+    run_id: str
+    model_spec_id: str
+    version_id: str
+    source_path: Path
+    source_sha256: str
+    contract: dict[str, Any]
+    contract_sha256: str
+    input_payload: dict[str, Any]
+    input_digest: str
+    step_path: Path
+    step_sha256: str
+    glb_path: Path
+    stl_path: Path
+    parameter_id: str | None = None
+
+    def make_provenance(self, selection: fm.FluidDomainSelection) -> fm.MeasurementProvenance:
+        return fm.MeasurementProvenance(
+            source_workspace_id=self.workspace_id,
+            source_run_id=self.run_id,
+            source_version_id=self.version_id,
+            source_model_spec_id=self.model_spec_id,
+            step_sha256=self.step_sha256,
+            input_digest=self.input_digest,
+            selection_digest=selection.digest(),
+            source_contract_sha256=self.contract_sha256,
+            source_code_sha256=self.source_sha256,
+        )
+
+
+def _ensure_storage(workspace_id: str = "main") -> None:
+    initialize_storage(seed_default=True)
+    if workspace_id != "main":
+        with open_sqlite_connection() as conn:
+            conn.execute(
+                """INSERT OR IGNORE INTO workspaces (id, name, slug, status, created_at, updated_at)
+                   VALUES (?, ?, ?, 'active', '2026-10-15T00:00:00Z', '2026-10-15T00:00:00Z')""",
+                (workspace_id, workspace_id, workspace_id),
+            )
+            conn.commit()
+
+
+def _seed_generation(
+    step_bytes: bytes,
+    *,
+    workspace_id: str = "main",
+    unit: str = "mm",
+    radius: float = 10.0,
+    length: float = 100.0,
+    status: str = "succeeded",
+    model_spec_id: str | None = None,
+    version_id: str | None = None,
+    link_parameter: bool = False,
+) -> _SeededGeneration:
+    _ensure_storage(workspace_id)
+    now = "2026-10-15T00:00:00Z"
+    model_spec_id = model_spec_id or str(uuid4())
+    version_id = version_id or str(uuid4())
+    run_id = str(uuid4())
+    source_artifact_id = str(uuid4())
+    param_id: str | None = str(uuid4()) if link_parameter else None
+
+    contract: dict[str, Any] = {
+        "category": "geometry",
+        "inputs": [
+            {"name": "radius", "label": "Radius", "unit": unit, "description": "Domain radius"},
+            {"name": "length", "label": "Length", "unit": unit, "description": "Domain length"},
+        ],
+    }
+    contract_json = json.dumps(contract, sort_keys=True, separators=(",", ":"))
+    contract_sha = _sha256_bytes(contract_json.encode("utf-8"))
+
+    source = b"import build123d as bd\ndef main(inputs): return bd.Cylinder(inputs['radius'], inputs['length'])\n"
+    source_sha = _sha256_bytes(source)
+    source_path = model_implementation_root(workspace_id) / version_id / "studio_geometry.py"
+    source_path.parent.mkdir(parents=True, exist_ok=True)
+    source_path.write_bytes(source)
+
+    radius_entry: dict[str, Any] = {"value": radius, "unit": unit}
+    if param_id is not None:
+        radius_entry["source_parameter_id"] = param_id
+        radius_entry["source_parameter_updated_at"] = now
+    input_payload: dict[str, Any] = {
+        "radius": radius_entry,
+        "length": {"value": length, "unit": unit},
+    }
+    input_json = json.dumps(input_payload, sort_keys=True, separators=(",", ":"))
+    input_digest = fm.compute_input_digest(input_payload)
+
+    geom_dir = run_root(workspace_id, run_id) / "geometry"
+    geom_dir.mkdir(parents=True, exist_ok=True)
+    artifact_bytes = {
+        "model.step": step_bytes,
+        "model.glb": b"glTF" + b"\x02\x00\x00\x00" + b"\x0c\x00\x00\x00",
+        "model.stl": b"solid test\nendsolid test\n",
+    }
+    paths: dict[str, Path] = {}
+    for name, data in artifact_bytes.items():
+        p = geom_dir / name
+        p.write_bytes(data)
+        paths[name] = p
+
+    with open_sqlite_connection() as conn:
+        if param_id is not None:
+            conn.execute(
+                """INSERT INTO parameters
+                   (id, workspace_id, name, value, unit, status, lifecycle_state, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, 'canonical', 'active', ?, ?)""",
+                (param_id, workspace_id, f"r_{param_id[:6]}", radius, unit, now, now),
+            )
+        conn.execute(
+            """INSERT OR IGNORE INTO model_specs
+               (id, workspace_id, title, engineering_question, status, created_at, updated_at)
+               VALUES (?, ?, 'Fluid Bore', 'Measure bore?', 'published', ?, ?)""",
+            (model_spec_id, workspace_id, now, now),
+        )
+        conn.execute(
+            """INSERT OR IGNORE INTO studio_drafts
+               (model_spec_id, workspace_id, contract_json, source, source_sha256, contract_sha256, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (model_spec_id, workspace_id, contract_json, source.decode("utf-8"), source_sha, contract_sha, now, now),
+        )
+        conn.execute(
+            """INSERT INTO artifacts
+               (id, workspace_id, filename, stored_path, artifact_type, sha256, source_ref, status, created_at)
+               VALUES (?, ?, 'studio_geometry.py', ?, 'python_script', ?, ?, 'registered', ?)""",
+            (source_artifact_id, workspace_id, str(source_path), source_sha, f"model_spec:{model_spec_id}", now),
+        )
+        conn.execute(
+            """INSERT INTO model_versions
+               (id, workspace_id, model_spec_id, version_label, implementation_artifact_id, implementation_kind, status, created_at)
+               VALUES (?, ?, ?, 'Fluid Bore v1', ?, 'studio_geometry_v1', 'published', ?)""",
+            (version_id, workspace_id, model_spec_id, source_artifact_id, now),
+        )
+        conn.execute(
+            """INSERT INTO studio_published_versions
+               (version_id, model_spec_id, contract_json, source_sha256, contract_sha256, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (version_id, model_spec_id, contract_json, source_sha, contract_sha, now),
+        )
+        conn.execute(
+            """INSERT INTO simulation_runs
+               (id, workspace_id, model_version_id, status, input_payload, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (run_id, workspace_id, version_id, status, input_json, now),
+        )
+        for name, data in artifact_bytes.items():
+            art_id = str(uuid4())
+            conn.execute(
+                """INSERT INTO artifacts
+                   (id, workspace_id, filename, stored_path, artifact_type, sha256, source_ref, status, created_at)
+                   VALUES (?, ?, ?, ?, 'studio_geometry', ?, ?, 'registered', ?)""",
+                (art_id, workspace_id, name, str(paths[name]), _sha256_bytes(data), f"simulation_run:{run_id}", now),
+            )
+            conn.execute(
+                """INSERT INTO run_artifacts
+                   (id, workspace_id, simulation_run_id, artifact_id, role, created_at)
+                   VALUES (?, ?, ?, ?, 'studio_geometry', ?)""",
+                (str(uuid4()), workspace_id, run_id, art_id, now),
+            )
+        conn.commit()
+
+    return _SeededGeneration(
+        workspace_id=workspace_id,
+        run_id=run_id,
+        model_spec_id=model_spec_id,
+        version_id=version_id,
+        source_path=source_path,
+        source_sha256=source_sha,
+        contract=contract,
+        contract_sha256=contract_sha,
+        input_payload=input_payload,
+        input_digest=input_digest,
+        step_path=paths["model.step"],
+        step_sha256=_sha256_bytes(artifact_bytes["model.step"]),
+        glb_path=paths["model.glb"],
+        stl_path=paths["model.stl"],
+        parameter_id=param_id,
+    )
 
 
 def _export_step(shape: Any, path: Path) -> tuple[Path, str]:
@@ -26,28 +220,9 @@ def _export_step(shape: Any, path: Path) -> tuple[Path, str]:
     return path, hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _make_provenance(
-    step_sha256: str,
-    selection: fm.FluidDomainSelection,
-    *,
-    workspace_id: str = "ws-test",
-    run_id: str = "run-001",
-    version_id: str = "ver-001",
-    model_spec_id: str | None = "spec-001",
-    input_payload: dict[str, Any] | None = None,
-) -> fm.MeasurementProvenance:
-    inputs_json = json.dumps(input_payload or {"diameter_mm": 20.0, "length_mm": 100.0}, sort_keys=True, separators=(",", ":"))
-    return fm.MeasurementProvenance(
-        source_workspace_id=workspace_id,
-        source_run_id=run_id,
-        source_version_id=version_id,
-        source_model_spec_id=model_spec_id,
-        step_sha256=step_sha256,
-        input_digest="sha256:" + hashlib.sha256(inputs_json.encode("utf-8")).hexdigest(),
-        selection_digest=selection.digest(),
-        source_contract_sha256=hashlib.sha256(b"contract").hexdigest(),
-        source_code_sha256=hashlib.sha256(b"source").hexdigest(),
-    )
+def _measure_via_studio(step_path: Path, selection: fm.FluidDomainSelection, *, unit: str | None = None) -> fm.FluidMeasurementRecord:
+    gen = _seed_generation(step_path.read_bytes(), unit=unit or selection.expected_unit)
+    return studio_service.measure_geometry_fluid(gen.workspace_id, gen.run_id, selection=selection)
 
 
 def _select_cylinder_faces(inspected: dict[str, Any], *, expected_unit: str = "mm", domain_id: str = "bore") -> fm.FluidDomainSelection:
@@ -92,15 +267,19 @@ def test_straight_circular_bore_mm_analytical_and_provenance(tmp_path: Path) -> 
     expected_wall = 2.0 * math.pi * r_m * l_m
     expected_volume = expected_section * l_m
 
-    inspected = fm.list_step_faces(step_path, expected_step_sha256=sha, expected_unit="mm", domain_id="bore")
+    gen = _seed_generation(step_path.read_bytes(), unit="mm", radius=radius_mm, length=length_mm)
+    inspected = studio_service.inspect_geometry_faces(gen.workspace_id, gen.run_id, expected_unit="mm", domain_id="bore")
     assert inspected["unit_conversion"]["parsed_step_unit"] == "mm"
     assert inspected["unit_conversion"]["length_to_m_factor"] == pytest.approx(1e-3, rel=0, abs=0)
     assert inspected["unit_conversion"]["area_to_m2_factor"] == pytest.approx(1e-6, rel=0, abs=0)
     assert inspected["unit_conversion"]["volume_to_m3_factor"] == pytest.approx(1e-9, rel=0, abs=0)
+    assert inspected["generation"]["simulation_run_id"] == gen.run_id
+    assert inspected["generation"]["step_sha256"] == sha
 
     selection = _select_cylinder_faces(inspected, expected_unit="mm", domain_id="bore")
-    prov = _make_provenance(sha, selection)
-    record = fm.measure_fluid_step(step_path, selection=selection, provenance=prov)
+    prov = gen.make_provenance(selection)
+    record = studio_service.measure_geometry_fluid(gen.workspace_id, gen.run_id, selection=selection)
+    assert record == fm.measure_fluid_step(gen.step_path, selection=selection, provenance=prov)
 
     assert record.digest_valid() is True
     assert record.provenance.worker_hints_used is False
@@ -162,7 +341,7 @@ def test_rotated_translated_bore_uses_true_axis_length_not_bbox(tmp_path: Path) 
     step_path, sha = _export_step(shape, tmp_path / "rot_bore.step")
     inspected = fm.list_step_faces(step_path, expected_step_sha256=sha, expected_unit="mm", domain_id="rot")
     selection = _select_cylinder_faces(inspected, expected_unit="mm", domain_id="rot")
-    record = fm.measure_fluid_step(step_path, selection=selection, provenance=_make_provenance(sha, selection))
+    record = _measure_via_studio(step_path, selection)
 
     expected_l_m = 0.120
     expected_r_m = 0.008
@@ -184,7 +363,7 @@ def test_rotated_translated_bore_uses_true_axis_length_not_bbox(tmp_path: Path) 
         outlet_faces=selection.inlet_faces,
         wall_faces=selection.wall_faces,
     )
-    record_swapped = fm.measure_fluid_step(step_path, selection=swapped, provenance=_make_provenance(sha, swapped))
+    record_swapped = _measure_via_studio(step_path, swapped)
     assert record_swapped.straight_circular_bore.verified is True
     assert record_swapped.flow_path_length.value == pytest.approx(expected_l_m, rel=1e-7)
     d1 = record.straight_circular_bore.axis_direction
@@ -215,7 +394,7 @@ def test_split_wall_straight_circular_bore_verified(tmp_path: Path) -> None:
         outlet_faces=(caps[1]["face_id"],),
         wall_faces=tuple(walls),
     )
-    record = fm.measure_fluid_step(step_path, selection=selection, provenance=_make_provenance(sha, selection))
+    record = _measure_via_studio(step_path, selection)
     assert record.straight_circular_bore.verified is True
     assert record.flow_path_length.value == pytest.approx(0.060, rel=1e-7)
     assert record.wetted_wall_area.value == pytest.approx(2.0 * math.pi * 0.010 * 0.060, rel=1e-7)
@@ -239,7 +418,7 @@ def test_metre_unit_step_scales_accurately_to_si(tmp_path: Path) -> None:
     assert inspected["unit_conversion"]["volume_to_m3_factor"] == 1.0
 
     selection = _select_cylinder_faces(inspected, expected_unit="m", domain_id="bore_m")
-    record = fm.measure_fluid_step(metre_path, selection=selection, provenance=_make_provenance(sha, selection))
+    record = _measure_via_studio(metre_path, selection, unit="m")
     assert record.flow_path_length.value == pytest.approx(0.05, rel=1e-9)
     assert record.inlet_area.value == pytest.approx(math.pi * 0.01**2, rel=1e-9)
     assert record.wetted_wall_area.value == pytest.approx(2.0 * math.pi * 0.01 * 0.05, rel=1e-9)
@@ -436,7 +615,7 @@ def test_non_circular_rectangular_duct_inspected_but_path_length_unavailable(tmp
         outlet_faces=(outlet_f["face_id"],),
         wall_faces=tuple(walls),
     )
-    record = fm.measure_fluid_step(step_path, selection=selection, provenance=_make_provenance(sha, selection))
+    record = _measure_via_studio(step_path, selection)
 
     assert record.inlet_area.status == "verified"
     assert record.outlet_area.status == "verified"
@@ -461,7 +640,7 @@ def test_tapered_frustum_reports_distinct_areas_without_averaging(tmp_path: Path
     step_path, sha = _export_step(bd.Cone(bottom_radius=r1_mm, top_radius=r2_mm, height=h_mm), tmp_path / "frustum.step")
     inspected = fm.list_step_faces(step_path, expected_step_sha256=sha, expected_unit="mm", domain_id="taper")
     selection = _select_cylinder_faces(inspected, expected_unit="mm", domain_id="taper")
-    record = fm.measure_fluid_step(step_path, selection=selection, provenance=_make_provenance(sha, selection))
+    record = _measure_via_studio(step_path, selection)
 
     r1, r2, h = 0.012, 0.008, 0.050
     expected_slant = math.sqrt((r1 - r2) ** 2 + h**2)
@@ -503,7 +682,7 @@ def test_bulged_hollow_notched_and_swapped_wall_refuse_straight_bore(tmp_path: P
         outlet_faces=(b_caps[-1]["face_id"],),
         wall_faces=tuple(b_walls),
     )
-    b_rec = fm.measure_fluid_step(b_path, selection=b_sel, provenance=_make_provenance(b_sha, b_sel))
+    b_rec = _measure_via_studio(b_path, b_sel)
     assert b_rec.inlet_area.value == pytest.approx(math.pi * 0.01**2, rel=1e-8)
     assert b_rec.outlet_area.value == pytest.approx(math.pi * 0.01**2, rel=1e-8)
     assert b_rec.straight_circular_bore.verified is False
@@ -523,7 +702,7 @@ def test_bulged_hollow_notched_and_swapped_wall_refuse_straight_bore(tmp_path: P
         outlet_faces=(h_caps[1]["face_id"],),
         wall_faces=tuple(h_walls),
     )
-    h_rec = fm.measure_fluid_step(h_path, selection=h_sel, provenance=_make_provenance(h_sha, h_sel))
+    h_rec = _measure_via_studio(h_path, h_sel)
     assert h_rec.straight_circular_bore.verified is False
     assert h_rec.straight_circular_bore.code == "non_circular_section"
     assert h_rec.flow_path_length.status == "unavailable"
@@ -542,7 +721,7 @@ def test_bulged_hollow_notched_and_swapped_wall_refuse_straight_bore(tmp_path: P
         outlet_faces=(n_caps[-1]["face_id"],),
         wall_faces=tuple(n_walls),
     )
-    n_rec = fm.measure_fluid_step(n_path, selection=n_sel, provenance=_make_provenance(n_sha, n_sel))
+    n_rec = _measure_via_studio(n_path, n_sel)
     assert n_rec.straight_circular_bore.verified is False
     assert n_rec.flow_path_length.status == "unavailable"
 
@@ -558,10 +737,21 @@ def test_bulged_hollow_notched_and_swapped_wall_refuse_straight_bore(tmp_path: P
         outlet_faces=c_sel.outlet_faces,
         wall_faces=c_sel.inlet_faces,
     )
-    sw_rec = fm.measure_fluid_step(c_path, selection=swapped_wall, provenance=_make_provenance(c_sha, swapped_wall))
+    sw_rec = _measure_via_studio(c_path, swapped_wall)
+    assert sw_rec.inlet_area.status == "unavailable"
+    assert sw_rec.inlet_area.value is None
+    assert sw_rec.inlet_area.unavailable_code == "non_planar_section"
+    assert sw_rec.inlet_area.plane_origin_m is None
+    assert sw_rec.inlet_area.outward_normal is None
+    assert sw_rec.outlet_area.status == "verified"
+    assert sw_rec.outlet_area.plane_origin_m is not None
+    assert sw_rec.outlet_area.outward_normal is not None
     assert sw_rec.straight_circular_bore.verified is False
     assert sw_rec.straight_circular_bore.code == "non_planar_end_cap"
     assert sw_rec.flow_path_length.status == "unavailable"
+    inlet_sec = [s for s in sw_rec.face_sections if s.role == "inlet"]
+    assert len(inlet_sec) == 1 and inlet_sec[0].status == "unavailable"
+    assert inlet_sec[0].unavailable_code == "non_planar_section" and inlet_sec[0].value is None
 
 
 # --- Free surface, topology, assignment & host-reconciliation refusals ----------------------------
@@ -590,9 +780,12 @@ def test_free_surface_and_open_flow_models_refused(tmp_path: Path, bad_flow_mode
                 source_workspace_id="ws",
                 source_run_id="r",
                 source_version_id="v",
+                source_model_spec_id="m",
                 step_sha256=sha,
                 input_digest="sha256:" + "a" * 64,
                 selection_digest="sha256:" + "b" * 64,
+                source_contract_sha256="c" * 64,
+                source_code_sha256="d" * 64,
             ),
         )
     assert exc_measure.value.code == "free_surface_unsupported"
@@ -623,7 +816,8 @@ def test_multi_solid_open_shell_and_cavity_solids_refused(tmp_path: Path) -> Non
 
 def test_assignment_errors_and_selection_digest_mismatch_refused(tmp_path: Path) -> None:
     step_path, sha = _export_step(bd.Box(10, 10, 10), tmp_path / "box.step")
-    insp = fm.list_step_faces(step_path, expected_step_sha256=sha, expected_unit="mm", domain_id="box")
+    gen = _seed_generation(step_path.read_bytes(), unit="mm")
+    insp = studio_geometry.inspect_generation(gen.workspace_id, gen.run_id, expected_unit="mm", domain_id="box")
     fids = [f["face_id"] for f in insp["faces"]]
 
     # Missing unassigned faces.
@@ -636,7 +830,7 @@ def test_assignment_errors_and_selection_digest_mismatch_refused(tmp_path: Path)
         wall_faces=(fids[2],),
     )
     with pytest.raises(fm.FluidMeasurementError) as e_miss:
-        fm.measure_fluid_step(step_path, selection=incomplete, provenance=_make_provenance(sha, incomplete))
+        studio_geometry.measure_generation(gen.workspace_id, gen.run_id, selection=incomplete)
     assert e_miss.value.code == "missing_assignment"
     assert set(e_miss.value.identities) == set(fids[3:])
 
@@ -650,7 +844,7 @@ def test_assignment_errors_and_selection_digest_mismatch_refused(tmp_path: Path)
         wall_faces=tuple(fids[2:]),
     )
     with pytest.raises(fm.FluidMeasurementError) as e_unk:
-        fm.measure_fluid_step(step_path, selection=unknown, provenance=_make_provenance(sha, unknown))
+        studio_geometry.measure_generation(gen.workspace_id, gen.run_id, selection=unknown)
     assert e_unk.value.code == "wrong_or_unknown_face"
 
     # Overlapping assignment.
@@ -675,29 +869,33 @@ def test_assignment_errors_and_selection_digest_mismatch_refused(tmp_path: Path)
         wall_faces=tuple(fids[2:]),
     )
     bad_prov = fm.MeasurementProvenance(
-        source_workspace_id="ws",
-        source_run_id="r",
-        source_version_id="v",
+        source_workspace_id=gen.workspace_id,
+        source_run_id=gen.run_id,
+        source_version_id=gen.version_id,
+        source_model_spec_id=gen.model_spec_id,
         step_sha256=sha,
-        input_digest="sha256:" + "1" * 64,
+        input_digest=gen.input_digest,
         selection_digest="sha256:" + "f" * 64,
+        source_contract_sha256=gen.contract_sha256,
+        source_code_sha256=gen.source_sha256,
     )
     with pytest.raises(fm.FluidMeasurementError) as e_dig:
-        fm.measure_fluid_step(step_path, selection=good_sel, provenance=bad_prov)
+        fm.measure_fluid_step(gen.step_path, selection=good_sel, provenance=bad_prov)
     assert e_dig.value.code == "selection_digest_mismatch"
 
 
 def test_host_rejects_nonfinite_and_tampered_verifier_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     step_path, sha = _export_step(bd.Cylinder(10.0, 50.0), tmp_path / "cyl.step")
-    insp = fm.list_step_faces(step_path, expected_step_sha256=sha, expected_unit="mm", domain_id="bore")
+    gen = _seed_generation(step_path.read_bytes(), unit="mm")
+    insp = studio_geometry.inspect_generation(gen.workspace_id, gen.run_id, expected_unit="mm", domain_id="bore")
     sel = _select_cylinder_faces(insp, expected_unit="mm", domain_id="bore")
-    prov = _make_provenance(sha, sel)
+    prov = gen.make_provenance(sel)
 
     # Fetch real verifier response before monkeypatching subprocess.run.
     real_resp = fm._invoke_step_verifier(
         {
             "mode": "measure",
-            "step_path": str(step_path),
+            "step_path": str(gen.step_path),
             "expected_step_sha256": sha,
             "expected_unit": "mm",
             "domain_id": "bore",
@@ -714,7 +912,7 @@ def test_host_rejects_nonfinite_and_tampered_verifier_output(tmp_path: Path, mon
 
     monkeypatch.setattr(subprocess, "run", fake_nan)
     with pytest.raises(fm.FluidMeasurementError) as e_nan:
-        fm.measure_fluid_step(step_path, selection=sel, provenance=prov)
+        fm.measure_fluid_step(gen.step_path, selection=sel, provenance=prov)
     assert e_nan.value.code == "non_finite_value"
 
     # 2. Verifier tampers with reported fluid volume -> host reconciliation rejects.
@@ -726,7 +924,7 @@ def test_host_rejects_nonfinite_and_tampered_verifier_output(tmp_path: Path, mon
 
     monkeypatch.setattr(subprocess, "run", fake_tampered_vol)
     with pytest.raises(fm.FluidMeasurementError) as e_tamp:
-        fm.measure_fluid_step(step_path, selection=sel, provenance=prov)
+        fm.measure_fluid_step(gen.step_path, selection=sel, provenance=prov)
     assert e_tamp.value.code == "invalid_measurement"
 
     # 3. Verifier tampers with claimed straight bore length -> host analytical reconciliation rejects.
@@ -739,8 +937,35 @@ def test_host_rejects_nonfinite_and_tampered_verifier_output(tmp_path: Path, mon
 
     monkeypatch.setattr(subprocess, "run", fake_tampered_len)
     with pytest.raises(fm.FluidMeasurementError) as e_len:
-        fm.measure_fluid_step(step_path, selection=sel, provenance=prov)
+        fm.measure_fluid_step(gen.step_path, selection=sel, provenance=prov)
     assert e_len.value.code == "invalid_measurement"
+
+    # 4. Verifier tampers with inlet_section_area_m2 for a curved swapped inlet -> host rejects.
+    swapped = fm.FluidDomainSelection(
+        domain_id="bore",
+        flow_model="fully_enclosed_fully_wetted",
+        expected_unit="mm",
+        inlet_faces=sel.wall_faces,
+        outlet_faces=sel.outlet_faces,
+        wall_faces=sel.inlet_faces,
+    )
+    swapped_resp = json.loads(json.dumps(real_resp))
+    swapped_resp["measurements"]["inlet_section_area_m2"] = 0.00314
+    swapped_resp["measurements"]["inlet_surface_area_m2"] = real_resp["measurements"]["wetted_wall_area_m2"]
+    swapped_resp["measurements"]["wetted_wall_area_m2"] = real_resp["measurements"]["inlet_surface_area_m2"]
+    swapped_resp["straight_circular_bore"] = {
+        "verified": False,
+        "code": "non_planar_end_cap",
+        "reason": "Curved inlet.",
+    }
+
+    def fake_curved_section(*_args, **_kwargs):
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout=json.dumps(swapped_resp), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_curved_section)
+    with pytest.raises(fm.FluidMeasurementError) as e_sec:
+        fm.measure_fluid_step(gen.step_path, selection=swapped, provenance=gen.make_provenance(swapped))
+    assert e_sec.value.code == "invalid_measurement"
 
 
 def test_sheared_cylinder_and_curved_elbow_refuse_straight_bore(tmp_path: Path) -> None:
@@ -760,7 +985,7 @@ def test_sheared_cylinder_and_curved_elbow_refuse_straight_bore(tmp_path: Path) 
         outlet_faces=(s_caps[1]["face_id"],),
         wall_faces=tuple(s_walls),
     )
-    s_rec = fm.measure_fluid_step(s_path, selection=s_sel, provenance=_make_provenance(s_sha, s_sel))
+    s_rec = _measure_via_studio(s_path, s_sel)
     assert s_rec.inlet_area.value == pytest.approx(math.pi * 0.01**2, rel=1e-8)
     assert s_rec.outlet_area.value == pytest.approx(math.pi * 0.01**2, rel=1e-8)
     assert s_rec.straight_circular_bore.verified is False
@@ -783,7 +1008,7 @@ def test_sheared_cylinder_and_curved_elbow_refuse_straight_bore(tmp_path: Path) 
         outlet_faces=(e_caps[1]["face_id"],),
         wall_faces=tuple(e_walls),
     )
-    e_rec = fm.measure_fluid_step(e_path, selection=e_sel, provenance=_make_provenance(e_sha, e_sel))
+    e_rec = _measure_via_studio(e_path, e_sel)
     assert e_rec.inlet_area.value == pytest.approx(math.pi * 0.01**2, rel=1e-8)
     assert e_rec.outlet_area.value == pytest.approx(math.pi * 0.01**2, rel=1e-8)
     assert e_rec.straight_circular_bore.verified is False
@@ -815,9 +1040,11 @@ def test_real_studio_runtime_cylinder_verified_independently_of_worker_facts(tmp
 
         # Pretend worker reported bogus facts; host measurement does not accept or use them.
         rec.result["volume"] = 999_999_999.0
-        insp = fm.list_step_faces(step_path, expected_step_sha256=step_artifact.sha256, expected_unit="mm", domain_id="studio_bore")
+        gen = _seed_generation(step_path.read_bytes(), unit="mm", radius=12.5, length=80.0)
+        assert gen.step_sha256 == step_artifact.sha256
+        insp = studio_service.inspect_geometry_faces(gen.workspace_id, gen.run_id, expected_unit="mm", domain_id="studio_bore")
         sel = _select_cylinder_faces(insp, expected_unit="mm", domain_id="studio_bore")
-        measured = fm.measure_fluid_step(step_path, selection=sel, provenance=_make_provenance(step_artifact.sha256, sel))
+        measured = studio_service.measure_geometry_fluid(gen.workspace_id, gen.run_id, selection=sel)
 
         r_m, h_m = 0.0125, 0.080
         assert measured.provenance.worker_hints_used is False
@@ -829,3 +1056,463 @@ def test_real_studio_runtime_cylinder_verified_independently_of_worker_facts(tmp
         fm.verify_pipe_inner_diameter(measured, 0.025)
     finally:
         get_settings.cache_clear()
+
+
+# --- Regression tests for spec 519 review findings (section semantics & trusted provenance) ------
+
+
+def test_multi_face_inlet_reports_per_face_sections_never_sum(tmp_path: Path) -> None:
+    step_path, _sha = _export_step(bd.Box(20.0, 30.0, 40.0), tmp_path / "box_multi.step")
+    gen = _seed_generation(step_path.read_bytes(), unit="mm")
+    insp = studio_service.inspect_geometry_faces(gen.workspace_id, gen.run_id, expected_unit="mm", domain_id="box")
+    fids = [f["face_id"] for f in insp["faces"]]
+    area_by_id = {f["face_id"]: f["area_m2"] for f in insp["faces"]}
+
+    selection = fm.FluidDomainSelection(
+        domain_id="box",
+        flow_model="fully_enclosed_fully_wetted",
+        expected_unit="mm",
+        inlet_faces=(fids[0], fids[1]),
+        outlet_faces=(fids[2],),
+        wall_faces=tuple(fids[3:]),
+    )
+    record = studio_service.measure_geometry_fluid(gen.workspace_id, gen.run_id, selection=selection)
+
+    assert record.inlet_area.status == "unavailable"
+    assert record.inlet_area.value is None
+    assert record.inlet_area.unavailable_code == "multi_face_section"
+    assert record.inlet_area.plane_origin_m is None
+    assert record.inlet_area.outward_normal is None
+    assert record.inlet_area.face_identities == tuple(sorted((fids[0], fids[1])))
+
+    # Single planar outlet stays verified with plane and unit normal.
+    assert record.outlet_area.status == "verified"
+    assert record.outlet_area.value == pytest.approx(area_by_id[fids[2]], rel=1e-9)
+    assert record.outlet_area.plane_origin_m is not None
+    assert record.outlet_area.outward_normal is not None
+
+    # Every assigned inlet/outlet face has its own per-face section entry.
+    inlet_sections = [s for s in record.face_sections if s.role == "inlet"]
+    assert len(inlet_sections) == 2
+    for sec in inlet_sections:
+        assert sec.status == "verified"
+        assert sec.value == pytest.approx(area_by_id[sec.face_id], rel=1e-9)
+        assert sec.plane_origin_m is not None
+        assert sec.outward_normal is not None
+        assert math.isclose(math.sqrt(sum(c * c for c in sec.outward_normal)), 1.0, abs_tol=1e-6)
+
+    assert record.wetted_wall_area.status == "verified"
+    assert record.fluid_volume.status == "verified"
+    assert record.straight_circular_bore.verified is False
+    assert record.straight_circular_bore.code == "multi_face_end_cap"
+    assert record.flow_path_length.status == "unavailable"
+
+
+def test_section_and_provenance_model_invariants_enforced(tmp_path: Path) -> None:
+    step_path, sha = _export_step(bd.Cylinder(10.0, 50.0), tmp_path / "inv.step")
+    gen = _seed_generation(step_path.read_bytes(), unit="mm")
+    insp = studio_service.inspect_geometry_faces(gen.workspace_id, gen.run_id, expected_unit="mm", domain_id="bore")
+    sel = _select_cylinder_faces(insp, expected_unit="mm", domain_id="bore")
+    prov = gen.make_provenance(sel)
+    unit_conv = fm.UnitConversionEvidence.model_validate(insp["unit_conversion"])
+
+    # Optional/omitted provenance fields are now refused.
+    for missing_field in ("source_model_spec_id", "source_contract_sha256", "source_code_sha256"):
+        payload = prov.model_dump()
+        del payload[missing_field]
+        with pytest.raises(ValidationError):
+            fm.MeasurementProvenance.model_validate(payload)
+
+    # Verified cross_sectional_area cannot span multiple faces.
+    with pytest.raises(ValidationError):
+        fm.TypedFluidMeasure(
+            measure_id="inlet_area",
+            quantity_kind="cross_sectional_area",
+            role="inlet",
+            status="verified",
+            value=0.001,
+            unit="m2",
+            plane_origin_m=(0.0, 0.0, 0.0),
+            outward_normal=(0.0, 0.0, -1.0),
+            face_identities=("f1", "f2"),
+            measurement_basis="bad",
+            method=fm.STEP_VERIFICATION_METHOD,
+            geometry_identity="g",
+            selected_domain="bore",
+            provenance=prov,
+            unit_conversion=unit_conv,
+        )
+
+    # Verified cross_sectional_area requires plane_origin_m and unit outward_normal.
+    with pytest.raises(ValidationError):
+        fm.TypedFluidMeasure(
+            measure_id="inlet_area",
+            quantity_kind="cross_sectional_area",
+            role="inlet",
+            status="verified",
+            value=0.001,
+            unit="m2",
+            plane_origin_m=None,
+            outward_normal=None,
+            face_identities=("f1",),
+            measurement_basis="bad",
+            method=fm.STEP_VERIFICATION_METHOD,
+            geometry_identity="g",
+            selected_domain="bore",
+            provenance=prov,
+            unit_conversion=unit_conv,
+        )
+
+    # Verified cross_sectional_area rejects non-unit normal.
+    with pytest.raises(ValidationError):
+        fm.TypedFluidMeasure(
+            measure_id="inlet_area",
+            quantity_kind="cross_sectional_area",
+            role="inlet",
+            status="verified",
+            value=0.001,
+            unit="m2",
+            plane_origin_m=(0.0, 0.0, 0.0),
+            outward_normal=(0.0, 0.0, 2.0),
+            face_identities=("f1",),
+            measurement_basis="bad",
+            method=fm.STEP_VERIFICATION_METHOD,
+            geometry_identity="g",
+            selected_domain="bore",
+            provenance=prov,
+            unit_conversion=unit_conv,
+        )
+
+    # Non-planar FaceGeometryDetail must not carry plane metadata.
+    with pytest.raises(ValidationError):
+        fm.FaceGeometryDetail(
+            face_id="wall",
+            role="wall",
+            surface_type="CYLINDER",
+            area_m2=0.003,
+            center_m=(0.0, 0.0, 0.0),
+            plane_origin_m=(0.0, 0.0, 0.0),
+            outward_normal=(1.0, 0.0, 0.0),
+            is_planar=False,
+            wire_count=1,
+        )
+    assert sha == gen.step_sha256
+
+
+def test_measure_fluid_step_refuses_caller_asserted_or_mismatched_provenance(tmp_path: Path) -> None:
+    step_path, sha = _export_step(bd.Cylinder(10.0, 50.0), tmp_path / "real.step")
+    gen = _seed_generation(step_path.read_bytes(), unit="mm")
+    insp = studio_service.inspect_geometry_faces(gen.workspace_id, gen.run_id, expected_unit="mm", domain_id="bore")
+    sel = _select_cylinder_faces(insp, expected_unit="mm", domain_id="bore")
+    good_prov = gen.make_provenance(sel)
+
+    # 1. Completely fabricated workspace/run provenance is refused even for valid STEP bytes.
+    fake_prov = good_prov.model_copy(update={"source_workspace_id": "ws-fake", "source_run_id": "run-fake"})
+    with pytest.raises(fm.FluidMeasurementError) as e_fake:
+        fm.measure_fluid_step(step_path, selection=sel, provenance=fake_prov)
+    assert e_fake.value.code == "studio_generation_unavailable"
+
+    # 2. Valid STEP bytes at an unrelated path (copy outside run_root) refused for real provenance.
+    with pytest.raises(fm.FluidMeasurementError) as e_path:
+        fm.measure_fluid_step(step_path, selection=sel, provenance=good_prov)
+    assert e_path.value.code == "step_path_mismatch"
+
+    # 3. Mismatched provenance fields (model_spec_id, version_id, input_digest, code/contract hash) refused.
+    for field_name, bad_val in (
+        ("source_version_id", "wrong-version"),
+        ("source_model_spec_id", "wrong-spec"),
+        ("input_digest", "sha256:" + "0" * 64),
+        ("source_contract_sha256", "1" * 64),
+        ("source_code_sha256", "2" * 64),
+    ):
+        bad_prov = good_prov.model_copy(update={field_name: bad_val})
+        with pytest.raises(fm.FluidMeasurementError) as e_mis:
+            fm.measure_fluid_step(gen.step_path, selection=sel, provenance=bad_prov)
+        assert e_mis.value.code == "provenance_mismatch", f"{field_name}: got {e_mis.value.code}"
+
+    # 4. Real persisted generation path with matching provenance succeeds and equals Studio service output.
+    record = fm.measure_fluid_step(gen.step_path, selection=sel, provenance=good_prov)
+    assert record.provenance == good_prov
+    assert record.provenance.step_sha256 == sha
+
+
+def test_studio_generation_reference_integrity_failures_refused(tmp_path: Path) -> None:
+    step_path, _sha = _export_step(bd.Cylinder(10.0, 50.0), tmp_path / "integrity.step")
+    step_bytes = step_path.read_bytes()
+
+    # Wrong workspace.
+    g_ws = _seed_generation(step_bytes, workspace_id="ws-owner")
+    with pytest.raises(fm.FluidMeasurementError) as e_ws:
+        studio_service.inspect_geometry_faces("other-ws", g_ws.run_id, expected_unit="mm")
+    assert e_ws.value.code == "studio_generation_unavailable"
+
+    # Failed run.
+    g_fail = _seed_generation(step_bytes, status="failed")
+    with pytest.raises(fm.FluidMeasurementError) as e_fail:
+        studio_service.inspect_geometry_faces(g_fail.workspace_id, g_fail.run_id, expected_unit="mm")
+    assert e_fail.value.code == "studio_generation_unavailable"
+
+    # Tampered model.step bytes.
+    g_step = _seed_generation(step_bytes)
+    g_step.step_path.write_bytes(b"corrupted")
+    with pytest.raises(fm.FluidMeasurementError) as e_step:
+        studio_service.inspect_geometry_faces(g_step.workspace_id, g_step.run_id, expected_unit="mm")
+    assert e_step.value.code == "studio_artifact_invalid"
+
+    # Tampered model.glb bytes.
+    g_glb = _seed_generation(step_bytes)
+    g_glb.glb_path.write_bytes(b"tampered-glb")
+    with pytest.raises(fm.FluidMeasurementError) as e_glb:
+        studio_service.inspect_geometry_faces(g_glb.workspace_id, g_glb.run_id, expected_unit="mm")
+    assert e_glb.value.code == "studio_artifact_invalid"
+
+    # Missing model.stl artifact row.
+    g_stl = _seed_generation(step_bytes)
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            """DELETE FROM run_artifacts WHERE simulation_run_id = ? AND artifact_id IN (
+                   SELECT id FROM artifacts WHERE source_ref = ? AND filename = 'model.stl'
+               )""",
+            (g_stl.run_id, f"simulation_run:{g_stl.run_id}"),
+        )
+        conn.commit()
+    with pytest.raises(fm.FluidMeasurementError) as e_stl:
+        studio_service.inspect_geometry_faces(g_stl.workspace_id, g_stl.run_id, expected_unit="mm")
+    assert e_stl.value.code == "studio_artifact_missing"
+
+    # Duplicate model.step artifact row -> ambiguous refusal.
+    g_dup = _seed_generation(step_bytes)
+    with open_sqlite_connection() as conn:
+        dup_id = str(uuid4())
+        conn.execute(
+            """INSERT INTO artifacts
+               (id, workspace_id, filename, stored_path, artifact_type, sha256, source_ref, status, created_at)
+               VALUES (?, ?, 'model.step', ?, 'studio_geometry', ?, ?, 'registered', '2026-10-15T00:00:00Z')""",
+            (dup_id, g_dup.workspace_id, str(g_dup.step_path), g_dup.step_sha256, f"simulation_run:{g_dup.run_id}"),
+        )
+        conn.execute(
+            """INSERT INTO run_artifacts
+               (id, workspace_id, simulation_run_id, artifact_id, role, created_at)
+               VALUES (?, ?, ?, ?, 'studio_geometry', '2026-10-15T00:00:00Z')""",
+            (str(uuid4()), g_dup.workspace_id, g_dup.run_id, dup_id),
+        )
+        conn.commit()
+    with pytest.raises(fm.FluidMeasurementError) as e_dup:
+        studio_service.inspect_geometry_faces(g_dup.workspace_id, g_dup.run_id, expected_unit="mm")
+    assert e_dup.value.code == "studio_artifact_ambiguous"
+
+    # Tampered studio_geometry.py source file.
+    g_src = _seed_generation(step_bytes)
+    g_src.source_path.write_bytes(b"def main(inputs): return None # tampered\n")
+    with pytest.raises(fm.FluidMeasurementError) as e_src:
+        studio_service.inspect_geometry_faces(g_src.workspace_id, g_src.run_id, expected_unit="mm")
+    assert e_src.value.code == "studio_source_invalid"
+
+    # Tampered contract_sha256.
+    g_con = _seed_generation(step_bytes)
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            "UPDATE studio_published_versions SET contract_sha256 = ? WHERE version_id = ?",
+            ("f" * 64, g_con.version_id),
+        )
+        conn.commit()
+    with pytest.raises(fm.FluidMeasurementError) as e_con:
+        studio_service.inspect_geometry_faces(g_con.workspace_id, g_con.run_id, expected_unit="mm")
+    assert e_con.value.code == "studio_contract_invalid"
+
+    # Boolean value in input_payload refused.
+    g_bool = _seed_generation(step_bytes)
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            "UPDATE simulation_runs SET input_payload = ? WHERE id = ?",
+            (json.dumps({"radius": {"value": True, "unit": "mm"}, "length": {"value": 50.0, "unit": "mm"}}), g_bool.run_id),
+        )
+        conn.commit()
+    with pytest.raises(fm.FluidMeasurementError) as e_bool:
+        studio_service.inspect_geometry_faces(g_bool.workspace_id, g_bool.run_id, expected_unit="mm")
+    assert e_bool.value.code == "studio_inputs_invalid"
+
+    # Symlinked model.step refused.
+    g_sym = _seed_generation(step_bytes)
+    g_sym.step_path.unlink()
+    g_sym.step_path.symlink_to(step_path)
+    with pytest.raises(fm.FluidMeasurementError) as e_sym:
+        studio_service.inspect_geometry_faces(g_sym.workspace_id, g_sym.run_id, expected_unit="mm")
+    assert e_sym.value.code == "studio_artifact_invalid"
+
+
+def test_linked_parameter_staleness_and_refusal(tmp_path: Path) -> None:
+    step_path, _sha = _export_step(bd.Cylinder(10.0, 50.0), tmp_path / "linked.step")
+    gen = _seed_generation(step_path.read_bytes(), unit="mm", radius=10.0, length=50.0, link_parameter=True)
+    assert gen.parameter_id is not None
+
+    insp = studio_service.inspect_geometry_faces(gen.workspace_id, gen.run_id, expected_unit="mm", domain_id="bore")
+    sel = _select_cylinder_faces(insp, expected_unit="mm", domain_id="bore")
+    record = studio_service.measure_geometry_fluid(gen.workspace_id, gen.run_id, selection=sel)
+    initial_currency = studio_service.geometry_measurement_currency(gen.workspace_id, record)
+    assert initial_currency.valid is True and initial_currency.current is True and initial_currency.stale is False
+
+    # 1. Changed value + updated_at -> stale and refused on re-measure.
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            "UPDATE parameters SET value = 12.0, updated_at = '2026-10-16T00:00:00Z' WHERE id = ?",
+            (gen.parameter_id,),
+        )
+        conn.commit()
+    c_val = studio_service.geometry_measurement_currency(gen.workspace_id, record)
+    assert c_val.valid is True and c_val.current is False and c_val.stale is True
+    assert "linked_parameter_unusable" in c_val.reasons
+    with pytest.raises(fm.FluidMeasurementError) as e_val:
+        studio_service.measure_geometry_fluid(gen.workspace_id, gen.run_id, selection=sel)
+    assert e_val.value.code == "linked_parameter_unusable"
+
+    # 2. Same value, changed revision (updated_at) -> stale.
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            "UPDATE parameters SET value = 10.0, updated_at = '2026-10-16T01:00:00Z' WHERE id = ?",
+            (gen.parameter_id,),
+        )
+        conn.commit()
+    assert "linked_parameter_unusable" in studio_service.geometry_measurement_currency(gen.workspace_id, record).reasons
+
+    # 3. Changed unit (incompatible) -> stale.
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            "UPDATE parameters SET unit = 'kg', updated_at = '2026-10-15T00:00:00Z' WHERE id = ?",
+            (gen.parameter_id,),
+        )
+        conn.commit()
+    assert "linked_parameter_unusable" in studio_service.geometry_measurement_currency(gen.workspace_id, record).reasons
+
+    # 4. Restored parameter marked stale via freshness_marks -> stale.
+    inv_id = str(uuid4())
+    sup_id = str(uuid4())
+    rep_id = str(uuid4())
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            "UPDATE parameters SET unit = 'mm', value = 10.0, updated_at = '2026-10-15T00:00:00Z' WHERE id = ?",
+            (gen.parameter_id,),
+        )
+        conn.execute(
+            """INSERT INTO parameters
+               (id, workspace_id, name, value, unit, status, lifecycle_state, created_at, updated_at)
+               VALUES (?, ?, ?, 1.0, 'mm', 'superseded', 'superseded', '2026-10-15T00:00:00Z', '2026-10-15T00:00:00Z')""",
+            (sup_id, gen.workspace_id, f"sup_{sup_id[:6]}"),
+        )
+        conn.execute(
+            """INSERT INTO parameters
+               (id, workspace_id, name, value, unit, status, lifecycle_state, created_at, updated_at)
+               VALUES (?, ?, ?, 2.0, 'mm', 'canonical', 'active', '2026-10-16T02:00:00Z', '2026-10-16T02:00:00Z')""",
+            (rep_id, gen.workspace_id, f"rep_{rep_id[:6]}"),
+        )
+        conn.execute(
+            """INSERT INTO freshness_invalidations
+               (id, workspace_id, superseded_parameter_id, replacement_parameter_id,
+                source_graph_digest, affected_count, unresolved_diagnostic_count, cycle_count, created_at)
+               VALUES (?, ?, ?, ?, 'sha256:0', 1, 0, 0, '2026-10-16T02:00:00Z')""",
+            (inv_id, gen.workspace_id, sup_id, rep_id),
+        )
+        conn.execute(
+            """INSERT INTO freshness_marks
+               (id, workspace_id, invalidation_id, record_ref, record_kind, record_id,
+                reason_code, path_json, path_digest, created_at)
+               VALUES (?, ?, ?, ?, 'parameter', ?, 'upstream_superseded', '[]', 'sha256:0', '2026-10-16T02:00:00Z')""",
+            (str(uuid4()), gen.workspace_id, inv_id, f"parameter:{gen.parameter_id}", gen.parameter_id),
+        )
+        conn.commit()
+    assert "linked_parameter_unusable" in studio_service.geometry_measurement_currency(gen.workspace_id, record).reasons
+
+    # 5. Deleted parameter -> stale.
+    with open_sqlite_connection() as conn:
+        conn.execute("DELETE FROM freshness_marks WHERE record_ref = ?", (f"parameter:{gen.parameter_id}",))
+        conn.execute("DELETE FROM parameters WHERE id = ?", (gen.parameter_id,))
+        conn.commit()
+    assert "linked_parameter_unusable" in studio_service.geometry_measurement_currency(gen.workspace_id, record).reasons
+
+
+def test_superseded_version_newer_run_and_unpublished_draft_edit(tmp_path: Path) -> None:
+    step_path, _sha = _export_step(bd.Cylinder(10.0, 50.0), tmp_path / "curr.step")
+    gen = _seed_generation(step_path.read_bytes(), unit="mm", radius=10.0, length=50.0)
+    insp = studio_service.inspect_geometry_faces(gen.workspace_id, gen.run_id, expected_unit="mm", domain_id="bore")
+    sel = _select_cylinder_faces(insp, expected_unit="mm", domain_id="bore")
+    record = studio_service.measure_geometry_fluid(gen.workspace_id, gen.run_id, selection=sel)
+
+    # 1. Unpublished edit to studio_drafts does NOT affect a published pin.
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            "UPDATE studio_drafts SET source = '# unpublished edit', source_sha256 = ? WHERE model_spec_id = ?",
+            ("a" * 64, gen.model_spec_id),
+        )
+        conn.commit()
+    c_draft = studio_service.geometry_measurement_currency(gen.workspace_id, record)
+    assert c_draft.valid is True and c_draft.current is True and c_draft.stale is False
+
+    # 2. Newer succeeded run of the SAME published version with different inputs offers rebind, NOT stale.
+    newer_run_id = str(uuid4())
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            """INSERT INTO simulation_runs (id, workspace_id, model_version_id, status, input_payload, created_at)
+               VALUES (?, ?, ?, 'succeeded', ?, '2026-10-16T00:00:00Z')""",
+            (
+                newer_run_id,
+                gen.workspace_id,
+                gen.version_id,
+                json.dumps({"radius": {"value": 10.0, "unit": "mm"}, "length": {"value": 75.0, "unit": "mm"}}),
+            ),
+        )
+        conn.commit()
+    c_run = studio_service.geometry_measurement_currency(gen.workspace_id, record)
+    assert c_run.valid is True and c_run.current is True and c_run.stale is False
+    assert c_run.rebind_available is True and c_run.newer_run_ids == (newer_run_id,)
+
+    # 3. Newer published version of the same model_spec_id stales the pin and blocks fresh measurement.
+    v2_id = str(uuid4())
+    v2_art = str(uuid4())
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            """INSERT INTO artifacts
+               (id, workspace_id, filename, stored_path, artifact_type, sha256, source_ref, status, created_at)
+               VALUES (?, ?, 'studio_geometry.py', ?, 'python_script', ?, ?, 'registered', '2026-10-17T00:00:00Z')""",
+            (v2_art, gen.workspace_id, str(gen.source_path), gen.source_sha256, f"model_spec:{gen.model_spec_id}"),
+        )
+        conn.execute(
+            """INSERT INTO model_versions
+               (id, workspace_id, model_spec_id, version_label, implementation_artifact_id, implementation_kind, status, created_at)
+               VALUES (?, ?, ?, 'Fluid Bore v2', ?, 'studio_geometry_v1', 'published', '2026-10-17T00:00:00Z')""",
+            (v2_id, gen.workspace_id, gen.model_spec_id, v2_art),
+        )
+        conn.execute(
+            """INSERT INTO studio_published_versions
+               (version_id, model_spec_id, contract_json, source_sha256, contract_sha256, created_at)
+               VALUES (?, ?, ?, ?, ?, '2026-10-17T00:00:00Z')""",
+            (
+                v2_id,
+                gen.model_spec_id,
+                json.dumps(gen.contract, sort_keys=True, separators=(",", ":")),
+                gen.source_sha256,
+                gen.contract_sha256,
+            ),
+        )
+        conn.commit()
+    c_sup = studio_service.geometry_measurement_currency(gen.workspace_id, record)
+    assert c_sup.valid is True and c_sup.current is False and c_sup.stale is True and c_sup.superseded is True
+    assert "source_version_superseded" in c_sup.reasons
+    with pytest.raises(fm.FluidMeasurementError) as e_sup:
+        studio_service.measure_geometry_fluid(gen.workspace_id, gen.run_id, selection=sel)
+    assert e_sup.value.code == "source_version_superseded"
+
+
+def test_record_digest_tampering_caught_by_currency_and_pipe_check(tmp_path: Path) -> None:
+    step_path, _sha = _export_step(bd.Cylinder(10.0, 50.0), tmp_path / "tamper.step")
+    gen = _seed_generation(step_path.read_bytes(), unit="mm")
+    insp = studio_service.inspect_geometry_faces(gen.workspace_id, gen.run_id, expected_unit="mm", domain_id="bore")
+    sel = _select_cylinder_faces(insp, expected_unit="mm", domain_id="bore")
+    record = studio_service.measure_geometry_fluid(gen.workspace_id, gen.run_id, selection=sel)
+
+    tampered = record.model_copy(update={"total_surface_area_m2": record.total_surface_area_m2 * 2.0})
+    curr = studio_service.geometry_measurement_currency(gen.workspace_id, tampered)
+    assert curr.valid is False and curr.current is False and curr.stale is True
+    assert curr.reasons == ("record_digest_mismatch",)
+    with pytest.raises(fm.FluidMeasurementError) as e_pipe:
+        fm.verify_pipe_inner_diameter(tampered, 0.020)
+    assert e_pipe.value.code == "record_digest_mismatch"

@@ -839,3 +839,44 @@ def geometry_preview(workspace_id: str, model_spec_id: str, preview_id: str, nam
         row = _draft_row(connection, workspace_id, model_spec_id)
     report = json.loads(row["test_report_json"]) if row["test_report_json"] else None
     return geometry.preview_file(workspace_id, model_spec_id, report, preview_id, name)
+
+
+def inspect_geometry_faces(
+    workspace_id: str,
+    simulation_run_id: str,
+    *,
+    expected_unit: str,
+    domain_id: str = "fluid",
+    require_current_version: bool = False,
+    require_linked_inputs: bool = True,
+) -> dict:
+    """Inspect faces of a verified published Studio geometry generation (spec 519)."""
+    return geometry.inspect_generation(
+        workspace_id,
+        simulation_run_id,
+        expected_unit=expected_unit,  # type: ignore[arg-type]
+        domain_id=domain_id,
+        require_current_version=require_current_version,
+        require_linked_inputs=require_linked_inputs,
+    )
+
+
+def measure_geometry_fluid(
+    workspace_id: str,
+    simulation_run_id: str,
+    *,
+    selection: dict | object,
+    require_current_version: bool = True,
+):
+    """Measure a verified published Studio geometry generation under an explicit fluid domain (spec 519)."""
+    return geometry.measure_generation(
+        workspace_id,
+        simulation_run_id,
+        selection=selection,  # type: ignore[arg-type]
+        require_current_version=require_current_version,
+    )
+
+
+def geometry_measurement_currency(workspace_id: str, record):
+    """Check persisted source, linked-input, and version currency for a geometry measurement (spec 519)."""
+    return geometry.measurement_currency(workspace_id, record)

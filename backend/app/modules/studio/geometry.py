@@ -2,14 +2,16 @@
 
 import hashlib
 import shutil
+import sqlite3
 from math import isfinite
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.paths import build_paths
+from app.modules.studio import fluid_measurements
 from app.modules.studio.models import StudioError, Variable
 from app.modules.studio_runtime.runtime import ARTIFACT_NAMES, RunRequest, run, status
 
@@ -142,3 +144,61 @@ def preview_file(workspace_id: str, model_spec_id: str, report: dict | None, pre
     if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != entry["sha256"]:
         raise StudioError("studio_artifact_hash_mismatch", "Preview artifact is invalid.")
     return path
+
+
+def inspect_generation(
+    workspace_id: str,
+    simulation_run_id: str,
+    *,
+    expected_unit: Literal["mm", "m"],
+    domain_id: str = "fluid",
+    connection: sqlite3.Connection | None = None,
+    require_current_version: bool = False,
+    require_linked_inputs: bool = True,
+    timeout_seconds: float = fluid_measurements.DEFAULT_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Verify a published Studio geometry generation and inspect its STEP faces in isolation."""
+    return fluid_measurements.inspect_generation_faces(
+        workspace_id,
+        simulation_run_id,
+        expected_unit=expected_unit,
+        domain_id=domain_id,
+        connection=connection,
+        require_current_version=require_current_version,
+        require_linked_inputs=require_linked_inputs,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+def measure_generation(
+    workspace_id: str,
+    simulation_run_id: str,
+    *,
+    selection: fluid_measurements.FluidDomainSelection | dict[str, Any],
+    connection: sqlite3.Connection | None = None,
+    require_current_version: bool = True,
+    timeout_seconds: float = fluid_measurements.DEFAULT_TIMEOUT_SECONDS,
+) -> fluid_measurements.FluidMeasurementRecord:
+    """Verify a published Studio geometry generation and produce host-verified fluid measurements."""
+    return fluid_measurements.measure_generation_fluid(
+        workspace_id,
+        simulation_run_id,
+        selection=selection,
+        connection=connection,
+        require_current_version=require_current_version,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+def measurement_currency(
+    workspace_id: str,
+    record: fluid_measurements.FluidMeasurementRecord,
+    *,
+    connection: sqlite3.Connection | None = None,
+) -> fluid_measurements.GenerationMeasurementCurrency:
+    """Recompute reference integrity, linked-input usability, and version currency for a record."""
+    return fluid_measurements.check_measurement_currency(
+        workspace_id,
+        record,
+        connection=connection,
+    )

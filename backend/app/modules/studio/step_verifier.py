@@ -955,25 +955,38 @@ def _handle_request(request: dict[str, Any]) -> dict[str, Any]:
 
     _check_assignment(inlet_faces, outlet_faces, wall_faces, set(face_ids))
 
-    inlet_area_m2 = sum(float(faces_meta[fid]["area_m2"]) for fid in inlet_faces)
-    outlet_area_m2 = sum(float(faces_meta[fid]["area_m2"]) for fid in outlet_faces)
+    inlet_surface_area_m2 = sum(float(faces_meta[fid]["area_m2"]) for fid in inlet_faces)
+    outlet_surface_area_m2 = sum(float(faces_meta[fid]["area_m2"]) for fid in outlet_faces)
     wetted_wall_area_m2 = sum(float(faces_meta[fid]["area_m2"]) for fid in wall_faces)
     volume_m3 = float(summary["volume_m3"])
+
+    inlet_section_area_m2 = (
+        float(faces_meta[inlet_faces[0]]["area_m2"])
+        if len(inlet_faces) == 1 and faces_meta[inlet_faces[0]]["is_planar"]
+        else None
+    )
+    outlet_section_area_m2 = (
+        float(faces_meta[outlet_faces[0]]["area_m2"])
+        if len(outlet_faces) == 1 and faces_meta[outlet_faces[0]]["is_planar"]
+        else None
+    )
 
     bore = _check_straight_circular_bore(
         inlet_ids=inlet_faces,
         outlet_ids=outlet_faces,
         wall_ids=wall_faces,
         faces_meta=faces_meta,
-        inlet_area_m2=inlet_area_m2,
-        outlet_area_m2=outlet_area_m2,
+        inlet_area_m2=inlet_surface_area_m2,
+        outlet_area_m2=outlet_surface_area_m2,
         wetted_wall_area_m2=wetted_wall_area_m2,
         volume_m3=volume_m3,
     )
 
     result["measurements"] = {
-        "inlet_area_m2": inlet_area_m2,
-        "outlet_area_m2": outlet_area_m2,
+        "inlet_surface_area_m2": inlet_surface_area_m2,
+        "outlet_surface_area_m2": outlet_surface_area_m2,
+        "inlet_section_area_m2": inlet_section_area_m2,
+        "outlet_section_area_m2": outlet_section_area_m2,
         "wetted_wall_area_m2": wetted_wall_area_m2,
         "fluid_volume_m3": volume_m3,
         "flow_path_length_m": bore["length_m"] if bore["verified"] else None,
