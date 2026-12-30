@@ -298,7 +298,9 @@ def test_identical_tool_call_blocking_within_turn(monkeypatch: pytest.MonkeyPatc
     # Spec 372 item 4: the shim owns the repeated-call rule, so the supervisor runs whatever reaches it.
     supervisor_inst._handle_tool(frame2)
     assert len(sent_frames) == 2
-    assert sent_frames[1]["tool_result"]["result"] == sent_frames[0]["tool_result"]["result"]
+    first, second = ({key: value for key, value in frame["tool_result"]["result"].items() if key != "latency_ms"}
+                     for frame in sent_frames)
+    assert second == first
 
 
 def test_is_research_tool_classification() -> None:
