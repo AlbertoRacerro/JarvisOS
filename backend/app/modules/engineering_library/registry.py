@@ -8,7 +8,8 @@ Two kinds of entry live in the repository, one readable TOML file per branch of 
   computed here, so the text is never written twice.
 
 Levels kept in the repository are ``official`` and ``reviewed``. ``draft`` entries and the list of searches without a
-result live in the local data folder (see ``local.py``); ``library`` entries are generated from docstrings.
+result live in the local data folder (see ``local.py``). ``package`` entries are not stored anywhere: they are read from
+the docstrings of the installed packages (``packages.py``) and rank below the others.
 
 This package must not import anything from ``app``: it is also mounted read-only inside the calculation sandbox.
 """
@@ -24,6 +25,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from . import packages
+
 DATA_DIR = Path(__file__).resolve().parent / "entries"
 CHECKS_DIR = DATA_DIR / "_checks"
 REPO_LEVELS = ("reviewed", "official")
@@ -34,7 +37,7 @@ REQUIRED_ENTRY_FIELDS = ("id", "title", "level", "author", "basis", "gives", "fi
                          "checks")
 BASES = ("definition", "law", "theory", "semi-empirical", "regression", "data")
 EXAMPLE_KINDS = ("exact", "published", "by-hand")  # the expected value never comes from our own function
-PLANNED_BRANCHES = ("properties", "phase-equilibrium", "mass-transfer")  # room for thermo / chemicals later
+PLANNED_BRANCHES = ("properties", "phase-equilibrium")  # room for thermo / chemicals later
 REQUIRED_PROBLEM_FIELDS = ("id", "title", "words_en", "words_it", "steps", "mistakes", "magnitudes", "formulas")
 PROBLEM_STEPS = (3, 6)  # compact on purpose: long notes were measured to hurt
 PROBLEM_NOTE = "Optional help; the data of your question win."
@@ -190,6 +193,8 @@ def load() -> Catalog:
             if problem["id"] in catalog.entries or problem["id"] in catalog.problems:
                 raise ValueError(f"duplicate id {problem['id']}")
             catalog.problems[problem["id"]] = problem
+    for entry in packages.entries():
+        catalog.entries.setdefault(entry["id"], entry)  # a package function never replaces an entry of the repository
     for problem in catalog.problems.values():
         for formula_id in problem.get("formulas", []):
             catalog.serves.setdefault(formula_id, []).append(problem["id"])
@@ -197,6 +202,8 @@ def load() -> Catalog:
 
 
 def get_function(entry: dict[str, Any]) -> Any:
+    if entry.get("level") == "package":
+        return packages.function(entry)
     module_name, _, name = str(entry["function"]).partition(".")
     return getattr(importlib.import_module(f"{__package__}.fns.{module_name}"), name)
 

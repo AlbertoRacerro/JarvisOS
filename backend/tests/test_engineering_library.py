@@ -15,7 +15,7 @@ from app.modules.engineering_library import equation_check, evaluate, local, reg
 from tests.engineering_library_requests import EXACT_SETS, INSERT_REQUESTS, NEW_AREA_REQUESTS, NOT_IN_LIBRARY, REQUESTS
 
 CATALOG = registry.load()
-ENTRIES = list(CATALOG.entries.values())
+ENTRIES = [e for e in CATALOG.entries.values() if e["level"] != "package"]  # the entries kept and checked in the repository
 REVIEWED_ONLY = CATALOG.entries["helical-critical-re-schmidt"]  # one reader so far, so it never reaches official
 
 

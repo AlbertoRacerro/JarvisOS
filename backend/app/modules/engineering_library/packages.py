@@ -1,0 +1,274 @@
+"""Level `package`: the functions of the installed open-source packages `fluids` and `ht`, read from their docstrings.
+
+Nothing is listed by hand. Every public function whose docstring is in numpy style (Parameters, Returns, units in square
+brackets) becomes an entry: inputs, outputs and units are what the docstring says, the range and the reference are quoted
+from it, and the function itself stays the single source (``lib.source`` prints it, ``lib.calc`` calls it). A unit the
+docstring does not give is never guessed. The index is built on first use (it imports the packages once) and cached on
+disk, keyed by the package versions and by this file.
+
+Left out by a general rule: private names, functions that need an object, array, callable or string without a default,
+functions with no numeric result, functions whose docstring gives no physical unit anywhere (numerical helpers), and
+functions that a curated entry already calls.
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import importlib
+import importlib.metadata
+import inspect
+import json
+import os
+import pkgutil
+import re
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+PACKAGES = ("fluids", "ht")
+SKIP_MODULES = ("numba", "vectorized", "units", "optional", "nrlmsise00", "constants")
+LEVEL_NOTE = "published open-source package, tested there, not re-read by this library"
+RANGE_WORDS = re.compile(r"\b(valid|applicab\w*|range|limit\w*|restrict\w*|only for|only used|extrapolat\w*|should not|not recommended)\b|[<>]", re.I)
+ACCURACY_WORDS = re.compile(r"\b(error|accura\w*|deviation|uncertain\w*|within \d|\d\s*%)", re.I)
+SECTION = re.compile(r"^(Parameters|Returns|Notes|Examples|References|Other Parameters|See Also|Raises|Yields|Warns)\n-{3,}\s*$", re.M)
+NUMERIC_TYPES = ("float", "int", "number")
+FLAG_TYPES = ("bool", "str", "string")
+
+
+def _sections(doc: str) -> dict[str, str]:
+    matches = list(SECTION.finditer(doc))
+    out = {"summary": doc[: matches[0].start()] if matches else doc}
+    for number, match in enumerate(matches):
+        end = matches[number + 1].start() if number + 1 < len(matches) else len(doc)
+        out.setdefault(match.group(1), doc[match.end():end])
+    return out
+
+
+def _items(block: str) -> list[tuple[list[str], str, str]]:
+    """``name : type`` lines with their indented description: (names, type text, description)."""
+    items: list[tuple[list[str], str, list[str]]] = []
+    for line in block.splitlines():
+        head = re.match(r"^(\w+(?:\s*,\s*\w+)*)\s*:\s*(.*)$", line) if line and not line[0].isspace() else None
+        if head:
+            items.append(([n.strip() for n in head.group(1).split(",")], head.group(2).strip(), []))
+        elif items and line.strip():
+            items[-1][2].append(line.strip())
+        elif line and not line[0].isspace() and line.strip():
+            items.append(([], line.strip(), []))  # a type line without a name (some Returns)
+    return [(names, kind, " ".join(lines)) for names, kind, lines in items]
+
+
+def _unit(text: str) -> str | None:
+    found = [u.strip() for u in re.findall(r"\[([^\[\]]{1,40})\](?!_)", text) if not re.fullmatch(r"\d+", u.strip())]
+    if not found:
+        return None
+    unit = found[-1]
+    return "1" if unit in ("-", "") else unit
+
+
+def _kind(type_text: str) -> str | None:
+    base = re.split(r"[,\s(]", type_text.lower().rstrip(":"), maxsplit=1)[0]
+    if base.startswith(NUMERIC_TYPES):
+        return "number"
+    return "text" if base in FLAG_TYPES else None
+
+
+def _plain(text: str) -> str:
+    """The docstring text without its reStructuredText markup (roles, reference marks, backticks)."""
+    text = re.sub(r":\w+:`([^`]*)`", r"\1", text)
+    text = re.sub(r"\[\d+\]_", "", text)
+    return re.sub(r"\s+", " ", text.replace("`", "")).strip()
+
+
+def _first_sentences(text: str, limit: int) -> str:
+    text = _plain(text)
+    return text[:limit].rsplit(" ", 1)[0] if len(text) > limit else text
+
+
+def _no_unit(text: str) -> str:
+    return re.sub(r"\[[^\[\]]*\]\s*\.?\s*$", "", text.strip()).rstrip(" ,")
+
+
+def _sentences(text: str) -> list[str]:
+    text = re.sub(r"\.\. math::.*?(?:\n\s*\n|$)", " ", text, flags=re.S)
+    return [s.strip() for s in re.split(r"(?<=[.;])\s+", _plain(text)) if s.strip()]
+
+
+def _equation(doc: str) -> str:
+    match = re.search(r"\.\. math::\s*\n((?:[ \t]+.*\n?|\n(?=[ \t]))+)", doc)
+    return re.sub(r"\s+", " ", match.group(1)).strip()[:400] if match else ""
+
+
+def _references(block: str) -> list[str]:
+    refs = [re.sub(r"\s+", " ", r).strip() for r in re.split(r"^\.\. \[\d+\]_?\s*", block, flags=re.M)[1:]]
+    return [r for r in refs if r]
+
+
+def _example(name: str, block: str, params: list[str]) -> dict[str, Any]:
+    """The first doctest call with literal arguments: its inputs by name, and the value printed under it."""
+    lines = block.splitlines()
+    for number, line in enumerate(lines):
+        if not line.strip().startswith(f">>> {name}("):
+            continue
+        try:
+            call = ast.parse(line.strip()[4:], mode="eval").body
+            assert isinstance(call, ast.Call)
+            inputs = {params[i]: ast.literal_eval(arg) for i, arg in enumerate(call.args) if i < len(params)}
+            inputs.update({k.arg: ast.literal_eval(k.value) for k in call.keywords if k.arg})
+        except (SyntaxError, ValueError, AssertionError, IndexError):
+            return {}
+        printed = lines[number + 1].strip() if number + 1 < len(lines) else ""
+        try:
+            expect = float(printed)
+        except ValueError:
+            expect = None
+        if not all(isinstance(v, (int, float, str)) for v in inputs.values()):
+            return {}
+        return {"inputs": inputs, "expect": expect}
+    return {}
+
+
+def _curated_calls() -> set[str]:
+    """Names of package functions that the curated entries already call (their fns/ source imports them)."""
+    found: set[str] = set()
+    for path in (Path(__file__).parent / "fns").glob("*.py"):
+        for match in re.finditer(r"from (?:fluids|ht)[\w.]* import ([\w, ()\s]+)", path.read_text(encoding="utf-8")):
+            found.update(re.findall(r"\w+", match.group(1)))
+    return found
+
+
+def _entry(package: str, module: Any, name: str, function: Any, version: str) -> dict[str, Any] | None:
+    doc = inspect.cleandoc(function.__doc__)
+    parts = _sections(doc)
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):
+        return None
+    documented = {n: (kind, text) for names, kind, text in _items(parts.get("Parameters", "")) for n in names}
+    inputs, any_unit = [], False
+    for param in signature.parameters.values():
+        if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
+            return None
+        optional = param.default is not inspect.Parameter.empty
+        kind_text, text = documented.get(param.name, ("", ""))
+        kind = "text" if isinstance(param.default, (str, bool)) else _kind(kind_text)  # the default says what the function takes
+        if kind is None:
+            if optional:
+                continue  # the function's own default applies; the user is not offered what the docstring does not type
+            return None
+        unit = _unit(text)
+        any_unit = any_unit or unit is not None
+        inputs.append({"symbol": param.name, "unit": unit or "not stated", "kind": kind, "optional": optional, "integer": kind_text.lower().startswith("int"),
+                       "def": _first_sentences(_no_unit(text), 200) + ("" if unit else " (unit not given in the docstring)")})
+    gives = []
+    for names, kind_text, text in _items(parts.get("Returns", "")):
+        if _kind(kind_text) != "number":
+            return None
+        unit = _unit(text)
+        any_unit = any_unit or unit is not None
+        gives.append({"name": (names or ["result"])[0], "unit": unit or "not stated", "what": _first_sentences(_no_unit(text), 160)})
+    if not gives or not any_unit or not parts["summary"].strip():
+        return None
+    first_paragraph = _plain(re.split(r"\n\s*\n", parts["summary"].strip())[0])
+    summary = _first_sentences(re.split(r"(?<=\.)\s", first_paragraph)[0], 200)
+    sentences = _sentences(parts["summary"] + " " + parts.get("Notes", ""))
+    refs = _references(parts.get("References", ""))
+    year = re.search(r"\b(1[89]\d\d|20[0-2]\d)\b", refs[0]) if refs else None
+    source = [{"author": _first_sentences(refs[0], 90) if refs else "not stated in the docstring", "year": year.group(1) if year else "n/d",
+               "title": _first_sentences(refs[0], 300) if refs else "the docstring gives no reference",
+               "ref": f"docstring of {package}.{module.__name__.split('.')[-1]}.{name}, {package} {version}", "opened": False}]
+    example = _example(name, parts.get("Examples", ""), list(signature.parameters))
+    if example and not set(example["inputs"]) <= {i["symbol"] for i in inputs}:
+        example = {}  # the doctest uses an argument that is not offered here: its printed value would not be ours
+    short = module.__name__.split(".")[-1]
+    return {
+        "id": f"{package}.{short}.{name}", "title": summary, "level": "package", "author": f"{package} {version}",
+        "basis": "not classified (published package function)", "gives": gives, "filters": {},
+        "equation": _equation(doc) or "see the function: lib.source(id)", "equation_check": "reader",
+        "equation_check_note": "the package's own docstring; not parsed here",
+        "function": "", "call": f"{package}.{short}.{name}", "inputs": inputs, "ranges": [],
+        "valid_text": "; ".join(s[:200] for s in sentences if RANGE_WORDS.search(s))[:500] or "range not stated in the docstring",
+        "accuracy": "; ".join(s[:200] for s in sentences if ACCURACY_WORDS.search(s))[:400] or "not stated in the docstring",
+        "source": source, "words_en": " ".join(f"{g['name']} {g['what']}" for g in gives), "words_it": "",
+        "pitfalls": " ".join(sentences)[:600] or "the docstring has no notes",
+        "examples": [{"inputs": example.get("inputs", {}), "expect": {gives[0]["name"]: example["expect"]} if example.get("expect") is not None else {},
+                      "tol": 1e-9, "kind": "published",
+                      "origin": "doctest of the package: the value is printed by the package itself, not an independent check"}],
+        "checks": [{"kind": "tested_in_package", "who": f"{package} maintainers", "when": version,
+                    "how": f"{LEVEL_NOTE}; the library did not re-read the source"}],
+        "branch": f"packages/{package}/{short}", "path": f"packages/{package}/{short}/{package}.{short}.{name}",
+        "branch_title": f"{package}.{short} (published open-source package)",
+    }
+
+
+def _build() -> list[dict[str, Any]]:
+    skip = _curated_calls()
+    rows = []
+    for package_name in PACKAGES:
+        try:
+            package = importlib.import_module(package_name)
+        except ImportError:
+            continue
+        version = str(getattr(package, "__version__", ""))
+        for info in pkgutil.iter_modules(package.__path__):
+            if any(word in info.name for word in SKIP_MODULES):
+                continue
+            try:
+                module = importlib.import_module(f"{package_name}.{info.name}")
+            except Exception:
+                continue
+            for name, function in inspect.getmembers(module, inspect.isfunction):
+                if name.startswith("_") or function.__module__ != module.__name__ or not function.__doc__ or name in skip:
+                    continue
+                try:
+                    entry = _entry(package_name, module, name, function, version)
+                except Exception:  # a docstring in an unexpected shape leaves that function out, never the index
+                    entry = None
+                if entry:
+                    rows.append(entry)
+    return rows
+
+
+def _versions() -> str:
+    parts = []
+    for name in PACKAGES:
+        try:
+            parts.append(f"{name}={importlib.metadata.version(name)}")
+        except Exception:
+            continue
+    return ",".join(parts)
+
+
+def _cache_file() -> Path:
+    root = os.environ.get("JARVISOS_DATA_ROOT")
+    folder = Path(root) / "engineering_library" if root else Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "jarvisos"
+    key = hashlib.sha1((_versions() + Path(__file__).read_text(encoding="utf-8")).encode()).hexdigest()[:12]
+    return folder / f"package_index_{key}.json"
+
+
+@lru_cache(maxsize=1)
+def entries() -> tuple[dict[str, Any], ...]:
+    """All package entries: from the disk cache when it exists, else built (one import of the packages) and cached."""
+    if not _versions():
+        return ()
+    path = _cache_file()
+    try:
+        return tuple(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
+    rows = _build()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(rows), encoding="utf-8")
+        for old in path.parent.glob("package_index_*.json"):
+            if old != path:
+                old.unlink(missing_ok=True)
+    except OSError:
+        pass  # a read-only folder (the sandbox): the index is simply built again next time
+    return tuple(rows)
+
+
+def function(entry: dict[str, Any]) -> Any:
+    module_name, _, name = str(entry["call"]).rpartition(".")
+    return getattr(importlib.import_module(module_name), name)

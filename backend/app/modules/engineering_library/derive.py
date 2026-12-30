@@ -37,6 +37,7 @@ STANDARD_PRESSURE = 101325.0
 class Resolution:
     values: dict[str, float] = field(default_factory=dict)  # SI numbers by symbol, given or derived
     raw: dict[str, Any] = field(default_factory=dict)  # values of symbols the registry does not know, as written
+    given: dict[str, Any] = field(default_factory=dict)  # every value as the caller named it (a package function takes these)
     notes: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     fluid: str | None = None
@@ -75,6 +76,7 @@ def fluid_properties(fluid: str, T: float, P: float, *, liquid_hint: bool = Fals
 def resolve(known: dict[str, Any] | None) -> Resolution:  # noqa: C901 - one linear derivation table
     out = Resolution()
     variables = registry.variables()
+    out.given = dict(known or {})
     for name, value in (known or {}).items():
         symbol = canonical(name)
         if symbol == "fluid":

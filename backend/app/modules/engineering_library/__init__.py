@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from . import library, local, registry, search
+from . import local, registry, search
 from .derive import resolve
 from .evaluate import evaluate as _evaluate
 
@@ -34,7 +34,7 @@ def _valid_text(entry: dict[str, Any]) -> str:
         low, high = item.get("min"), item.get("max")
         span = f"{low:g}..{high:g}" if low is not None and high is not None else (f">={low:g}" if low is not None else f"<={high:g}")
         parts.append(f"{item['on']} {span}")
-    return "; ".join(parts) or "not limited"
+    return "; ".join(parts) or entry.get("valid_text") or "not limited"
 
 
 def _gives_text(entry: dict[str, Any]) -> str:
@@ -105,7 +105,7 @@ def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = N
     resolution = resolve(known) if known else None
     if resolution is not None and "Re" in resolution.values:  # rank the entries valid at this Re first
         found = search.match(q, known_re=resolution.values["Re"])
-    lines, drafts = [], []
+    rows, drafts = [], []
     for entry_id in found["ids"]:
         entry = catalog.entries[entry_id]
         level = registry.effective_level(entry, reports)
@@ -113,16 +113,20 @@ def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = N
             drafts.append({"title": entry["title"], "source": _source_short(entry), "level": "draft",
                            "note": "a problem was reported on this entry; not offered as a formula until rechecked"})
             continue
-        lines.append(_line(entry, level, _evaluate(entry, resolution) if resolution else None))
+        rows.append((entry, level))
+    curated = [row for row in rows if row[1] != "package"]
     out: dict[str, Any] = {"request": {"filters": found["filters"], "typos_fixed": found["typos"]}}
-    if len(lines) > search.BROAD:
-        out["too_broad"] = (f"{len(lines)} entries apply; none listed one by one. Go down with branch=<name> "
+    # Entries read from package docstrings come after the curated ones; when they would make the list too long they are
+    # grouped by branch with their names, and the curated entries are still listed one by one.
+    listed = rows if len(rows) <= search.BROAD else (curated if len(curated) <= search.BROAD else [])
+    lines = [_line(entry, level, _evaluate(entry, resolution) if resolution else None) for entry, level in listed]
+    out["found"], out["shown"] = len(rows), len(lines)
+    if not listed:
+        out["too_broad"] = (f"{len(rows)} entries apply; none listed one by one. Go down with branch=<name> "
                             "or add what is wanted (geometry, regime, quantity).")
-        out["branches"] = search.branch_counts([line["id"] for line in lines])
-        out["found"], out["shown"] = len(lines), 0
+        out["branches"] = search.branch_counts([entry["id"] for entry, _ in rows], name_them=True)
     else:
         lines.sort(key=lambda row: ("outside_range" in row or "needs" in row or "impossible" in row or "error" in row, ))
-        out["found"] = out["shown"] = len(lines)
         differ = _differences(lines)
         for line in lines:  # only what differs is kept on each line; the full record is one call away
             for key in ("regime", "geometry", "valid", "basis"):
@@ -133,6 +137,10 @@ def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = N
             out["they_differ_by"] = differ + ["(read each title: it states the assumption)"]
         if resolution:
             out["spread_among_valid"] = _spread(lines)
+        if len(listed) < len(rows):
+            out["package_functions"] = {"found": len(rows) - len(curated),
+                                        "note": "published open-source package functions, not re-read by us; open one with id=<name>",
+                                        "branches": search.branch_counts([e["id"] for e, level in rows if level == "package"], name_them=True)}
     if found["ambiguous"]:
         words = " and ".join(f"'{w}'" for w in found["ambiguous"])
         out["ambiguous"] = (f"{words} alone does not say which device: wire coil inside a straight tube, helically coiled tube "
@@ -147,16 +155,11 @@ def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = N
     if found["problems"]:
         out["problem_types"] = [{"id": p, "title": catalog.problems[p]["title"]} for p in found["problems"]]
         out["problem_note"] = PROBLEM_NOTE
-    library_rows, library_total = library.search(found["tokens"]) if found["tokens"] else ([], 0)
-    if library_rows:
-        out["library"] = library_rows
-        if library_total > len(library_rows):
-            out["library_not_shown"] = library_total - len(library_rows)
     if local_dir:
         drafts += local.find_drafts(local_dir, found["tokens"])
     if drafts:
         out["drafts_found"] = drafts
-    if not lines and not out.get("branches"):
+    if not rows and not out.get("branches"):
         out["answer"] = NOT_IN_LIBRARY
         out["missing_recorded"] = True
         if local_dir:
