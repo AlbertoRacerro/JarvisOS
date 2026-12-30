@@ -2765,9 +2765,12 @@ class HermesSupervisor:
                     frame["messages"], step_size = preserve_local_messages(
                         frame.get("messages", []), tool_prompts, protocol, self.step_overhead, budget=capacity)
                 else:
+                    seen = self.tokens_seen[1] if self.tokens_seen[0] == reader else (0, 0)
+                    if capacity is not None and answering and not is_capped and isinstance(frame.get("messages"), list):
+                        frame["messages"] = self._read_long_results(
+                            frame["messages"], tool_prompts, protocol, capacity, seen, selected_route, turn, stopped)
                     frame["messages"], step_size = fit_local_messages(
-                        frame.get("messages", []), tool_prompts, protocol, self.step_overhead, capacity,
-                        self.tokens_seen[1] if self.tokens_seen[0] == reader else (0, 0))
+                        frame.get("messages", []), tool_prompts, protocol, self.step_overhead, capacity, seen)
                 if self.bench_preserve_context and step_size is not None and (capacity is None or step_size["over_budget"]):
                     record_event("hermes.context_over_budget", {
                         "step": self.turn_step_count, "estimated_tokens": step_size["estimated_tokens"],
@@ -3456,6 +3459,31 @@ class HermesSupervisor:
                               on_effort=lambda effort: setattr(self, "read_effort", effort))
         self._record_turn_event(interaction_id, WAYS_EVENT, {"ways": ways})
         return ways
+
+    def _read_long_results(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], protocol: str, capacity: int,
+                           seen: tuple[int, int], route: str, turn: str | None,
+                           stopped: Callable[[], bool]) -> list[dict[str, Any]]:
+        """New results that cannot stand in the window are read part by part, each part in a context of its own."""
+        from app.modules.agents.hermes.batch_reading import read_what_does_not_fit
+
+        if self.session is None:
+            return messages
+        workspace_id, hermes_session = self.session.workspace_id, self.session.hermes_session_id
+        session = side_session(chat_session(self.session.jarvis_thread_id))
+
+        def ask(prompt: str) -> str | None:
+            begin_turn(session, uuid4().hex)
+            outcome = self.runner(user_prompt=prompt, task_kind="general", route_class=route, workspace_id=workspace_id,
+                                  metadata={"reasoning_effort": self.active_turn_effort or "low", "session": session})
+            if outcome.flow_id:
+                self.turn_flow_ids.setdefault(hermes_session, []).append(outcome.flow_id)
+            return getattr(outcome.response, "text", None) if outcome.status == "success" else None
+
+        return read_what_does_not_fit(
+            messages, self.active_turn_prompt or "",
+            arrives=lambda some: fit_local_messages(some, tools, protocol, self.step_overhead, capacity, seen)[0],
+            part_tokens=capacity // 3, ask=ask, show=self._show_activity,  # the rest is for the notes and for thinking
+            stopped=lambda: stopped() or self._answer_asked(turn))
 
     def _show_activity(self, text: str) -> None:
         """What the person waiting reads while no tool runs."""
