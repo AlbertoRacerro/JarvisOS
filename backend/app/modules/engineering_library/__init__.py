@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from . import local, registry, search
+from . import book, local, registry, search
 from .derive import resolve
 from .evaluate import evaluate as _evaluate
 
@@ -159,12 +159,25 @@ def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = N
         drafts += local.find_drafts(local_dir, found["tokens"])
     if drafts:
         out["drafts_found"] = drafts
-    if not rows and not out.get("branches"):
+    book_hits = book.match(local_dir, found["tokens"]) if local_dir else []
+    if book_hits:
+        out["book"] = _book_answer(book_hits)
+    if local_dir and book.load(local_dir)[1]:
+        out["book_problems"] = book.load(local_dir)[1]
+    if not rows and not out.get("branches") and not book_hits:
         out["answer"] = NOT_IN_LIBRARY
         out["missing_recorded"] = True
         if local_dir:
             local.record_missing(local_dir, q)
     return out
+
+
+def _book_answer(hits: list[tuple[dict[str, Any], list[str]]]) -> dict[str, Any]:
+    """Tables and curves of the local book folder that apply: one line each, or the branches with counts and names when many."""
+    note = "tables and curves kept in the local data folder, not re-read by this library; open one with id=<id>"
+    if len(hits) <= search.BROAD:
+        return {"found": len(hits), "note": note, "entries": [book.line(entry, rows) for entry, rows in hits]}
+    return {"found": len(hits), "note": note, "branches": book.branch_counts([entry for entry, _ in hits])}
 
 
 def _source_short(entry: dict[str, Any]) -> str:
@@ -203,6 +216,9 @@ def card(entry_id: str, local_dir: Path | None = None) -> dict[str, Any]:
 
 
 def use(entry_id: str, known: dict[str, Any] | None = None, local_dir: Path | None = None) -> dict[str, Any]:
+    table = book.item(local_dir, entry_id) if entry_id not in registry.load().entries else None
+    if table is not None:
+        return book.read(table, known)
     out = card(entry_id, local_dir)
     entry = registry.load().entries.get(entry_id)
     if entry is not None and out.get("level") != "draft":
@@ -225,8 +241,16 @@ def source(entry_id: str) -> str:
     return inspect.getsource(fn(entry_id))
 
 
-def browse(branch: str = "") -> dict[str, Any]:
-    return search.browse(branch)
+def browse(branch: str = "", local_dir: Path | None = None) -> dict[str, Any]:
+    prefix = branch.strip("/ ")
+    shown = book.browse(local_dir, prefix)
+    if shown is not None:
+        return shown
+    out = search.browse(branch)
+    items = book.load(local_dir)[0]
+    if not prefix and items:  # the local book folder is one more branch of the root
+        out["sub_branches"] = sorted([*out["sub_branches"], {"name": "book", "entries": len(items)}], key=lambda row: row["name"])
+    return out
 
 
 def suggest(text: str) -> dict[str, Any]:

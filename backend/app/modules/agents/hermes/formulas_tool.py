@@ -65,7 +65,7 @@ def dispatch_formulas_tool(call: StructuredToolCall) -> tuple[dict[str, Any] | N
     if isinstance(query, str) and query.strip():
         return lib.find(query, known, folder), ""
     if isinstance(branch, str):
-        return lib.browse(branch), ""
+        return lib.browse(branch, folder), ""
     if branch is None and query is None:
-        return lib.browse(""), ""
+        return lib.browse("", folder), ""
     return None, "invalid_arguments"
