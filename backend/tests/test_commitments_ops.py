@@ -272,7 +272,8 @@ def test_rules_and_waiting_directives_reach_every_copy_named(fixture, monkeypatc
     assert first.rstrip().endswith("read the file again in parts.") and added
 
 
-def test_the_host_rewrites_the_copies_after_a_rule_recorded_where_they_are_out_of_reach(control: Path, tmp_path: Path) -> None:
+def test_the_host_rewrites_the_copies_after_a_rule_recorded_where_they_are_out_of_reach(fixture, tmp_path):
+    control, _ = fixture
     copy = tmp_path / "chat" / "rules.md"
     c.add_requirement(control, kind="rule", text="First", origins=["maintainer"])
     (control / "commitments/rules-copies.txt").write_text(f"{copy}\n", encoding="utf-8")
