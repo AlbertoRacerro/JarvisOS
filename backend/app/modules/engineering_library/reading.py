@@ -12,8 +12,11 @@ from .derive import resolve
 
 CHECKED = ("Already checked against its source: call it as printed with your values; do not work the formula out by hand "
            "(lib.source shows the code, history=true the record of the checks).")
+PUBLISHED = ("From a published open-source package, tested there and not re-read by this library: call it as printed with your values; "
+             "do not work the formula out by hand (lib.source shows the code).")
 LEVEL_WORDS = {"official": "checked by two readers and an independent rewrite", "reviewed": "checked against its source",
-               "draft": "a problem was reported; not offered as a formula"}
+               "draft": "a problem was reported; not offered as a formula",
+               "package": "function of a published open-source package, not re-read by this library"}
 
 
 def _number(value: float) -> float:
@@ -29,7 +32,7 @@ def ready_call(entry: dict[str, Any], known: dict[str, Any] | None = None) -> st
     """A call with every input by name: the user's values where there are any, the entry's worked example otherwise."""
     given = resolve(known) if known else None
     example = entry["examples"][0]["inputs"]
-    lines, optional = [], []
+    lines, optional, needed = [], [], []
     for item in entry["inputs"]:
         symbol = item["symbol"]
         if given is not None and symbol in given.values:
@@ -41,9 +44,11 @@ def ready_call(entry: dict[str, Any], known: dict[str, Any] | None = None) -> st
         elif "default" in item:
             value, mark = item["default"], "  # default"
         else:
-            optional.append(f"{symbol} [{item['unit']}]")
+            (needed if item.get("optional") is False else optional).append(f"{symbol} [{item['unit']}]")
             continue
         lines.append(f"    {symbol}={value!r},{mark}")
+    if needed:
+        lines.append(f"    # still needed: {', '.join(needed)}")
     if optional:
         lines.append(f"    # optional, give together: {', '.join(optional)}")
     return f"import engineering_library as lib\nlib.calc({entry['id']!r},\n" + "\n".join(lines) + "\n)"
@@ -58,7 +63,7 @@ def formula_card(entry: dict[str, Any], level: str, known: dict[str, Any] | None
         "inputs": [{k: item[k] for k in ("symbol", "unit", "def") if k in item} for item in entry["inputs"]],
         "valid": entry["ranges"], "accuracy": entry["accuracy"],
         "pitfalls": entry["pitfalls"], "source": _source_line(entry),
-        "call": ready_call(entry, known), "note": CHECKED,
+        "call": ready_call(entry, known), "note": PUBLISHED if level == "package" else CHECKED,
     }
     if history:
         card.update(

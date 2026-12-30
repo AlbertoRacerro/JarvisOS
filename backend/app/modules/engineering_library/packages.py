@@ -7,13 +7,14 @@ docstring does not give is never guessed. The index is built on first use (it im
 disk, keyed by the package versions and by this file.
 
 Left out by a general rule: private names, functions that need an object, array, callable or string without a default,
-functions with no numeric result, functions whose docstring gives no physical unit anywhere (numerical helpers), and
+functions with no numeric result, functions that read from the internet, functions whose docstring gives no physical unit anywhere (numerical helpers), and
 functions that a curated entry already calls.
 """
 
 from __future__ import annotations
 
 import ast
+import doctest
 import hashlib
 import importlib
 import importlib.metadata
@@ -32,6 +33,7 @@ LEVEL_NOTE = "published open-source package, tested there, not re-read by this l
 RANGE_WORDS = re.compile(r"\b(valid|applicab\w*|range|limit\w*|restrict\w*|only for|only used|extrapolat\w*|should not|not recommended)\b|[<>]", re.I)
 ACCURACY_WORDS = re.compile(r"\b(error|accura\w*|deviation|uncertain\w*|within \d|\d\s*%)", re.I)
 SECTION = re.compile(r"^(Parameters|Returns|Notes|Examples|References|Other Parameters|See Also|Raises|Yields|Warns)\n-{3,}\s*$", re.M)
+NETWORK = re.compile(r"\b(urlopen|urllib|requests|geopy|geocoder|socket)\b")
 NUMERIC_TYPES = ("float", "int", "number")
 FLAG_TYPES = ("bool", "str", "string")
 
@@ -60,7 +62,7 @@ def _items(block: str) -> list[tuple[list[str], str, str]]:
 
 
 def _unit(text: str) -> str | None:
-    found = [u.strip() for u in re.findall(r"\[([^\[\]]{1,40})\](?!_)", text) if not re.fullmatch(r"\d+", u.strip())]
+    found = [u.strip() for u in re.findall(r"\[([^\[\]]+)\](?!_)", text) if not re.fullmatch(r"\d+", u.strip())]
     if not found:
         return None
     unit = found[-1]
@@ -81,11 +83,6 @@ def _plain(text: str) -> str:
     return re.sub(r"\s+", " ", text.replace("`", "")).strip()
 
 
-def _first_sentences(text: str, limit: int) -> str:
-    text = _plain(text)
-    return text[:limit].rsplit(" ", 1)[0] if len(text) > limit else text
-
-
 def _no_unit(text: str) -> str:
     return re.sub(r"\[[^\[\]]*\]\s*\.?\s*$", "", text.strip()).rstrip(" ,")
 
@@ -97,7 +94,7 @@ def _sentences(text: str) -> list[str]:
 
 def _equation(doc: str) -> str:
     match = re.search(r"\.\. math::\s*\n((?:[ \t]+.*\n?|\n(?=[ \t]))+)", doc)
-    return re.sub(r"\s+", " ", match.group(1)).strip()[:400] if match else ""
+    return re.sub(r"\s+", " ", match.group(1)).strip() if match else ""
 
 
 def _references(block: str) -> list[str]:
@@ -107,24 +104,25 @@ def _references(block: str) -> list[str]:
 
 def _example(name: str, block: str, params: list[str]) -> dict[str, Any]:
     """The first doctest call with literal arguments: its inputs by name, and the value printed under it."""
-    lines = block.splitlines()
-    for number, line in enumerate(lines):
-        if not line.strip().startswith(f">>> {name}("):
+    try:
+        examples = doctest.DocTestParser().get_examples(block)
+    except ValueError:  # a malformed Examples section
+        return {}
+    for example in examples:
+        try:
+            call = ast.parse(example.source.strip(), mode="eval").body
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name) or call.func.id != name:
+                continue
+            inputs = {params[i]: ast.literal_eval(arg) for i, arg in enumerate(call.args)}
+            inputs.update({k.arg: ast.literal_eval(k.value) for k in call.keywords if k.arg})
+        except (SyntaxError, ValueError, IndexError):
+            continue  # not a plain call with literal values: the next one may be
+        if not all(isinstance(v, (int, float, str)) for v in inputs.values()):
             continue
         try:
-            call = ast.parse(line.strip()[4:], mode="eval").body
-            assert isinstance(call, ast.Call)
-            inputs = {params[i]: ast.literal_eval(arg) for i, arg in enumerate(call.args) if i < len(params)}
-            inputs.update({k.arg: ast.literal_eval(k.value) for k in call.keywords if k.arg})
-        except (SyntaxError, ValueError, AssertionError, IndexError):
-            return {}
-        printed = lines[number + 1].strip() if number + 1 < len(lines) else ""
-        try:
-            expect = float(printed)
+            expect = float(example.want)
         except ValueError:
             expect = None
-        if not all(isinstance(v, (int, float, str)) for v in inputs.values()):
-            return {}
         return {"inputs": inputs, "expect": expect}
     return {}
 
@@ -160,23 +158,23 @@ def _entry(package: str, module: Any, name: str, function: Any, version: str) ->
         unit = _unit(text)
         any_unit = any_unit or unit is not None
         inputs.append({"symbol": param.name, "unit": unit or "not stated", "kind": kind, "optional": optional, "integer": kind_text.lower().startswith("int"),
-                       "def": _first_sentences(_no_unit(text), 200) + ("" if unit else " (unit not given in the docstring)")})
+                       "def": _plain(_no_unit(text)) + ("" if unit else " (unit not given in the docstring)")})
     gives = []
     for names, kind_text, text in _items(parts.get("Returns", "")):
         if _kind(kind_text) != "number":
             return None
         unit = _unit(text)
         any_unit = any_unit or unit is not None
-        gives.append({"name": (names or ["result"])[0], "unit": unit or "not stated", "what": _first_sentences(_no_unit(text), 160)})
+        gives.append({"name": (names or ["result"])[0], "unit": unit or "not stated", "what": _plain(_no_unit(text))})
     if not gives or not any_unit or not parts["summary"].strip():
         return None
     first_paragraph = _plain(re.split(r"\n\s*\n", parts["summary"].strip())[0])
-    summary = _first_sentences(re.split(r"(?<=\.)\s", first_paragraph)[0], 200)
+    summary = _plain(re.split(r"(?<=\.)\s", first_paragraph)[0])
     sentences = _sentences(parts["summary"] + " " + parts.get("Notes", ""))
     refs = _references(parts.get("References", ""))
     year = re.search(r"\b(1[89]\d\d|20[0-2]\d)\b", refs[0]) if refs else None
-    source = [{"author": _first_sentences(refs[0], 90) if refs else "not stated in the docstring", "year": year.group(1) if year else "n/d",
-               "title": _first_sentences(refs[0], 300) if refs else "the docstring gives no reference",
+    source = [{"author": _plain(refs[0]) if refs else "not stated in the docstring", "year": year.group(1) if year else "n/d",
+               "title": _plain(refs[0]) if refs else "the docstring gives no reference",
                "ref": f"docstring of {package}.{module.__name__.split('.')[-1]}.{name}, {package} {version}", "opened": False}]
     example = _example(name, parts.get("Examples", ""), list(signature.parameters))
     if example and not set(example["inputs"]) <= {i["symbol"] for i in inputs}:
@@ -188,10 +186,10 @@ def _entry(package: str, module: Any, name: str, function: Any, version: str) ->
         "equation": _equation(doc) or "see the function: lib.source(id)", "equation_check": "reader",
         "equation_check_note": "the package's own docstring; not parsed here",
         "function": "", "call": f"{package}.{short}.{name}", "inputs": inputs, "ranges": [],
-        "valid_text": "; ".join(s[:200] for s in sentences if RANGE_WORDS.search(s))[:500] or "range not stated in the docstring",
-        "accuracy": "; ".join(s[:200] for s in sentences if ACCURACY_WORDS.search(s))[:400] or "not stated in the docstring",
+        "valid_text": "; ".join(s for s in sentences if RANGE_WORDS.search(s)) or "range not stated in the docstring",
+        "accuracy": "; ".join(s for s in sentences if ACCURACY_WORDS.search(s)) or "not stated in the docstring",
         "source": source, "words_en": " ".join(f"{g['name']} {g['what']}" for g in gives), "words_it": "",
-        "pitfalls": " ".join(sentences)[:600] or "the docstring has no notes",
+        "pitfalls": " ".join(sentences) or "the docstring has no notes",
         "examples": [{"inputs": example.get("inputs", {}), "expect": {gives[0]["name"]: example["expect"]} if example.get("expect") is not None else {},
                       "tol": 1e-9, "kind": "published",
                       "origin": "doctest of the package: the value is printed by the package itself, not an independent check"}],
@@ -220,6 +218,8 @@ def _build() -> list[dict[str, Any]]:
                 continue
             for name, function in inspect.getmembers(module, inspect.isfunction):
                 if name.startswith("_") or function.__module__ != module.__name__ or not function.__doc__ or name in skip:
+                    continue
+                if NETWORK.search(inspect.getsource(function)):
                     continue
                 try:
                     entry = _entry(package_name, module, name, function, version)
