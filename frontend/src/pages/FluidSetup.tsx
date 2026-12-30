@@ -26,6 +26,7 @@ type Props = Readonly<{
   onOpenNode(node: "Geometry" | "Mesh" | "Physics"): void;
   /** Spec 518: Freeform generic CFD journey props. */
   genericRuns?: readonly GenericCfdRun[];
+  selectedGenericRunId?: string | null;
   editGenericRun?: GenericCfdRun | null;
   onEditGenericRunConsumed?(): void;
   onGenericRunsChange?(runs: GenericCfdRun[]): void;
@@ -51,7 +52,7 @@ const noop = () => undefined;
  */
 export default function FluidSetup({
   projectId, versionId, component, runs, shown, compared, onChoose, onSaved, onStarted, onOpenNode,
-  genericRuns = [], editGenericRun = null, onEditGenericRunConsumed = noop,
+  genericRuns = [], selectedGenericRunId, editGenericRun = null, onEditGenericRunConsumed = noop,
   onGenericRunsChange = noop, onCompareGeneric = noop,
 }: Props) {
   const [schema, setSchema] = useState<JsonSchema | null>(null);
@@ -203,7 +204,7 @@ export default function FluidSetup({
   if (ready === "error") return <div className="fluid-setup">{picker}<p role="alert">Impossibile verificare il dominio fluido.</p></div>;
   if (ready === "none") return <div className="fluid-setup"><p>Per simulare il flusso serve prima la forma del pezzo.</p><button type="button" className="fluid-setup__go" onClick={() => onOpenNode("Geometry")}>Disegna la geometria</button></div>;
   if (ready === "free") return <FluidJourneyPanel projectId={projectId} versionId={versionId} component={component}
-    runs={genericRuns} editRun={editGenericRun} onEditRunConsumed={onEditGenericRunConsumed}
+    runs={genericRuns} selectedRunId={selectedGenericRunId} editRun={editGenericRun} onEditRunConsumed={onEditGenericRunConsumed}
     onSaved={onSaved} onGenericRunsChange={onGenericRunsChange} onCompareGeneric={onCompareGeneric} onOpenNode={onOpenNode} />;
   if (!form || !fields) return <div className="fluid-setup">{picker}<p role="status">{schemaFailed ? "I parametri della simulazione non si sono letti." : "Leggo i parametri…"}</p></div>;
 

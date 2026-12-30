@@ -20,10 +20,12 @@ import type {
 import { convertGenericFieldValue, type GenericFieldKey } from "./cfdField3d";
 import {
   draftFromRun as flowDraftFromRun,
+  meshDomain,
   observableRows,
   postprocessDraftFrom,
   setupPayload as flowSetupPayload,
   type GenericFlowDraft,
+  type MeshDomain,
   type PostprocessDraft,
 } from "./cfdGenericFlowSetup";
 import {
@@ -41,6 +43,170 @@ export const RESIDUAL_TARGET_INAPPLICABLE_REASON =
 
 export function isResidualTargetApplicable(solverMode: unknown): boolean {
   return solverMode !== "twoPhaseEulerFoam";
+}
+
+/**
+ * Derive the wall-setting domain from the current validated mesh draft and geometry faces.
+ * Allows new or stale two-solid parts to edit native solid_wall settings before saving mesh,
+ * keeps single-solid parts non-applicable, and returns "unknown" for invalid or ambiguous mappings.
+ */
+export function fluidMeshDomain(
+  faces: Pick<MeshFaces, "solids"> | null,
+  draft: Pick<MeshDraft, "enclosureId" | "solidId" | "roles"> | null,
+  savedMesh: { stale: boolean; mapping: { solid_id: string | null } } | null,
+): MeshDomain {
+  if (!faces || !draft) return meshDomain(savedMesh);
+  const partIds = new Set(faces.solids.map((solid) => solid.part_id));
+  if (partIds.size !== faces.solids.length) return "unknown";
+  if (faces.solids.length === 1) {
+    if (
+      draft.solidId === null
+      && partIds.has(draft.enclosureId)
+      && !Object.values(draft.roles ?? {}).includes("solid_wall")
+    ) {
+      return "no_body";
+    }
+    return "unknown";
+  }
+  if (faces.solids.length === 2) {
+    if (
+      draft.solidId !== null
+      && draft.solidId !== draft.enclosureId
+      && partIds.has(draft.enclosureId)
+      && partIds.has(draft.solidId)
+    ) {
+      return "body";
+    }
+    return "unknown";
+  }
+  return "unknown";
+}
+
+export const RESAMPLE_SUPPORTED_SOLVERS: ReadonlySet<string> = new Set([
+  "simpleFoam",
+  "buoyantBoussinesqSimpleFoam",
+]);
+
+export function resampleIneligibilityReason(run: GenericCfdRun | null | undefined): string | null {
+  if (!run) return "prova non presente";
+  if (run.state !== "finished") return `stato ${run.state} (serve finished)`;
+  if (!RESAMPLE_SUPPORTED_SOLVERS.has(run.solver_mode)) {
+    return `solutore ${run.solver_mode} non supportato per il ricampionamento 3D`;
+  }
+  if (!run.final_time) return "final_time mancante";
+  return null;
+}
+
+export function isResampleEligible(run: GenericCfdRun): boolean {
+  return resampleIneligibilityReason(run) === null;
+}
+
+export function eligibleResampleRuns(runs: readonly GenericCfdRun[]): GenericCfdRun[] {
+  return [...runs]
+    .filter(isResampleEligible)
+    .sort((a, b) => {
+      const timeCmp = (b.queued_at ?? "").localeCompare(a.queued_at ?? "");
+      return timeCmp !== 0 ? timeCmp : b.run_id.localeCompare(a.run_id);
+    });
+}
+
+export function formatResampleRunLabel(run: GenericCfdRun): string {
+  const parts = [run.run_id.slice(0, 8), run.solver_mode];
+  if (run.final_time) parts.push(`t=${run.final_time}`);
+  if (run.user_stopped_kept) parts.push("fermata (ultimo stato)");
+  if (run.stale) parts.push("obsoleta");
+  return parts.join(" · ");
+}
+
+/** Read the primary inspected generic run ID from Results URL search params (`compare=primary,secondary`). */
+export function readInspectedGenericRunIdFromSearch(search: string): string | null {
+  const params = new URLSearchParams(search);
+  const node = params.get("node");
+  if (node && node !== "results" && node !== "studies") return null;
+  const compareRaw = params.get("compare");
+  if (!compareRaw) return null;
+  const first = compareRaw.split(",").map((part) => part.trim()).find((id) => id.length > 0 && id.length <= 200);
+  return first ?? null;
+}
+
+export type ResampleTargetState = Readonly<{
+  eligibleRuns: GenericCfdRun[];
+  inspectedRunId: string | null;
+  targetRun: GenericCfdRun | null;
+  ineligibleReason: string | null;
+  source: "explicit" | "origin" | "selected" | "default_single" | "none";
+}>;
+
+/**
+ * Resolve which run 3D post-process resampling targets, with no silent fallback when an inspected
+ * run is ineligible or missing, and no silent default when multiple eligible runs exist unselected.
+ */
+export function resolveResampleTarget(args: {
+  runs: readonly GenericCfdRun[];
+  explicitTargetId?: string | null;
+  sourceRunId?: string | null;
+  selectedRunId?: string | null;
+}): ResampleTargetState {
+  const eligibleRuns = eligibleResampleRuns(args.runs);
+  const byId = new Map(args.runs.map((r) => [r.run_id, r]));
+
+  const checkId = (id: string, source: "explicit" | "origin" | "selected"): ResampleTargetState => {
+    const run = byId.get(id) ?? null;
+    const reason = resampleIneligibilityReason(run);
+    if (reason) {
+      return {
+        eligibleRuns,
+        inspectedRunId: id,
+        targetRun: null,
+        ineligibleReason: reason,
+        source,
+      };
+    }
+    return {
+      eligibleRuns,
+      inspectedRunId: id,
+      targetRun: run,
+      ineligibleReason: null,
+      source,
+    };
+  };
+
+  if (args.explicitTargetId === "") {
+    return {
+      eligibleRuns,
+      inspectedRunId: null,
+      targetRun: null,
+      ineligibleReason: null,
+      source: "none",
+    };
+  }
+  if (typeof args.explicitTargetId === "string" && args.explicitTargetId.length > 0) {
+    return checkId(args.explicitTargetId, "explicit");
+  }
+  if (args.sourceRunId) {
+    return checkId(args.sourceRunId, "origin");
+  }
+  if (args.selectedRunId) {
+    return checkId(args.selectedRunId, "selected");
+  }
+  if (eligibleRuns.length === 1) {
+    return {
+      eligibleRuns,
+      inspectedRunId: null,
+      targetRun: eligibleRuns[0]!,
+      ineligibleReason: null,
+      source: "default_single",
+    };
+  }
+  return {
+    eligibleRuns,
+    inspectedRunId: null,
+    targetRun: null,
+    ineligibleReason: args.runs.length > 0 && eligibleRuns.length === 0
+      ? "nessuna prova completata idonea al ricampionamento 3D"
+      : null,
+    source: "none",
+  };
 }
 
 export function residualTargetDisplay(

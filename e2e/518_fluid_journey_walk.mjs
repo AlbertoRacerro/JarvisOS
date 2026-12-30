@@ -34,6 +34,7 @@ const MEMORY_MB = 2048;
 const FIRST_END_TIME = "30";
 const RERUN_END_TIME = "40";
 const KILL_RUN_END_TIME = "500";
+const PARALLEL_PROCESSORS = 2;
 const RUN_TIMEOUT_MS = 10 * 60_000;
 
 if (process.argv.includes("--help")) {
@@ -430,6 +431,7 @@ try {
   });
 
   // 3. Open Fluido directly, check residual_target policy & restore edit after round-trip, map mesh.
+  let enclosurePlanes = [];
   await step("open_fluid_and_check_residual_target_policy", async () => {
     await openModelStage("Fluido");
     await journey.waitFor({ timeout: 60_000 });
@@ -465,6 +467,7 @@ try {
       .filter((face) => face.part === "tube_run_1" && /PLANE/i.test(face.type))
       .sort((a, b) => a.center[0] - b.center[0]);
     assert(planes.length === 2, `expected 2 enclosure end faces, found ${planes.length}`);
+    enclosurePlanes = planes;
     await journey.getByLabel(`Fluid role of face ${planes[0].id}`, { exact: true }).selectOption({ label: "Inlet" });
     await journey.getByLabel(`Fluid role of face ${planes[1].id}`, { exact: true }).selectOption({ label: "Outlet" });
     await journey.getByLabel("Impostazioni mesh: blocks", { exact: true }).fill(MESH_BLOCKS);
@@ -559,12 +562,16 @@ try {
       let sawLogs = false;
       let sawElapsed = false;
       let sawEstimating = false;
+      let sawEstimatingDuringMesh = false;
       let sawEta = false;
       const deadline = Date.now() + RUN_TIMEOUT_MS;
       while (Date.now() < deadline) {
         const text = await statusBanner.innerText().catch(() => "");
         if (/Passati:\s*\d+\s*(?:s|min|h)\b/.test(text)) sawElapsed = true;
-        if (/Tempo rimasto:\s*sto stimando/.test(text)) sawEstimating = true;
+        if (/Tempo rimasto:\s*sto stimando/.test(text)) {
+          sawEstimating = true;
+          if (/Fase:\s*mesh\b/.test(text)) sawEstimatingDuringMesh = true;
+        }
         if (/Tempo rimasto:\s*\d+\s*(?:s|min|h)\b/.test(text)) sawEta = true;
         if (/Iterazione\s+\d+/.test(text)) sawResiduals = true;
         if (await statusBanner.locator("pre.fluid-journey__log").count()) sawLogs = true;
@@ -574,17 +581,18 @@ try {
           firstRunId = state.flow_run_id;
           break;
         }
-        await delay(400);
+        await delay(200);
       }
       assert(firstRunId, "first steady run did not finish before timeout");
       assert(sawElapsed, "never observed live elapsed duration during steady run");
+      assert(sawEstimating, "never observed 'Tempo rimasto: sto stimando' before numeric ETA became available");
       assert(sawResiduals, "never observed live residual iteration updates during steady run");
       assert(sawEta, "never observed a computed numeric ETA (only 'sto stimando' or missing)");
       assert(sawLogs, "never observed live solver logs during steady run");
       await shot("06-first-run-finished");
       await page.reload();
       await journey.waitFor({ timeout: 30_000 });
-      return { first_run_id: firstRunId, request_id: sentBody.request_id, sawElapsed, sawEstimating, sawEta, sawResiduals, sawLogs };
+      return { first_run_id: firstRunId, request_id: sentBody.request_id, sawElapsed, sawEstimating, sawEstimatingDuringMesh, sawEta, sawResiduals, sawLogs };
     } finally {
       page.off("request", onRequest);
     }
@@ -684,11 +692,38 @@ try {
     return { second_run_id: secondRunId, url: page.url(), source_changes: sourceChanges };
   });
 
-  // 7. Post-process-only edit keeps the solve current (not stale).
-  await step("postprocess_only_edit_does_not_stale_solve", async () => {
+  // 7. Post-process-only edit keeps the solve current (not stale), targets the selected run explicitly,
+  //    performs actual resampling, and shows exported field evidence through visible controls.
+  await step("postprocess_only_edit_resampling_and_field_evidence", async () => {
     const beforeSetup = await get(`${compPath()}/generic-cfd-postprocess-setup`);
+    const fieldsBefore = await get(`${compPath()}/generic-cfd-runs/${encodeURIComponent(secondRunId)}/fields-3d`);
+    assert(fieldsBefore && fieldsBefore.status === "available", `expected available fields-3d before resample: ${JSON.stringify(fieldsBefore?.status)}`);
+    assert((fieldsBefore.exported_fields ?? []).length > 0, "expected non-empty exported_fields before resample");
+
     await journey.locator("summary", { hasText: "Post-processo 3D (superfici e piani di taglio)" }).click();
+
+    // Verify explicit resample target follows the selected primary run (no silent fallback to latestFinishedId).
+    const resampleSelect = journey.getByLabel("Prova da ricampionare", { exact: true });
+    await resampleSelect.waitFor({ timeout: 10_000 });
+    assert((await resampleSelect.inputValue()) === secondRunId, `expected resample target ${secondRunId}, got ${await resampleSelect.inputValue()}`);
+    await page.locator("#generic-results-run").selectOption(firstRunId);
+    assert((await resampleSelect.inputValue()) === firstRunId, `expected resample target to follow older run ${firstRunId}, got ${await resampleSelect.inputValue()}`);
+    await journey.getByRole("button", { name: `Riesegui post-processo 3D su ${firstRunId.slice(0, 8)}`, exact: true }).waitFor({ timeout: 10_000 });
+    await page.locator("#generic-results-run").selectOption(secondRunId);
+    assert((await resampleSelect.inputValue()) === secondRunId, `expected resample target back on ${secondRunId}`);
+
+    // Add a cutting plane through the midpoint of the duct (mm -> m) via visible inputs.
+    assert(enclosurePlanes.length === 2, "missing enclosure end faces for cutting plane midpoint");
+    const midPtM = [0, 1, 2].map((axis) => ((enclosurePlanes[0].center[axis] + enclosurePlanes[1].center[axis]) / 2000).toFixed(4));
     await journey.getByRole("button", { name: "Aggiungi piano", exact: true }).click();
+    await journey.getByLabel("Fluid plane 1 name", { exact: true }).fill("mid_x");
+    await journey.getByLabel("Fluid plane 1 point x", { exact: true }).fill(midPtM[0]);
+    await journey.getByLabel("Fluid plane 1 point y", { exact: true }).fill(midPtM[1]);
+    await journey.getByLabel("Fluid plane 1 point z", { exact: true }).fill(midPtM[2]);
+    await journey.getByLabel("Fluid plane 1 normal nx", { exact: true }).fill("1");
+    await journey.getByLabel("Fluid plane 1 normal ny", { exact: true }).fill("0");
+    await journey.getByLabel("Fluid plane 1 normal nz", { exact: true }).fill("0");
+
     await journey.getByRole("button", { name: "Salva solo post-processo 3D", exact: true }).click();
     await journey.getByText(/non diventa obsoleto/).waitFor({ timeout: 20_000 });
     const afterSetup = await get(`${compPath()}/generic-cfd-postprocess-setup`);
@@ -699,31 +734,141 @@ try {
       ["geometry_changed", "mesh_setup_changed", "setup_changed", "mesh_run_changed"].includes(r),
     );
     assert(solveStaleReasons.length === 0, `post-process-only edit must not stale the solve: ${JSON.stringify(runAfter.stale_reasons)}`);
-    await shot("08-postprocess-only-currency");
+
+    // Actually resample secondRunId via the visible explicit target button.
+    const resampleRespPromise = page.waitForResponse(
+      (res) => res.request().method() === "POST" && res.url().endsWith(`/generic-cfd-runs/${encodeURIComponent(secondRunId)}/postprocess`),
+      { timeout: RUN_TIMEOUT_MS },
+    );
+    await journey.getByRole("button", { name: `Riesegui post-processo 3D su ${secondRunId.slice(0, 8)}`, exact: true }).click();
+    const resampleResp = await resampleRespPromise;
+    assert(resampleResp.ok(), `expected postprocess 2xx for ${secondRunId}, got ${resampleResp.status()}`);
+    await journey.getByText(new RegExp(`Post-processo 3D rieseguito sulla prova ${secondRunId.slice(0, 8)}`)).waitFor({ timeout: 30_000 });
+
+    // Confirm exported field evidence updated on disk/API for secondRunId only.
+    const fieldsAfter = await get(`${compPath()}/generic-cfd-runs/${encodeURIComponent(secondRunId)}/fields-3d`);
+    assert(fieldsAfter && fieldsAfter.status === "available", `expected available fields-3d after resample: ${JSON.stringify(fieldsAfter?.status)}`);
+    assert(fieldsAfter.postprocess_setup_digest === afterSetup.postprocess_setup_digest, "resampled fields digest does not match saved post-process digest");
+    const midPlane = (fieldsAfter.surfaces ?? []).find((s) => s.name === "mid_x");
+    assert(midPlane && midPlane.point_count > 0 && midPlane.cell_count > 0, `expected non-empty resampled mid_x plane, got: ${JSON.stringify(fieldsAfter.surfaces?.map((s) => s.name))}`);
+    const firstFieldsAfter = await get(`${compPath()}/generic-cfd-runs/${encodeURIComponent(firstRunId)}/fields-3d`);
+    assert(!(firstFieldsAfter.surfaces ?? []).some((s) => s.name === "mid_x"), "older run must not be resampled when secondRunId was targeted");
+
+    // Verify visible exported field evidence through SpaceCanvas & DesignPartView controls.
+    const paneA = compareGrid.getByLabel(`Prova A: ${secondRunId.slice(0, 8)}`, { exact: true });
+    const paneB = compareGrid.getByLabel(`Prova B: ${firstRunId.slice(0, 8)}`, { exact: true });
+    await paneA.getByRole("group", { name: "Superfici e piani di taglio" }).getByRole("button", { name: "mid_x", exact: true }).waitFor({ timeout: 30_000 });
+    assert(
+      (await paneB.getByRole("group", { name: "Superfici e piani di taglio" }).getByRole("button", { name: "mid_x", exact: true }).count()) === 0,
+      "Pane B (firstRunId) must not show resampled mid_x plane",
+    );
+    const fieldGroup = paneA.getByRole("group", { name: "Campo mostrato" });
+    await fieldGroup.waitFor({ timeout: 15_000 });
+    const fieldButtons = await fieldGroup.getByRole("button").allInnerTexts();
+    assert(fieldButtons.length >= 2, `expected at least 2 exported field buttons, got ${JSON.stringify(fieldButtons)}`);
+    if (await fieldGroup.getByRole("button", { name: /p/i }).count()) {
+      await fieldGroup.getByRole("button", { name: /p/i }).first().click();
+    }
+    const scaleAfter = await page.getByLabel("Scala comune e compatibilità").innerText();
+    assert(/non confrontabile|post-processo 3D diversa/i.test(scaleAfter), `expected post-process mismatch reported honestly: ${scaleAfter}`);
+    await shot("08-postprocess-resampled-field-evidence");
+
+    // Check single-run exported source_files and updated digest through visible compare selector, then restore pair.
+    await page.locator("#generic-results-compare").selectOption("");
+    const dockNote = await page.getByLabel("Risultati CFD 3D").innerText();
+    assert(
+      dockNote.includes(afterSetup.postprocess_setup_digest.replace(/^sha256:/, "").slice(0, 8)) && /file:/i.test(dockNote),
+      `expected single-run field digest and source_files evidence in visible dock: ${dockNote}`,
+    );
+    await page.locator("#generic-results-compare").selectOption(firstRunId);
+    await compareGrid.waitFor({ timeout: 30_000 });
+
+    return {
+      resampled_run_id: secondRunId,
+      mid_plane_points: midPlane.point_count,
+      mid_plane_cells: midPlane.cell_count,
+      exported_fields: fieldsAfter.exported_fields,
+      postprocess_digest: afterSetup.postprocess_setup_digest,
+      field_buttons: fieldButtons,
+    };
   });
 
-  // 8. Browser-visible backend SIGKILL and restart during a live steady flow.
+  // 8. Browser-visible backend SIGKILL and restart during a live parallel steady flow (processors > 1).
   await step("backend_kill_restart_during_live_flow", async () => {
+    const flowSchema = await get(`${compPath()}/generic-cfd-schema`);
+    const maxProcs = flowSchema?.host_ceilings?.processors;
+    assert(
+      typeof maxProcs !== "number" || maxProcs >= PARALLEL_PROCESSORS,
+      `host ceiling processors=${maxProcs} cannot run parallel restart proof with ${PARALLEL_PROCESSORS} processors`,
+    );
     await journey.getByLabel("Numerics: endTime", { exact: true }).fill(KILL_RUN_END_TIME);
     await journey.getByLabel("Numerics: residual_target", { exact: true }).fill("0.000000001");
-    const startPromise = page.waitForResponse(
-      (res) => res.request().method() === "POST" && res.url().endsWith("/fluid-starts"),
-      { timeout: 30_000 },
-    );
-    await journey.getByRole("button", { name: /Avvia( nuova)? prova/ }).click();
-    const started = await (await startPromise).json();
+    await journey.getByLabel("Run limits & resources: processors", { exact: true }).fill(String(PARALLEL_PROCESSORS));
+
+    let sentBody = null;
+    const onRequest = (req) => {
+      if (req.method() === "POST" && req.url().endsWith("/fluid-starts")) {
+        try { sentBody = JSON.parse(req.postData() ?? "{}"); } catch { /* ignore */ }
+      }
+    };
+    page.on("request", onRequest);
+    let started;
+    try {
+      const startPromise = page.waitForResponse(
+        (res) => res.request().method() === "POST" && res.url().endsWith("/fluid-starts"),
+        { timeout: 30_000 },
+      );
+      await journey.getByRole("button", { name: /Avvia( nuova)? prova/ }).click();
+      started = await (await startPromise).json();
+      assert(sentBody?.flow?.values?.processors === PARALLEL_PROCESSORS, `expected submitted processors=${PARALLEL_PROCESSORS}, got ${JSON.stringify(sentBody?.flow?.values?.processors)}`);
+      assert(sentBody?.flow?.sources?.processors === "user", `expected user source for processors, got ${JSON.stringify(sentBody?.flow?.sources?.processors)}`);
+    } finally {
+      page.off("request", onRequest);
+    }
 
     const liveState = await waitFlowRunning(started.request_id);
+    const liveFlowRecord = await get(`${compPath()}/generic-cfd-runs/${encodeURIComponent(liveState.flow_run_id)}`);
+    assert(liveFlowRecord.settings?.values?.processors === PARALLEL_PROCESSORS, `saved flow run missing processors=${PARALLEL_PROCESSORS}`);
+    assert(liveFlowRecord.settings?.sources?.processors === "user", "saved flow run missing user source for processors");
+
     const runDir = findRunDir(dataRoot, liveState.flow_run_id);
     assert(runDir, `could not locate run directory for live flow ${liveState.flow_run_id} under ${dataRoot}`);
     const lockPath = join(runDir, "run.lock");
     const preKillExclude = new Set([process.pid, server.pid]);
+    const findProcessorDirs = () => {
+      const found = [];
+      for (const rel of ["case", "."]) {
+        const baseCheck = join(runDir, rel);
+        try {
+          for (const entry of readdirSync(baseCheck, { withFileTypes: true })) {
+            if (entry.isDirectory() && /^processor\d+$/.test(entry.name)) found.push(entry.name);
+          }
+        } catch {
+          /* case dir not created yet */
+        }
+      }
+      return [...new Set(found)].sort();
+    };
     let preKillProcesses = [];
-    for (let i = 0; i < 20 && preKillProcesses.length === 0; i++) {
+    let processorDirs = [];
+    let preKillLockHolders = [];
+    const parallelWaitDeadline = Date.now() + 60_000;
+    while (Date.now() < parallelWaitDeadline) {
+      processorDirs = findProcessorDirs();
       preKillProcesses = inspectRunProcesses(runDir, liveState.flow_run_id, preKillExclude);
-      if (preKillProcesses.length === 0) await delay(250);
+      preKillLockHolders = preKillProcesses.filter((p) => p.lockHolder);
+      const sawParallelCmd = preKillProcesses.some((p) => /-parallel|mpirun|mpiexec/.test(p.cmdline));
+      if (processorDirs.length >= PARALLEL_PROCESSORS && (preKillLockHolders.length >= PARALLEL_PROCESSORS || sawParallelCmd)) break;
+      await delay(250);
     }
-    assert(preKillProcesses.length > 0, `expected at least one live solver/lock process before SIGKILL for ${liveState.flow_run_id}`);
+    assert(
+      processorDirs.length >= PARALLEL_PROCESSORS,
+      `expected >= ${PARALLEL_PROCESSORS} processor directories for parallel run ${liveState.flow_run_id}, found ${JSON.stringify(processorDirs)}`,
+    );
+    assert(
+      preKillLockHolders.length >= PARALLEL_PROCESSORS || preKillProcesses.some((p) => /-parallel|mpirun|mpiexec/.test(p.cmdline)),
+      `expected live parallel solver/MPI processes before SIGKILL for ${liveState.flow_run_id}, got ${JSON.stringify(preKillProcesses)}`,
+    );
     await shot("09-before-backend-sigkill");
     await killAndRestartBackend();
 
@@ -749,7 +894,10 @@ try {
     await shot("10-after-backend-restart-interrupted");
     return {
       interrupted_flow_id: liveState.flow_run_id,
+      processors: PARALLEL_PROCESSORS,
+      processor_dirs: processorDirs,
       pre_kill_pids: preKillProcesses.map((p) => p.pid),
+      pre_kill_lock_holders: preKillLockHolders.map((p) => p.pid),
       post_kill_pids: postKillProcesses.map((p) => p.pid),
       lock_free_verified: true,
     };

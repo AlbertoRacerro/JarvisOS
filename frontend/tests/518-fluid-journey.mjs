@@ -452,7 +452,7 @@ assert.equal(snapMismatchGeom.meshDraft.settings.surfaceLevel.text, "2 3");
 
 // 7. DOM checks via fakeDom: FluidSetup mounts FluidJourneyPanel for freeform parts,
 // residual_target switches cleanly between steady and twoPhaseEulerFoam, and DesignPartView renders side-by-side comparison.
-const { all, disabled, fakeFetch, installDom, loader, mount, one } = await import("./support/fakeDom.mjs");
+const { all, disabled, fakeFetch, installDom, loader, mount, one, props } = await import("./support/fakeDom.mjs");
 installDom();
 
 {
@@ -1017,6 +1017,315 @@ installDom();
   }));
   assert.doesNotMatch(uiSame.container.textContent, /Origine convertita da default a user/);
   await uiSame.unmount();
+}
+
+// 11. Regression: fluidMeshDomain derives from current validated draft (new 2-solid editable,
+// single-solid non-applicable, invalid/stale/ambiguous unknown).
+{
+  const twoSolidFaces = {
+    candidate_digest: "sha256:two",
+    solids: [
+      { part_id: "enclosure", units: "mm", faces: [{ id: "enclosure:face:1", type: "PLANE", area: 10, center: [0, 0, 0] }] },
+      { part_id: "body", units: "mm", faces: [{ id: "body:face:1", type: "PLANE", area: 2, center: [0.5, 0, 0] }] },
+    ],
+  };
+  const threeSolidFaces = {
+    candidate_digest: "sha256:three",
+    solids: [
+      { part_id: "p1", units: "mm", faces: [{ id: "p1:face:1", type: "PLANE", area: 10, center: [0, 0, 0] }] },
+      { part_id: "p2", units: "mm", faces: [{ id: "p2:face:1", type: "PLANE", area: 2, center: [0.5, 0, 0] }] },
+      { part_id: "p3", units: "mm", faces: [{ id: "p3:face:1", type: "PLANE", area: 1, center: [0.8, 0, 0] }] },
+    ],
+  };
+  const singleDraft = cfdMeshSetup.draftFrom(faces, meshSchema, null);
+  const twoDraft = cfdMeshSetup.draftFrom(twoSolidFaces, meshSchema, null);
+
+  // Pure helper matrix
+  assert.equal(fluidJourney.fluidMeshDomain(twoSolidFaces, twoDraft, null), "body");
+  assert.equal(fluidJourney.fluidMeshDomain(twoSolidFaces, cfdMeshSetup.swapParts(twoDraft, twoSolidFaces), null), "body");
+  assert.equal(fluidJourney.fluidMeshDomain(faces, singleDraft, null), "no_body");
+  // Stale saved setup disagrees with current geometry: current validated draft wins
+  assert.equal(fluidJourney.fluidMeshDomain(faces, singleDraft, { stale: true, mapping: { solid_id: "old_body" } }), "no_body");
+  assert.equal(fluidJourney.fluidMeshDomain(twoSolidFaces, twoDraft, { stale: true, mapping: { solid_id: null } }), "body");
+  // Invalid / ambiguous cases return "unknown"
+  assert.equal(fluidJourney.fluidMeshDomain(threeSolidFaces, { enclosureId: "p1", solidId: "p2", roles: {} }, null), "unknown");
+  assert.equal(fluidJourney.fluidMeshDomain({ candidate_digest: "sha256:zero", solids: [] }, { enclosureId: "p1", solidId: null, roles: {} }, null), "unknown");
+  assert.equal(fluidJourney.fluidMeshDomain({ candidate_digest: "sha256:dup", solids: [faces.solids[0], faces.solids[0]] }, { enclosureId: "box", solidId: "box", roles: {} }, null), "unknown");
+  assert.equal(fluidJourney.fluidMeshDomain(twoSolidFaces, { ...twoDraft, solidId: null }, null), "unknown");
+  assert.equal(fluidJourney.fluidMeshDomain(twoSolidFaces, { ...twoDraft, solidId: "enclosure" }, null), "unknown");
+  assert.equal(fluidJourney.fluidMeshDomain(twoSolidFaces, { ...twoDraft, solidId: "missing" }, null), "unknown");
+  assert.equal(fluidJourney.fluidMeshDomain(faces, { ...singleDraft, solidId: "ghost" }, null), "unknown");
+  assert.equal(fluidJourney.fluidMeshDomain(faces, { ...singleDraft, roles: { "box:face:3": "solid_wall" } }, null), "unknown");
+  assert.equal(fluidJourney.fluidMeshDomain(null, null, null), "unknown");
+  assert.equal(fluidJourney.fluidMeshDomain(null, null, { stale: false, mapping: { solid_id: "body" } }), "body");
+
+  // DOM: new 2-solid part (savedMesh=null) allows editing native solid_wall settings and detects isothermal conflict
+  const wallFlowSchema = {
+    ...flowSchema,
+    settings: {
+      ...flowSchema.settings,
+      enclosure_wall_thermal_mode: {
+        section: "enclosure_wall", dictionary: "0/T", default: "adiabatic",
+        unit: "mode", kind: "enum", domain: "modes", choices: ["adiabatic", "fixedTemperature"],
+      },
+      solid_wall_thermal_mode: {
+        section: "solid_wall", dictionary: "0/T", default: "adiabatic",
+        unit: "mode", kind: "enum", domain: "modes", choices: ["adiabatic", "fixedTemperature"],
+      },
+      solid_wall_temp_k: {
+        section: "solid_wall", dictionary: "0/T", default: 300,
+        unit: "K", kind: "real", domain: "> 0",
+      },
+    },
+  };
+  const load = loader({ "pages/CfdMeshPanel": { __esModule: true, default: () => null } });
+  const FluidJourneyPanel = load("pages/FluidJourneyPanel").default;
+  const comp = { id: "c1", project_id: "p1", version_id: "v1", parent_id: null, name: "Part", revision: 1, models: [], geometry_candidate_id: "cand1" };
+  const ppSchemaMock = { version: "v1", settings: { surfaces_enabled: { default: true }, cutting_planes: { default: [], max_items: 6 } }, fixed_settings: {}, sources: ["default", "user"] };
+  const ppSetupMock = { component_id: "c1", settings: { values: { surfaces_enabled: true, cutting_planes: [] }, sources: { surfaces_enabled: "default", cutting_planes: "default" } }, postprocess_setup_digest: "sha256:pp1", updated_at: null, source: "default", saved: false };
+
+  // 11a. Two-solid new part -> solid_wall editable, conflict warning + fix button work
+  fakeFetch((_method, path) => {
+    if (path.endsWith("/cfd-mesh/faces")) return twoSolidFaces;
+    if (path.endsWith("/cfd-mesh/schema")) return meshSchema;
+    if (path.endsWith("/cfd-mesh/setup")) return null;
+    if (path.endsWith("/cfd-mesh-runs")) return [];
+    if (path.endsWith("/generic-cfd-schema")) return wallFlowSchema;
+    if (path.endsWith("/generic-cfd-setup")) return null;
+    if (path.endsWith("/generic-cfd-postprocess-schema")) return ppSchemaMock;
+    if (path.endsWith("/generic-cfd-postprocess-setup")) return ppSetupMock;
+    if (path.endsWith("/fluid-starts/latest")) return null;
+    if (path.endsWith("/generic-cfd-runs")) return [];
+    return {};
+  });
+  const uiTwo = mount(load);
+  await uiTwo.render(uiTwo.React.createElement(FluidJourneyPanel, {
+    projectId: "p1", versionId: "v1", component: comp, runs: [], editRun: null,
+    onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+  }));
+  assert.doesNotMatch(uiTwo.container.textContent, /domain not known until the mesh setup is saved again/);
+  const solidMode = one(uiTwo.container, "select", "Solid wall boundary: solid_wall_thermal_mode");
+  const solidTemp = one(uiTwo.container, "input", "Solid wall boundary: solid_wall_temp_k");
+  assert.equal(disabled(solidMode), false);
+  assert.equal(disabled(solidTemp), false);
+  await uiTwo.type(solidTemp, "325");
+  assert.equal(one(uiTwo.container, "input", "Solid wall boundary: solid_wall_temp_k").value, "325");
+  await uiTwo.type(solidMode, "fixedTemperature");
+  assert.match(uiTwo.container.textContent, /simpleFoam è isotermo e richiede pareti adiabatiche/);
+  await uiTwo.click(one(uiTwo.container, "button", "Imposta pareti adiabatiche"));
+  assert.equal(props(one(uiTwo.container, "select", "Solid wall boundary: solid_wall_thermal_mode")).value, "adiabatic");
+  assert.doesNotMatch(uiTwo.container.textContent, /simpleFoam è isotermo e richiede pareti adiabatiche/);
+  await uiTwo.unmount();
+
+  // 11b. Single-solid new part -> solid_wall non-applicable & disabled
+  fakeFetch((_method, path) => {
+    if (path.endsWith("/cfd-mesh/faces")) return faces;
+    if (path.endsWith("/cfd-mesh/schema")) return meshSchema;
+    if (path.endsWith("/cfd-mesh/setup")) return null;
+    if (path.endsWith("/cfd-mesh-runs")) return [];
+    if (path.endsWith("/generic-cfd-schema")) return wallFlowSchema;
+    if (path.endsWith("/generic-cfd-setup")) return null;
+    if (path.endsWith("/generic-cfd-postprocess-schema")) return ppSchemaMock;
+    if (path.endsWith("/generic-cfd-postprocess-setup")) return ppSetupMock;
+    if (path.endsWith("/fluid-starts/latest")) return null;
+    if (path.endsWith("/generic-cfd-runs")) return [];
+    return {};
+  });
+  const uiOne = mount(load);
+  await uiOne.render(uiOne.React.createElement(FluidJourneyPanel, {
+    projectId: "p1", versionId: "v1", component: comp, runs: [], editRun: null,
+    onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+  }));
+  assert.match(uiOne.container.textContent, /no internal body/);
+  assert.equal(disabled(one(uiOne.container, "select", "Solid wall boundary: solid_wall_thermal_mode")), true);
+  assert.equal(disabled(one(uiOne.container, "input", "Solid wall boundary: solid_wall_temp_k")), true);
+  await uiOne.unmount();
+
+  // 11c. Unknown domain (3 solids) -> solid_wall disabled with unknown reason
+  fakeFetch((_method, path) => {
+    if (path.endsWith("/cfd-mesh/faces")) return threeSolidFaces;
+    if (path.endsWith("/cfd-mesh/schema")) return meshSchema;
+    if (path.endsWith("/cfd-mesh/setup")) return null;
+    if (path.endsWith("/cfd-mesh-runs")) return [];
+    if (path.endsWith("/generic-cfd-schema")) return wallFlowSchema;
+    if (path.endsWith("/generic-cfd-setup")) return null;
+    if (path.endsWith("/generic-cfd-postprocess-schema")) return ppSchemaMock;
+    if (path.endsWith("/generic-cfd-postprocess-setup")) return ppSetupMock;
+    if (path.endsWith("/fluid-starts/latest")) return null;
+    if (path.endsWith("/generic-cfd-runs")) return [];
+    return {};
+  });
+  const uiUnknown = mount(load);
+  await uiUnknown.render(uiUnknown.React.createElement(FluidJourneyPanel, {
+    projectId: "p1", versionId: "v1", component: comp, runs: [], editRun: null,
+    onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+  }));
+  assert.match(uiUnknown.container.textContent, /domain not known until the mesh setup is saved again/);
+  assert.equal(disabled(one(uiUnknown.container, "select", "Solid wall boundary: solid_wall_thermal_mode")), true);
+  await uiUnknown.unmount();
+}
+
+// 12. Regression: explicit resampling target for selected run with no silent fallback.
+{
+  const runOld = { ...runA, run_id: "11111111" + "a".repeat(24), final_time: "30", queued_at: "2026-12-28T10:00:00Z" };
+  const runNew = { ...runB, run_id: "22222222" + "b".repeat(24), final_time: "40", queued_at: "2026-12-28T12:00:00Z" };
+  const runTwoPhase = { ...runB, run_id: "33333333" + "c".repeat(24), solver_mode: "twoPhaseEulerFoam", final_time: "2", queued_at: "2026-12-28T13:00:00Z" };
+  const runInterrupted = { ...runB, run_id: "44444444" + "d".repeat(24), state: "interrupted", final_time: "10", queued_at: "2026-12-28T14:00:00Z" };
+  const runNoFinal = { ...runB, run_id: "55555555" + "e".repeat(24), final_time: null, queued_at: "2026-12-28T15:00:00Z" };
+  const allRuns = [runOld, runNew, runTwoPhase, runInterrupted, runNoFinal];
+
+  // Pure helper assertions
+  assert.deepEqual(fluidJourney.eligibleResampleRuns(allRuns).map((r) => r.run_id), [runNew.run_id, runOld.run_id]);
+  assert.equal(fluidJourney.readInspectedGenericRunIdFromSearch(`?stage=cfd&component=c1&node=results&compare=${runOld.run_id},${runNew.run_id}`), runOld.run_id);
+  assert.equal(fluidJourney.readInspectedGenericRunIdFromSearch(`?stage=cfd&component=c1&node=physics&run=${runOld.run_id}&compare=${runOld.run_id}`), null);
+
+  // Multiple eligible runs with nothing selected -> NO silent default to newest
+  const unselected = fluidJourney.resolveResampleTarget({ runs: allRuns });
+  assert.equal(unselected.targetRun, null);
+  assert.equal(unselected.source, "none");
+
+  // Single eligible run -> unambiguously selected
+  const single = fluidJourney.resolveResampleTarget({ runs: [runOld, runTwoPhase] });
+  assert.equal(single.targetRun?.run_id, runOld.run_id);
+  assert.equal(single.source, "default_single");
+
+  // Inspecting older run targets the older run (not latest)
+  const olderSel = fluidJourney.resolveResampleTarget({ runs: allRuns, selectedRunId: runOld.run_id });
+  assert.equal(olderSel.targetRun?.run_id, runOld.run_id);
+  assert.equal(olderSel.source, "selected");
+
+  // Origin run overrides selected run
+  const originOverSel = fluidJourney.resolveResampleTarget({ runs: allRuns, sourceRunId: runOld.run_id, selectedRunId: runNew.run_id });
+  assert.equal(originOverSel.targetRun?.run_id, runOld.run_id);
+  assert.equal(originOverSel.source, "origin");
+
+  // Ineligible inspected runs refuse with reason and NO silent fallback
+  for (const [id, pat] of [
+    [runTwoPhase.run_id, /twoPhaseEulerFoam/],
+    [runInterrupted.run_id, /interrupted/],
+    [runNoFinal.run_id, /final_time/],
+    ["missing-run-id", /non presente/],
+  ]) {
+    const res = fluidJourney.resolveResampleTarget({ runs: allRuns, selectedRunId: id });
+    assert.equal(res.targetRun, null);
+    assert.equal(res.inspectedRunId, id);
+    assert.match(res.ineligibleReason, pat);
+  }
+
+  // Explicit empty string clears selection instead of falling back
+  assert.equal(fluidJourney.resolveResampleTarget({ runs: allRuns, selectedRunId: runNew.run_id, explicitTargetId: "" }).targetRun, null);
+  // Explicit valid override wins
+  assert.equal(fluidJourney.resolveResampleTarget({ runs: allRuns, selectedRunId: runNew.run_id, explicitTargetId: runOld.run_id }).targetRun?.run_id, runOld.run_id);
+
+  // DOM tests: URL compare, unselected multi-run, ineligible run, and explicit choice
+  const prevSearch = globalThis.window.location.search;
+  try {
+    const repostCalls = [];
+    const load = loader({ "pages/CfdMeshPanel": { __esModule: true, default: () => null } });
+    const FluidJourneyPanel = load("pages/FluidJourneyPanel").default;
+    const comp = { id: "c1", project_id: "p1", version_id: "v1", parent_id: null, name: "Part", revision: 1, models: [], geometry_candidate_id: "cand1" };
+    const ppSchemaMock = { version: "v1", settings: { surfaces_enabled: { default: true }, cutting_planes: { default: [], max_items: 6 } }, fixed_settings: {}, sources: ["default", "user"] };
+    const ppSetupMock = { component_id: "c1", settings: { values: { surfaces_enabled: true, cutting_planes: [] }, sources: { surfaces_enabled: "default", cutting_planes: "default" } }, postprocess_setup_digest: "sha256:pp1", updated_at: null, source: "default", saved: false };
+
+    const installMock = (runsReturned) => fakeFetch((method, path) => {
+      if (path.endsWith("/cfd-mesh/faces")) return faces;
+      if (path.endsWith("/cfd-mesh/schema")) return meshSchema;
+      if (path.endsWith("/cfd-mesh/setup")) return null;
+      if (path.endsWith("/cfd-mesh-runs")) return [];
+      if (path.endsWith("/cfd-mesh-runs/m1")) return exactMeshDetail;
+      if (path.endsWith("/generic-cfd-schema")) return flowSchema;
+      if (path.endsWith("/generic-cfd-setup")) return null;
+      if (path.endsWith("/generic-cfd-postprocess-schema")) return ppSchemaMock;
+      if (path.endsWith("/generic-cfd-postprocess-setup")) return ppSetupMock;
+      if (path.endsWith("/fluid-starts/latest")) return null;
+      if (method === "POST" && path.endsWith("/postprocess")) {
+        repostCalls.push(path);
+        return { run_id: path.split("/").at(-2) };
+      }
+      if (path.endsWith("/generic-cfd-runs")) return runsReturned;
+      return {};
+    });
+
+    // 12a. Inspecting older run via URL compare= targets older run (NOT newer run)
+    globalThis.window.location.search = `?stage=cfd&component=c1&node=results&compare=${runOld.run_id},${runNew.run_id}`;
+    installMock(allRuns);
+    const uiOld = mount(load);
+    await uiOld.render(uiOld.React.createElement(FluidJourneyPanel, {
+      projectId: "p1", versionId: "v1", component: comp, runs: allRuns, editRun: null,
+      onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+    }));
+    assert.equal(props(one(uiOld.container, "select", "Prova da ricampionare")).value, runOld.run_id);
+    const oldBtn = one(uiOld.container, "button", "Riesegui post-processo 3D su 11111111");
+    assert.equal(disabled(oldBtn), false);
+    await uiOld.click(oldBtn);
+    assert.equal(repostCalls.length, 1);
+    assert.ok(repostCalls[0].endsWith(`/generic-cfd-runs/${runOld.run_id}/postprocess`));
+    await uiOld.unmount();
+
+    // 12b. Two eligible runs with NO selected run -> empty selector, button disabled, no silent default
+    globalThis.window.location.search = "?stage=cfd&component=c1&node=results";
+    repostCalls.length = 0;
+    const uiNone = mount(load);
+    await uiNone.render(uiNone.React.createElement(FluidJourneyPanel, {
+      projectId: "p1", versionId: "v1", component: comp, runs: allRuns, editRun: null,
+      onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+    }));
+    const noneSel = one(uiNone.container, "select", "Prova da ricampionare");
+    assert.equal(props(noneSel).value, "");
+    assert.equal(disabled(one(uiNone.container, "button", "Riesegui post-processo 3D")), true);
+    assert.match(uiNone.container.textContent, /nessuna selezione automatica/);
+    await uiNone.type(noneSel, runOld.run_id);
+    await uiNone.click(one(uiNone.container, "button", "Riesegui post-processo 3D su 11111111"));
+    assert.equal(repostCalls.length, 1);
+    assert.ok(repostCalls[0].endsWith(`/generic-cfd-runs/${runOld.run_id}/postprocess`));
+    await uiNone.unmount();
+
+    // 12c. Inspecting ineligible twoPhaseEulerFoam run -> shows reason, disables button, NO silent fallback
+    globalThis.window.location.search = `?stage=cfd&component=c1&node=results&compare=${runTwoPhase.run_id},${runNew.run_id}`;
+    repostCalls.length = 0;
+    const uiInelig = mount(load);
+    await uiInelig.render(uiInelig.React.createElement(FluidJourneyPanel, {
+      projectId: "p1", versionId: "v1", component: comp, runs: allRuns, editRun: null,
+      onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+    }));
+    assert.equal(props(one(uiInelig.container, "select", "Prova da ricampionare")).value, "");
+    assert.equal(disabled(one(uiInelig.container, "button", "Riesegui post-processo 3D")), true);
+    assert.match(uiInelig.container.textContent, /Prova 33333333 non idonea.*twoPhaseEulerFoam/);
+    assert.match(uiInelig.container.textContent, /Nessuna sostituzione automatica/);
+    await uiInelig.unmount();
+
+    // 12d. Edit & Rerun on older run while URL still compares newer first -> targets origin (older) run
+    globalThis.window.location.search = `?stage=cfd&component=c1&node=results&compare=${runNew.run_id},${runOld.run_id}`;
+    repostCalls.length = 0;
+    const uiOrigin = mount(load);
+    const oldOrigin = {
+      ...originRun,
+      run_id: runOld.run_id,
+      final_time: "30",
+      queued_at: runOld.queued_at,
+    };
+    await uiOrigin.render(uiOrigin.React.createElement(FluidJourneyPanel, {
+      projectId: "p1", versionId: "v1", component: comp, runs: [oldOrigin, runNew], editRun: oldOrigin,
+      onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+    }));
+    assert.equal(props(one(uiOrigin.container, "select", "Prova da ricampionare")).value, runOld.run_id);
+    await uiOrigin.click(one(uiOrigin.container, "button", "Riesegui post-processo 3D su 11111111"));
+    assert.equal(repostCalls.length, 1);
+    assert.ok(repostCalls[0].endsWith(`/generic-cfd-runs/${runOld.run_id}/postprocess`));
+    await uiOrigin.unmount();
+
+    // 12e. Unsaved post-process edits show save-first reminder
+    const uiDirty = mount(load);
+    await uiDirty.render(uiDirty.React.createElement(FluidJourneyPanel, {
+      projectId: "p1", versionId: "v1", component: comp, runs: [runOld], editRun: null,
+      onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+    }));
+    await uiDirty.click(one(uiDirty.container, "button", "Aggiungi piano"));
+    assert.match(uiDirty.container.textContent, /Modifiche post-processo non salvate/);
+    await uiDirty.unmount();
+  } finally {
+    globalThis.window.location.search = prevSearch;
+  }
 }
 
 console.log("518 freeform Fluid journey ok");

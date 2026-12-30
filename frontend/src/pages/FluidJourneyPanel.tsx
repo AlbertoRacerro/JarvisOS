@@ -47,7 +47,6 @@ import {
   effectiveValues,
   formatObservableValue,
   isothermalWallConflict,
-  meshDomain,
   postprocessDraftDiffers,
   postprocessDraftFrom,
   postprocessDraftProblems,
@@ -80,14 +79,18 @@ import {
   buildOriginSettingsSnapshot,
   clearPendingFluidStart,
   fluidPayloadFingerprint,
+  fluidMeshDomain,
   fluidPendingStorageKey,
   fluidStageLabel,
   fluidStopCapabilities,
   formatMeshMappingSummary,
+  formatResampleRunLabel,
   isDefinitiveStartRefusal,
   isResidualTargetApplicable,
+  readInspectedGenericRunIdFromSearch,
   readPendingFluidStart,
   resolveFluidRequestId,
+  resolveResampleTarget,
   restoreDraftsFromPendingPayload,
   transientTimeLeft,
   writePendingFluidStart,
@@ -104,6 +107,7 @@ type Props = Readonly<{
   versionId: string;
   component: DesignComponent;
   runs: readonly GenericCfdRun[];
+  selectedRunId?: string | null;
   editRun: GenericCfdRun | null;
   onEditRunConsumed(): void;
   onSaved(): Promise<void>;
@@ -150,11 +154,22 @@ const nextPlaneName = (planes: readonly { name: string }[]): string => {
   return `slice_${idx}`;
 };
 
+const readWindowInspectedGenericRunId = (): string | null => {
+  try {
+    return typeof window !== "undefined" && typeof window.location?.search === "string"
+      ? readInspectedGenericRunIdFromSearch(window.location.search)
+      : null;
+  } catch {
+    return null;
+  }
+};
+
 export default function FluidJourneyPanel({
   projectId,
   versionId,
   component,
   runs,
+  selectedRunId,
   editRun,
   onEditRunConsumed,
   onSaved,
@@ -210,6 +225,21 @@ export default function FluidJourneyPanel({
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [ppBusy, setPpBusy] = useState(false);
+  const [explicitResampleTargetId, setExplicitResampleTargetId] = useState<string | undefined>(undefined);
+  const [, setPopTick] = useState(0);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    const onPop = () => setPopTick((n) => n + 1);
+    window.addEventListener("popstate", onPop);
+    return () => {
+      if (typeof window.removeEventListener === "function") window.removeEventListener("popstate", onPop);
+    };
+  }, []);
+  const urlPrimaryRunId = readWindowInspectedGenericRunId();
+  const inspectedRunId = sourceRunId ?? selectedRunId ?? urlPrimaryRunId ?? null;
+  useEffect(() => {
+    setExplicitResampleTargetId(undefined);
+  }, [inspectedRunId]);
 
   // Coordinated start state + idempotent request tracking (persisted across reloads/remounts)
   const storageKey = useMemo(
@@ -531,7 +561,7 @@ export default function FluidJourneyPanel({
   const meshProblems = useMemo(() => (meshDraft ? meshDraftProblems(meshDraft) : []), [meshDraft]);
   const effectiveFlow = useMemo(() => (flowSchema && flowDraft ? effectiveValues(flowSchema, flowDraft) : {}), [flowSchema, flowDraft]);
   const flowSections = useMemo(() => (flowSchema ? sectionsForSolver(flowSchema, effectiveFlow.solver_mode) : []), [flowSchema, effectiveFlow.solver_mode]);
-  const domain = useMemo(() => meshDomain(savedMesh), [savedMesh]);
+  const domain = useMemo(() => fluidMeshDomain(faces, meshDraft, savedMesh), [faces, meshDraft, savedMesh]);
   const ppSavedDraft = useMemo(() => (savedPp ? postprocessDraftFrom(savedPp) : null), [savedPp]);
   const ppDirty = !!(
     ppDraft && ppSavedDraft && (
@@ -688,7 +718,7 @@ export default function FluidJourneyPanel({
     }
   };
 
-  const resampleLatest = async (runId: string) => {
+  const resampleRun = async (runId: string) => {
     setPpBusy(true);
     setActionError(null);
     try {
@@ -696,8 +726,8 @@ export default function FluidJourneyPanel({
       if (!alive.current) return;
       setNotice(`Post-processo 3D rieseguito sulla prova ${runId.slice(0, 8)}.`);
       const nextRuns = await listComponentGenericCfdRuns(projectId, versionId, componentId);
-      if (alive.current) onGenericRunsChange(nextRuns);
-      await onSaved();
+      if (alive.current) onGenericRunsChangeRef.current(nextRuns);
+      await onSavedRef.current();
     } catch (cause) {
       if (alive.current) setActionError(refusalOf(cause, "Riesecuzione post-processo 3D fallita."));
     } finally {
@@ -732,7 +762,16 @@ export default function FluidJourneyPanel({
     : transientEta
       ? duration(transientEta.seconds)
       : "sto stimando";
-  const latestFinishedId = runs.find((r) => r.state === "finished" && r.solver_mode !== "twoPhaseEulerFoam" && r.final_time)?.run_id ?? null;
+  const resampleState = useMemo(
+    () =>
+      resolveResampleTarget({
+        runs,
+        explicitTargetId: explicitResampleTargetId,
+        sourceRunId,
+        selectedRunId: selectedRunId ?? urlPrimaryRunId,
+      }),
+    [runs, explicitResampleTargetId, sourceRunId, selectedRunId, urlPrimaryRunId],
+  );
 
   return (
     <div className="fluid-journey" aria-label="Percorso Fluido su forma libera">
@@ -1161,12 +1200,69 @@ export default function FluidJourneyPanel({
                 <button type="button" disabled={ppBusy || ppProblems.length > 0 || Boolean(ownedElsewhere)} onClick={() => void savePostprocessOnly()}>
                   {ppBusy ? "Salvo…" : "Salva solo post-processo 3D"}
                 </button>
-                {latestFinishedId ? (
-                  <button type="button" disabled={ppBusy || Boolean(ownedElsewhere)} onClick={() => void resampleLatest(latestFinishedId)}>
-                    Riesegui post-processo 3D
-                  </button>
+                {runs.length > 0 ? (
+                  <>
+                    <label htmlFor="fluid-resample-target">
+                      Prova da ricampionare{" "}
+                      <select
+                        id="fluid-resample-target"
+                        aria-label="Prova da ricampionare"
+                        value={resampleState.targetRun?.run_id ?? ""}
+                        onChange={(event) => setExplicitResampleTargetId(event.target.value)}
+                      >
+                        <option value="">Scegli una prova idonea…</option>
+                        {resampleState.eligibleRuns.map((run) => (
+                          <option key={run.run_id} value={run.run_id}>
+                            {formatResampleRunLabel(run)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={ppBusy || Boolean(ownedElsewhere) || !resampleState.targetRun}
+                      onClick={() => {
+                        if (resampleState.targetRun) void resampleRun(resampleState.targetRun.run_id);
+                      }}
+                    >
+                      {resampleState.targetRun
+                        ? `Riesegui post-processo 3D su ${resampleState.targetRun.run_id.slice(0, 8)}`
+                        : "Riesegui post-processo 3D"}
+                    </button>
+                  </>
                 ) : null}
               </div>
+              {resampleState.ineligibleReason ? (
+                <p role="status" className="fluid-journey__meta">
+                  {resampleState.inspectedRunId
+                    ? `Prova ${resampleState.inspectedRunId.slice(0, 8)} non idonea al ricampionamento 3D: ${resampleState.ineligibleReason}.`
+                    : `Ricampionamento 3D non disponibile: ${resampleState.ineligibleReason}.`}
+                  {resampleState.eligibleRuns.length > 0 && resampleState.inspectedRunId
+                    ? " Nessuna sostituzione automatica: scegli esplicitamente una prova idonea dal menu."
+                    : ""}
+                </p>
+              ) : resampleState.targetRun ? (
+                <p className="fluid-journey__meta">
+                  Bersaglio ricampionamento 3D: <code>{resampleState.targetRun.run_id.slice(0, 8)}</code> ({resampleState.targetRun.solver_mode}
+                  {resampleState.targetRun.final_time ? ` · t=${resampleState.targetRun.final_time}` : ""})
+                  {resampleState.source === "origin"
+                    ? " · prova di origine caricata"
+                    : resampleState.source === "selected"
+                      ? " · prova selezionata"
+                      : resampleState.source === "explicit"
+                        ? " · scelta esplicita"
+                        : " · unica prova idonea"}.
+                </p>
+              ) : resampleState.eligibleRuns.length > 1 ? (
+                <p role="status" className="fluid-journey__meta">
+                  Seleziona esplicitamente quale prova idonea ricampionare (nessuna selezione automatica).
+                </p>
+              ) : null}
+              {ppDirty && runs.length > 0 ? (
+                <p role="status" className="fluid-journey__meta">
+                  Modifiche post-processo non salvate: salva prima se vuoi ricampionare con i nuovi piani.
+                </p>
+              ) : null}
               {savedPp ? (
                 <p className="fluid-journey__meta">Digest: {shortDigest(savedPp.postprocess_setup_digest)} · source {savedPp.source}</p>
               ) : null}
