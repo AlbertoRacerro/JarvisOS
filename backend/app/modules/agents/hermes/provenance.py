@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import math
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -98,7 +99,7 @@ _DAY_AND_MONTH_PATTERN = re.compile(  # "26–28 dicembre", "dal 3 al 5 maggio 2
 
 _CODE_PATTERN = re.compile(  # a revision or a hash, and the number of a standard
     r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{8,}\b|\b(?:ISO|EN|UNI|DIN|ASTM|ASME|IEC|NFPA|API)(?:[ -]+[A-Z]{1,4})*[ -]*\d[\d.:-]*")
-_LINK_PATTERN = re.compile(r"https?://[^\s)>\]]+|\bdoi:\s*\S+|\b10\.\d{4,9}/[^\s)>\]]+", re.IGNORECASE)
+_LINK_PATTERN = re.compile(r"https?://[^\s)>\]|]+|\bdoi:\s*[^\s|]+|\b10\.\d{4,9}/[^\s)>\]|]+", re.IGNORECASE)
 _FORMULA_MARKS = (  # how formulas write a number, and how prose does
     (re.compile(r"\{,\}"), ","),
     (re.compile(r"\\+[,;:!]|\\ |~|\u200a|&(?:nbsp|thinsp);"), "\u202f"),
@@ -241,6 +242,22 @@ def _same_in_a_unit(value: float, known: float) -> bool:
     return any(_same_number(value, known * scale) for scale in (1.0, *_UNIT_SCALES))
 
 
+class _Known:
+    """The known numbers in order of size: an answer is compared with the few near its own, not with every one."""
+
+    def __init__(self, ledger: Sequence[NumericEvidence]) -> None:
+        ordered = sorted((evidence.value, place) for place, evidence in enumerate(ledger) if math.isfinite(evidence.value))
+        self.ledger, self.values, self.places = ledger, [value for value, _ in ordered], [place for _, place in ordered]
+
+    def near(self, value: float, scales: Sequence[float] = (1.0, *_UNIT_SCALES)) -> list[NumericEvidence]:
+        """In the order of the ledger: all those that rounding, or a larger or smaller unit, may turn into this value."""
+        places: set[int] = set()
+        for scale in scales:
+            low, high = sorted((value / scale / (1 + 2 * MAX_SHOWN_ROUNDING), value / scale * (1 + 2 * MAX_SHOWN_ROUNDING)))
+            places.update(self.places[bisect_left(self.values, low):bisect_right(self.values, high)])
+        return [self.ledger[place] for place in sorted(places)]
+
+
 def _states(raw: str, value: float, known: float, *, other_units: bool = True,
             rounding: float = MAX_SHOWN_ROUNDING) -> bool:
     """Whether a number is a known one as shown: rounded to the digits written, or in a larger or smaller unit."""
@@ -297,6 +314,7 @@ def pre_answer_findings(
         return common(constant, value) or value in _FORMULA_COEFFICIENTS or any(
             _states(raw, number, value) for raw, number in stated)
 
+    known_numbers = _Known(evidence_ledger)
     for number in extract_assistant_numbers(answer_text):
         raw = number[0]
         if raw in seen or _is_exempt_own_constant(number[1]):
@@ -305,8 +323,8 @@ def pre_answer_findings(
         readings = _readings(*number)
         if number[1] > 0 and around(_SAID_LESS, raw, 30, 30):  # "2,4% in meno" shows a result of -2.4
             readings = [*readings, *((shown, -value) for shown, value in readings)]
-        matches = [evidence for evidence in evidence_ledger
-                   if any(_states(shown, value, evidence.value) for shown, value in readings)]
+        matches = [evidence for shown, value in readings for evidence in known_numbers.near(value)
+                   if _states(shown, value, evidence.value)]
         if any(common(*reading) for reading in readings):
             continue
         if any(_states(shown, value, own) for shown, value in readings for own in assumed.values()) and all(
@@ -751,11 +769,12 @@ def compute_number_provenance(
     raw_candidates = extract_assistant_numbers(assistant_text)
     entries: list[dict[str, Any]] = []
 
+    known_numbers = _Known(evidence_ledger)
     for raw, value in raw_candidates:
-        status, ev = match_number(raw, value, evidence_ledger)
+        status, ev = match_number(raw, value, known_numbers.near(value, (1.0,)))
         if ev is None:
-            ev = next((known for known in evidence_ledger
-                       if any(_states(*reading, known.value) for reading in _readings(raw, value))), None)
+            ev = next((known for reading in _readings(raw, value) for known in known_numbers.near(reading[1])
+                       if _states(*reading, known.value)), None)
             status = "verified" if ev is not None else status
         entry: dict[str, Any] = {
             "raw": raw[:MAX_RAW_LEN],

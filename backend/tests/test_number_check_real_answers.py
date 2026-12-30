@@ -1,12 +1,14 @@
 """The number check on what models really wrote: it speaks up for invented numbers, and only for those."""
 
 import random
+import time
 
 import pytest
 
 from app.modules.agents.hermes.provenance import (
     NumericEvidence,
     corrected_answer,
+    extract_assistant_numbers,
     extract_prompt_numeric_evidence,
     extract_tool_numeric_evidence,
     own_script_constants,
@@ -115,3 +117,14 @@ def test_every_result_of_a_long_answer_stays_known() -> None:
 def test_every_doubt_is_told() -> None:
     answer = ", ".join(f"{index}.37 W" for index in range(11, 41))
     assert len(pre_answer_findings(answer, [], [])) == 30
+
+
+def test_a_link_in_a_table_does_not_hide_the_next_cell() -> None:
+    assert [raw for raw, _ in extract_assistant_numbers("|https://x.org/a/411420|45 bar|doi:10.1000/7|3 m|")] == ["45", "3"]
+
+
+def test_a_check_against_a_very_long_result_stays_quick() -> None:
+    known = _python("print(1)", " ".join(f"{7 + i * 0.013:.3f}" for i in range(200_000)), [])
+    started = time.perf_counter()
+    findings = pre_answer_findings("Escono 1313.013 kg/h, 0.0581 m e 9999999 Pa.", known, [])
+    assert time.perf_counter() - started < 2 and [finding["raw"] for finding in findings] == ["9999999"]

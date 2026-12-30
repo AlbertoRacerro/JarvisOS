@@ -3451,6 +3451,8 @@ class HermesSupervisor:
             taken, self.waiting_notes = self.waiting_notes, []
             self.hears_notes = False
             self.turn_notes.extend((position, text) for text in taken)
+            if taken:
+                self.turn_checked = None  # the draft is overtaken: the answer is the one written after the note
         return taken
 
     def read_ways(self, prompt: str, interaction_id: str | None) -> list[str]:
