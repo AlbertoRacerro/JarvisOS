@@ -20,8 +20,12 @@ from app.core.database import open_sqlite_connection
 from app.core.paths import build_paths
 from app.modules.agents.hermes.document_chat import pc_document_roots
 from app.modules.agents.hermes.local_documents import resolve_safe_local_path
-from app.modules.ai.sensitivity import deterministic_floor_trigger
-from app.modules.workspace_actions.local_shell_actions import places_run_outside
+from app.modules.workspace_actions.local_shell_actions import (
+    has_secret_like,
+    places_run_outside,
+    protect_diff,
+    redact_sensitive_text,
+)
 from app.modules.workspace_actions.models import (
     ActionOrigin,
     ActionOutcome,
@@ -56,29 +60,48 @@ def _backup_dir() -> Path:
 
 
 def local_files_has_secret(request: ActionRequest) -> bool:
-    trigger = deterministic_floor_trigger(
-        "\n".join(
-            part
-            for part in (
-                _canonical([action.model_dump(mode="json") for action in request.actions]),
-                request.rationale,
-            )
-            if part
-        )
+    return has_secret_like(
+        _canonical([action.model_dump(mode="json") for action in request.actions]),
+        request.rationale,
     )
-    return bool(trigger and trigger[0] == "S4")
 
 
 def redact_local_files_request(request: ActionRequest) -> ActionRequest:
     redacted = []
     for action in request.actions:
-        updates = {
-            key: "[redacted]"
-            for key, value in action
-            if isinstance(value, str) and key not in ("op", "path")
-        }
+        updates = {}
+        for key, value in action:
+            if not isinstance(value, str) or key == "op":
+                continue
+            if key == "path":
+                if has_secret_like(value) or redact_sensitive_text(value) != value:
+                    updates[key] = "[redacted]"
+            else:
+                updates[key] = "[redacted]"
         redacted.append(action.model_copy(update=updates))
     return request.model_copy(update={"base_revision": "[redacted]", "rationale": None, "actions": redacted})
+
+
+def _sanitize_stored_file_request(request: ActionRequest) -> ActionRequest:
+    redacted_actions = []
+    changed = False
+    for action in request.actions:
+        updates: dict[str, Any] = {}
+        for key, value in action:
+            if isinstance(value, str) and key != "op":
+                safe = redact_sensitive_text(value)
+                if safe != value:
+                    updates[key] = safe
+        if updates:
+            changed = True
+            action = action.model_copy(update=updates)
+        redacted_actions.append(action)
+    safe_rationale = redact_sensitive_text(request.rationale) if request.rationale is not None else None
+    if safe_rationale != request.rationale:
+        changed = True
+    if not changed:
+        return request
+    return request.model_copy(update={"rationale": safe_rationale, "actions": redacted_actions})
 
 
 def _diff(alias_path: str, before_text: str, after_text: str) -> str:
@@ -236,51 +259,60 @@ def submit_local_files(workspace_id: str, request: ActionRequest, origin: Action
     try:
         plans = _plan_actions(list(request.actions))
     except (ValueError, PermissionError, OSError) as exc:
+        stored_request = _sanitize_stored_file_request(request)
         return _store(
             _outcome(
-                workspace_id, request, origin, "refused", "none",
+                workspace_id, stored_request, origin, "refused", "none",
                 "Modifica file non valida.",
-                reason=str(exc),
+                reason=redact_sensitive_text(str(exc)),
                 reason_code="file_edit_refused",
             ),
-            request, origin,
+            stored_request, origin,
         )
 
-    changes = [ChangeLine(label=plan["alias_path"], before=None, after=plan["diff"]) for plan in plans]
-    paths_label = ", ".join(plan["alias_path"] for plan in plans)
+    changes = [
+        ChangeLine(
+            label=redact_sensitive_text(plan["alias_path"]),
+            before=None,
+            after=protect_diff(plan["diff"], plan["before_text"], plan["after_text"]),
+        )
+        for plan in plans
+    ]
+    paths_label = ", ".join(redact_sensitive_text(plan["alias_path"]) for plan in plans)
+    stored_request = _sanitize_stored_file_request(request)
     # What a service or a login runs later works outside the sandbox, with the network.
     outside = [place.resolve() for place in places_run_outside()]
     if any(plan["target"].resolve().is_relative_to(place) for plan in plans for place in outside):
         return _store(
             _outcome(
-                workspace_id, request, origin, "refused", "none",
+                workspace_id, stored_request, origin, "refused", "none",
                 "File che gira fuori dalla chat: non modificabile da qui.",
                 reason="This file belongs to the installed copy or to the start-up of the computer. Code is changed in a "
                        "worktree under ~/src/worktrees; for the others, write the new text in the answer.",
                 reason_code="runs_outside",
             ),
-            request, origin,
+            stored_request, origin,
         )
     try:
         undo_steps = _execute_plans(plans)
     except OSError as exc:
         return _store(
             _outcome(
-                workspace_id, request, origin, "refused", "none",
+                workspace_id, stored_request, origin, "refused", "none",
                 "Scrittura file locale non riuscita.",
-                reason=str(exc),
+                reason=redact_sensitive_text(str(exc)),
                 reason_code="file_write_failed",
             ),
-            request, origin,
+            stored_request, origin,
         )
     outcome = _outcome(
-        workspace_id, request, origin, "applied", "immediate",
+        workspace_id, stored_request, origin, "applied", "immediate",
         f"File aggiornato: {paths_label}",
         changes=changes,
     )
     outcome.result_revision = plans[-1]["after_sha"]
     outcome.undo_available = True
-    return _store(outcome, request, origin, undo_snapshot={"local_file_undo_steps": undo_steps})
+    return _store(outcome, stored_request, origin, undo_snapshot={"local_file_undo_steps": undo_steps})
 
 
 def undo_local_files(workspace_id: str, outcome: ActionOutcome, row: Any) -> ActionOutcome:
@@ -308,10 +340,22 @@ def undo_local_files(workspace_id: str, outcome: ActionOutcome, row: Any) -> Act
             _restore_step(step)
     except OSError as exc:
         _save_outcome(outcome)
-        raise ActionError("file_undo_failed", str(exc), 500) from exc
+        raise ActionError("file_undo_failed", redact_sensitive_text(str(exc)), 500) from exc
 
     outcome.state = "undone"
     outcome.undo_available = False
-    outcome.summary = f"Annullata: {outcome.summary}"
+    outcome.summary = f"Annullata: {redact_sensitive_text(outcome.summary)}"
+    if outcome.reason:
+        outcome.reason = redact_sensitive_text(outcome.reason)
+    outcome.changes = [
+        line.model_copy(
+            update={
+                "label": redact_sensitive_text(line.label),
+                "before": protect_diff(line.before) if line.before is not None else None,
+                "after": protect_diff(line.after) if line.after is not None else None,
+            }
+        )
+        for line in outcome.changes
+    ]
     _save_outcome(outcome)
     return outcome

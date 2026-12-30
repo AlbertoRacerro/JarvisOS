@@ -863,3 +863,114 @@ def test_a_conversation_can_read_everything_whatever_its_message_was_understood_
     assert [name.removeprefix("mcp__jarvis__jarvis_") for name in offered[-1]][:9] == [
         "python", "shell", "repo_read", "dev_read", "knowledge_read", "memory_read", "records_read", "web_search", "browser_page_read"]
     assert "mcp__jarvis__jarvis_formulas" in offered[-1]
+
+
+def test_local_file_expanded_diff_and_undo_protect_synthetic_late_markers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from app.core.database import open_sqlite_connection
+    from app.modules.workspace_actions import local_file_actions as lfa
+    from app.modules.workspace_actions.local_shell_actions import OMITTED_SECRET_DIFF
+    from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
+
+    initialize_database()
+    workspace = seed_default_workspace()
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    monkeypatch.setenv("JARVISOS_DOCUMENT_ROOTS", json.dumps({"Docs": str(docs)}))
+    monkeypatch.setenv("JARVISOS_PC_ACCESS_ENABLED", "1")
+    monkeypatch.setenv("JARVISOS_PC_EXTRA_ROOTS", "{}")
+
+    # Synthetic markers constructed at runtime (no real credentials).
+    late_api_marker = "SYNTH_FILE_API_" + "0123456789abcdef"
+    late_kv_marker = "SYNTH_FILE_KV_" + "fedcba9876543210"
+    late_key_body = "SYNTH_FILE_KEY_" + "abcdef0123456789"
+    late_gh_marker = "ghp_" + "f" * 28
+    begin_hdr = "-----BEGIN " + "RSA PRIVATE KEY-----"
+    end_hdr = "-----END " + "RSA PRIVATE KEY-----"
+
+    # 1. Preexisting S4 secret past line 120 (old diff cap) omits the entire expanded diff before persistence.
+    long_doc = docs / "long_config.txt"
+    long_doc.write_text("".join(f"line {i}\n" for i in range(140)) + f"api_key={late_api_marker}\nline 141\n", encoding="utf-8")
+    origin = ActionOrigin(kind="local", thread_id="t-file-sec", interaction_id="i-file-sec-1", model="local-agent")
+    out1 = wa_service.submit(
+        workspace.id,
+        ActionRequest.model_validate({
+            "surface": "local_files",
+            "base_revision": "current",
+            "actions": [{"op": "file_patch", "path": "Docs/long_config.txt", "old_text": "line 141", "new_text": "line 141 updated"}],
+        }),
+        origin,
+    )
+    assert out1.state == "applied" and out1.changes[0].after == OMITTED_SECRET_DIFF
+    with open_sqlite_connection(read_only=True) as conn:
+        row1 = conn.execute("SELECT request_json, outcome_json FROM workspace_actions WHERE id=?", (out1.action_id,)).fetchone()
+    assert late_api_marker not in row1["outcome_json"] and late_api_marker not in row1["request_json"]
+
+    # 2. Private key header outside the modified hunk still omits the diff so raw key body lines never leak.
+    key_doc = docs / "key_notes.txt"
+    key_doc.write_text(f"{begin_hdr}\n{late_key_body}\n" + "".join(f"body {i}\n" for i in range(25)) + f"{end_hdr}\n", encoding="utf-8")
+    out2 = wa_service.submit(
+        workspace.id,
+        ActionRequest.model_validate({
+            "surface": "local_files",
+            "base_revision": "current",
+            "actions": [{"op": "file_patch", "path": "Docs/key_notes.txt", "old_text": "body 20", "new_text": "body 20 edited"}],
+        }),
+        ActionOrigin(kind="local", thread_id="t-file-sec", interaction_id="i-file-sec-2", model="local-agent"),
+    )
+    assert out2.state == "applied" and out2.changes[0].after == OMITTED_SECRET_DIFF
+    assert late_key_body not in out2.model_dump_json()
+
+    # 3. Synthetic ghp_ marker in request is refused and redacted, including secret-like path.
+    out3 = wa_service.submit(
+        workspace.id,
+        ActionRequest.model_validate({
+            "surface": "local_files",
+            "base_revision": "current",
+            "actions": [{"op": "file_create", "path": f"Docs/{late_gh_marker}.txt", "content": "x"}],
+        }),
+        ActionOrigin(kind="local", thread_id="t-file-sec", interaction_id="i-file-sec-3", model="local-agent"),
+    )
+    assert out3.state == "refused" and out3.reason_code == "secret_detected"
+    with open_sqlite_connection(read_only=True) as conn:
+        row3 = conn.execute("SELECT request_json, outcome_json FROM workspace_actions WHERE id=?", (out3.action_id,)).fetchone()
+    assert late_gh_marker not in row3["request_json"] and late_gh_marker not in row3["outcome_json"]
+
+    # 4. Preexisting multi-word kv marker in overwrite diff is redacted before persistence and presentation.
+    kv_doc = docs / "kv_notes.txt"
+    kv_doc.write_text(f'line 0\nservice_token = "{late_kv_marker} tail"\n', encoding="utf-8")
+    out4 = wa_service.submit(
+        workspace.id,
+        ActionRequest.model_validate({
+            "surface": "local_files",
+            "base_revision": "current",
+            "actions": [{"op": "file_create", "path": "Docs/kv_notes.txt", "content": "clean\n", "overwrite": True}],
+        }),
+        ActionOrigin(kind="local", thread_id="t-file-sec", interaction_id="i-file-sec-4", model="local-agent"),
+    )
+    assert out4.state == "applied"
+    assert late_kv_marker not in out4.model_dump_json() and "tail" not in out4.model_dump_json()
+    assert "[redacted]" in (out4.changes[0].after or "")
+
+    # 5. undo_local_files protects file_undo_failed error text and sanitizes legacy outcome rows on undo.
+    with monkeypatch.context() as mp:
+        mp.setattr(lfa, "_restore_step", lambda _s: (_ for _ in ()).throw(OSError(f"boom api_key={late_api_marker}")))
+        with pytest.raises(wa_service.ActionError) as fail_exc:
+            wa_service.undo(workspace.id, out1.action_id)
+    assert late_api_marker not in str(fail_exc.value) and "[redacted]" in str(fail_exc.value)
+
+    # Restore state='applied' with a legacy unredacted diff and verify undo sanitizes it.
+    legacy = out4.model_copy(update={
+        "state": "applied",
+        "undo_available": True,
+        "summary": f"File aggiornato: Docs/token={late_kv_marker}.txt",
+        "changes": [out4.changes[0].model_copy(update={"after": f"-api_key={late_api_marker}\n+clean"})],
+    })
+    with open_sqlite_connection() as conn:
+        conn.execute("UPDATE workspace_actions SET state='applied', outcome_json=? WHERE id=?", (legacy.model_dump_json(), out4.action_id))
+        conn.commit()
+    undone = wa_service.undo(workspace.id, out4.action_id)
+    assert undone.state == "undone"
+    assert late_kv_marker not in undone.summary and late_api_marker not in undone.model_dump_json()
+    assert undone.changes[0].after == OMITTED_SECRET_DIFF
