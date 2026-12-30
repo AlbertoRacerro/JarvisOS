@@ -174,43 +174,12 @@ def test_bad_step_is_invalid(bad_step: object, registry: dict[str, cr.RegistryRo
     assert cr.plan_projection(text, registry) == ({"status": "invalid"}, ["plan_invalid"])
 
 
-@pytest.mark.parametrize(
-    ("payload", "valid"),
-    [
-        (plan_payload([step()] * 12), True),
-        (plan_payload([step()] * 13), False),
-        (plan_payload(goal="x" * 160), True),
-        (plan_payload(goal="x" * 161), False),
-        (plan_payload([step(title="x" * 160)]), True),
-        (plan_payload([step(title="x" * 161)]), False),
-        (plan_payload([step(note="x" * 400)]), True),
-        (plan_payload([step(note="x" * 401)]), False),
-        (plan_payload([step(specs=["001"] * 8)]), True),
-        (plan_payload([step(specs=["001"] * 9)]), False),
-    ],
-)
-def test_limits_are_boundaries_not_truncation(
-    payload: dict[str, object], valid: bool, registry: dict[str, cr.RegistryRow]
-) -> None:
+def test_a_long_plan_is_shown_whole(registry: dict[str, cr.RegistryRow]) -> None:
+    payload = plan_payload([step(title="t" * 2_000, note="n" * 90_000, specs=["001"] * 40)] * 60, goal="g" * 2_000)
     plan, warnings = cr.plan_projection(json.dumps(payload), registry)
-    if valid:
-        assert plan["status"] == "available" and warnings == []
-        assert len(plan["steps"]) == len(payload["steps"])
-    else:
-        assert (plan, warnings) == ({"status": "invalid"}, ["plan_invalid"])
-
-
-def test_file_size_limit_counts_bytes(registry: dict[str, cr.RegistryRow]) -> None:
-    base = plan_text()
-    padded = base + " " * (cr.PLAN_MAX_BYTES - len(base.encode("utf-8")))
-    assert len(padded.encode("utf-8")) == cr.PLAN_MAX_BYTES
-    assert cr.plan_projection(padded, registry)[0]["status"] == "available"
-    assert cr.plan_projection(padded + " ", registry) == ({"status": "invalid"}, ["plan_invalid"])
-    # Fewer characters than the limit, but more bytes: still invalid.
-    wide = plan_payload(updated_at="à" * 33_000)
-    text = json.dumps(wide, ensure_ascii=False)
-    assert len(text) < cr.PLAN_MAX_BYTES < len(text.encode("utf-8"))
-    assert cr.plan_projection(text, registry) == ({"status": "invalid"}, ["plan_invalid"])
+    assert plan["status"] == "available" and warnings == []
+    assert plan["goal"] == "g" * 2_000 and len(plan["steps"]) == 60
+    assert all(s["title"] == "t" * 2_000 and s["note"] == "n" * 90_000 and len(s["specs"]) == 40 for s in plan["steps"])
 
 
 # --- route: criteria 1-2 against a temporary control root -----------------------
@@ -335,10 +304,7 @@ def test_route_missing_control_root_is_absent(
         "{not json",
         plan_text(schema="plan.v2"),
         plan_text([step(state="finished")]),
-        plan_text([step()] * 13),
-        plan_text(goal="x" * 161),
-        plan_text([step(note="x" * 401)]),
-        plan_text([step(specs=["001"] * 9)]),
+        plan_text(goal=" "),
     ],
 )
 def test_route_invalid_plan_warns_without_breaking_the_rest(
@@ -352,17 +318,13 @@ def test_route_invalid_plan_warns_without_breaking_the_rest(
     assert body["upcoming"]["authorized"][0]["spec_id"] == "002"
 
 
-def test_route_oversized_plan_is_invalid_not_truncated(
+def test_route_shows_a_plan_of_any_length(
     monkeypatch: pytest.MonkeyPatch, control: Path, registry: dict[str, cr.RegistryRow]
 ) -> None:
-    base = plan_text()
-    exact = base + " " * (cr.PLAN_MAX_BYTES - len(base.encode("utf-8")))
-    (control / "plan.json").write_text(exact, encoding="utf-8")
-    assert _get(_client(monkeypatch, control, registry))["plan"]["status"] == "available"
-    (control / "plan.json").write_text(exact + " ", encoding="utf-8")
+    (control / "plan.json").write_text(plan_text([step(note="n" * 90_000)] * 30), encoding="utf-8")
     body = _get(_client(monkeypatch, control, registry))
-    assert body["plan"] == {"status": "invalid"}
-    assert body["warnings"] == ["plan_invalid"]
+    assert body["plan"]["status"] == "available" and body["warnings"] == []
+    assert [s["note"] for s in body["plan"]["steps"]] == ["n" * 90_000] * 30
 
 
 def test_route_refuses_symlink_leaving_the_control_root(

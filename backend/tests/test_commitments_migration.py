@@ -240,9 +240,9 @@ def test_req1_unverified_initial_status_validation_and_open_counting(mig_env) ->
     assert any(s["id"] == "req-unver001" for s in stale)
 
     packet = devctx.build_packet(env, fetch=True)
-    rendered = devctx.render(packet)
-    assert "[UNVERIFIED]" in rendered
-    assert "req-unver001" in rendered
+    tasks = devctx.packet_parts(packet)[1]["open-tasks.md"]
+    assert "[UNVERIFIED]" in tasks
+    assert "req-unver001" in tasks
 
     from app.modules.coding.commitments_view import projection
     proj = projection(control, repo, now=env.now)
@@ -583,7 +583,7 @@ def test_ac3_unverified_status_live_rules_and_immutable_provenance(mig_env, tmp_
     assert packet["commitments"]["unintaken_directives"] == []
     rendered = devctx.render(packet)
     assert "## Unintaken directives (pending intake)" not in rendered
-    assert "[UNVERIFIED]" in rendered
+    assert "[UNVERIFIED]" in devctx.packet_parts(packet)[1]["open-tasks.md"]
     assert "Never bypass proof gates" in rendered
 
     # Normal add still emits open
@@ -1057,7 +1057,7 @@ def test_ac6_italian_grouped_digest_zero_raw_ids_and_non_blocking(mig_env, tmp_p
     assert "contraddizion" in joined_lines.lower()
     _assert_no_raw_ids_or_paths(joined_lines)
 
-    # Digest text stays bounded by MAX_MESSAGE and contains zero raw IDs/paths
+    # Digest text contains zero raw IDs/paths
     snap = {"at": commitments.iso(now), "state": "idle", "mission": {}, "delivered": [], "problems": []}
     digest = observe.digest_text(
         snap,
@@ -1065,7 +1065,6 @@ def test_ac6_italian_grouped_digest_zero_raw_ids_and_non_blocking(mig_env, tmp_p
         merges=[],
         register_lines=[*digest_lines, f"{d1['id']} req-abcdef12 #999 /home/user/secret/path.py"],
     )
-    assert len(digest) <= observe.MAX_MESSAGE
     assert "*Registro richieste:*" in digest
     _assert_no_raw_ids_or_paths(digest)
     assert "da verificare" in digest

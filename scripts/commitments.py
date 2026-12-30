@@ -30,8 +30,6 @@ KINDS = ("task", "rule")
 SURFACES = ("non-ui", "ui")
 STATUSES = ("open", "unverified", "done", "superseded")
 QUEUE_STATES = ("active", "paused")
-MAX_TEXT_CHARS = 400
-MAX_TEXT_LINES = 3
 DEFAULT_LANE = "default"
 UI_LANES = frozenset({"ui", "frontend"})
 _STATUS_ROW = re.compile(r"^\| (\w+) \| (\w+) \| ([^|]*) \| ([^|]*) \| ([^|]*) \|")
@@ -540,10 +538,6 @@ def _validate_text(text: str) -> str:
     cleaned = text.strip()
     if not cleaned:
         raise ValueError("requirement text must not be empty")
-    if len(cleaned) > MAX_TEXT_CHARS:
-        raise ValueError(f"requirement text exceeds {MAX_TEXT_CHARS} characters ({len(cleaned)})")
-    if len(cleaned.splitlines()) > MAX_TEXT_LINES:
-        raise ValueError(f"requirement text exceeds {MAX_TEXT_LINES} lines")
     return _reject_secret(cleaned, "requirement text")
 
 
@@ -958,11 +952,11 @@ def _verify_legacy_coverage(
         matched = u_tokens & pool_tokens
         needed = max(1, math.ceil(0.5 * len(u_tokens)))
         if len(matched) < needed:
-            uncovered.append(unit[:80])
+            uncovered.append(unit)
     if uncovered:
         raise ValueError(
             "intake does not conservatively cover legacy directive unit(s): "
-            + "; ".join(repr(u) for u in uncovered[:3])
+            + "; ".join(repr(u) for u in uncovered)
         )
     if require_per_unit_entry:
         for idx, anchor in enumerate(entry_anchors):
@@ -1521,7 +1515,7 @@ def _verify_pr_covers_requirement(
             cwd=repo, capture_output=True, text=True, check=False,
         )
         if proc.returncode == 0 and proc.stdout:
-            pr_text += "\n" + "\n".join(proc.stdout.splitlines()[:10])
+            pr_text += "\n" + "\n".join(proc.stdout.splitlines())
 
     specs = list(req.get("specs") or [])
     status_rows = _read_status_rows(repo, ref=ref)
@@ -1855,7 +1849,7 @@ def partial_done(
     if maintainer_reason is not None and pr is None:
         proof: dict[str, Any] = {
             "kind": "maintainer_chat_confirmed",
-            "reason": maintainer_reason.strip()[:240] or "Conferma parziale da chat",
+            "reason": maintainer_reason.strip() or "Conferma parziale da chat",
         }
     else:
         proof = _validate_done_proof(
@@ -2365,20 +2359,14 @@ def migration_summary_it(state: dict[str, Any]) -> dict[str, Any]:
 
 def format_migration_summary_lines_it(
     summary: dict[str, Any],
-    *,
-    max_groups: int = 3,
-    max_contradictions: int = 2,
 ) -> list[str]:
-    """Compact plain-Italian grouped counts and contradictions bounded for maintainer digests."""
+    """Plain-Italian grouped counts and every contradiction, for the maintainer digest."""
     lines: list[str] = []
     if summary.get("has_migration"):
         lines.append(f"Richieste storiche: {_it_count_parts(summary['totals'])}")
         group_items = list((summary.get("groups") or {}).items())
-        for gname, counts in group_items[:max_groups]:
+        for gname, counts in group_items:
             lines.append(f"Gruppo {gname}: {_it_count_parts(counts)}")
-        if len(group_items) > max_groups:
-            rest = len(group_items) - max_groups
-            lines.append(f"Altri {rest} gruppi storici presenti nel registro")
     contradictions = list(summary.get("contradictions_it") or [])
     if contradictions:
         lines.append(
@@ -2386,7 +2374,7 @@ def format_migration_summary_lines_it(
             if len(contradictions) == 1
             else f"{len(contradictions)} contraddizioni nella verifica storica"
         )
-        lines.extend(contradictions[:max_contradictions])
+        lines.extend(contradictions)
     return lines
 
 
@@ -2777,7 +2765,7 @@ def _plan_migration(
     if missing_active:
         raise ValueError(
             f"mapping covers {len(norm_by_id)}/{len(active_directives)} active directives; "
-            f"missing: {', '.join(missing_active[:5])}"
+            f"missing: {', '.join(missing_active)}"
         )
 
     sim_state: dict[str, Any] = {
@@ -3698,13 +3686,13 @@ def main(argv: list[str] | None = None) -> int:
 
     p_next = sub.add_parser("next", help="show next open or unverified tasks in lane order")
     p_next.add_argument("--lane")
-    p_next.add_argument("--limit", type=int, default=10)
+    p_next.add_argument("--limit", type=int, default=None)
     p_next.add_argument("--include-paused", action="store_true")
     p_next.add_argument("--json", action="store_true")
 
     p_queue = sub.add_parser("queue", help="show ordered supervisor queue (active tasks, optional paused)")
     p_queue.add_argument("--lane")
-    p_queue.add_argument("--limit", type=int, default=50)
+    p_queue.add_argument("--limit", type=int, default=None)
     p_queue.add_argument("--include-paused", action="store_true")
     p_queue.add_argument("--json", action="store_true")
 

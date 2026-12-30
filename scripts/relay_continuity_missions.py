@@ -25,8 +25,6 @@ if "relay_continuity_common" not in sys.modules:
     _SPEC.loader.exec_module(_MOD)
 from relay_continuity_common import (  # noqa: E402
     DIRECTIVE_ID_RE,
-    MAX_TASK_CHARS,
-    MAX_TASKS,
     MISSION_ID_RE,
     MISSION_SCHEMA,
     PREFERRED,
@@ -95,14 +93,14 @@ def validate_mission(data: Any) -> str | None:
     if data.get("coordinator_profile", "standard") not in ("standard", "specialist"):
         return "bad coordinator_profile"
     tasks = data.get("tasks")
-    if not isinstance(tasks, list) or not 1 <= len(tasks) <= MAX_TASKS:
-        return f"tasks must be a list of 1-{MAX_TASKS} entries"
+    if not isinstance(tasks, list) or not tasks:
+        return "tasks must be a list with at least one entry"
     for n, task in enumerate(tasks, 1):
         if not isinstance(task, dict) or set(task) - {"text", "check"}:
             return f"task {n}: only text and check are allowed"
         text = task.get("text")
-        if not isinstance(text, str) or not text.strip() or len(text) > MAX_TASK_CHARS:
-            return f"task {n}: text must be 1-{MAX_TASK_CHARS} characters"
+        if not isinstance(text, str) or not text.strip():
+            return f"task {n}: text must not be empty"
         if devctx.find_secret(text):
             return f"task {n}: text matches a secret pattern"
         if task.get("check") is not None and (problem := validate_check(task["check"])):

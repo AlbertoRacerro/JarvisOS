@@ -677,7 +677,7 @@ def test_a_busy_roadmap_retries_without_a_second_directive(space, monkeypatch) -
 def test_the_rewritten_digest_keeps_the_fixed_tail_and_survives_a_crash() -> None:
     fixed = "*Testa*\n*Fatto:*\n*Serve il tuo intervento:* no.\n*Registro richieste:*\n  • una voce"
     long = ro.readable_update(lambda _f: "\n".join(["parola " * 50] * 40), fixed, None, None)
-    assert long.endswith("no.\n*Registro richieste:*\n  • una voce") and len(long) <= ro.MAX_MESSAGE
+    assert long.endswith("no.\n*Registro richieste:*\n  • una voce")
 
     def crash(_facts):
         raise OSError

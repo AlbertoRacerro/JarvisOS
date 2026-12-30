@@ -229,7 +229,7 @@ def _handle_plan(repo_root: Path) -> dict[str, Any]:
         warnings = ["plan_invalid"]
     elif plan_path.is_file():
         try:
-            raw = plan_path.read_bytes()[:control_room.PLAN_MAX_BYTES + 1]
+            raw = plan_path.read_bytes()
             plan_text = raw.decode("utf-8", errors="replace")
             res, warnings = control_room.plan_projection(
                 plan_text,

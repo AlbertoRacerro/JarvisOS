@@ -255,7 +255,7 @@ def _converse(obs: dict[str, Any], config: dict[str, str], root: Path, repo: Pat
         earlier = [m for m in (page or {}).get("messages") or [] if isinstance(m, dict) and str(m.get("ts") or "") < ts
                    and not devctx.find_secret(str(m.get("text") or ""))]
         history = [("Maintainer" if m.get("user") == config["maintainer_user_id"] else "JarvisOS",
-                    str(m.get("text") or "")[:4000]) for m in earlier[-20:]] + history
+                    str(m.get("text") or "")) for m in earlier] + history
     try:
         outcome = talk(history=history, questions=questions)
     except Exception:  # noqa: BLE001 - whatever the model call does, the message is still recorded below
@@ -265,15 +265,15 @@ def _converse(obs: dict[str, Any], config: dict[str, str], root: Path, repo: Pat
     if outcome is None:
         outcome = {"reply": received, "answers": [asked] if asked else [], "hand_over": not asked, "understood": ""}
     # Model text leaves the machine only through the same scrubber as every other message.
-    lines = [observe.clean(line, 600) if line.strip() else "" for line in outcome["reply"].splitlines()]
+    lines = [observe.clean(line) if line.strip() else "" for line in outcome["reply"].splitlines()]
     reply = received if None in lines else "\n".join(lines)
     understood = "" if devctx.find_secret(outcome["understood"]) else outcome["understood"]
     for qid in outcome["answers"]:  # before the directive: a retry finds these closed and repeats nothing
-        result = observe.record_answer(root, repo, qid, words[:1500], source="Slack", author="maintainer (slack)")
+        result = observe.record_answer(root, repo, qid, words, source="Slack", author="maintainer (slack)")
         if result["state"] != "ok" and result.get("reason") != "question_not_open":
             return False
     try:
-        if outcome["hand_over"] or len(words) > 1500:
+        if outcome["hand_over"]:
             said = "\n\n".join(text for speaker, text in history if speaker == "Maintainer")
             devctx.record_directive(devctx.default_env(repo), load_talk().handover(said, understood),
                                     source="Slack", supersedes=None, author="maintainer (slack)")
@@ -437,6 +437,21 @@ def post_webhook(text: str, *, webhook_file: Path = WEBHOOK_FILE, timeout: float
         return type(exc).__name__
 
 
+# cap: Slack cuts a message longer than 40,000 characters (docs.slack.dev/changelog/2018-truncating-really-long-messages): a longer
+# text goes out in several messages.
+SLACK_MESSAGE_LIMIT = 40_000
+
+
+def message_parts(text: str) -> list[str]:
+    parts: list[str] = []
+    while len(text) > SLACK_MESSAGE_LIMIT:
+        at = text.rfind("\n", 1, SLACK_MESSAGE_LIMIT)
+        at = at if at > 0 else SLACK_MESSAGE_LIMIT
+        parts.append(text[:at])
+        text = text[at:].lstrip("\n")
+    return [*parts, text]
+
+
 class Notifier:
     def __init__(self, state: dict[str, Any], *, sender: Callable[[str], str | None] | None,
                  log: Callable[[str], None], max_per_hour: int = 12,
@@ -464,7 +479,7 @@ class Notifier:
         limit, failure accounting and single retry as the fixed templates."""
         if self.sender is None:
             return False
-        if not text or len(text) > 3800 or devctx.find_secret(text):
+        if not text or devctx.find_secret(text):
             self.state["notify"]["dropped"] = self.state["notify"].get("dropped", 0) + 1
             self.log("notify: dropped semantic message (validation)")
             return False
@@ -482,7 +497,7 @@ class Notifier:
             notify["dropped"] = notify.get("dropped", 0) + 1
             self.log(f"notify: rate-limited {event}")
             return False
-        error = self._deliver(text)
+        error = self._deliver(text, key)
         if error:
             notify["failures"] = notify.get("failures", 0) + 1
             notify["retry"] = retry if notify.get("retry") is None else notify["retry"]
@@ -507,13 +522,24 @@ class Notifier:
             self.log(f"notify: rate-limited retry of {pending['event']}")
             return
         text = render(pending["event"], pending["fields"])
-        if text and not self._deliver(text):
+        if text and not self._deliver(text, pending["key"]):
             notify["sent"][pending["key"]] = iso(now)
             notify["window"] = window + [iso(now)]
 
-    def _deliver(self, text: str) -> str | None:
+    def _deliver(self, text: str, key: str) -> str | None:
+        """Send every part; after a failure the next attempt starts from the part that failed."""
+        partly = self.state["notify"].setdefault("partly_sent", {})
         try:
-            return self.sender(text) if self.sender else "no_sender"
+            if not self.sender:
+                return "no_sender"
+            for index, part in enumerate(message_parts(text)):
+                if index < partly.get(key, 0):
+                    continue
+                if error := self.sender(part):
+                    return error
+                partly[key] = index + 1
+            partly.pop(key, None)
+            return None
         except Exception as exc:  # noqa: BLE001
             return type(exc).__name__
 

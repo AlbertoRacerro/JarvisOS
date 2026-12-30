@@ -62,3 +62,32 @@ def test_provider_auth_expired_notifier_delivery_and_deduplication() -> None:
     ok2 = notifier.send("provider_auth_expired", now, dedupe_key="auth_expired|claude", agent="claude")
     assert ok2 is False
     assert len(delivered) == 1
+
+
+def test_a_text_longer_than_slack_takes_goes_out_whole_in_several_messages() -> None:
+    import relay_continuity_notify as notify_module
+    lines = [f"riga {n} " + "x" * 300 for n in range(400)]
+    parts = notify_module.message_parts("\n".join(lines))
+    assert len(parts) > 1 and all(len(p) <= notify_module.SLACK_MESSAGE_LIMIT for p in parts)
+    assert "\n".join(parts).split("\n") == lines
+    assert notify_module.message_parts("breve") == ["breve"]
+
+
+def test_after_a_failure_the_message_goes_on_from_the_part_that_failed(monkeypatch) -> None:
+    import relay_continuity_notify as notify_module
+    monkeypatch.setattr(notify_module, "SLACK_MESSAGE_LIMIT", 10)
+    sent: list[str] = []
+    refuse = ["seconda"]
+
+    def sender(text: str) -> str | None:
+        if text in refuse:
+            return "http_500"
+        sent.append(text)
+        return None
+
+    notifier = notify_module.Notifier({"notify": {"sent": {}, "window": [], "retry": None}}, sender=sender, log=lambda m: None)
+    now = notify_module.now_utc() if hasattr(notify_module, "now_utc") else __import__("datetime").datetime.now(__import__("datetime").UTC)
+    assert not notifier.send_text("digest|1", "prima\nseconda\nterza", now)
+    refuse.clear()
+    assert notifier.send_text("digest|1", "prima\nseconda\nterza", now)
+    assert sent == ["prima", "seconda", "terza"]
