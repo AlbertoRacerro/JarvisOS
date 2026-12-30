@@ -2,9 +2,9 @@
 // Spec 518: clean-profile Chromium walk of the unified freeform Fluid journey from `/`,
 // using visible controls only (no seeding).
 //
-// Reuses e2e/single_body_cfd_common.mjs (`runProof`: isolated temporary data root, port guard,
-// operator registry build, clean-profile Chromium, evidence summary) and the two-body CAD
-// setup from e2e/509_generic_cfd_fields_walk.mjs.
+// Manages its own isolated temporary data root and restartable uvicorn backend process (port 8518;
+// 8000 is refused) so it can exercise browser-visible backend SIGKILL/restart during a live flow
+// without modifying shared e2e/single_body_cfd_common.mjs.
 //
 // Usage (run by coordinator with built frontend and OpenFOAM v2412 tools):
 //   (cd frontend && VITE_API_BASE_URL= npm run build)
@@ -13,9 +13,15 @@
 //
 // Env: JARVISOS_PROOF_PORT (8518; 8000 is refused), JARVISOS_PROOF_REGISTRY, JARVISOS_PROOF_CFD_ENV,
 //      JARVISOS_PROOF_PYTHON, PLAYWRIGHT_MODULE.
-import { resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { openSync } from "node:fs";
+import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { assert, runProof } from "./single_body_cfd_common.mjs";
+import { assert } from "./single_body_cfd_common.mjs";
 
 const PROJECT = "Spec 518 Fluid Journey Proof";
 const COMPONENT = "Annular duct";
@@ -27,255 +33,590 @@ const MESH_BLOCKS = "16 16 16";
 const MEMORY_MB = 2048;
 const FIRST_END_TIME = "15";
 const RERUN_END_TIME = "25";
+const KILL_RUN_END_TIME = "500";
 const RUN_TIMEOUT_MS = 10 * 60_000;
 
-const evidence = process.argv[2] ? resolve(process.argv[2]) : "";
+if (process.argv.includes("--help")) {
+  console.log(
+    "JARVISOS_PROOF_REGISTRY=<registry.yaml> node e2e/518_fluid_journey_walk.mjs <evidence-dir> [<data-root-copy>]",
+  );
+  process.exit(0);
+}
 
-await runProof(
-  {
-    script: "518_fluid_journey_walk.mjs",
-    defaultPort: 8518,
-    tmpPrefix: "jarvisos-518-proof-",
-    about: {
-      spec: "518",
-      title: "Unified freeform Fluid journey: single start, tolerance policy, live state, side-by-side comparison, staleness, legacy deep links",
-      evidence_dir: evidence,
-    },
-  },
-  async ({ page, base, get, shot, step }) => {
-    let ids = {};
-    const compPath = () => `/workspaces/${ids.project}/design-versions/${ids.version}/components/${ids.component}`;
+const playwright = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
+const chromium = playwright.chromium ?? playwright.default.chromium;
+const root = resolve(new URL("../", import.meta.url).pathname);
+const backendDir = join(root, "backend");
+const python = process.env.JARVISOS_PROOF_PYTHON ?? join(backendDir, ".venv/bin/python");
+const port = Number(process.env.JARVISOS_PROOF_PORT ?? 8518);
+assert(Number.isInteger(port) && port > 0 && port <= 65535 && port !== 8000, "invalid proof port (port 8000 is refused)");
+assert(process.argv[2], "usage: 518_fluid_journey_walk.mjs <evidence-dir> [<data-root-copy>]");
 
-    const primaryNav = page.getByRole("navigation", { name: /Primary|Principale/ });
-    const stages = page.getByRole("navigation", { name: "Sezioni del progetto" });
-    const tree = page.getByRole("tree", { name: "Component model tree" });
-    const featureInspector = page.getByRole("region", { name: "Feature sequence" });
-    const lineage = page.getByLabel("Geometry lineage");
-    const journey = page.getByLabel("Percorso Fluido su forma libera");
-    const statusBanner = journey.getByRole("region", { name: "Stato della prova" });
-    const compareGrid = page.getByLabel("Confronto campi CFD 3D affiancati");
+const evidence = resolve(process.argv[2]);
+await mkdir(evidence, { recursive: true });
+const registry = join(evidence, "operator_registry.yaml");
+if (process.env.JARVISOS_PROOF_REGISTRY) {
+  await copyFile(process.env.JARVISOS_PROOF_REGISTRY, registry);
+} else {
+  const cfdEnv = process.env.JARVISOS_PROOF_CFD_ENV;
+  assert(
+    cfdEnv,
+    "set JARVISOS_PROOF_REGISTRY (operator registry YAML) or JARVISOS_PROOF_CFD_ENV (conda env with OpenFOAM v2412)",
+  );
+  const built = spawnSync(
+    python,
+    [join(root, "e2e/cfd_operator_registry.py"), "--env", cfdEnv, "--out", registry],
+    { cwd: backendDir, env: { ...process.env, PYTHONPATH: backendDir }, encoding: "utf8" },
+  );
+  assert(built.status === 0, `operator registry build failed: ${built.stderr}`);
+}
 
-    const openDesign = async () => {
-      const link = primaryNav.getByRole("link", { name: "Design", exact: true });
-      if (await link.count()) await link.click();
-    };
-    const openModelStage = async (label) => {
-      await stages.getByRole("button", { name: "Modello 3D", exact: true }).click();
-      await stages.getByRole("button", { name: label, exact: true }).click();
-    };
-    const waitRenderFrames = () =>
-      page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+const base = `http://127.0.0.1:${port}`;
+const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+const dirty = spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).stdout.trim();
+const summary = {
+  spec: "518",
+  title: "Unified freeform Fluid journey: single start, tolerance policy, transient omission, stop, live telemetry, automatic comparison, post-process currency, backend kill/restart, staleness, legacy deep links",
+  evidence_dir: evidence,
+  head,
+  worktree_dirty: Boolean(dirty),
+  browser: null,
+  started_at: new Date().toISOString(),
+  data_root: process.argv[3] ? "temporary copy of the given data root" : "fresh temporary JARVISOS_DATA_ROOT",
+  steps: [],
+  screenshots: [],
+  console_errors: [],
+  page_errors: [],
+  foreign_requests: [],
+  write_requests: [],
+  error_responses: [],
+};
 
-    const waitSequenceIdle = async (requestId) => {
-      const deadline = Date.now() + RUN_TIMEOUT_MS;
-      while (Date.now() < deadline) {
-        const state = await get(`${compPath()}/fluid-starts/latest?request_id=${encodeURIComponent(requestId)}`);
-        if (state && !state.active) return state;
-        await delay(1000);
-      }
-      throw new Error(`fluid sequence ${requestId} timed out`);
-    };
+await new Promise((ok, fail) => {
+  const probe = createServer()
+    .once("error", () => fail(new Error(`port ${port} is in use; refusing to use a foreign backend`)))
+    .once("listening", () => probe.close(ok))
+    .listen(port, "127.0.0.1");
+});
 
-    // 1. Clean profile at `/` -> create workspace -> open Design via visible controls.
-    await step("create_workspace_and_open_design_from_root", async () => {
-      await page.context().addInitScript(() => {
-        if (!("__proofInitialStorage" in window)) {
-          window.__proofInitialStorage = [localStorage.length, sessionStorage.length];
-        }
-      });
-      await page.goto(`${base}/`, { waitUntil: "networkidle" });
-      const storageCounts = await page.evaluate(() => window.__proofInitialStorage);
-      assert(storageCounts[0] === 0 && storageCounts[1] === 0, `expected clean storage on arrival, got ${storageCounts}`);
-      await page.getByLabel("Workspace name").fill(PROJECT);
-      await page.getByRole("button", { name: "Create workspace", exact: true }).click();
-      await primaryNav.waitFor();
-      await openDesign();
-      const projects = await get("/workspaces");
-      const project = projects.find((item) => item.name === PROJECT);
-      assert(project && projects.length === 1, "expected exactly the UI-created workspace");
-      const versions = await get(`/workspaces/${project.id}/design-versions`);
-      ids = { project: project.id, version: versions.active_version_id };
-      await shot("01-design-from-root");
-      return { project_id: ids.project, version_id: ids.version };
-    });
+const dataRoot = await mkdtemp(join(tmpdir(), "jarvisos-518-proof-"));
+if (process.argv[3]) await cp(resolve(process.argv[3]), dataRoot, { recursive: true });
+await mkdir(join(dataRoot, "host"), { recursive: true, mode: 0o700 });
+const env = {
+  ...process.env,
+  PYTHONPATH: backendDir,
+  JARVISOS_DATA_ROOT: dataRoot,
+  JARVISOS_BLUECAD_TOOL_REGISTRY: registry,
+  LANG: "C.UTF-8",
+  LC_ALL: "C.UTF-8",
+  XDG_STATE_HOME: join(dataRoot, "host"),
+  LOCALAPPDATA: join(dataRoot, "host"),
+};
+const init = spawnSync(python, ["-c", "from app.core.database import initialize_database; initialize_database()"], {
+  cwd: backendDir,
+  env,
+  encoding: "utf8",
+});
+assert(init.status === 0, `isolated database initialization failed: ${init.stderr}`);
 
-    // 2. Build two-body freeform CAD geometry (enclosure + internal obstacle).
-    await step("build_two_solid_cad_geometry", async () => {
-      await openModelStage("Geometria");
-      await page.getByLabel("Aggiungi un componente").fill(COMPONENT);
-      await page.getByRole("complementary", { name: "Model tree" }).getByRole("button", { name: "Aggiungi", exact: true }).click();
-      await tree.getByRole("treeitem", { name: new RegExp(`^${COMPONENT}\\b`) }).click();
-      const geomNode = tree.getByRole("treeitem", { name: /^Geometria\b/ });
-      if (await geomNode.count()) await geomNode.first().click();
-      await featureInspector.waitFor();
-      await lineage.getByText("No geometry yet").waitFor();
+const logFd = openSync(join(evidence, "backend.log"), "a");
+let server = null;
+const waitHealthy = async () => {
+  for (let i = 0; ; i++) {
+    assert(server && server.exitCode === null, "backend exited prematurely; see backend.log");
+    try {
+      if ((await fetch(`${base}/health`)).ok) return;
+    } catch {
+      /* starting */
+    }
+    assert(i < 120, "backend did not become healthy");
+    await delay(500);
+  }
+};
+const startBackend = async () => {
+  server = spawn(
+    python,
+    ["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", String(port)],
+    { cwd: backendDir, env, stdio: ["ignore", logFd, logFd] },
+  );
+  await waitHealthy();
+};
+const killAndRestartBackend = async () => {
+  assert(server && server.exitCode === null, "expected live backend before SIGKILL");
+  const killed = server;
+  killed.kill("SIGKILL");
+  for (let i = 0; i < 40 && killed.exitCode === null; i++) await delay(100);
+  await delay(500);
+  await startBackend();
+};
 
-      await featureInspector.getByRole("button", { name: "Add tube", exact: true }).click();
-      for (const [k, v] of Object.entries(ENCLOSURE)) await featureInspector.locator(`#feature-tube_run_1-${k}`).fill(v);
-      await featureInspector.getByRole("button", { name: "Add tube", exact: true }).click();
-      for (const [k, v] of Object.entries(BODY)) await featureInspector.locator(`#feature-tube_run_2-${k}`).fill(v);
-      await featureInspector.getByLabel("Placement tube_run_2").selectOption("free");
-      for (const [i, value] of BODY_PLACEMENT.entries()) {
-        await featureInspector.locator(`#placement-tube_run_2-${i}`).fill(value);
-      }
-      await featureInspector.getByRole("button", { name: "Rebuild geometry", exact: true }).click();
-      await lineage.getByText(/Feature history revision 1 /).waitFor({ timeout: 120_000 });
-      await page.getByRole("region", { name: "Component viewport" }).locator("canvas").waitFor({ timeout: 120_000 });
-      await page.getByText("Apro la geometria…").waitFor({ state: "hidden", timeout: 120_000 });
-      await waitRenderFrames();
-      const component = (await get(`/workspaces/${ids.project}/design-versions/${ids.version}/components`)).find(
-        (item) => item.name === COMPONENT,
+const get = async (path) => {
+  const response = await fetch(`${base}${path}`);
+  const body = await response.text();
+  assert(response.ok, `GET ${path} -> ${response.status}: ${body.slice(0, 300)}`);
+  return body ? JSON.parse(body) : null;
+};
+
+const hasResidualTargetKey = (obj) =>
+  Boolean(obj && typeof obj === "object" && Object.prototype.hasOwnProperty.call(obj, "residual_target"));
+
+let browser;
+let context;
+let failure = null;
+
+try {
+  await startBackend();
+  browser = await chromium.launch({ headless: true });
+  summary.browser = `chromium ${browser.version()}`;
+  context = await browser.newContext({ viewport: { width: 1600, height: 1100 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(30_000);
+  page.on("console", (message) => {
+    if (message.type() === "error") summary.console_errors.push(message.text());
+  });
+  page.on("pageerror", (error) => summary.page_errors.push(String(error)));
+  page.on("request", (request) => {
+    const url = request.url();
+    if (!url.startsWith(base) && !url.startsWith("data:") && !url.startsWith("blob:")) {
+      summary.foreign_requests.push(url);
+    }
+    if (!["GET", "HEAD", "OPTIONS"].includes(request.method())) {
+      summary.write_requests.push(`${request.method()} ${url.replace(base, "").split("?")[0]}`);
+    }
+  });
+  page.on("response", (response) => {
+    if (response.status() >= 400) {
+      summary.error_responses.push(
+        `${response.status()} ${response.request().method()} ${response.url().replace(base, "")}`,
       );
-      assert(component, "created component missing");
-      ids.component = component.id;
-      await shot("02-cad-two-solids");
-      return { component_id: component.id };
+    }
+  });
+
+  const shot = async (name, locator) => {
+    const file = join(evidence, `${String(summary.screenshots.length + 1).padStart(2, "0")}-${name}.png`);
+    await (locator ?? page).screenshot({ path: file });
+    summary.screenshots.push({
+      file: file.slice(evidence.length + 1),
+      sha256: createHash("sha256").update(await readFile(file)).digest("hex"),
     });
+  };
+  const step = async (name, run) => {
+    const began = Date.now();
+    try {
+      const detail = (await run()) ?? {};
+      summary.steps.push({ step: name, status: "pass", seconds: Math.round((Date.now() - began) / 1000), ...detail });
+    } catch (error) {
+      summary.steps.push({
+        step: name,
+        status: "fail",
+        seconds: Math.round((Date.now() - began) / 1000),
+        error: String(error).slice(0, 800),
+      });
+      await shot(`FAILED-${name.replace(/\W+/g, "-")}`).catch(() => {});
+      throw error;
+    }
+  };
 
-    // 3. Open Fluido directly (no redirect), edit native mesh/flow settings & check residual_target policy.
-    await step("open_fluid_and_check_residual_target_policy", async () => {
-      await openModelStage("Fluido");
-      await journey.waitFor({ timeout: 60_000 });
+  let ids = {};
+  const compPath = () => `/workspaces/${ids.project}/design-versions/${ids.version}/components/${ids.component}`;
 
-      const tolInput = journey.getByLabel("Numerics: residual_target", { exact: true });
-      await tolInput.waitFor({ timeout: 30_000 });
-      const initialTol = await tolInput.inputValue();
-      assert(initialTol === "0.0001", `expected prefilled residual_target 0.0001, got ${initialTol}`);
-      const journeyText = await journey.innerText();
-      assert(journeyText.includes("valore suggerito"), "residual_target default should be labelled valore suggerito");
+  const primaryNav = page.getByRole("navigation", { name: /Primary|Principale/ });
+  const stages = page.getByRole("navigation", { name: "Sezioni del progetto" });
+  const tree = page.getByRole("tree", { name: "Component model tree" });
+  const featureInspector = page.getByRole("region", { name: "Feature sequence" });
+  const lineage = page.getByLabel("Geometry lineage");
+  const journey = page.getByLabel("Percorso Fluido su forma libera");
+  const statusBanner = journey.getByRole("region", { name: "Stato della prova" });
+  const originBanner = journey.getByRole("region", { name: "Impostazioni esatte della prova di origine" });
+  const compareGrid = page.getByLabel("Confronto campi CFD 3D affiancati");
 
-      // Edit tolerance and endTime in steady mode
-      await tolInput.fill("0.00005");
-      await journey.getByLabel("Numerics: endTime", { exact: true }).fill(FIRST_END_TIME);
+  const openDesign = async () => {
+    const link = primaryNav.getByRole("link", { name: "Design", exact: true });
+    if (await link.count()) await link.click();
+  };
+  const openModelStage = async (label) => {
+    await stages.getByRole("button", { name: "Modello 3D", exact: true }).click();
+    await stages.getByRole("button", { name: label, exact: true }).click();
+  };
+  const waitRenderFrames = () =>
+    page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 
-      // Switch to twoPhaseEulerFoam -> residual_target replaced with inapplicable explanation
-      const solverSelect = journey.getByLabel("Solver: solver_mode", { exact: true });
-      await solverSelect.selectOption("twoPhaseEulerFoam");
-      await journey.getByText(/Non applicabile a twoPhaseEulerFoam/).waitFor({ timeout: 10_000 });
-      assert((await tolInput.count()) === 0, "residual_target input must be hidden for twoPhaseEulerFoam");
-      await shot("03-twophase-residual-inapplicable");
+  const waitSequenceIdle = async (requestId) => {
+    const deadline = Date.now() + RUN_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const state = await get(`${compPath()}/fluid-starts/latest?request_id=${encodeURIComponent(requestId)}`);
+      if (state && !state.active) return state;
+      await delay(1000);
+    }
+    throw new Error(`fluid sequence ${requestId} timed out`);
+  };
 
-      // Return to steady in the same open form -> prior edit and source are restored
-      await solverSelect.selectOption("simpleFoam");
-      await tolInput.waitFor({ timeout: 10_000 });
-      const restoredTol = await tolInput.inputValue();
-      assert(restoredTol === "0.00005", `expected restored residual_target 0.00005, got ${restoredTol}`);
+  const waitFlowRunning = async (requestId) => {
+    const deadline = Date.now() + RUN_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const state = await get(`${compPath()}/fluid-starts/latest?request_id=${encodeURIComponent(requestId)}`);
+      if (state && state.flow_run_id && state.flow_state === "running") return state;
+      if (state && !state.active) {
+        throw new Error(`expected running flow before backend kill, got terminal state: ${JSON.stringify(state)}`);
+      }
+      await delay(500);
+    }
+    throw new Error(`flow ${requestId} never reached running state`);
+  };
 
-      // Open Mesh fold and map the two enclosure end planes + native mesh settings
-      await journey.locator("summary", { hasText: "Mesh e mappatura facce" }).click();
-      const faces = await get(`${compPath()}/cfd-mesh/faces`);
-      assert(faces.solids.length === 2, `expected 2 solids, found ${faces.solids.length}`);
-      const planes = faces.solids
-        .flatMap((solid) => solid.faces.map((f) => ({ ...f, part: solid.part_id })))
-        .filter((face) => face.part === "tube_run_1" && /PLANE/i.test(face.type))
-        .sort((a, b) => a.center[0] - b.center[0]);
-      assert(planes.length === 2, `expected 2 enclosure end faces, found ${planes.length}`);
-      await journey.getByLabel(`Fluid role of face ${planes[0].id}`, { exact: true }).selectOption({ label: "Inlet" });
-      await journey.getByLabel(`Fluid role of face ${planes[1].id}`, { exact: true }).selectOption({ label: "Outlet" });
-      await journey.getByLabel("Impostazioni mesh: blocks", { exact: true }).fill(MESH_BLOCKS);
-      await journey.getByLabel("Limiti esecuzione mesh: memory_bytes", { exact: true }).fill(String(MEMORY_MB * 1024 * 1024));
-      await shot("04-fluid-ready-to-start");
-    });
-
-    // 4. One coordinated start -> live stage, elapsed, ETA, logs -> finish.
-    let firstRunId;
-    await step("single_start_live_progress_and_finish", async () => {
-      let sentBody = null;
-      const onRequest = (req) => {
-        if (req.method() === "POST" && req.url().endsWith("/fluid-starts")) {
-          try { sentBody = JSON.parse(req.postData() ?? "{}"); } catch { /* ignore */ }
-        }
-      };
-      page.on("request", onRequest);
-      try {
-        await journey.getByRole("button", { name: "Avvia la prova", exact: true }).click();
-        await statusBanner.waitFor({ timeout: 30_000 });
-        await shot("05-live-progress");
-
-        assert(sentBody && sentBody.request_id, "fluid-starts POST must include request_id");
-        assert(sentBody.flow?.values?.residual_target === 0.00005, "submitted steady payload must include edited residual_target");
-        assert(sentBody.flow?.sources?.residual_target === "user", "submitted steady payload must include user source for residual_target");
-
-        const bannerText = await statusBanner.innerText();
-        assert(
-          bannerText.includes("Passati:") && bannerText.includes("Tempo rimasto:"),
-          `live banner missing elapsed/ETA fields: ${bannerText}`,
-        );
-
-        const ended = await waitSequenceIdle(sentBody.request_id);
-        assert(ended.flow_state === "finished", `expected finished flow, got ${JSON.stringify(ended)}`);
-        firstRunId = ended.flow_run_id;
-        await page.reload();
-        await journey.waitFor({ timeout: 30_000 });
-        await shot("06-first-run-finished");
-        return { first_run_id: firstRunId, request_id: sentBody.request_id };
-      } finally {
-        page.off("request", onRequest);
+  // 1. Clean profile at `/` -> create workspace -> open Design via visible controls.
+  await step("create_workspace_and_open_design_from_root", async () => {
+    await page.context().addInitScript(() => {
+      if (!("__proofInitialStorage" in window)) {
+        window.__proofInitialStorage = [localStorage.length, sessionStorage.length];
       }
     });
+    await page.goto(`${base}/`, { waitUntil: "networkidle" });
+    const storageCounts = await page.evaluate(() => window.__proofInitialStorage);
+    assert(storageCounts[0] === 0 && storageCounts[1] === 0, `expected clean storage on arrival, got ${storageCounts}`);
+    await page.getByLabel("Workspace name").fill(PROJECT);
+    await page.getByRole("button", { name: "Create workspace", exact: true }).click();
+    await primaryNav.waitFor();
+    await openDesign();
+    const projects = await get("/workspaces");
+    const project = projects.find((item) => item.name === PROJECT);
+    assert(project && projects.length === 1, "expected exactly the UI-created workspace");
+    const versions = await get(`/workspaces/${project.id}/design-versions`);
+    ids = { project: project.id, version: versions.active_version_id };
+    await shot("01-design-from-root");
+    return { project_id: ids.project, version_id: ids.version };
+  });
 
-    // 5. Edit one value from the finished run, rerun, and verify side-by-side comparison on the part.
-    let secondRunId;
-    await step("edit_rerun_and_side_by_side_comparison", async () => {
-      const rerunBtn = page.getByRole("button", { name: "Modifica e rilancia", exact: true }).first();
-      await rerunBtn.waitFor({ timeout: 30_000 });
-      await rerunBtn.click();
-      await journey.getByLabel("Numerics: endTime", { exact: true }).fill(RERUN_END_TIME);
+  // 2. Build two-body freeform CAD geometry (enclosure + internal obstacle).
+  await step("build_two_solid_cad_geometry", async () => {
+    await openModelStage("Geometria");
+    await page.getByLabel("Aggiungi un componente").fill(COMPONENT);
+    await page.getByRole("complementary", { name: "Model tree" }).getByRole("button", { name: "Aggiungi", exact: true }).click();
+    await tree.getByRole("treeitem", { name: new RegExp(`^${COMPONENT}\\b`) }).click();
+    const geomNode = tree.getByRole("treeitem", { name: /^Geometria\b/ });
+    if (await geomNode.count()) await geomNode.first().click();
+    await featureInspector.waitFor();
+    await lineage.getByText("No geometry yet").waitFor();
 
-      const startPromise = page.waitForResponse(
+    await featureInspector.getByRole("button", { name: "Add tube", exact: true }).click();
+    for (const [k, v] of Object.entries(ENCLOSURE)) await featureInspector.locator(`#feature-tube_run_1-${k}`).fill(v);
+    await featureInspector.getByRole("button", { name: "Add tube", exact: true }).click();
+    for (const [k, v] of Object.entries(BODY)) await featureInspector.locator(`#feature-tube_run_2-${k}`).fill(v);
+    await featureInspector.getByLabel("Placement tube_run_2").selectOption("free");
+    for (const [i, value] of BODY_PLACEMENT.entries()) {
+      await featureInspector.locator(`#placement-tube_run_2-${i}`).fill(value);
+    }
+    await featureInspector.getByRole("button", { name: "Rebuild geometry", exact: true }).click();
+    await lineage.getByText(/Feature history revision 1 /).waitFor({ timeout: 120_000 });
+    await page.getByRole("region", { name: "Component viewport" }).locator("canvas").waitFor({ timeout: 120_000 });
+    await page.getByText("Apro la geometria…").waitFor({ state: "hidden", timeout: 120_000 });
+    await waitRenderFrames();
+    const component = (await get(`/workspaces/${ids.project}/design-versions/${ids.version}/components`)).find(
+      (item) => item.name === COMPONENT,
+    );
+    assert(component, "created component missing");
+    ids.component = component.id;
+    await shot("02-cad-two-solids");
+    return { component_id: component.id };
+  });
+
+  // 3. Open Fluido directly, check residual_target policy & restore edit after round-trip, map mesh.
+  await step("open_fluid_and_check_residual_target_policy", async () => {
+    await openModelStage("Fluido");
+    await journey.waitFor({ timeout: 60_000 });
+
+    const tolInput = journey.getByLabel("Numerics: residual_target", { exact: true });
+    await tolInput.waitFor({ timeout: 30_000 });
+    const initialTol = await tolInput.inputValue();
+    assert(initialTol === "0.0001", `expected prefilled residual_target 0.0001, got ${initialTol}`);
+    const journeyText = await journey.innerText();
+    assert(journeyText.includes("valore suggerito"), "residual_target default should be labelled valore suggerito");
+
+    await tolInput.fill("0.00005");
+    await journey.getByLabel("Numerics: endTime", { exact: true }).fill(FIRST_END_TIME);
+
+    // Switch to twoPhaseEulerFoam -> residual_target hidden with reason
+    const solverSelect = journey.getByLabel("Solver: solver_mode", { exact: true });
+    await solverSelect.selectOption("twoPhaseEulerFoam");
+    await journey.getByText(/Non applicabile a twoPhaseEulerFoam/).waitFor({ timeout: 10_000 });
+    assert((await tolInput.count()) === 0, "residual_target input must be hidden for twoPhaseEulerFoam");
+    await shot("03-twophase-residual-inapplicable");
+
+    // Return to steady in same open form -> prior edit restored
+    await solverSelect.selectOption("simpleFoam");
+    await tolInput.waitFor({ timeout: 10_000 });
+    assert((await tolInput.inputValue()) === "0.00005", "expected restored residual_target 0.00005");
+
+    // Map enclosure end faces + native mesh settings
+    await journey.locator("summary", { hasText: "Mesh e mappatura facce" }).click();
+    const faces = await get(`${compPath()}/cfd-mesh/faces`);
+    assert(faces.solids.length === 2, `expected 2 solids, found ${faces.solids.length}`);
+    const planes = faces.solids
+      .flatMap((solid) => solid.faces.map((f) => ({ ...f, part: solid.part_id })))
+      .filter((face) => face.part === "tube_run_1" && /PLANE/i.test(face.type))
+      .sort((a, b) => a.center[0] - b.center[0]);
+    assert(planes.length === 2, `expected 2 enclosure end faces, found ${planes.length}`);
+    await journey.getByLabel(`Fluid role of face ${planes[0].id}`, { exact: true }).selectOption({ label: "Inlet" });
+    await journey.getByLabel(`Fluid role of face ${planes[1].id}`, { exact: true }).selectOption({ label: "Outlet" });
+    await journey.getByLabel("Impostazioni mesh: blocks", { exact: true }).fill(MESH_BLOCKS);
+    await journey.getByLabel("Limiti esecuzione mesh: memory_bytes", { exact: true }).fill(String(MEMORY_MB * 1024 * 1024));
+    await shot("04-fluid-ready-to-start");
+  });
+
+  // 4. Submit twoPhaseEulerFoam, verify BOTH submitted and saved payloads omit residual_target key & source,
+  //    verify keep-last is NOT offered for twoPhaseEulerFoam, and exercise hard Stop.
+  await step("transient_payload_omits_residual_target_and_hard_stop", async () => {
+    const solverSelect = journey.getByLabel("Solver: solver_mode", { exact: true });
+    await solverSelect.selectOption("twoPhaseEulerFoam");
+    await journey.getByText(/Non applicabile a twoPhaseEulerFoam/).waitFor({ timeout: 10_000 });
+
+    let sentBody = null;
+    const onRequest = (req) => {
+      if (req.method() === "POST" && req.url().endsWith("/fluid-starts")) {
+        try { sentBody = JSON.parse(req.postData() ?? "{}"); } catch { /* ignore */ }
+      }
+    };
+    page.on("request", onRequest);
+    try {
+      const startResp = page.waitForResponse(
         (res) => res.request().method() === "POST" && res.url().endsWith("/fluid-starts"),
         { timeout: 30_000 },
       );
-      await journey.getByRole("button", { name: "Avvia nuova prova", exact: true }).click();
-      const started = await (await startPromise).json();
-      assert(started.source_run_id === firstRunId, `expected source_run_id ${firstRunId}, got ${started.source_run_id}`);
+      await journey.getByRole("button", { name: "Avvia la prova", exact: true }).click();
+      const started = await (await startResp).json();
 
+      assert(sentBody && sentBody.flow, "transient fluid-starts POST missing flow payload");
+      assert(!hasResidualTargetKey(sentBody.flow.values), "submitted transient values must omit residual_target");
+      assert(!hasResidualTargetKey(sentBody.flow.sources), "submitted transient sources must omit residual_target");
+
+      const savedState = await get(`${compPath()}/fluid-starts/latest?request_id=${encodeURIComponent(started.request_id)}`);
+      assert(savedState && savedState.requested?.flow, "saved transient state missing requested.flow");
+      assert(!hasResidualTargetKey(savedState.requested.flow.values), "saved transient requested.flow.values must omit residual_target");
+      assert(!hasResidualTargetKey(savedState.requested.flow.sources), "saved transient requested.flow.sources must omit residual_target");
+
+      if (savedState.active) {
+        await statusBanner.waitFor({ timeout: 15_000 });
+        assert(
+          (await statusBanner.getByRole("button", { name: "Ferma e tieni l'ultimo stato", exact: true }).count()) === 0,
+          "twoPhaseEulerFoam must not offer keep-last stop",
+        );
+        const stopBtn = statusBanner.getByRole("button", { name: "Ferma", exact: true });
+        if (await stopBtn.count()) {
+          await stopBtn.click();
+        }
+        await shot("05-twophase-hard-stop");
+      }
       const ended = await waitSequenceIdle(started.request_id);
-      assert(ended.flow_state === "finished", `expected finished rerun, got ${JSON.stringify(ended)}`);
-      secondRunId = ended.flow_run_id;
+      assert(["stopped", "failed", "interrupted", "finished"].includes(ended.flow_state ?? ended.mesh_state ?? ""), `unexpected ended transient state: ${JSON.stringify(ended)}`);
+      if (ended.flow_run_id) {
+        const flowRecord = await get(`${compPath()}/generic-cfd-runs/${encodeURIComponent(ended.flow_run_id)}`);
+        assert(!hasResidualTargetKey(flowRecord.settings?.values), "saved flow run values must omit residual_target");
+        assert(!hasResidualTargetKey(flowRecord.settings?.sources), "saved flow run sources must omit residual_target");
+      }
 
-      await page.goto(`${base}/design/project?stage=cfd&component=${encodeURIComponent(ids.component)}&node=results&compare=${encodeURIComponent(`${secondRunId},${firstRunId}`)}`);
-      await compareGrid.waitFor({ timeout: 30_000 });
-      const scaleText = await page.getByLabel("Scala comune e compatibilità").innerText();
-      assert(scaleText.includes("Scala comune") || scaleText.includes("non confrontabile"), `missing scale status: ${scaleText}`);
-      const compatText = await page.getByLabel("Compatibilità tra le due prove").innerText();
-      assert(compatText.includes("Geometria:") && compatText.includes("Mesh / griglia:"), `missing compatibility details: ${compatText}`);
-      await shot("07-side-by-side-comparison");
-      return { second_run_id: secondRunId };
-    });
+      // Return to simpleFoam -> prior residual_target edit restored
+      await solverSelect.selectOption("simpleFoam");
+      const tolInput = journey.getByLabel("Numerics: residual_target", { exact: true });
+      await tolInput.waitFor({ timeout: 10_000 });
+      assert((await tolInput.inputValue()) === "0.00005", "expected restored residual_target 0.00005 after transient check");
+      return { transient_request_id: started.request_id };
+    } finally {
+      page.off("request", onRequest);
+    }
+  });
 
-    // 6. Change geometry and verify older runs read as stale.
-    await step("geometry_edit_stales_older_runs", async () => {
-      await openModelStage("Geometria");
-      await tree.getByRole("treeitem", { name: /^Geometria\b/ }).click();
-      await featureInspector.locator("#feature-tube_run_1-length_mm").fill(CHANGED_LENGTH);
-      await featureInspector.getByRole("button", { name: "Rebuild geometry", exact: true }).click();
-      await lineage.getByText(/Feature history revision 2 /).waitFor({ timeout: 120_000 });
-      await page.goto(`${base}/design/project?stage=cfd&component=${encodeURIComponent(ids.component)}&node=results&compare=${encodeURIComponent(`${secondRunId},${firstRunId}`)}`);
-      await compareGrid.waitFor({ timeout: 30_000 });
-      const alerts = await compareGrid.getByRole("alert").allInnerTexts();
-      assert(alerts.some((text) => /Obsoleta/i.test(text)), `expected stale alert after geometry change, got: ${JSON.stringify(alerts)}`);
-      await shot("08-stale-after-geometry-edit");
-    });
-
-    // 7. Legacy deep links remain reachable with settings, sources, and evidence.
-    await step("legacy_deep_links_work", async () => {
-      await page.goto(`${base}/design/project?stage=cfd&component=${encodeURIComponent(ids.component)}&node=mesh`);
-      await page.getByRole("region", { name: "Mesh setup" }).waitFor({ timeout: 30_000 });
-      await page.goto(`${base}/design/project?stage=cfd&component=${encodeURIComponent(ids.component)}&node=physics&run=${encodeURIComponent(firstRunId)}`);
-      await page.getByRole("region", { name: "Generic CFD physics setup" }).waitFor({ timeout: 30_000 });
-      await page.goto(`${base}/design/project?stage=cfd&component=${encodeURIComponent(ids.component)}&node=studies`);
-      await journey.waitFor({ timeout: 30_000 });
-      await shot("09-legacy-deep-links-ok");
-    });
-
-    // Note: backend kill/restart during a live parallel flow is proven by the backend real-process tests
-    // (backend/tests/test_518_fluid_start.py and backend/tests/test_518_run_ownership.py); single_body_cfd_common.mjs
-    // owns a single backend process for the browser walk.
-    return {
-      first_run_id: firstRunId,
-      second_run_id: secondRunId,
-      note: "Coordinator runs real OpenFOAM proof and verifies backend kill/restart separately.",
+  // 5. One coordinated steady start -> observe live stage, residuals, elapsed, ETA, logs -> finish.
+  let firstRunId;
+  await step("single_start_live_progress_residuals_logs_and_finish", async () => {
+    let sentBody = null;
+    const onRequest = (req) => {
+      if (req.method() === "POST" && req.url().endsWith("/fluid-starts")) {
+        try { sentBody = JSON.parse(req.postData() ?? "{}"); } catch { /* ignore */ }
+      }
     };
-  },
-);
+    page.on("request", onRequest);
+    try {
+      await journey.getByRole("button", { name: "Avvia la prova", exact: true }).click();
+      await statusBanner.waitFor({ timeout: 30_000 });
+      assert(sentBody && sentBody.request_id, "fluid-starts POST must include request_id");
+      assert(sentBody.flow?.values?.residual_target === 0.00005, "submitted steady payload must include edited residual_target");
+      assert(sentBody.flow?.sources?.residual_target === "user", "submitted steady payload must include user source for residual_target");
+
+      // Observe live elapsed/ETA and watch for residuals or live logs while running
+      let sawResiduals = false;
+      let sawLogs = false;
+      let sawEtaOrEstimating = false;
+      const deadline = Date.now() + RUN_TIMEOUT_MS;
+      while (Date.now() < deadline) {
+        const text = await statusBanner.innerText().catch(() => "");
+        if (text.includes("Passati:") && text.includes("Tempo rimasto:")) sawEtaOrEstimating = true;
+        if (/Iterazione\s+\d+/.test(text)) sawResiduals = true;
+        if (await statusBanner.locator("pre.fluid-journey__log").count()) sawLogs = true;
+        const state = await get(`${compPath()}/fluid-starts/latest?request_id=${encodeURIComponent(sentBody.request_id)}`);
+        if (state && !state.active) {
+          assert(state.flow_state === "finished", `expected finished flow, got ${JSON.stringify(state)}`);
+          firstRunId = state.flow_run_id;
+          break;
+        }
+        await delay(750);
+      }
+      assert(firstRunId, "first steady run did not finish before timeout");
+      assert(sawEtaOrEstimating, "never observed live elapsed / ETA banner fields");
+      assert(sawResiduals || sawLogs, "never observed live residuals or live logs during steady run");
+      await shot("06-first-run-finished");
+      await page.reload();
+      await journey.waitFor({ timeout: 30_000 });
+      return { first_run_id: firstRunId, request_id: sentBody.request_id, sawResiduals, sawLogs };
+    } finally {
+      page.off("request", onRequest);
+    }
+  });
+
+  // 6. Edit & rerun -> verify exact settings (flow + mesh + post-process) shown before editing,
+  //    wait for UI polling to finish, and assert side-by-side comparison opens AUTOMATICALLY (no manual goto!).
+  let secondRunId;
+  await step("edit_rerun_and_automatic_side_by_side_comparison", async () => {
+    const rerunBtn = page.getByRole("button", { name: "Modifica e rilancia", exact: true }).first();
+    await rerunBtn.waitFor({ timeout: 30_000 });
+    await rerunBtn.click();
+
+    await originBanner.waitFor({ timeout: 30_000 });
+    const originText = await originBanner.innerText();
+    assert(
+      originText.includes("Flusso:") && originText.includes("Mesh") && originText.includes("Post-processo 3D:"),
+      `origin settings summary incomplete: ${originText}`,
+    );
+
+    await journey.getByLabel("Numerics: endTime", { exact: true }).fill(RERUN_END_TIME);
+    const startPromise = page.waitForResponse(
+      (res) => res.request().method() === "POST" && res.url().endsWith("/fluid-starts"),
+      { timeout: 30_000 },
+    );
+    await journey.getByRole("button", { name: "Avvia nuova prova", exact: true }).click();
+    const started = await (await startPromise).json();
+    assert(started.source_run_id === firstRunId, `expected source_run_id ${firstRunId}, got ${started.source_run_id}`);
+
+    // Do NOT navigate manually! Wait for the UI itself to open comparison automatically on completion.
+    await compareGrid.waitFor({ timeout: RUN_TIMEOUT_MS });
+    const ended = await get(`${compPath()}/fluid-starts/latest?request_id=${encodeURIComponent(started.request_id)}`);
+    assert(ended && ended.flow_state === "finished", `expected finished rerun, got ${JSON.stringify(ended)}`);
+    secondRunId = ended.flow_run_id;
+    assert(page.url().includes("compare="), `expected comparison URL parameter set automatically, got ${page.url()}`);
+
+    const scaleText = await page.getByLabel("Scala comune e compatibilità").innerText();
+    assert(scaleText.includes("Scala comune") || scaleText.includes("non confrontabile"), `missing scale status: ${scaleText}`);
+    const compatText = await page.getByLabel("Compatibilità tra le due prove").innerText();
+    assert(compatText.includes("Geometria:") && compatText.includes("Mesh / griglia:"), `missing compatibility details: ${compatText}`);
+    await shot("07-auto-side-by-side-comparison");
+    return { second_run_id: secondRunId, url: page.url() };
+  });
+
+  // 7. Post-process-only edit keeps the solve current (not stale).
+  await step("postprocess_only_edit_does_not_stale_solve", async () => {
+    const beforeSetup = await get(`${compPath()}/generic-cfd-postprocess-setup`);
+    await journey.locator("summary", { hasText: "Post-processo 3D (superfici e piani di taglio)" }).click();
+    await journey.getByRole("button", { name: "Aggiungi piano", exact: true }).click();
+    await journey.getByRole("button", { name: "Salva solo post-processo 3D", exact: true }).click();
+    await journey.getByText(/non diventa obsoleto/).waitFor({ timeout: 20_000 });
+    const afterSetup = await get(`${compPath()}/generic-cfd-postprocess-setup`);
+    assert(afterSetup.postprocess_setup_digest !== beforeSetup.postprocess_setup_digest, "expected post-process digest to change");
+
+    const runAfter = await get(`${compPath()}/generic-cfd-runs/${encodeURIComponent(secondRunId)}`);
+    const solveStaleReasons = (runAfter.stale_reasons ?? []).filter((r) =>
+      ["geometry_changed", "mesh_setup_changed", "setup_changed", "mesh_run_changed"].includes(r),
+    );
+    assert(solveStaleReasons.length === 0, `post-process-only edit must not stale the solve: ${JSON.stringify(runAfter.stale_reasons)}`);
+    await shot("08-postprocess-only-currency");
+  });
+
+  // 8. Browser-visible backend SIGKILL and restart during a live steady flow.
+  await step("backend_kill_restart_during_live_flow", async () => {
+    await journey.getByLabel("Numerics: endTime", { exact: true }).fill(KILL_RUN_END_TIME);
+    await journey.getByLabel("Numerics: residual_target", { exact: true }).fill("0.000000001");
+    const startPromise = page.waitForResponse(
+      (res) => res.request().method() === "POST" && res.url().endsWith("/fluid-starts"),
+      { timeout: 30_000 },
+    );
+    await journey.getByRole("button", { name: /Avvia( nuova)? prova/ }).click();
+    const started = await (await startPromise).json();
+
+    const liveState = await waitFlowRunning(started.request_id);
+    await shot("09-before-backend-sigkill");
+    await killAndRestartBackend();
+
+    const afterState = await get(`${compPath()}/fluid-starts/latest?request_id=${encodeURIComponent(started.request_id)}`);
+    assert(afterState && !afterState.active, `expected interrupted inactive state after restart, got ${JSON.stringify(afterState)}`);
+    assert(afterState.flow_state === "interrupted", `expected interrupted flow after SIGKILL/restart, got ${JSON.stringify(afterState)}`);
+    assert((afterState.holder_pids ?? []).length === 0, `expected no live holder_pids after restart, got ${JSON.stringify(afterState.holder_pids)}`);
+
+    await page.reload();
+    await journey.waitFor({ timeout: 30_000 });
+    await statusBanner.waitFor({ timeout: 30_000 });
+    const afterBanner = await statusBanner.innerText();
+    assert(/Fermato a:|interrupted/i.test(afterBanner), `expected truthful interrupted banner after reload, got: ${afterBanner}`);
+    await shot("10-after-backend-restart-interrupted");
+    return { interrupted_flow_id: liveState.flow_run_id };
+  });
+
+  // 9. Change geometry and verify older runs read as stale.
+  await step("geometry_edit_stales_older_runs", async () => {
+    await openModelStage("Geometria");
+    await tree.getByRole("treeitem", { name: /^Geometria\b/ }).click();
+    await featureInspector.locator("#feature-tube_run_1-length_mm").fill(CHANGED_LENGTH);
+    await featureInspector.getByRole("button", { name: "Rebuild geometry", exact: true }).click();
+    await lineage.getByText(/Feature history revision 2 /).waitFor({ timeout: 120_000 });
+    await page.goto(`${base}/design/project?stage=cfd&component=${encodeURIComponent(ids.component)}&node=results&compare=${encodeURIComponent(`${secondRunId},${firstRunId}`)}`);
+    await compareGrid.waitFor({ timeout: 30_000 });
+    const alerts = await compareGrid.getByRole("alert").allInnerTexts();
+    assert(alerts.some((text) => /Obsoleta/i.test(text)), `expected stale alert after geometry change, got: ${JSON.stringify(alerts)}`);
+    await shot("11-stale-after-geometry-edit");
+  });
+
+  // 10. Legacy deep links remain reachable with settings, sources, and evidence.
+  await step("legacy_deep_links_work", async () => {
+    await page.goto(`${base}/design/project?stage=cfd&component=${encodeURIComponent(ids.component)}&node=mesh`);
+    await page.getByRole("region", { name: "Mesh setup" }).waitFor({ timeout: 30_000 });
+    await page.goto(`${base}/design/project?stage=cfd&component=${encodeURIComponent(ids.component)}&node=physics&run=${encodeURIComponent(firstRunId)}`);
+    await page.getByRole("region", { name: "Generic CFD physics setup" }).waitFor({ timeout: 30_000 });
+    await page.goto(`${base}/design/project?stage=cfd&component=${encodeURIComponent(ids.component)}&node=studies`);
+    await journey.waitFor({ timeout: 30_000 });
+    await shot("12-legacy-deep-links-ok");
+  });
+
+  assert(
+    summary.page_errors.length === 0 && summary.foreign_requests.length === 0,
+    `page errors or external requests: ${JSON.stringify({ page: summary.page_errors, foreign: summary.foreign_requests })}`,
+  );
+  const serverErrors = summary.error_responses.filter((line) => /^5\d\d /.test(line));
+  assert(serverErrors.length === 0, `HTTP 5xx responses: ${JSON.stringify(serverErrors)}`);
+} catch (error) {
+  failure = error;
+  summary.failure = String(error?.stack ?? error);
+} finally {
+  await context?.close().catch(() => {});
+  await browser?.close().catch(() => {});
+  if (server && server.exitCode === null) {
+    server.kill("SIGTERM");
+    for (let i = 0; i < 40 && server.exitCode === null; i++) await delay(250);
+  }
+  await rm(dataRoot, { recursive: true, force: true });
+  summary.finished_at = new Date().toISOString();
+  summary.passed = !failure && summary.steps.length > 0 && summary.steps.every((item) => item.status === "pass");
+  await writeFile(join(evidence, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);
+  console.log(
+    JSON.stringify(
+      {
+        evidence,
+        passed: summary.passed,
+        steps: summary.steps.map((item) => `${item.status} ${item.step} ${item.seconds}s`),
+      },
+      null,
+      2,
+    ),
+  );
+}
+
+if (failure) {
+  console.error(failure);
+  process.exit(1);
+}

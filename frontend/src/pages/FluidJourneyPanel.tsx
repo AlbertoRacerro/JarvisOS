@@ -8,6 +8,7 @@ import {
   getComponentGenericCfdSchema,
   getComponentGenericCfdSetup,
   getComponentMeshFaces,
+  getComponentMeshRun,
   getComponentMeshSchema,
   getComponentMeshSetup,
   listComponentGenericCfdRuns,
@@ -17,6 +18,7 @@ import {
   startComponentFluid,
   stopComponentFluid,
   type DesignComponent,
+  type FluidStartRequest,
   type FluidStartState,
   type GenericCfdPostprocessSchema,
   type GenericCfdPostprocessSetup,
@@ -26,8 +28,10 @@ import {
   type MeshFaces,
   type MeshRole,
   type MeshRun,
+  type MeshRunDetail,
   type MeshSchema,
   type MeshSetup,
+  type Sourced,
 } from "../api/designProject";
 import { Empty } from "../components/design/DesignStatus";
 import { readableProse } from "../components/design/designText";
@@ -71,13 +75,25 @@ import {
 import { applyEvents, emptyConsole, type ConsoleState } from "./cfdRunConsole";
 import {
   RESIDUAL_TARGET_INAPPLICABLE_REASON,
+  buildContinueFluidStartPayload,
   buildFluidStartPayload,
-  canonicalJson,
+  buildOriginSettingsSnapshot,
+  clearPendingFluidStart,
+  fluidPayloadFingerprint,
+  fluidPendingStorageKey,
   fluidStageLabel,
   fluidStopCapabilities,
+  formatMeshMappingSummary,
+  isDefinitiveStartRefusal,
   isResidualTargetApplicable,
+  readPendingFluidStart,
   resolveFluidRequestId,
+  restoreDraftsFromPendingPayload,
   transientTimeLeft,
+  writePendingFluidStart,
+  type OriginSettingsSnapshot,
+  type PendingFluidStart,
+  type StorageLike,
   type TransientProgressPoint,
 } from "./fluidJourney";
 import { shortDigest } from "./studyTemplateForm";
@@ -98,6 +114,35 @@ type Props = Readonly<{
 
 const POLL_MS = 1500;
 const TABLE_SCROLL = { overflowX: "auto", overflowWrap: "normal" } as const;
+const getSessionStorage = (): StorageLike | null => {
+  try {
+    return typeof window !== "undefined" && window.sessionStorage ? window.sessionStorage : null;
+  } catch {
+    return null;
+  }
+};
+const formatSourcedValue = (value: unknown): string => {
+  if (Array.isArray(value) && value.some((item) => item && typeof item === "object")) {
+    return value
+      .map((item) => {
+        if (item && typeof item === "object" && "name" in item && "point_m" in item && "normal" in item) {
+          const plane = item as { name: unknown; point_m: unknown; normal: unknown };
+          return `${String(plane.name)} (p=${valueText(plane.point_m)}, n=${valueText(plane.normal)})`;
+        }
+        return JSON.stringify(item);
+      })
+      .join("; ");
+  }
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? JSON.stringify(value)
+    : valueText(value);
+};
+const formatSourcedList = (part: Sourced | null | undefined): string => {
+  if (!part || !part.values || typeof part.values !== "object") return "";
+  return Object.entries(part.values)
+    .map(([k, v]) => `${k}=${formatSourcedValue(v)} (${part.sources?.[k] ?? "default"})`)
+    .join(", ");
+};
 const nextPlaneName = (planes: readonly { name: string }[]): string => {
   const used = new Set(planes.map((plane) => plane.name.trim()));
   let idx = 1;
@@ -138,17 +183,37 @@ export default function FluidJourneyPanel({
   const [ppDraft, setPpDraft] = useState<PostprocessDraft | null>(null);
 
   const [sourceRunId, setSourceRunId] = useState<string | null>(null);
+  const [originSnapshot, setOriginSnapshot] = useState<OriginSettingsSnapshot | null>(null);
+  const [originLoading, setOriginLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<Refusal | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [ppBusy, setPpBusy] = useState(false);
 
-  // Coordinated start state + idempotent request tracking
+  // Coordinated start state + idempotent request tracking (persisted across reloads/remounts)
+  const storageKey = useMemo(
+    () => fluidPendingStorageKey(projectId, versionId, componentId),
+    [projectId, versionId, componentId],
+  );
   const [fluidState, setFluidState] = useState<FluidStartState | null>(null);
+  const [pendingStart, setPendingStart] = useState<PendingFluidStart | null>(null);
   const pendingRequestRef = useRef<{ requestId: string; fingerprint: string } | null>(null);
   const completedRequestRef = useRef<string | null>(null);
+  const inFlightRef = useRef(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const savePending = useCallback((next: PendingFluidStart) => {
+    pendingRequestRef.current = { requestId: next.requestId, fingerprint: next.fingerprint };
+    setPendingStart(next);
+    writePendingFluidStart(getSessionStorage(), storageKey, next);
+  }, [storageKey]);
+
+  const clearPending = useCallback(() => {
+    pendingRequestRef.current = null;
+    setPendingStart(null);
+    clearPendingFluidStart(getSessionStorage(), storageKey);
+  }, [storageKey]);
 
   // Live telemetry (steady residual history + transient progress points + logs)
   const [flowFollow, setFlowFollow] = useState<Follow>(() => noFollow(null));
@@ -161,6 +226,7 @@ export default function FluidJourneyPanel({
   // Initial load
   const loadAll = useCallback(async () => {
     setLoadError(null);
+    const storedPending = readPendingFluidStart(getSessionStorage(), storageKey);
     try {
       const [
         loadedFaces,
@@ -171,6 +237,7 @@ export default function FluidJourneyPanel({
         loadedFlowSetup,
         loadedPpSchema,
         loadedPpSetup,
+        pendingFluidCheck,
         loadedFluidState,
         loadedGenericRuns,
       ] = await Promise.all([
@@ -182,6 +249,11 @@ export default function FluidJourneyPanel({
         getComponentGenericCfdSetup(projectId, versionId, componentId),
         getComponentGenericCfdPostprocessSchema(projectId, versionId, componentId).catch(() => null),
         getComponentGenericCfdPostprocessSetup(projectId, versionId, componentId).catch(() => null),
+        storedPending
+          ? getComponentFluidStart(projectId, versionId, componentId, storedPending.requestId)
+              .then((state) => ({ ok: true as const, state }))
+              .catch(() => ({ ok: false as const, state: null }))
+          : Promise.resolve({ ok: true as const, state: null }),
         getComponentFluidStart(projectId, versionId, componentId).catch(() => null),
         listComponentGenericCfdRuns(projectId, versionId, componentId).catch(() => [] as GenericCfdRun[]),
       ]);
@@ -189,40 +261,145 @@ export default function FluidJourneyPanel({
       setFaces(loadedFaces);
       setMeshSchema(loadedMeshSchema);
       setSavedMesh(loadedMeshSetup);
-      setMeshDraft(meshDraftFrom(loadedFaces, loadedMeshSchema, loadedMeshSetup));
       setMeshRuns(loadedMeshRuns);
       setRawFlowSchema(loadedFlowSchema);
       setSavedFlow(loadedFlowSetup);
       const effectiveSchema = schemaForSetup(loadedFlowSchema, loadedFlowSetup);
-      setFlowDraft(flowDraftFrom(effectiveSchema, loadedFlowSetup, loadedMeshRuns));
       setPpSchema(loadedPpSchema);
       setSavedPp(loadedPpSetup);
-      if (loadedPpSetup) setPpDraft(postprocessDraftFrom(loadedPpSetup));
-      setFluidState(loadedFluidState);
-      if (loadedFluidState?.active) {
-        pendingRequestRef.current = { requestId: loadedFluidState.request_id, fingerprint: "" };
+
+      let nextMeshDraft = meshDraftFrom(loadedFaces, loadedMeshSchema, loadedMeshSetup);
+      let nextFlowDraft = flowDraftFrom(effectiveSchema, loadedFlowSetup, loadedMeshRuns);
+      let nextPpDraft = loadedPpSetup ? postprocessDraftFrom(loadedPpSetup) : null;
+      let resolvedFluidState = loadedFluidState;
+
+      if (storedPending) {
+        if (pendingFluidCheck.ok && pendingFluidCheck.state) {
+          resolvedFluidState = pendingFluidCheck.state;
+          if (pendingFluidCheck.state.active) {
+            pendingRequestRef.current = {
+              requestId: storedPending.requestId,
+              fingerprint: storedPending.fingerprint,
+            };
+            setPendingStart(storedPending);
+          } else {
+            clearPending();
+            const terminalState = pendingFluidCheck.state;
+            setNotice(
+              `Richiesta precedente ${terminalState.request_id.slice(0, 12)} già ricevuta dal backend (${fluidStageLabel(terminalState)}).`,
+            );
+            if (
+              terminalState.flow_run_id
+              && terminalState.flow_state === "finished"
+              && completedRequestRef.current !== terminalState.request_id
+            ) {
+              completedRequestRef.current = terminalState.request_id;
+              onCompareGeneric(
+                terminalState.source_run_id
+                  ? [terminalState.flow_run_id, terminalState.source_run_id]
+                  : [terminalState.flow_run_id],
+              );
+            }
+          }
+        } else {
+          // Response was lost and backend has not confirmed receipt yet: preserve exact pending payload & drafts.
+          pendingRequestRef.current = {
+            requestId: storedPending.requestId,
+            fingerprint: storedPending.fingerprint,
+          };
+          setPendingStart(storedPending);
+          const restored = restoreDraftsFromPendingPayload({
+            payload: storedPending.payload,
+            faces: loadedFaces,
+            meshSchema: loadedMeshSchema,
+            flowSchema: effectiveSchema,
+            meshRuns: loadedMeshRuns,
+          });
+          nextMeshDraft = restored.meshDraft;
+          nextFlowDraft = restored.flowDraft;
+          if (restored.ppDraft) nextPpDraft = restored.ppDraft;
+          if (restored.sourceRunId) setSourceRunId(restored.sourceRunId);
+          setNotice(
+            pendingFluidCheck.ok
+              ? `Richiesta precedente ${storedPending.requestId.slice(0, 12)} non ancora confermata dal backend: i parametri inviati sono stati mantenuti. Riprova per evitare duplicati.`
+              : `Impossibile verificare la richiesta precedente ${storedPending.requestId.slice(0, 12)}: i parametri inviati sono stati mantenuti per un nuovo tentativo sicuro.`,
+          );
+        }
+      } else {
+        pendingRequestRef.current = null;
+        setPendingStart(null);
       }
+
+      setMeshDraft(nextMeshDraft);
+      setFlowDraft(nextFlowDraft);
+      if (nextPpDraft) setPpDraft(nextPpDraft);
+      setFluidState(resolvedFluidState);
       onGenericRunsChange(loadedGenericRuns);
     } catch (cause) {
       if (alive.current) {
         setLoadError(refusalOf(cause, "Impossibile caricare i parametri della prova di flusso.").text);
       }
     }
-  }, [projectId, versionId, componentId, onGenericRunsChange]);
+  }, [projectId, versionId, componentId, storageKey, clearPending, onCompareGeneric, onGenericRunsChange]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
-  // Apply Edit & Rerun requested from either side-by-side result card
+  // Apply Edit & Rerun requested from either side-by-side result card: load flow, mesh AND post-process settings.
   useEffect(() => {
-    if (!editRun || !flowSchema) return;
-    setFlowDraft(flowDraftFromRun(flowSchema, editRun, meshRuns));
-    setSourceRunId(editRun.run_id);
+    if (!editRun || !faces || !meshSchema || !flowSchema) return;
+    let cancelled = false;
+    setOriginLoading(true);
     setActionError(null);
-    setNotice(`Impostazioni caricate dalla prova ${editRun.run_id.slice(0, 8)}. Modifica i valori e avvia una nuova prova.`);
-    onEditRunConsumed();
-  }, [editRun, flowSchema, meshRuns, onEditRunConsumed]);
+    const runToLoad = editRun;
+    const loadOrigin = async () => {
+      let meshDetail: MeshRunDetail | null = null;
+      let meshLoadError: string | null = null;
+      if (runToLoad.mesh_run_id) {
+        try {
+          meshDetail = await getComponentMeshRun(projectId, versionId, componentId, runToLoad.mesh_run_id);
+        } catch (cause) {
+          meshLoadError = refusalOf(cause, "Lettura setup.json mesh fallita.").text;
+        }
+      }
+      if (cancelled || !alive.current) return;
+      const snapshot = buildOriginSettingsSnapshot({
+        run: runToLoad,
+        meshDetail,
+        meshLoadError,
+        faces,
+        meshSchema,
+        flowSchema,
+        meshRuns,
+      });
+      if (snapshot.flowDraft) setFlowDraft(snapshot.flowDraft);
+      if (snapshot.meshDraft) setMeshDraft(snapshot.meshDraft);
+      if (snapshot.ppDraft) setPpDraft(snapshot.ppDraft);
+      setSourceRunId(runToLoad.run_id);
+      setOriginSnapshot(snapshot);
+      if (snapshot.blockingErrors.length > 0) {
+        setNotice(null);
+        setActionError({
+          text: `Impostazioni esatte incomplete per la prova ${runToLoad.run_id.slice(0, 8)}: ${snapshot.blockingErrors.join(" ")}`,
+          faces: [],
+          roles: [],
+        });
+      } else {
+        setNotice(
+          snapshot.warnings.length > 0
+            ? `Impostazioni esatte caricate dalla prova ${runToLoad.run_id.slice(0, 8)} con avvisi: verifica prima di avviare.`
+            : `Impostazioni esatte (flusso, mesh e post-processo 3D) caricate dalla prova ${runToLoad.run_id.slice(0, 8)}. Modifica i valori e avvia una nuova prova.`,
+        );
+      }
+      setOriginLoading(false);
+      onEditRunConsumed();
+    };
+    void loadOrigin();
+    return () => {
+      cancelled = true;
+    };
+  }, [editRun, faces, meshSchema, flowSchema, meshRuns, projectId, versionId, componentId, onEditRunConsumed]);
 
   // Poll active sequence state
   useEffect(() => {
@@ -241,7 +418,7 @@ export default function FluidJourneyPanel({
         if (nextState) {
           setFluidState(nextState);
           if (!nextState.active) {
-            pendingRequestRef.current = null;
+            clearPending();
             if (completedRequestRef.current !== nextState.request_id) {
               completedRequestRef.current = nextState.request_id;
               if (nextState.flow_run_id && nextState.flow_state === "finished") {
@@ -262,7 +439,7 @@ export default function FluidJourneyPanel({
       window.clearInterval(clock);
       window.clearInterval(timer);
     };
-  }, [fluidState?.active, fluidState?.request_id, projectId, versionId, componentId, onGenericRunsChange, onCompareGeneric, onSaved]);
+  }, [fluidState?.active, fluidState?.request_id, projectId, versionId, componentId, clearPending, onGenericRunsChange, onCompareGeneric, onSaved]);
 
   // Poll mesh run events while running/inspecting
   const activeMeshRunId = fluidState?.mesh_run_id ?? null;
@@ -330,11 +507,18 @@ export default function FluidJourneyPanel({
   const flowSections = useMemo(() => (flowSchema ? sectionsForSolver(flowSchema, effectiveFlow.solver_mode) : []), [flowSchema, effectiveFlow.solver_mode]);
   const domain = useMemo(() => meshDomain(savedMesh), [savedMesh]);
   const ppSavedDraft = useMemo(() => (savedPp ? postprocessDraftFrom(savedPp) : null), [savedPp]);
-  const ppDirty = !!(ppDraft && ppSavedDraft && postprocessDraftDiffers(ppDraft, ppSavedDraft));
+  const ppDirty = !!(
+    ppDraft && ppSavedDraft && (
+      postprocessDraftDiffers(ppDraft, ppSavedDraft)
+      || ppDraft.surfacesSource !== ppSavedDraft.surfacesSource
+      || ppDraft.planesSource !== ppSavedDraft.planesSource
+    )
+  );
   const ppProblems = useMemo(
     () => (ppDraft ? postprocessDraftProblems(ppDraft, ppSchema?.settings?.cutting_planes?.max_items ?? 6) : []),
     [ppDraft, ppSchema],
   );
+  const originBlocked = Boolean(originSnapshot && originSnapshot.blockingErrors.length > 0);
   const wallConflict = !!(flowSchema && flowDraft && isothermalWallConflict(flowSchema, flowDraft, domain === "body"));
 
   const editMeshPart = (part: "settings" | "limits" | "bands") => (name: string, text: string) =>
@@ -342,78 +526,106 @@ export default function FluidJourneyPanel({
   const setMeshRole = (faceId: string, role: MeshRole) =>
     setMeshDraft((cur) => cur && ({ ...cur, roles: { ...cur.roles, [faceId]: role } }));
 
-  const startFluid = async (options?: { useRequestedFlow?: boolean }) => {
-    if (!faces || !meshSchema || !meshDraft || !flowSchema || !flowDraft) return;
-    if (meshProblems.length || ppProblems.length) return;
+  const submitFluidPayload = async (payload: FluidStartRequest, fingerprint: string) => {
+    const pending: PendingFluidStart = {
+      requestId: payload.request_id,
+      fingerprint,
+      payload,
+      createdAt: new Date().toISOString(),
+    };
+    savePending(pending);
+    const nextState = await startComponentFluid(projectId, versionId, componentId, payload);
+    if (!alive.current) return;
+    setFluidState(nextState);
+    if (!nextState.active) {
+      clearPending();
+      if (nextState.failed_step) {
+        setActionError({ text: `${nextState.failed_step}: ${nextState.reason ?? "rifiutato"}`, code: nextState.code ?? undefined, faces: [], roles: [] });
+      } else if (nextState.flow_run_id && nextState.flow_state === "finished") {
+        onCompareGeneric(nextState.source_run_id ? [nextState.flow_run_id, nextState.source_run_id] : [nextState.flow_run_id]);
+      }
+    } else if (nextState.request_id !== payload.request_id) {
+      // Backend returned a pre-existing active sequence instead of accepting this new request_id.
+      clearPending();
+    }
+    await onSaved();
+  };
+
+  const retryPendingStart = async () => {
+    if (!pendingStart || inFlightRef.current) return;
+    inFlightRef.current = true;
     setActionError(null);
     setNotice(null);
     setBusy(true);
     try {
-      const ppPayload = ppDirty && ppDraft ? postprocessPayload(ppDraft).settings : undefined;
-      const baseFlowDraft =
-        options?.useRequestedFlow && fluidState?.requested?.flow
-          ? flowDraftFromRun(
-              flowSchema,
-              {
-                run_id: "",
-                component_id: componentId,
-                kind: "generic_flow",
-                state: "finished",
-                live: false,
-                solver_mode: String(fluidState.requested.flow.values?.solver_mode ?? "simpleFoam"),
-                settings: fluidState.requested.flow,
-                setup_digest: "",
-                mesh_run_id: fluidState.mesh_run_id ?? "",
-                candidate_digest: "",
-                mesh_setup_digest: "",
-                source: "user",
-                queued_at: "",
-                stale: false,
-                stale_reasons: [],
-                qualifies_publication: false,
-                authority: "",
-              },
-              meshRuns,
-            )
-          : flowDraft;
-      const fingerprint = canonicalJson({
-        mesh: meshDraft,
-        flow: baseFlowDraft.settings,
-        postprocess: ppPayload ?? null,
-        sourceRunId: options?.useRequestedFlow ? fluidState?.source_run_id ?? null : sourceRunId,
-        expectedRevision: component.revision,
-      });
-      const req = resolveFluidRequestId(pendingRequestRef.current, fingerprint);
-      pendingRequestRef.current = req;
-      const payload = buildFluidStartPayload({
-        requestId: req.requestId,
-        meshDraft,
-        faces,
-        meshSchema,
-        flowDraft: baseFlowDraft,
-        flowSchema,
-        postprocess: ppPayload,
-        sourceRunId: options?.useRequestedFlow ? fluidState?.source_run_id ?? null : sourceRunId,
-        expectedRevision: component.revision,
-        expectedActiveVersionId: versionId,
-      });
-      const nextState = await startComponentFluid(projectId, versionId, componentId, payload);
-      if (!alive.current) return;
-      setFluidState(nextState);
-      if (!nextState.active) {
-        pendingRequestRef.current = null;
-        if (nextState.failed_step) {
-          setActionError({ text: `${nextState.failed_step}: ${nextState.reason ?? "rifiutato"}`, code: nextState.code ?? undefined, faces: [], roles: [] });
-        } else if (nextState.flow_run_id && nextState.flow_state === "finished") {
-          onCompareGeneric(nextState.source_run_id ? [nextState.flow_run_id, nextState.source_run_id] : [nextState.flow_run_id]);
-        }
-      }
-      await onSaved();
+      await submitFluidPayload(pendingStart.payload, pendingStart.fingerprint);
     } catch (cause) {
+      if (isDefinitiveStartRefusal(cause)) {
+        clearPending();
+      }
+      if (alive.current) {
+        setActionError(refusalOf(cause, "Ripetizione della richiesta di avvio rifiutata."));
+      }
+    } finally {
+      inFlightRef.current = false;
+      if (alive.current) setBusy(false);
+    }
+  };
+
+  const startFluid = async (options?: { useRequestedFlow?: boolean }) => {
+    if (!faces || !meshSchema || !meshDraft || !flowSchema || !flowDraft) return;
+    if (inFlightRef.current) return;
+    if (!options?.useRequestedFlow && (meshProblems.length || ppProblems.length || originBlocked)) return;
+    inFlightRef.current = true;
+    setActionError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      let draftPayload: FluidStartRequest;
+      if (options?.useRequestedFlow && fluidState) {
+        const cont = buildContinueFluidStartPayload({
+          requestId: "placeholder_id",
+          fluidState,
+          savedMesh,
+          meshDraft,
+          faces,
+          meshSchema,
+          expectedRevision: component.revision,
+          expectedActiveVersionId: versionId,
+        });
+        if (!cont.ok) {
+          setActionError({ text: cont.error, faces: [], roles: [] });
+          return;
+        }
+        draftPayload = cont.payload;
+      } else {
+        const ppPayload = ppDirty && ppDraft ? postprocessPayload(ppDraft).settings : undefined;
+        draftPayload = buildFluidStartPayload({
+          requestId: "placeholder_id",
+          meshDraft,
+          faces,
+          meshSchema,
+          flowDraft,
+          flowSchema,
+          postprocess: ppPayload,
+          sourceRunId,
+          expectedRevision: component.revision,
+          expectedActiveVersionId: versionId,
+        });
+      }
+      const fingerprint = fluidPayloadFingerprint(draftPayload);
+      const req = resolveFluidRequestId(pendingRequestRef.current, fingerprint);
+      const payload: FluidStartRequest = { ...draftPayload, request_id: req.requestId };
+      await submitFluidPayload(payload, req.fingerprint);
+    } catch (cause) {
+      if (isDefinitiveStartRefusal(cause)) {
+        clearPending();
+      }
       if (alive.current) {
         setActionError(refusalOf(cause, "Avvio della prova di flusso rifiutato."));
       }
     } finally {
+      inFlightRef.current = false;
       if (alive.current) setBusy(false);
     }
   };
@@ -516,6 +728,69 @@ export default function FluidJourneyPanel({
       {actionError ? <p role="alert" className="fluid-journey__banner fluid-journey__banner--error">{actionError.text}</p> : null}
       {notice ? <p role="status" className="fluid-journey__meta">{notice}</p> : null}
 
+      {pendingStart && !fluidState?.active ? (
+        <section aria-label="Richiesta in attesa di conferma" className="fluid-journey__banner fluid-journey__banner--warn">
+          <strong>Richiesta di avvio non ancora confermata</strong>
+          <p className="fluid-journey__meta">
+            Identità: <code>{pendingStart.requestId}</code>. I parametri originali sono stati salvati per evitare doppi avvii dopo una risposta persa o un ricaricamento.
+          </p>
+          <div className="fluid-journey__actions">
+            <button type="button" disabled={busy || Boolean(ownedElsewhere)} onClick={() => void retryPendingStart()}>
+              Riprova invio
+            </button>
+            <button type="button" disabled={busy} onClick={() => { clearPending(); setNotice("Richiesta in attesa scartata: il prossimo avvio creerà una nuova prova."); }}>
+              Scarta richiesta
+            </button>
+          </div>
+        </section>
+      ) : null}
+
+      {originLoading ? (
+        <p role="status" className="fluid-journey__meta">Carico impostazioni esatte (flusso, mesh e post-processo 3D) della prova di origine…</p>
+      ) : null}
+
+      {originSnapshot ? (
+        <section
+          aria-label="Impostazioni esatte della prova di origine"
+          className={`fluid-journey__banner${originSnapshot.blockingErrors.length ? " fluid-journey__banner--error" : originSnapshot.warnings.length ? " fluid-journey__banner--warn" : ""}`}
+        >
+          <strong>Prova di origine: {originSnapshot.runId.slice(0, 8)}</strong>
+          {originSnapshot.blockingErrors.map((err) => (
+            <p key={err} role="alert" className="fluid-journey__meta">{err}</p>
+          ))}
+          {originSnapshot.warnings.map((warn) => (
+            <p key={warn} role="status" className="fluid-journey__meta">{warn}</p>
+          ))}
+          <details open={originSnapshot.blockingErrors.length > 0 || originSnapshot.mappingDigestMismatch}>
+            <summary>Riepilogo impostazioni e fonti caricate (flusso, mesh, post-processo 3D)</summary>
+            <p className="fluid-journey__meta">
+              <strong>Flusso:</strong>{" "}
+              {originSnapshot.flow ? (formatSourcedList(originSnapshot.flow) || "tutti i valori di default") : "non disponibile"}
+            </p>
+            <p className="fluid-journey__meta">
+              <strong>Mesh ({originSnapshot.meshRunId?.slice(0, 8) ?? "n/d"}):</strong>{" "}
+              {originSnapshot.mesh ? (
+                <>
+                  impostazioni: {formatSourcedList(originSnapshot.mesh.settings) || "default"} ·{" "}
+                  limiti: {formatSourcedList(originSnapshot.mesh.limits) || "default"} ·{" "}
+                  bande: {formatSourcedList(originSnapshot.mesh.bands) || "default"} ·{" "}
+                  locationInMesh: {originSnapshot.mesh.location?.point ? `${valueText(originSnapshot.mesh.location.point)} (${originSnapshot.mesh.location.source})` : "automatico"}
+                </>
+              ) : "non disponibile"}
+            </p>
+            {originSnapshot.mesh?.mapping ? (
+              <p className="fluid-journey__meta">
+                <strong>Mappatura facce origine:</strong> {formatMeshMappingSummary(originSnapshot.mesh.mapping).join(" · ")}
+              </p>
+            ) : null}
+            <p className="fluid-journey__meta">
+              <strong>Post-processo 3D:</strong>{" "}
+              {originSnapshot.postprocess ? (formatSourcedList(originSnapshot.postprocess) || "tutti i valori di default") : "non disponibile"}
+            </p>
+          </details>
+        </section>
+      ) : null}
+
       {fluidState ? (
         <section
           aria-label="Stato della prova"
@@ -553,10 +828,22 @@ export default function FluidJourneyPanel({
               <span className="fluid-journey__meta">
                 Il flusso non è ancora partito.
                 {fluidState.requested?.flow?.values && Object.keys(fluidState.requested.flow.values).length
-                  ? ` Valori richiesti salvati: ${Object.entries(fluidState.requested.flow.values).map(([k, v]) => `${k}=${valueText(v)}`).join(", ")}.`
+                  ? ` Flusso richiesto salvato: ${formatSourcedList(fluidState.requested.flow)}.`
+                  : fluidState.requested?.flow
+                    ? " Flusso richiesto salvato: tutti i valori di default."
+                    : " Attenzione: parametri di flusso richiesti mancanti nel record backend."}
+                {fluidState.requested?.postprocess
+                  ? ` Post-processo 3D richiesto salvato: ${formatSourcedList(fluidState.requested.postprocess) || "default"}.`
+                  : ""}
+                {!fluidState.mesh_reusable || !savedMesh || savedMesh.stale
+                  ? " Attenzione: la mesh salvata non risulta riutilizzabile; verifica prima di continuare."
                   : ""}
               </span>
-              <button type="button" disabled={busy || Boolean(ownedElsewhere)} onClick={() => void startFluid({ useRequestedFlow: true })}>
+              <button
+                type="button"
+                disabled={busy || Boolean(ownedElsewhere) || !fluidState.requested?.flow?.values}
+                onClick={() => void startFluid({ useRequestedFlow: true })}
+              >
                 Continua dalla mesh pronta
               </button>
             </div>
@@ -594,13 +881,13 @@ export default function FluidJourneyPanel({
             <button
               type="button"
               className="fluid-setup__go"
-              disabled={busy || Boolean(fluidState?.active) || Boolean(ownedElsewhere) || meshProblems.length > 0 || ppProblems.length > 0}
+              disabled={busy || originLoading || originBlocked || Boolean(fluidState?.active) || Boolean(ownedElsewhere) || meshProblems.length > 0 || ppProblems.length > 0}
               onClick={() => void startFluid()}
             >
               {busy ? "Avvio…" : fluidState?.active ? "Prova in corso…" : sourceRunId ? "Avvia nuova prova" : "Avvia la prova"}
             </button>
             {sourceRunId ? (
-              <button type="button" onClick={() => setSourceRunId(null)}>Scollega origine</button>
+              <button type="button" onClick={() => { setSourceRunId(null); setOriginSnapshot(null); setActionError(null); }}>Scollega origine</button>
             ) : null}
           </div>
           {meshProblems.map((p) => (

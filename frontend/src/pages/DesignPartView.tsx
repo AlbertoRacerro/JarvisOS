@@ -15,7 +15,7 @@ import { flowGradient, number, type AvailableGenericField, type Lens, type Motio
 import { validField3d, validGenericField3d, type GenericFieldKey } from "./cfdField3d";
 import { formatStaleReasons } from "./cfdGenericFlowSetup";
 import { coverageLabel, newestFirst, notConverged } from "./cfdResultsCompare";
-import { compareGenericRuns, defaultGenericComparePair } from "./fluidJourney";
+import { compareGenericRuns, defaultGenericComparePair, shouldShowGenericResults } from "./fluidJourney";
 import type { Past } from "./useFluidRuns";
 import { shortDigest } from "./studyTemplateForm";
 import "./fluidJourney.css";
@@ -134,11 +134,16 @@ export default function DesignPartView({ projectId, versionId, componentId, geom
   const [resultsKind, setResultsKind] = useState<"pipe" | "generic" | null>(null);
   const compareKey = compareGenericIds?.join(",") ?? "";
   useEffect(() => { setStation(null); setChosenGenericId(null); setChosenCompareId(null); setCameraSync(null); setResultsKind(null); }, [componentId]);
-  useEffect(() => { setChosenGenericId(null); setChosenCompareId(null); }, [compareKey]);
+  useEffect(() => { setChosenGenericId(null); setChosenCompareId(null); setResultsKind(null); }, [compareKey]);
   const finished = runs.filter((run) => run.state === "finished");
   const orderedGeneric = newestFirst(genericRuns);
   const finishedGeneric = orderedGeneric.filter((r) => r.state === "finished");
-  const useGeneric = orderedGeneric.length > 0 && (runs.length === 0 || resultsKind === "generic");
+  const useGeneric = shouldShowGenericResults({
+    pipeRunCount: runs.length,
+    genericRuns: orderedGeneric,
+    resultsKind,
+    compareGenericIds,
+  });
   const defaultPair = useGeneric ? defaultGenericComparePair(orderedGeneric, compareGenericIds) : [];
   const primaryId = chosenGenericId ?? defaultPair[0] ?? orderedGeneric[0]?.run_id ?? null;
   const secondaryId = chosenCompareId !== null
@@ -396,6 +401,18 @@ export default function DesignPartView({ projectId, versionId, componentId, geom
             ) : (
               <span role="status">
                 <strong>Campo non confrontabile su scala comune ({activeFieldStatus.label}):</strong> {activeFieldStatus.reason}
+                {activeFieldStatus.rangeA || activeFieldStatus.rangeB ? (
+                  <>
+                    {" "}Valori separati:{" "}
+                    {activeFieldStatus.rangeA
+                      ? `Prova A ${number(activeFieldStatus.rangeA.min)}–${number(activeFieldStatus.rangeA.max)} ${activeFieldStatus.rangeA.unit}`
+                      : "Prova A n/d"}
+                    {" · "}
+                    {activeFieldStatus.rangeB
+                      ? `Prova B ${number(activeFieldStatus.rangeB.min)}–${number(activeFieldStatus.rangeB.max)} ${activeFieldStatus.rangeB.unit}`
+                      : "Prova B n/d"}
+                  </>
+                ) : null}
               </span>
             )}
           </div>
@@ -422,13 +439,23 @@ export default function DesignPartView({ projectId, versionId, componentId, geom
               </div>
             ) : null}
             {comparison.incompatibleObservables.length ? (
-              <details className="space3d-dock__note" aria-label="Osservabili non confrontabili">
+              <details className="space3d-dock__note" aria-label="Osservabili non confrontabili" open>
                 <summary>Osservabili separati / non confrontabili ({comparison.incompatibleObservables.length})</summary>
-                <ul>
-                  {comparison.incompatibleObservables.map((row) => (
-                    <li key={row.key}><strong>{row.label}</strong>: {row.reason}</li>
-                  ))}
-                </ul>
+                <div className="fluid-compare-table-wrap">
+                  <table className="design-project__table" aria-label="Tabella osservabili separati">
+                    <thead><tr><th>Grandezza</th><th>Prova A</th><th>Prova B</th><th>Motivo</th></tr></thead>
+                    <tbody>
+                      {comparison.incompatibleObservables.map((row) => (
+                        <tr key={row.key}>
+                          <td><strong>{row.label}</strong></td>
+                          <td>{row.valueA !== null ? `${row.valueA}${row.unitA ? ` ${row.unitA}` : ""}` : "–"}</td>
+                          <td>{row.valueB !== null ? `${row.valueB}${row.unitB ? ` ${row.unitB}` : ""}` : "–"}</td>
+                          <td>{row.reason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </details>
             ) : null}
           </>

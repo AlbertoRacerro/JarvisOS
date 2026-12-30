@@ -232,17 +232,227 @@ const runDiff = {
   observables: { pressure_drop_kind: "piezometric", pressure_drop_pa: 50, inlet_temp_k: 300 },
   solver_mode: "buoyantBoussinesqSimpleFoam",
 };
+// 6b. Mesh-only difference (same geometry, solver, post-process & surfaces, units): shared scale allowed with no-interpolation note
+const runDiffMesh = { ...runB, mesh_run_id: "m2" };
+const cmpDiffMesh = fluidJourney.compareGenericRuns(runA, mkField(), runDiffMesh, mkField());
+assert.equal(cmpDiffMesh.allGeometryMeshMatch, false);
+assert.equal(cmpDiffMesh.fieldStatuses.U.compatible, true);
+assert.match(cmpDiffMesh.fieldStatuses.U.note, /nessuna differenza puntuale né interpolazione/);
+
+// Different geometry refuses shared scale (retains independent ranges)
+const cmpDiffGeom = fluidJourney.compareGenericRuns(runA, mkField(), { ...runB, candidate_digest: "sha256:g2" }, mkField());
+assert.equal(cmpDiffGeom.fieldStatuses.U.compatible, false);
+assert.match(cmpDiffGeom.fieldStatuses.U.reason, /Geometrie diverse/);
+assert.deepEqual(cmpDiffGeom.fieldStatuses.U.rangeA, { min: 0, max: 2, unit: "m/s" });
+assert.deepEqual(cmpDiffGeom.fieldStatuses.U.rangeB, { min: 0, max: 2, unit: "m/s" });
+
+// Different post-process digest refuses shared scale
+const cmpDiffPp = fluidJourney.compareGenericRuns(runA, mkField(), { ...runB, postprocess_setup_digest: "sha256:pp2" }, mkField());
+assert.equal(cmpDiffPp.fieldStatuses.U.compatible, false);
+assert.match(cmpDiffPp.fieldStatuses.U.reason, /post-processo 3D diversa/);
+
+// Unknown post-process digest refuses shared scale
+const cmpUnknownPp = fluidJourney.compareGenericRuns(runA, mkField(), { ...runB, postprocess_setup_digest: null }, mkField());
+assert.equal(cmpUnknownPp.fieldStatuses.U.compatible, false);
+assert.match(cmpUnknownPp.fieldStatuses.U.reason, /sconosciuta/);
+
+// Different exported surface coverage refuses shared scale even with equal digest
+const fieldExtraSurface = mkField({
+  surfaces: [
+    ...mkField().surfaces,
+    {
+      name: "slice_1", kind: "section", provenance: "computed",
+      points: [[0, 0, 0], [1, 0, 0], [0, 1, 0]], polygons: [[0, 1, 2]],
+      point_count: 3, cell_count: 1, source_files: ["slice_1.vtk"],
+      fields: { U: { values: [[1, 0, 0], [2, 0, 0], [0, 0, 0]], magnitude_min: 0, magnitude_max: 2, units: "m/s" } },
+    },
+  ],
+});
+const cmpDiffSurfaces = fluidJourney.compareGenericRuns(runA, mkField(), runB, fieldExtraSurface);
+assert.equal(cmpDiffSurfaces.fieldStatuses.U.compatible, false);
+assert.match(cmpDiffSurfaces.fieldStatuses.U.reason, /Superfici o piani/);
+
+// Different solver mode refuses shared scale for BOTH U and p, and separates scalar observables with values & units
 const cmpDiff = fluidJourney.compareGenericRuns(runA, mkField(), runDiff, mkField({ rho_ref_kg_m3: null }));
 assert.equal(cmpDiff.allGeometryMeshMatch, false);
+assert.equal(cmpDiff.fieldStatuses.U.compatible, false);
+assert.match(cmpDiff.fieldStatuses.U.reason, /Modalità solutore diverse/);
 assert.equal(cmpDiff.fieldStatuses.p.compatible, false);
-assert.match(cmpDiff.fieldStatuses.p.reason, /incompatibili/i);
-assert.match(cmpDiff.fieldStatuses.U.note, /nessuna differenza puntuale né interpolazione/);
-assert.equal(cmpDiff.incompatibleObservables.some((r) => r.key === "pressure_drop_pa" && /Base pressione diversa/.test(r.reason)), true);
-assert.equal(cmpDiff.incompatibleObservables.some((r) => r.key === "inlet_temp_k"), true);
+assert.match(cmpDiff.fieldStatuses.p.reason, /Modalità solutore diverse/);
+assert.equal(cmpDiff.compatibleObservables.length, 0);
+const pDropIncompat = cmpDiff.incompatibleObservables.find((r) => r.key === "pressure_drop_pa");
+assert.ok(pDropIncompat && pDropIncompat.valueA === "100" && pDropIncompat.valueB === "50" && pDropIncompat.unitA === "Pa" && pDropIncompat.unitB === "Pa");
+const tempIncompat = cmpDiff.incompatibleObservables.find((r) => r.key === "inlet_temp_k");
+assert.ok(tempIncompat && tempIncompat.valueA === null && tempIncompat.valueB === "300" && tempIncompat.unitB === "K");
+
+// Same solver & geometry & post-process but missing rho_ref on runB -> incompatible units for p, compatible for U
+const runDiffRho = { ...runB, settings: { values: {}, sources: {} } };
+const cmpDiffRho = fluidJourney.compareGenericRuns(runA, mkField(), runDiffRho, mkField({ rho_ref_kg_m3: null }));
+assert.equal(cmpDiffRho.fieldStatuses.U.compatible, true);
+assert.equal(cmpDiffRho.fieldStatuses.p.compatible, false);
+assert.match(cmpDiffRho.fieldStatuses.p.reason, /Unità incompatibili/);
+assert.equal(cmpDiffRho.fieldStatuses.p.rangeA.unit, "Pa");
+assert.equal(cmpDiffRho.fieldStatuses.p.rangeB.unit, "m²/s²");
+
+// 6c. shouldShowGenericResults honors explicit compare IDs even when pipe runs exist
+assert.equal(fluidJourney.shouldShowGenericResults({ pipeRunCount: 1, genericRuns: [runA, runB], resultsKind: null, compareGenericIds: null }), false);
+assert.equal(fluidJourney.shouldShowGenericResults({ pipeRunCount: 1, genericRuns: [runA, runB], resultsKind: null, compareGenericIds: [runB.run_id, runA.run_id] }), true);
+assert.equal(fluidJourney.shouldShowGenericResults({ pipeRunCount: 1, genericRuns: [runA, runB], resultsKind: "pipe", compareGenericIds: [runB.run_id, runA.run_id] }), false);
+assert.equal(fluidJourney.shouldShowGenericResults({ pipeRunCount: 0, genericRuns: [runA], resultsKind: null, compareGenericIds: null }), true);
+assert.equal(fluidJourney.shouldShowGenericResults({ pipeRunCount: 0, genericRuns: [], resultsKind: null, compareGenericIds: ["missing"] }), false);
+
+// 6d. Pending fluid start persistence across reloads + definitive vs lost-response classification
+const memMap = new Map();
+const memStorage = {
+  getItem: (k) => (memMap.has(k) ? memMap.get(k) : null),
+  setItem: (k, v) => { memMap.set(k, String(v)); },
+  removeItem: (k) => { memMap.delete(k); },
+};
+const pendingKey = fluidJourney.fluidPendingStorageKey("p1", "v1", "c1");
+const pendingPayload = {
+  ...steadyPayload,
+  request_id: "fl_lost_response_0001",
+  expected_revision: 7,
+};
+const pendingFp = fluidJourney.fluidPayloadFingerprint(pendingPayload);
+// Revision changes do not change the backend-matching fingerprint
+assert.equal(fluidJourney.fluidPayloadFingerprint({ ...pendingPayload, expected_revision: 99 }), pendingFp);
+fluidJourney.writePendingFluidStart(memStorage, pendingKey, {
+  requestId: pendingPayload.request_id,
+  fingerprint: pendingFp,
+  payload: pendingPayload,
+  createdAt: "2026-12-30T10:00:00Z",
+});
+const reloadedPending = fluidJourney.readPendingFluidStart(memStorage, pendingKey);
+assert.equal(reloadedPending.requestId, "fl_lost_response_0001");
+assert.equal(reloadedPending.fingerprint, pendingFp);
+assert.equal(reloadedPending.payload.flow.values.residual_target, 0.00005);
+// Corrupt or empty-fingerprint entries are rejected
+memStorage.setItem(pendingKey, JSON.stringify({ requestId: "fl_bad_0001", fingerprint: "", payload: pendingPayload }));
+assert.equal(fluidJourney.readPendingFluidStart(memStorage, pendingKey), null);
+assert.equal(fluidJourney.isDefinitiveStartRefusal({ status: 422 }), true);
+assert.equal(fluidJourney.isDefinitiveStartRefusal({ status: 409 }), true);
+assert.equal(fluidJourney.isDefinitiveStartRefusal({ status: 502 }), false);
+assert.equal(fluidJourney.isDefinitiveStartRefusal(new TypeError("Failed to fetch")), false);
+
+// 6e. Continuation preserves exact requested.flow AND requested.postprocess (never drops postprocess)
+const contState = {
+  ...baseState,
+  active: false,
+  continue_possible: true,
+  mesh_reusable: true,
+  source_run_id: runA.run_id,
+  requested: {
+    flow: { values: { endTime: 42, residual_target: 0.00002 }, sources: { endTime: "user", residual_target: "chat" } },
+    postprocess: {
+      values: { surfaces_enabled: true, cutting_planes: [{ name: "mid_x", point_m: [0.1, 0, 0], normal: [1, 0, 0] }] },
+      sources: { surfaces_enabled: "user", cutting_planes: "user" },
+    },
+  },
+};
+const contBuilt = fluidJourney.buildContinueFluidStartPayload({
+  requestId: "fl_continue_0001",
+  fluidState: contState,
+  savedMesh: null,
+  meshDraft,
+  faces,
+  meshSchema,
+  expectedRevision: 3,
+  expectedActiveVersionId: "v1",
+});
+assert.equal(contBuilt.ok, true);
+assert.deepEqual(contBuilt.payload.flow, contState.requested.flow);
+assert.deepEqual(contBuilt.payload.postprocess, contState.requested.postprocess);
+assert.equal(contBuilt.payload.source_run_id, runA.run_id);
+
+const contMissingFlow = fluidJourney.buildContinueFluidStartPayload({
+  requestId: "fl_continue_0002",
+  fluidState: { ...contState, requested: { flow: null, postprocess: null } },
+  savedMesh: null,
+  meshDraft,
+  faces,
+  meshSchema,
+  expectedRevision: 3,
+  expectedActiveVersionId: "v1",
+});
+assert.equal(contMissingFlow.ok, false);
+assert.match(contMissingFlow.error, /requested\.flow/);
+
+// 6f. Origin snapshot restores flow + mesh + postprocess together and fails visibly on missing backend data
+const exactMeshDetail = {
+  run_id: "m1",
+  kind: "mesh",
+  state: "finished",
+  live: false,
+  setup_digest: "sha256:ms1",
+  candidate_digest: "sha256:cand1",
+  source: "user",
+  setup: {
+    mapping: {
+      candidate_digest: "sha256:cand1",
+      enclosure_id: "box",
+      solid_id: null,
+      inlet: { name: "in_old", faces: ["box:face:2"] },
+      outlet: { name: "out_old", faces: ["box:face:1"] },
+      enclosure_wall: { name: "walls_old", faces: ["box:face:3"] },
+      solid_wall: null,
+    },
+    settings: { values: { surfaceLevel: [2, 3] }, sources: { surfaceLevel: "chat" } },
+    limits: { values: {}, sources: {} },
+    bands: { values: {}, sources: {} },
+    location: { point: [0.2, 0, 0], source: "local_model" },
+  },
+};
+const originRun = {
+  ...runA,
+  candidate_digest: "sha256:cand1",
+  settings: { values: { endTime: 77, solver_mode: "simpleFoam" }, sources: { endTime: "user", solver_mode: "user" } },
+  postprocess_settings: {
+    values: { surfaces_enabled: false, cutting_planes: [{ name: "old_cut", point_m: [0, 0, 0], normal: [0, 0, 1] }] },
+    sources: { surfaces_enabled: "user", cutting_planes: "chat" },
+  },
+};
+const snapOk = fluidJourney.buildOriginSettingsSnapshot({
+  run: originRun, meshDetail: exactMeshDetail, faces, meshSchema, flowSchema, meshRuns: [],
+});
+assert.equal(snapOk.blockingErrors.length, 0);
+assert.equal(snapOk.flowDraft.settings.endTime.text, "77");
+assert.equal(snapOk.meshDraft.names.inlet, "in_old");
+assert.equal(snapOk.meshDraft.roles["box:face:2"], "inlet");
+assert.equal(snapOk.meshDraft.settings.surfaceLevel.text, "2 3");
+assert.equal(snapOk.meshDraft.settings.surfaceLevel.source, "chat");
+assert.equal(snapOk.meshDraft.location.text, "0.2 0 0");
+assert.equal(snapOk.ppDraft.surfacesEnabled, false);
+assert.equal(snapOk.ppDraft.cuttingPlanes[0].name, "old_cut");
+
+const snapMissingMesh = fluidJourney.buildOriginSettingsSnapshot({
+  run: originRun, meshDetail: null, meshLoadError: "404 not found", faces, meshSchema, flowSchema, meshRuns: [],
+});
+assert.ok(snapMissingMesh.blockingErrors.some((e) => /setup\.json/.test(e)));
+
+const snapMissingPp = fluidJourney.buildOriginSettingsSnapshot({
+  run: { ...originRun, postprocess_settings: undefined }, meshDetail: exactMeshDetail, faces, meshSchema, flowSchema, meshRuns: [],
+});
+assert.ok(snapMissingPp.blockingErrors.some((e) => /postprocess_settings/.test(e)));
+
+const snapMismatchGeom = fluidJourney.buildOriginSettingsSnapshot({
+  run: originRun,
+  meshDetail: {
+    ...exactMeshDetail,
+    setup: {
+      ...exactMeshDetail.setup,
+      mapping: { ...exactMeshDetail.setup.mapping, candidate_digest: "sha256:other" },
+    },
+  },
+  faces, meshSchema, flowSchema, meshRuns: [],
+});
+assert.equal(snapMismatchGeom.mappingDigestMismatch, true);
+assert.ok(snapMismatchGeom.warnings.some((w) => /geometria attuale/i.test(w)));
+assert.equal(snapMismatchGeom.meshDraft.settings.surfaceLevel.text, "2 3");
 
 // 7. DOM checks via fakeDom: FluidSetup mounts FluidJourneyPanel for freeform parts,
 // residual_target switches cleanly between steady and twoPhaseEulerFoam, and DesignPartView renders side-by-side comparison.
-const { all, fakeFetch, installDom, loader, mount, one } = await import("./support/fakeDom.mjs");
+const { all, disabled, fakeFetch, installDom, loader, mount, one } = await import("./support/fakeDom.mjs");
 installDom();
 
 {
@@ -345,6 +555,313 @@ installDom();
   assert.equal(editButtons.length, 2);
   await ui.click(editButtons[1]);
   assert.deepEqual(editedRuns, [runA.run_id]);
+  await ui.unmount();
+}
+
+// 8. Regression DOM tests for P1/P2 review findings:
+// 8a. Existing pipe results do NOT block automatic generic comparison when compareGenericIds is set.
+{
+  const canvasProps = [];
+  const load = loader({
+    "components/space3d/SpaceCanvas": {
+      __esModule: true,
+      default: (p) => { canvasProps.push(p); return null; },
+    },
+    "components/space3d/FluidDock": { __esModule: true, default: () => null, MotionDock: () => null },
+    "components/space3d/LiveRun": { __esModule: true, default: () => null },
+  });
+  const ui = mount(load);
+  const PartView = load("pages/DesignPartView").default;
+  fakeFetch((_method, path) => {
+    if (path.endsWith("/fields-3d")) return mkField();
+    return {};
+  });
+  const pipeRun = { run_id: "pipe-1", component_id: "c1", regime: "laminar", state: "finished", live: false, queued_at: "2026-12-28T09:00:00Z", qualifies_publication: false, authority: "" };
+  await ui.render(ui.React.createElement(PartView, {
+    projectId: "p1", versionId: "v1", componentId: "c1",
+    geometryUrl: null, geometryState: "none", lens: "fluid",
+    runs: [pipeRun], genericRuns: [runA, runB], genericRunsLoading: false, genericRefreshKey: "k2",
+    runsRead: "ready", motion: null,
+    follow: { runId: null, points: [], cursor: 0 },
+    past: { follow: { runId: null, points: [], cursor: 0 }, failed: null },
+    problem: null, onStop: async () => {}, onLook: () => {},
+    compareGenericIds: [runB.run_id, runA.run_id],
+  }));
+  assert.equal(canvasProps.filter((p) => p.paneId === "run-a" || p.paneId === "run-b").length >= 2, true);
+  assert.ok(all(ui.container, "table").find((t) => t.getAttribute("aria-label") === "Confronto osservabili scalari"));
+  // User can still switch back to pipe results manually
+  const kindSelect = all(ui.container, "select").find((s) => s.getAttribute("id") === "cfd-results-kind");
+  assert.ok(kindSelect);
+  await ui.type(kindSelect, "pipe");
+  assert.equal(all(ui.container, "table").find((t) => t.getAttribute("aria-label") === "Confronto osservabili scalari"), undefined);
+  await ui.unmount();
+}
+
+// 8b. Incompatible scalar values AND incompatible field ranges render separately (never disappear).
+{
+  const load = loader({
+    "components/space3d/SpaceCanvas": { __esModule: true, default: () => null },
+    "components/space3d/FluidDock": { __esModule: true, default: () => null, MotionDock: () => null },
+    "components/space3d/LiveRun": { __esModule: true, default: () => null },
+  });
+  const ui = mount(load);
+  const PartView = load("pages/DesignPartView").default;
+  const runBThermal = {
+    ...runB,
+    solver_mode: "buoyantBoussinesqSimpleFoam",
+    observables: { pressure_drop_kind: "piezometric", pressure_drop_pa: 50, inlet_temp_k: 300 },
+  };
+  fakeFetch((_method, path) => {
+    if (path.endsWith("/fields-3d")) return mkField();
+    return {};
+  });
+  await ui.render(ui.React.createElement(PartView, {
+    projectId: "p1", versionId: "v1", componentId: "c1",
+    geometryUrl: null, geometryState: "none", lens: "fluid",
+    runs: [], genericRuns: [runA, runBThermal], genericRunsLoading: false, genericRefreshKey: "k3",
+    runsRead: "ready", motion: null,
+    follow: { runId: null, points: [], cursor: 0 },
+    past: { follow: { runId: null, points: [], cursor: 0 }, failed: null },
+    problem: null, onStop: async () => {}, onLook: () => {},
+  }));
+  assert.match(ui.container.textContent, /Campo non confrontabile su scala comune/);
+  assert.match(ui.container.textContent, /Valori separati: Prova A/);
+  const sepTable = all(ui.container, "table").find((t) => t.getAttribute("aria-label") === "Tabella osservabili separati");
+  assert.ok(sepTable, "incompatible observables table should render");
+  assert.match(sepTable.textContent, /100 Pa/);
+  assert.match(sepTable.textContent, /50 Pa/);
+  assert.match(sepTable.textContent, /300 K/);
+  await ui.unmount();
+}
+
+// 8c. Reload after a lost start response preserves pending identity & payload, and detects already-finished request.
+{
+  const prevStorage = globalThis.window.sessionStorage;
+  const storeMap = new Map();
+  const mockStorage = {
+    getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
+    setItem: (k, v) => { storeMap.set(k, String(v)); },
+    removeItem: (k) => { storeMap.delete(k); },
+    clear: () => { storeMap.clear(); },
+  };
+  Object.defineProperty(globalThis.window, "sessionStorage", { value: mockStorage, configurable: true });
+  try {
+    const sentRequests = [];
+    let failFirstPost = true;
+    const load = loader({ "pages/CfdMeshPanel": { __esModule: true, default: () => null } });
+    const FluidJourneyPanel = load("pages/FluidJourneyPanel").default;
+    const ui1 = mount(load);
+    fakeFetch((method, path, body) => {
+      if (path.endsWith("/cfd-mesh/faces")) return faces;
+      if (path.endsWith("/cfd-mesh/schema")) return meshSchema;
+      if (path.endsWith("/cfd-mesh/setup")) return null;
+      if (path.endsWith("/cfd-mesh-runs")) return [];
+      if (path.endsWith("/generic-cfd-schema")) return flowSchema;
+      if (path.endsWith("/generic-cfd-setup")) return null;
+      if (path.endsWith("/generic-cfd-postprocess-schema")) return { version: "v1", settings: { surfaces_enabled: { default: true }, cutting_planes: { default: [], max_items: 6 } }, fixed_settings: {}, sources: ["default", "user"] };
+      if (path.endsWith("/generic-cfd-postprocess-setup")) return { component_id: "c1", settings: { values: { surfaces_enabled: true, cutting_planes: [] }, sources: { surfaces_enabled: "default", cutting_planes: "default" } }, postprocess_setup_digest: "sha256:pp1", updated_at: null, source: "default", saved: false };
+      if (path.includes("/fluid-starts/latest")) return null;
+      if (path.endsWith("/generic-cfd-runs")) return [];
+      if (method === "POST" && path.endsWith("/fluid-starts")) {
+        sentRequests.push(body);
+        if (failFirstPost) {
+          failFirstPost = false;
+          throw new TypeError("network drop");
+        }
+        return [202, { ...baseState, request_id: body.request_id, active: false, flow_run_id: "f_retry", flow_state: "finished" }];
+      }
+      return {};
+    });
+    const comp = { id: "c1", project_id: "p1", version_id: "v1", parent_id: null, name: "Part", revision: 1, models: [], geometry_candidate_id: "cand1" };
+    await ui1.render(ui1.React.createElement(FluidJourneyPanel, {
+      projectId: "p1", versionId: "v1", component: comp, runs: [], editRun: null,
+      onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+    }));
+    await ui1.type(one(ui1.container, "input", "Numerics: residual_target"), "0.00003");
+    await ui1.type(one(ui1.container, "select", "Fluid role of face box:face:1"), "inlet");
+    await ui1.type(one(ui1.container, "select", "Fluid role of face box:face:2"), "outlet");
+    await ui1.click(one(ui1.container, "button", "Avvia la prova"));
+    assert.equal(sentRequests.length, 1);
+    const firstId = sentRequests[0].request_id;
+    await ui1.unmount();
+
+    // Remount (simulated reload) before server confirmed: pending banner appears, draft preserved, retry sends SAME request_id & payload!
+    const ui2 = mount(load);
+    await ui2.render(ui2.React.createElement(FluidJourneyPanel, {
+      projectId: "p1", versionId: "v1", component: comp, runs: [], editRun: null,
+      onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+    }));
+    assert.match(ui2.container.textContent, /Richiesta di avvio non ancora confermata/);
+    assert.equal(one(ui2.container, "input", "Numerics: residual_target").value, "0.00003");
+    await ui2.click(one(ui2.container, "button", "Riprova invio"));
+    assert.equal(sentRequests.length, 2);
+    assert.equal(sentRequests[1].request_id, firstId);
+    assert.equal(sentRequests[1].flow.values.residual_target, 0.00003);
+    await ui2.unmount();
+
+    // Remount when backend already accepted and FINISHED the pending request: reconciles to finished and clears pending!
+    const pKey = fluidJourney.fluidPendingStorageKey("p1", "v1", "c1");
+    mockStorage.setItem(pKey, JSON.stringify({
+      requestId: "fl_finished_before_reload",
+      fingerprint: "fp-done",
+      payload: { ...sentRequests[0], request_id: "fl_finished_before_reload" },
+      createdAt: "2026-12-30T10:00:00Z",
+    }));
+    const comparedIds = [];
+    fakeFetch((_method, path) => {
+      if (path.endsWith("/cfd-mesh/faces")) return faces;
+      if (path.endsWith("/cfd-mesh/schema")) return meshSchema;
+      if (path.endsWith("/cfd-mesh/setup")) return null;
+      if (path.endsWith("/cfd-mesh-runs")) return [];
+      if (path.endsWith("/generic-cfd-schema")) return flowSchema;
+      if (path.endsWith("/generic-cfd-setup")) return null;
+      if (path.endsWith("/generic-cfd-postprocess-schema")) return { version: "v1", settings: { surfaces_enabled: { default: true }, cutting_planes: { default: [], max_items: 6 } }, fixed_settings: {}, sources: ["default", "user"] };
+      if (path.endsWith("/generic-cfd-postprocess-setup")) return { component_id: "c1", settings: { values: { surfaces_enabled: true, cutting_planes: [] }, sources: { surfaces_enabled: "default", cutting_planes: "default" } }, postprocess_setup_digest: "sha256:pp1", updated_at: null, source: "default", saved: false };
+      if (path.includes("request_id=fl_finished_before_reload")) return { ...baseState, request_id: "fl_finished_before_reload", active: false, flow_run_id: "f_done", flow_state: "finished", source_run_id: "f_src" };
+      if (path.endsWith("/fluid-starts/latest")) return null;
+      if (path.endsWith("/generic-cfd-runs")) return [];
+      return {};
+    });
+    const ui3 = mount(load);
+    await ui3.render(ui3.React.createElement(FluidJourneyPanel, {
+      projectId: "p1", versionId: "v1", component: comp, runs: [], editRun: null,
+      onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: (ids) => comparedIds.push(ids), onOpenNode: () => {},
+    }));
+    assert.equal(mockStorage.getItem(pKey), null);
+    assert.deepEqual(comparedIds, [["f_done", "f_src"]]);
+    assert.match(ui3.container.textContent, /Prova completata/);
+    await ui3.unmount();
+  } finally {
+    Object.defineProperty(globalThis.window, "sessionStorage", { value: prevStorage, configurable: true });
+  }
+}
+
+// 8d. Continue after interruption submits saved requested.postprocess even when ppDirty is false!
+{
+  let sentContinue = null;
+  const savedPostprocessReq = {
+    values: { surfaces_enabled: true, cutting_planes: [{ name: "saved_slice", point_m: [0.05, 0, 0], normal: [1, 0, 0] }] },
+    sources: { surfaces_enabled: "user", cutting_planes: "user" },
+  };
+  const interruptedState = {
+    ...baseState,
+    request_id: "fl_interrupted_1",
+    active: false,
+    step: "mesh",
+    mesh_state: "finished",
+    continue_possible: true,
+    mesh_reusable: true,
+    requested: {
+      flow: { values: { endTime: 33 }, sources: { endTime: "user" } },
+      postprocess: savedPostprocessReq,
+    },
+  };
+  const load = loader({ "pages/CfdMeshPanel": { __esModule: true, default: () => null } });
+  const FluidJourneyPanel = load("pages/FluidJourneyPanel").default;
+  const ui = mount(load);
+  fakeFetch((method, path, body) => {
+    if (path.endsWith("/cfd-mesh/faces")) return faces;
+    if (path.endsWith("/cfd-mesh/schema")) return meshSchema;
+    if (path.endsWith("/cfd-mesh/setup")) return null;
+    if (path.endsWith("/cfd-mesh-runs")) return [];
+    if (path.endsWith("/generic-cfd-schema")) return flowSchema;
+    if (path.endsWith("/generic-cfd-setup")) return null;
+    if (path.endsWith("/generic-cfd-postprocess-schema")) return { version: "v1", settings: { surfaces_enabled: { default: true }, cutting_planes: { default: [], max_items: 6 } }, fixed_settings: {}, sources: ["default", "user"] };
+    if (path.endsWith("/generic-cfd-postprocess-setup")) return { component_id: "c1", settings: { values: { surfaces_enabled: true, cutting_planes: [] }, sources: { surfaces_enabled: "default", cutting_planes: "default" } }, postprocess_setup_digest: "sha256:pp1", updated_at: null, source: "default", saved: false };
+    if (path.endsWith("/fluid-starts/latest")) return interruptedState;
+    if (path.endsWith("/generic-cfd-runs")) return [];
+    if (method === "POST" && path.endsWith("/fluid-starts")) {
+      sentContinue = body;
+      return [202, { ...baseState, request_id: body.request_id, active: false, flow_run_id: "f_cont", flow_state: "finished" }];
+    }
+    return {};
+  });
+  await ui.render(ui.React.createElement(FluidJourneyPanel, {
+    projectId: "p1", versionId: "v1",
+    component: { id: "c1", project_id: "p1", version_id: "v1", parent_id: null, name: "Part", revision: 1, models: [], geometry_candidate_id: "cand1" },
+    runs: [], editRun: null, onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+  }));
+  await ui.click(one(ui.container, "button", "Continua dalla mesh pronta"));
+  assert.ok(sentContinue, "continue POST should be sent");
+  assert.notEqual(sentContinue.request_id, "fl_interrupted_1");
+  assert.deepEqual(sentContinue.flow, interruptedState.requested.flow);
+  assert.deepEqual(sentContinue.postprocess, savedPostprocessReq);
+  await ui.unmount();
+}
+
+// 8e. Edit & Rerun fails visibly and blocks Start when backend mesh setup.json is missing.
+{
+  const load = loader({ "pages/CfdMeshPanel": { __esModule: true, default: () => null } });
+  const FluidJourneyPanel = load("pages/FluidJourneyPanel").default;
+  const ui = mount(load);
+  fakeFetch((_method, path) => {
+    if (path.endsWith("/cfd-mesh/faces")) return faces;
+    if (path.endsWith("/cfd-mesh/schema")) return meshSchema;
+    if (path.endsWith("/cfd-mesh/setup")) return null;
+    if (path.endsWith("/cfd-mesh-runs")) return [];
+    if (path.endsWith("/cfd-mesh-runs/m1")) return { run_id: "m1", kind: "mesh", state: "finished", live: false, setup: null };
+    if (path.endsWith("/generic-cfd-schema")) return flowSchema;
+    if (path.endsWith("/generic-cfd-setup")) return null;
+    if (path.endsWith("/generic-cfd-postprocess-schema")) return { version: "v1", settings: { surfaces_enabled: { default: true }, cutting_planes: { default: [], max_items: 6 } }, fixed_settings: {}, sources: ["default", "user"] };
+    if (path.endsWith("/generic-cfd-postprocess-setup")) return { component_id: "c1", settings: { values: { surfaces_enabled: true, cutting_planes: [] }, sources: { surfaces_enabled: "default", cutting_planes: "default" } }, postprocess_setup_digest: "sha256:pp1", updated_at: null, source: "default", saved: false };
+    if (path.endsWith("/fluid-starts/latest")) return null;
+    if (path.endsWith("/generic-cfd-runs")) return [];
+    return {};
+  });
+  await ui.render(ui.React.createElement(FluidJourneyPanel, {
+    projectId: "p1", versionId: "v1",
+    component: { id: "c1", project_id: "p1", version_id: "v1", parent_id: null, name: "Part", revision: 1, models: [], geometry_candidate_id: "cand1" },
+    runs: [],
+    editRun: { ...runA, candidate_digest: "sha256:cand1", postprocess_settings: { values: { surfaces_enabled: true, cutting_planes: [] }, sources: { surfaces_enabled: "default", cutting_planes: "default" } } },
+    onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+  }));
+  assert.match(ui.container.textContent, /Dati backend mancanti.*setup\.json/);
+  assert.equal(disabled(one(ui.container, "button", "Avvia nuova prova")), true);
+  await ui.unmount();
+}
+
+// 8f. Edit & Rerun happy path restores flow, mesh AND post-process settings and shows exact settings & sources before editing.
+{
+  let sentRerun = null;
+  const load = loader({ "pages/CfdMeshPanel": { __esModule: true, default: () => null } });
+  const FluidJourneyPanel = load("pages/FluidJourneyPanel").default;
+  const ui = mount(load);
+  fakeFetch((method, path, body) => {
+    if (path.endsWith("/cfd-mesh/faces")) return faces;
+    if (path.endsWith("/cfd-mesh/schema")) return meshSchema;
+    if (path.endsWith("/cfd-mesh/setup")) return null;
+    if (path.endsWith("/cfd-mesh-runs")) return [];
+    if (path.endsWith("/cfd-mesh-runs/m1")) return exactMeshDetail;
+    if (path.endsWith("/generic-cfd-schema")) return flowSchema;
+    if (path.endsWith("/generic-cfd-setup")) return null;
+    if (path.endsWith("/generic-cfd-postprocess-schema")) return { version: "v1", settings: { surfaces_enabled: { default: true }, cutting_planes: { default: [], max_items: 6 } }, fixed_settings: {}, sources: ["default", "user"] };
+    if (path.endsWith("/generic-cfd-postprocess-setup")) return { component_id: "c1", settings: { values: { surfaces_enabled: true, cutting_planes: [] }, sources: { surfaces_enabled: "default", cutting_planes: "default" } }, postprocess_setup_digest: "sha256:pp1", updated_at: null, source: "default", saved: false };
+    if (path.endsWith("/fluid-starts/latest")) return null;
+    if (path.endsWith("/generic-cfd-runs")) return [];
+    if (method === "POST" && path.endsWith("/fluid-starts")) {
+      sentRerun = body;
+      return [202, { ...baseState, request_id: body.request_id, active: false, flow_run_id: "f_rerun", flow_state: "finished" }];
+    }
+    return {};
+  });
+  await ui.render(ui.React.createElement(FluidJourneyPanel, {
+    projectId: "p1", versionId: "v1",
+    component: { id: "c1", project_id: "p1", version_id: "v1", parent_id: null, name: "Part", revision: 1, models: [], geometry_candidate_id: "cand1" },
+    runs: [],
+    editRun: originRun,
+    onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+  }));
+  assert.match(ui.container.textContent, /Impostazioni esatte \(flusso, mesh e post-processo 3D\) caricate/);
+  assert.match(ui.container.textContent, /in_old/);
+  assert.match(ui.container.textContent, /old_cut/);
+  assert.equal(disabled(one(ui.container, "button", "Avvia nuova prova")), false);
+  await ui.click(one(ui.container, "button", "Avvia nuova prova"));
+  assert.ok(sentRerun, "rerun POST should be sent");
+  assert.equal(sentRerun.mesh_setup.mapping.inlet.name, "in_old");
+  assert.deepEqual(sentRerun.mesh_setup.settings.values.surfaceLevel, [2, 3]);
+  assert.equal(sentRerun.mesh_setup.settings.sources.surfaceLevel, "chat");
+  assert.equal(sentRerun.postprocess.values.surfaces_enabled, false);
+  assert.equal(sentRerun.postprocess.values.cutting_planes[0].name, "old_cut");
   await ui.unmount();
 }
 

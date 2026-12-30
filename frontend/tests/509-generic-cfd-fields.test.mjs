@@ -356,7 +356,7 @@ assert.match(partView, /validGenericField3d/);
 assert.match(partView, /Campo 3D obsoleto/);
 assert.match(partView, /Non a convergenza: valori dell'ultima iterazione/);
 assert.match(partView, /Fisica non modellata/);
-assert.match(partView, /orderedGeneric\.length > 0 && \(runs\.length === 0 \|\| resultsKind === "generic"\)/);
+assert.match(partView, /shouldShowGenericResults\(\{/);
 assert.match(partView, /runs\.length > 0 && orderedGeneric\.length > 0/);
 assert.match(partView, /<option value="pipe">Simulazione tubo<\/option>/);
 assert.match(partView, /<option value="generic">Campo CFD 3D<\/option>/);
