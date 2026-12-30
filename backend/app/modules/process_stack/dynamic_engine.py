@@ -17,11 +17,10 @@ import numpy as np
 from app.modules.bio_models import forms, slab
 from app.modules.process_stack import carbonate, draft, dynamic_state_layout, optics_t2, pbr_unit
 from app.modules.process_stack.dynamic_models import (
-    MAX_CONTROLLERS,
     MAX_DURATION_S,
+    MAX_DWSIM_SAMPLES,
     MAX_EVENTS,
     MAX_OUTPUT_POINTS,
-    MAX_PARTICIPATING_PBRS,
     Controller,
     Scenario,
     Schedule,
@@ -30,8 +29,6 @@ from app.modules.process_stack.dynamic_state_layout import StateLayout
 from app.modules.process_stack.state_triggers import Trigger
 
 EVALUATOR_VERSION = "process_dynamic_t1/2"
-# cap: DWSIM subprocess invocation budget per dynamic run (each sample runs an external DWSIM solve)
-MAX_DWSIM_SAMPLES = 200
 FLOW_BALANCE_RTOL = 1e-9  # relative volumetric conservation residual accepted from the flow solve
 
 
@@ -814,8 +811,6 @@ def prepare(workspace_id: str, draft_id: str, scenario_id: str) -> Snapshot:
         scenario_raw = document.get("scenarios", {}).get(scenario_id)
         if not scenario_raw:
             raise DynamicError("SCENARIO_NOT_FOUND", "Dynamic scenario was not found.")
-        if len(scenario_raw.get("controllers", [])) > MAX_CONTROLLERS:
-            raise DynamicError("CONTROLLER_LIMIT", "At most 16 controllers may participate.")
         scenario = Scenario.model_validate(scenario_raw)
         for tag, ua in scenario.thermal_ua.items():
             if not math.isfinite(ua) or ua < 0:
@@ -878,8 +873,6 @@ def prepare(workspace_id: str, draft_id: str, scenario_id: str) -> Snapshot:
                                                int(item["repeat_k"])))
         controllers_raw = document.get("controllers", {})
         controller_ids = scenario_raw.get("controllers", [])
-        if len(controller_ids) > MAX_CONTROLLERS:
-            raise DynamicError("CONTROLLER_LIMIT", "At most 16 controllers may participate.")
         controller_items = []
         known_tags = {item.get("tag"): item for item in document["objects"].values()}
         for controller_id in controller_ids:
@@ -1022,9 +1015,6 @@ def prepare(workspace_id: str, draft_id: str, scenario_id: str) -> Snapshot:
                     "card_qualification": model.get("card", {}).get("qualification_status", "unknown") if model else "shared",
                 }
             )
-        pbr_count = sum(item["unit"]["type"] == "PhotobioreactorT1" for item in units)
-        if pbr_count > MAX_PARTICIPATING_PBRS:
-            raise DynamicError("UNIT_LIMIT", "At most 8 T1 PBRs may participate.")
         # Reject unsupported connected equipment rather than silently dropping its physics.
         selected = {u["unit"]["id"] for u in units}
         objects = document["objects"]

@@ -59,9 +59,9 @@ RTOL: Final = 1e-11
 ATOL: Final = 1e-14  # kg m⁻³
 SAMPLES_PER_HOUR: Final = 20
 X_RESOLUTION: Final = 1e-6  # kg m⁻³
-# cap: Brent root-finder convergence evaluation ceiling for periodic steady state
+# cap: Brent root-finder evaluation ceiling to prevent non-convergence loops on the 24-hour periodic map
 BRENT_MAX_EVALUATIONS: Final = 80
-# cap: bracket-doubling convergence ceiling for root search
+# cap: bracket-doubling ceiling (DOUBLING_START * 2^40 = 1e-3 * 2^40 ≈ 1.1e9 kg/m³, past physical biomass limits)
 MAX_DOUBLINGS: Final = 40
 DOUBLING_START: Final = 1e-3  # kg m⁻³
 BRACKET_WIDTH_REL: Final = 1e-10
@@ -404,7 +404,7 @@ def thin_growth_rate(growth: Growth) -> float:
     for start, stop in zip(points, points[1:], strict=False):
         if stop - start <= 1e-12:
             continue
-        # cap: SciPy QUADPACK adaptive subinterval limit
+        # cap: SciPy QUADPACK requires a finite subinterval work-array limit (SciPy default is 50; raised to 200 for epsrel=1e-10)
         value, _ = quad(growth.thin_net_growth, start, stop, epsabs=LAMBDA_EPSABS, epsrel=LAMBDA_EPSREL, limit=200)
         total += value
     return total / 24.0
@@ -419,7 +419,7 @@ def peak_growth_rate(growth: Growth) -> float:
     for start, stop in zip(points, points[1:], strict=False):
         if stop - start <= 1e-12:
             continue
-        # cap: SciPy QUADPACK adaptive subinterval limit
+        # cap: SciPy QUADPACK requires a finite subinterval work-array limit (SciPy default is 50; raised to 200 for epsrel=1e-10)
         value, _ = quad(growth.peak_net_growth, start, stop, epsabs=LAMBDA_EPSABS, epsrel=LAMBDA_EPSREL, limit=200)
         total += value
     return total / 24.0

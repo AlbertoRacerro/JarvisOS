@@ -24,8 +24,6 @@ def _clock_hour(start_epoch: float, elapsed_s: float, offset: float) -> float:
 def _rank(runs: list[dict[str, Any]], noise: dict[str, dict[str, float]], default_rel: float) -> dict[str, Any]:
     if len(runs) < 2:
         return _refuse("TOO_FEW_RUNS", "At least two succeeded runs are needed")
-    if len(runs) > 6:
-        return _refuse("TOO_MANY_RUNS", "At most six succeeded runs can be compared")
     if not np.isfinite(default_rel) or not 0 <= default_rel <= 1:
         return _refuse("INVALID_NOISE", "Relative measurement noise must be between zero and one")
 

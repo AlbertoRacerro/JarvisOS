@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from .quantity_limits import QuantityLimitInput
 
 COMPILER_VERSION = "162.1"
-# cap: flowsheet object budget enforced by draft.py, groups.py, and test_process_group_duplicate_475.py
+# cap: merged spec 475 contract (docs/specs/475-process-module-patterns.md:73-77,131), mirrored in frontend GroupDuplicatePanel.tsx:11; not a solver/memory limit (conflict reported)
 MAX_OBJECTS = 60
 ID_PATTERN = r"^[a-z][a-z0-9_-]{0,39}$"
 TAG_PATTERN = r"^[A-Za-z][A-Za-z0-9_-]{0,31}$"
@@ -712,7 +712,7 @@ class _RateLaw(BaseModel):
     # Absent parameters are a pre-Run finding (KINETICS_PARAMETER_MISSING), not an apply refusal.
     v_max: DraftQuantity | None = None
     k_s: DraftQuantity | None = None
-    # cap: kinetics v1 rate law model supports at most 3 inhibition terms (see kinetics.py)
+    # cap: matches frontend contract in processDraft.ts:406 / ReactorKinetics.tsx:76 / kineticsLogic.ts:169 (kinetics.py itself loops over any count)
     inhibitions: list[Inhibition] = Field(default_factory=list, max_length=3)
     temperature: TemperatureFactor | None = None
 

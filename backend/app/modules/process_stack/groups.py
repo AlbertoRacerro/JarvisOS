@@ -391,11 +391,9 @@ def duplicate_group(document: dict[str, Any], op: DuplicateGroup) -> dict[str, A
         while True:
             cid = f"{orig_id}_c{index}"
             ctag = f"{orig_tag}-{index}"
-            # cap: matches ID_PATTERN (40 chars) format contract in draft_models.py
-            if len(cid) > 40 or not _ID_RE.fullmatch(cid):
+            if not _ID_RE.fullmatch(cid):
                 raise _draft_error("id_invalid_length", f"Generated ID {cid!r} exceeds 40 characters", id=cid)
-            # cap: matches TAG_PATTERN (32 chars) format contract in draft_models.py
-            if len(ctag) > 32 or not _TAG_RE.fullmatch(ctag):
+            if not _TAG_RE.fullmatch(ctag):
                 raise _draft_error("tag_invalid_length", f"Generated tag {ctag!r} exceeds 32 characters", tag=ctag)
             if cid not in used_ids and ctag not in used_tags:
                 used_ids.add(cid)
@@ -408,11 +406,9 @@ def duplicate_group(document: dict[str, Any], op: DuplicateGroup) -> dict[str, A
         while True:
             wid = f"{id_prefix}{index}"
             wtag = f"{tag_prefix}{index}"
-            # cap: matches ID_PATTERN (40 chars) format contract in draft_models.py
-            if len(wid) > 40 or not _ID_RE.fullmatch(wid):
+            if not _ID_RE.fullmatch(wid):
                 raise _draft_error("id_invalid_length", f"Generated ID {wid!r} exceeds 40 characters", id=wid)
-            # cap: matches TAG_PATTERN (32 chars) format contract in draft_models.py
-            if len(wtag) > 32 or not _TAG_RE.fullmatch(wtag):
+            if not _TAG_RE.fullmatch(wtag):
                 raise _draft_error("tag_invalid_length", f"Generated tag {wtag!r} exceeds 32 characters", tag=wtag)
             if wid not in used_ids and wtag not in used_tags:
                 used_ids.add(wid)

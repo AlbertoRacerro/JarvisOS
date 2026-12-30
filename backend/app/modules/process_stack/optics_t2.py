@@ -40,7 +40,7 @@ from numpy.polynomial.legendre import leggauss
 
 VERSION: Final = "optics_t2.v1"
 VERSION_V2: Final = "optics_t2.v2"
-# cap: numerical quadrature/view-factor geometry bound for optics_t2.v1 kernel
+# cap: lit_gaps allocates (M=64, N, N+1) float64 arrays (~2.1 MB each at N=64, O(N^2) pairwise occlusion memory)
 MAX_MODULE_TUBES: Final = 64
 # Maximum midpoint interval supported by the current T2 hand-off evidence.
 # cap: verified <=0.063% daily integration bias (tests/evidence/174_optics_t2_kernel.md)

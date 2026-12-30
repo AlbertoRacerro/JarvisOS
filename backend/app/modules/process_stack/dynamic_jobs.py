@@ -19,9 +19,9 @@ import numpy as np
 from app.core.paths import build_paths
 from app.modules.process_stack import draft
 
-# cap: concurrency limit for background CVODE solver subprocesses per workspace
+# cap: per-workspace concurrency limit matching _executor ThreadPoolExecutor(max_workers=2)
 MAX_ACTIVE_PER_WORKSPACE = 2
-# cap: global concurrency limit for background CVODE solver subprocesses
+# cap: host-wide concurrency guard for background CVODE solver jobs (each allocates ODE state arrays)
 MAX_ACTIVE_GLOBAL = 8
 # cap: API downsampling bound for in-memory chart JSON responses (full series stays in .npz artifact)
 MAX_SERIES_POINTS = 5000

@@ -14,7 +14,7 @@ from typing import Any
 from app.modules.process_stack import dwsim, mixed, mixed_runtime
 
 DWSIM_TIMEOUT_S = 120.0
-# cap: numerical tear-solver convergence iteration ceiling per dynamic sample
+# cap: per-sample tear-solver iteration ceiling; each iteration invokes DWSIM within DWSIM_TIMEOUT_S=120.0
 DWSIM_ITERATION_CAP = 12
 _SOLVED_STREAM_FIELDS = (
     "mass_flow_kg_s", "molar_flow_mol_s", "mass_fractions", "temperature_K",

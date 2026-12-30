@@ -24,13 +24,9 @@ from typing import Any
 from app.core.paths import build_paths
 from app.modules.process_stack import draft, mixed, tear_solver, timing
 
-# cap: concurrency limit for ThreadPoolExecutor workers running external DWSIM solves
+# cap: ThreadPoolExecutor(max_workers=MAX_ACTIVE_GLOBAL) concurrency guard for external DWSIM solver subprocesses
 MAX_ACTIVE_GLOBAL = 2
-# cap: event-log safety bound per solve run
-MAX_EVENTS = 2000
-# cap: event-log byte safety bound per solve run
-MAX_EVENT_BYTES = 4 * 1024 * 1024
-# cap: cursor-paginated poll page size (callers advance cursor to read all events)
+# cap: cursor-paginated poll page size; frontend/src/stages/ProcessDraftEditor.tsx:989 loops while events.length === 500
 MAX_EVENTS_PER_READ = 500
 _RUN_RE = re.compile(r"[a-f0-9]{32}")
 _lock = threading.RLock()
@@ -131,14 +127,8 @@ class _Observer:
         return self.stop.is_set()
 
     def iteration(self, row: dict[str, Any]) -> None:
-        if self.count >= MAX_EVENTS or self.truncated:
-            self.truncated = True
-            return
         event = {"seq": self.count + 1, "emitted_at": _now(), **row}
         line = json.dumps(event, sort_keys=True, allow_nan=False) + "\n"
-        if self.size + len(line) > MAX_EVENT_BYTES:
-            self.truncated = True
-            return
         with self.path.open("a", encoding="utf-8") as stream:
             stream.write(line)
             stream.flush()

@@ -933,10 +933,17 @@ def materialize(document: dict[str, Any], *, action: str, client: DwsimMcpClient
         snapshot_rows: list[dict[str, Any]] = []
         if solve.get("ok") is True:
             client.call("dwsim_scenario_snapshot", {"flowsheet_id": flow, "label": "jarvis_result"}, 60)
+            # cap: external DWSIM MCP binary schema is not in this repo (unverified whether limit is required or paginated); fail loudly on truncation below
+            catalogue_limit = 20000
             catalogue = client.call("dwsim_scenario_compare", {"flowsheet_id": flow, "label_a": "jarvis_result",
-                                     # cap: dwsim_scenario_compare MCP tool requires an integer limit parameter
-                                     "label_b": "jarvis_result", "only_changed": False, "limit": 20000}, 90)
+                                     "label_b": "jarvis_result", "only_changed": False, "limit": catalogue_limit}, 90)
             snapshot_rows = [row for row in catalogue.get("rows", []) if isinstance(row, dict)]
+            if catalogue.get("truncated") is True or len(snapshot_rows) >= catalogue_limit:
+                raise MaterializationError(
+                    "dwsim_readback_truncated",
+                    f"DWSIM scenario comparison returned truncated results (rows={len(snapshot_rows)}, limit={catalogue_limit})",
+                    step="dwsim_scenario_compare",
+                )
         solved_case = Path(tmp) / "solved.dwxmz"
         client.call("dwsim_flowsheet_save", {"flowsheet_id": flow, "filepath": str(solved_case), "compressed": True}, 60)
         listed = client.call("dwsim_flowsheet_list_objects", {"flowsheet_id": flow}, 30).get("objects", [])

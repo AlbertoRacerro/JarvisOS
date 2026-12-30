@@ -10,20 +10,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.modules.process_stack import dynamic_state_layout
 
 MAX_DURATION_S = 120 * 86400
-# cap: ODE output grid size bound to prevent unbounded memory allocation in CVODE
+# cap: scenario output grid limit (tighter than dynamics.MAX_OUTPUT_TIMES=100_000; bounds in-memory series arrays before .npz write, mismatch noted for review)
 MAX_OUTPUT_POINTS = 20_000
-# cap: discrete event count bound for ODE segmentation and root-finding
+# cap: shared with studio/procedure.py:16,46,137 (steps max_length=MAX_EVENTS); no CVODE limit at 1000 events, lifting requires cross-module PR
 MAX_EVENTS = 1_000
-# cap: ODE state/controller formulation bound for dynamic_engine.py
-MAX_CONTROLLERS = 16
-# cap: ODE participating unit count bound for dynamic_engine.py
-MAX_PARTICIPATING_UNITS = 12
-# cap: ODE participating PBR count bound for dynamic_engine.py
-MAX_PARTICIPATING_PBRS = 8
-# cap: DWSIM subprocess invocation budget per dynamic run
+# cap: external DWSIM subprocess wall-time budget (200 * dynamic_downstream.DWSIM_TIMEOUT_S=120 s = up to 6.67 h worst case)
 MAX_DWSIM_SAMPLES = 200
 MIN_CADENCE_S = 60
-# cap: event action count bound per discrete schedule event
+# cap: shared with studio/procedure.py:16,164 and frontend/src/components/studio/procedureLogic.ts:31; lifting requires cross-module PR
 MAX_ACTIONS = 16
 
 
@@ -215,11 +209,11 @@ class Controller(StrictModel):
 
 class Scenario(StrictModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
-    units: list[str] = Field(min_length=1, max_length=MAX_PARTICIPATING_UNITS)
+    units: list[str] = Field(min_length=1)
     profiles: list[dict[str, str]] = Field(min_length=1)
     forcing_profile_id: str | None = None
     schedule_id: str | None = None
-    controllers: list[str] = Field(default_factory=list, max_length=MAX_CONTROLLERS)
+    controllers: list[str] = Field(default_factory=list)
     start_utc: str
     end_utc: str
     output_cadence_s: float = Field(ge=MIN_CADENCE_S)
