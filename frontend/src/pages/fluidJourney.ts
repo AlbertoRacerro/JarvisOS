@@ -361,6 +361,21 @@ export function buildOriginSettingsSnapshot(args: {
   } else {
     flow = run.settings;
     flowDraft = flowDraftFromRun(flowSchema, run, meshRuns);
+    const promotedDefaults: string[] = [];
+    for (const [name, entry] of Object.entries(flowDraft.settings)) {
+      if (
+        run.settings.sources?.[name] === "default"
+        && name in run.settings.values
+        && entry.source !== "default"
+      ) {
+        promotedDefaults.push(`${name}=${valueText(run.settings.values[name])}`);
+      }
+    }
+    if (promotedDefaults.length > 0) {
+      warnings.push(
+        `Origine convertita da default a user per preservare i valori storici (il backend corrente rifiuta source="default" con un valore esplicito e non legge i default dal run di origine): ${promotedDefaults.join(", ")}.`,
+      );
+    }
   }
 
   // 2. Mesh mapping, settings, limits, bands, location & sources

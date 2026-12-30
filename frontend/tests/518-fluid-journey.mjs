@@ -865,4 +865,158 @@ installDom();
   await ui.unmount();
 }
 
+// 9. Regression: unstable inline callbacks and new runs arrays from parent do NOT re-run loadAll or wipe drafts.
+{
+  let setupFetchCount = 0;
+  let onGenericRunsCalls = 0;
+  const load = loader({ "pages/CfdMeshPanel": { __esModule: true, default: () => null } });
+  const FluidJourneyPanel = load("pages/FluidJourneyPanel").default;
+  const ui = mount(load);
+  fakeFetch((_method, path) => {
+    if (path.endsWith("/cfd-mesh/faces")) return faces;
+    if (path.endsWith("/cfd-mesh/schema")) return meshSchema;
+    if (path.endsWith("/cfd-mesh/setup")) return null;
+    if (path.endsWith("/cfd-mesh-runs")) return [];
+    if (path.endsWith("/generic-cfd-schema")) return flowSchema;
+    if (path.endsWith("/generic-cfd-setup")) { setupFetchCount += 1; return null; }
+    if (path.endsWith("/generic-cfd-postprocess-schema")) return { version: "v1", settings: { surfaces_enabled: { default: true }, cutting_planes: { default: [], max_items: 6 } }, fixed_settings: {}, sources: ["default", "user"] };
+    if (path.endsWith("/generic-cfd-postprocess-setup")) return { component_id: "c1", settings: { values: { surfaces_enabled: true, cutting_planes: [] }, sources: { surfaces_enabled: "default", cutting_planes: "default" } }, postprocess_setup_digest: "sha256:pp1", updated_at: null, source: "default", saved: false };
+    if (path.endsWith("/fluid-starts/latest")) return null;
+    if (path.endsWith("/generic-cfd-runs")) return [runA];
+    return {};
+  });
+  const comp = { id: "c1", project_id: "p1", version_id: "v1", parent_id: null, name: "Part", revision: 1, models: [], geometry_candidate_id: "cand1" };
+  function Wrapper() {
+    const [runsState, setRunsState] = ui.React.useState({ key: "k0", runs: [] });
+    return ui.React.createElement(FluidJourneyPanel, {
+      projectId: "p1", versionId: "v1", component: comp,
+      runs: runsState.runs, editRun: null,
+      // Intentionally fresh inline closures every render (mirrors pre-fix DesignProject).
+      onEditRunConsumed: () => {},
+      onSaved: async () => {},
+      onGenericRunsChange: (next) => {
+        onGenericRunsCalls += 1;
+        setRunsState({ key: `k${onGenericRunsCalls}`, runs: [...next] });
+      },
+      onCompareGeneric: () => {},
+      onOpenNode: () => {},
+    });
+  }
+  await ui.render(ui.React.createElement(Wrapper));
+  assert.equal(setupFetchCount, 1, "loadAll must run only once despite fresh inline parent callbacks");
+  assert.equal(onGenericRunsCalls, 1);
+
+  await ui.type(one(ui.container, "input", "Numerics: endTime"), "42");
+  await ui.type(one(ui.container, "input", "Numerics: residual_target"), "0.00007");
+  await ui.type(one(ui.container, "input", "Impostazioni mesh: surfaceLevel"), "2 3");
+  assert.equal(setupFetchCount, 1);
+  assert.equal(one(ui.container, "input", "Numerics: endTime").value, "42");
+  assert.equal(one(ui.container, "input", "Numerics: residual_target").value, "0.00007");
+  assert.equal(one(ui.container, "input", "Impostazioni mesh: surfaceLevel").value, "2 3");
+  await ui.unmount();
+}
+
+// 10. Regression: Edit & Rerun provenance handling (matches backend recorded_defaults solver_mode rule
+// and warns visibly when a historical default must be promoted to user).
+{
+  const schemaWithThermal = {
+    ...flowSchema,
+    settings: {
+      ...flowSchema.settings,
+      solver_mode: {
+        ...flowSchema.settings.solver_mode,
+        choices: ["simpleFoam", "buoyantBoussinesqSimpleFoam", "twoPhaseEulerFoam"],
+      },
+    },
+  };
+  // 10a. Saved setup (simpleFoam) has stale default endTime=500; origin run (buoyantBoussinesqSimpleFoam) has current default endTime=1000.
+  // Backend recorded_defaults returns {} on solver_mode mismatch, so FluidJourneyPanel must use rawFlowSchema (keep source="default", omit on submit).
+  let sentCrossMode = null;
+  const load = loader({ "pages/CfdMeshPanel": { __esModule: true, default: () => null } });
+  const FluidJourneyPanel = load("pages/FluidJourneyPanel").default;
+  const uiCross = mount(load);
+  fakeFetch((method, path, body) => {
+    if (path.endsWith("/cfd-mesh/faces")) return faces;
+    if (path.endsWith("/cfd-mesh/schema")) return meshSchema;
+    if (path.endsWith("/cfd-mesh/setup")) return null;
+    if (path.endsWith("/cfd-mesh-runs")) return [];
+    if (path.endsWith("/cfd-mesh-runs/m1")) return exactMeshDetail;
+    if (path.endsWith("/generic-cfd-schema")) return schemaWithThermal;
+    if (path.endsWith("/generic-cfd-setup")) {
+      return {
+        component_id: "c1", mesh_run_id: "m1", setup_digest: "s1", updated_at: "", source: "user", stale: false, stale_reasons: [],
+        settings: { values: { solver_mode: "simpleFoam", endTime: 500 }, sources: { solver_mode: "default", endTime: "default" } },
+      };
+    }
+    if (path.endsWith("/generic-cfd-postprocess-schema")) return { version: "v1", settings: { surfaces_enabled: { default: true }, cutting_planes: { default: [], max_items: 6 } }, fixed_settings: {}, sources: ["default", "user"] };
+    if (path.endsWith("/generic-cfd-postprocess-setup")) return { component_id: "c1", settings: { values: { surfaces_enabled: true, cutting_planes: [] }, sources: { surfaces_enabled: "default", cutting_planes: "default" } }, postprocess_setup_digest: "sha256:pp1", updated_at: null, source: "default", saved: false };
+    if (path.endsWith("/fluid-starts/latest")) return null;
+    if (path.endsWith("/generic-cfd-runs")) return [];
+    if (method === "POST" && path.endsWith("/fluid-starts")) {
+      sentCrossMode = body;
+      return [202, { ...baseState, request_id: body.request_id, active: false, flow_run_id: "f_cross", flow_state: "finished" }];
+    }
+    return {};
+  });
+  const crossModeRun = {
+    ...originRun,
+    solver_mode: "buoyantBoussinesqSimpleFoam",
+    settings: {
+      values: { solver_mode: "buoyantBoussinesqSimpleFoam", endTime: 1000 },
+      sources: { solver_mode: "user", endTime: "default" },
+    },
+  };
+  await uiCross.render(uiCross.React.createElement(FluidJourneyPanel, {
+    projectId: "p1", versionId: "v1",
+    component: { id: "c1", project_id: "p1", version_id: "v1", parent_id: null, name: "Part", revision: 1, models: [], geometry_candidate_id: "cand1" },
+    runs: [], editRun: crossModeRun,
+    onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+  }));
+  assert.doesNotMatch(uiCross.container.textContent, /Origine convertita da default a user/);
+  await uiCross.click(one(uiCross.container, "button", "Avvia nuova prova"));
+  assert.ok(sentCrossMode);
+  assert.equal("endTime" in sentCrossMode.flow.values, false);
+  assert.equal("endTime" in sentCrossMode.flow.sources, false);
+  await uiCross.unmount();
+
+  // 10b. Origin run has old default endTime=500 (schema default=1000) under buoyantBoussinesqSimpleFoam -> preserves 500 as user AND warns visibly.
+  const uiWarn = mount(load);
+  const oldDefaultRun = {
+    ...originRun,
+    solver_mode: "buoyantBoussinesqSimpleFoam",
+    settings: {
+      values: { solver_mode: "buoyantBoussinesqSimpleFoam", endTime: 500 },
+      sources: { solver_mode: "user", endTime: "default" },
+    },
+  };
+  await uiWarn.render(uiWarn.React.createElement(FluidJourneyPanel, {
+    projectId: "p1", versionId: "v1",
+    component: { id: "c1", project_id: "p1", version_id: "v1", parent_id: null, name: "Part", revision: 1, models: [], geometry_candidate_id: "cand1" },
+    runs: [], editRun: oldDefaultRun,
+    onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+  }));
+  assert.match(uiWarn.container.textContent, /Origine convertita da default a user.*endTime=500/);
+  assert.equal(one(uiWarn.container, "input", "Numerics: endTime").value, "500");
+  await uiWarn.unmount();
+
+  // 10c. Same solver_mode as savedFlow (both simpleFoam with recorded default endTime=500): keeps source="default" with NO promotion warning.
+  const uiSame = mount(load);
+  const sameModeRun = {
+    ...originRun,
+    solver_mode: "simpleFoam",
+    settings: {
+      values: { solver_mode: "simpleFoam", endTime: 500 },
+      sources: { solver_mode: "default", endTime: "default" },
+    },
+  };
+  await uiSame.render(uiSame.React.createElement(FluidJourneyPanel, {
+    projectId: "p1", versionId: "v1",
+    component: { id: "c1", project_id: "p1", version_id: "v1", parent_id: null, name: "Part", revision: 1, models: [], geometry_candidate_id: "cand1" },
+    runs: [], editRun: sameModeRun,
+    onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+  }));
+  assert.doesNotMatch(uiSame.container.textContent, /Origine convertita da default a user/);
+  await uiSame.unmount();
+}
+
 console.log("518 freeform Fluid journey ok");

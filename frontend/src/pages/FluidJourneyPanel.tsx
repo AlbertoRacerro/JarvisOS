@@ -165,6 +165,14 @@ export default function FluidJourneyPanel({
   const componentId = component.id;
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const onEditRunConsumedRef = useRef(onEditRunConsumed);
+  onEditRunConsumedRef.current = onEditRunConsumed;
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
+  const onGenericRunsChangeRef = useRef(onGenericRunsChange);
+  onGenericRunsChangeRef.current = onGenericRunsChange;
+  const onCompareGenericRef = useRef(onCompareGeneric);
+  onCompareGenericRef.current = onCompareGeneric;
 
   // Loaded schemas & setups
   const [faces, setFaces] = useState<MeshFaces | null>(null);
@@ -172,11 +180,23 @@ export default function FluidJourneyPanel({
   const [savedMesh, setSavedMesh] = useState<MeshSetup | null>(null);
   const [meshDraft, setMeshDraft] = useState<MeshDraft | null>(null);
   const [meshRuns, setMeshRuns] = useState<MeshRun[]>([]);
+  const meshRunsRef = useRef<MeshRun[]>(meshRuns);
+  meshRunsRef.current = meshRuns;
 
   const [rawFlowSchema, setRawFlowSchema] = useState<GenericCfdSchema | null>(null);
   const [savedFlow, setSavedFlow] = useState<GenericCfdSetup | null>(null);
-  const flowSchema = useMemo(() => (rawFlowSchema ? schemaForSetup(rawFlowSchema, savedFlow) : null), [rawFlowSchema, savedFlow]);
   const [flowDraft, setFlowDraft] = useState<GenericFlowDraft | null>(null);
+  // Backend recorded_defaults applies only when the target solver_mode matches the saved setup's solver_mode.
+  const draftSolverMode = flowDraft?.settings?.solver_mode;
+  const flowSchema = useMemo(() => {
+    if (!rawFlowSchema) return null;
+    if (!savedFlow) return rawFlowSchema;
+    const savedMode = savedFlow.settings?.values?.solver_mode;
+    const activeMode = draftSolverMode && draftSolverMode.source !== "default" && draftSolverMode.text.trim()
+      ? draftSolverMode.text.trim()
+      : rawFlowSchema.settings?.solver_mode?.default;
+    return activeMode === savedMode ? schemaForSetup(rawFlowSchema, savedFlow) : rawFlowSchema;
+  }, [rawFlowSchema, savedFlow, draftSolverMode]);
 
   const [ppSchema, setPpSchema] = useState<GenericCfdPostprocessSchema | null>(null);
   const [savedPp, setSavedPp] = useState<GenericCfdPostprocessSetup | null>(null);
@@ -294,7 +314,7 @@ export default function FluidJourneyPanel({
               && completedRequestRef.current !== terminalState.request_id
             ) {
               completedRequestRef.current = terminalState.request_id;
-              onCompareGeneric(
+              onCompareGenericRef.current(
                 terminalState.source_run_id
                   ? [terminalState.flow_run_id, terminalState.source_run_id]
                   : [terminalState.flow_run_id],
@@ -334,13 +354,13 @@ export default function FluidJourneyPanel({
       setFlowDraft(nextFlowDraft);
       if (nextPpDraft) setPpDraft(nextPpDraft);
       setFluidState(resolvedFluidState);
-      onGenericRunsChange(loadedGenericRuns);
+      onGenericRunsChangeRef.current(loadedGenericRuns);
     } catch (cause) {
       if (alive.current) {
         setLoadError(refusalOf(cause, "Impossibile caricare i parametri della prova di flusso.").text);
       }
     }
-  }, [projectId, versionId, componentId, storageKey, clearPending, onCompareGeneric, onGenericRunsChange]);
+  }, [projectId, versionId, componentId, storageKey, clearPending]);
 
   useEffect(() => {
     void loadAll();
@@ -348,11 +368,17 @@ export default function FluidJourneyPanel({
 
   // Apply Edit & Rerun requested from either side-by-side result card: load flow, mesh AND post-process settings.
   useEffect(() => {
-    if (!editRun || !faces || !meshSchema || !flowSchema) return;
+    if (!editRun || !faces || !meshSchema || !rawFlowSchema) return;
     let cancelled = false;
     setOriginLoading(true);
     setActionError(null);
     const runToLoad = editRun;
+    const savedMode = savedFlow?.settings?.values?.solver_mode;
+    const originMode = runToLoad.settings?.values?.solver_mode ?? runToLoad.solver_mode;
+    // Match backend recorded_defaults: only shift defaults from savedFlow when solver_mode matches.
+    const originFlowSchema = savedFlow && savedMode === originMode
+      ? schemaForSetup(rawFlowSchema, savedFlow)
+      : rawFlowSchema;
     const loadOrigin = async () => {
       let meshDetail: MeshRunDetail | null = null;
       let meshLoadError: string | null = null;
@@ -370,8 +396,8 @@ export default function FluidJourneyPanel({
         meshLoadError,
         faces,
         meshSchema,
-        flowSchema,
-        meshRuns,
+        flowSchema: originFlowSchema,
+        meshRuns: meshRunsRef.current,
       });
       if (snapshot.flowDraft) setFlowDraft(snapshot.flowDraft);
       if (snapshot.meshDraft) setMeshDraft(snapshot.meshDraft);
@@ -393,13 +419,13 @@ export default function FluidJourneyPanel({
         );
       }
       setOriginLoading(false);
-      onEditRunConsumed();
+      onEditRunConsumedRef.current();
     };
     void loadOrigin();
     return () => {
       cancelled = true;
     };
-  }, [editRun, faces, meshSchema, flowSchema, meshRuns, projectId, versionId, componentId, onEditRunConsumed]);
+  }, [editRun, faces, meshSchema, rawFlowSchema, savedFlow, projectId, versionId, componentId]);
 
   // Poll active sequence state
   useEffect(() => {
@@ -414,7 +440,7 @@ export default function FluidJourneyPanel({
         ]);
         if (!alive.current) return;
         setMeshRuns(nextMeshes);
-        onGenericRunsChange(nextFlows);
+        onGenericRunsChangeRef.current(nextFlows);
         if (nextState) {
           setFluidState(nextState);
           if (!nextState.active) {
@@ -425,9 +451,9 @@ export default function FluidJourneyPanel({
                 const pair = nextState.source_run_id
                   ? [nextState.flow_run_id, nextState.source_run_id]
                   : [nextState.flow_run_id];
-                onCompareGeneric(pair);
+                onCompareGenericRef.current(pair);
               }
-              void onSaved();
+              void onSavedRef.current();
             }
           }
         }
@@ -439,7 +465,7 @@ export default function FluidJourneyPanel({
       window.clearInterval(clock);
       window.clearInterval(timer);
     };
-  }, [fluidState?.active, fluidState?.request_id, projectId, versionId, componentId, clearPending, onGenericRunsChange, onCompareGeneric, onSaved]);
+  }, [fluidState?.active, fluidState?.request_id, projectId, versionId, componentId, clearPending]);
 
   // Poll mesh run events while running/inspecting
   const activeMeshRunId = fluidState?.mesh_run_id ?? null;

@@ -172,6 +172,10 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     if (!replace) navigate(href);
     else if (href !== `${window.location.pathname}${window.location.search}`) navigate(href, { replace: true });
   };
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const showViewRef = useRef(showView);
+  showViewRef.current = showView;
   const [placementMarker, setPlacementMarker] = useState<PlacementMarker | null>(null);
   const [projectName, setProjectName] = useState("");
   const [projectWorkspace, setProjectWorkspace] = useState<Workspace | null>(null);
@@ -445,9 +449,14 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     if (!genericRunsTargetKey) return;
     setGenericRunsState((prev) => {
       if (prev.key && prev.key !== genericRunsTargetKey) return prev;
+      if (prev.key === genericRunsTargetKey && JSON.stringify(prev.runs) === JSON.stringify(runs)) return prev;
       return { key: genericRunsTargetKey, runs };
     });
   }, [genericRunsTargetKey]);
+  const onEditGenericRunConsumed = useCallback(() => setEditGenericRun(null), []);
+  const onCompareGeneric = useCallback((ids: string[]) => {
+    showViewRef.current({ ...viewRef.current, node: "Results", compareIds: ids }, true);
+  }, []);
   const fluidRuns = useFluidRuns(sameProject ? projectId : null, active?.id ?? null, selectedComponentId ?? null, Array.isArray(cfdRuns) ? cfdRuns : null, onRunsChange);
   const showMotion = useCallback((outputs: Parameters<typeof motionOf>[0] | null) => setMotion(outputs ? motionOf(outputs) : null), []);
   const nodeStatus = useCallback((node: DesignNode) => cfdNodeStatus(cfdRead, node), [cfdRead]);
@@ -757,8 +766,8 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
                 {flat ? <CfdRunPicker runs={cfdRuns} chosen={compareIds} onChoose={setCompareIds} />
                   : active ? <FluidSetup key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} runs={Array.isArray(cfdRuns) ? cfdRuns : cfdRuns === "unavailable" ? [] : null}
                     shown={partRuns[0]} compared={partRuns[1]} onChoose={setCompareIds} onSaved={reload} onStarted={fluidRuns.refresh} onOpenNode={selectNode}
-                    genericRuns={genericCfdRuns} editGenericRun={editGenericRun} onEditGenericRunConsumed={() => setEditGenericRun(null)}
-                    onGenericRunsChange={onGenericRunsChange} onCompareGeneric={(ids) => showView({ ...view, node: "Results", compareIds: ids }, true)} /> : null}
+                    genericRuns={genericCfdRuns} editGenericRun={editGenericRun} onEditGenericRunConsumed={onEditGenericRunConsumed}
+                    onGenericRunsChange={onGenericRunsChange} onCompareGeneric={onCompareGeneric} /> : null}
                 {firstVersion ? <AppLink href="/design/studies" navigate={navigate} {...designTarget("design.link.studies")}>Apri gli studi</AppLink> : null}</>
               : null}
           </section>

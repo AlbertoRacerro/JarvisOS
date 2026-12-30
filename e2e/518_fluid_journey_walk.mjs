@@ -14,7 +14,7 @@
 // Env: JARVISOS_PROOF_PORT (8518; 8000 is refused), JARVISOS_PROOF_REGISTRY, JARVISOS_PROOF_CFD_ENV,
 //      JARVISOS_PROOF_PYTHON, PLAYWRIGHT_MODULE.
 import { createHash } from "node:crypto";
-import { openSync } from "node:fs";
+import { openSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -31,8 +31,8 @@ const BODY_PLACEMENT = ["50", "0", "70", "0"];
 const CHANGED_LENGTH = "250";
 const MESH_BLOCKS = "16 16 16";
 const MEMORY_MB = 2048;
-const FIRST_END_TIME = "15";
-const RERUN_END_TIME = "25";
+const FIRST_END_TIME = "30";
+const RERUN_END_TIME = "40";
 const KILL_RUN_END_TIME = "500";
 const RUN_TIMEOUT_MS = 10 * 60_000;
 
@@ -159,6 +159,115 @@ const get = async (path) => {
 
 const hasResidualTargetKey = (obj) =>
   Boolean(obj && typeof obj === "object" && Object.prototype.hasOwnProperty.call(obj, "residual_target"));
+
+const findRunDir = (baseDir, runId) => {
+  const stack = [baseDir];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries = [];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const full = join(dir, entry.name);
+      if (entry.name === runId) {
+        try {
+          statSync(join(full, "run.json"));
+          return full;
+        } catch {
+          try {
+            statSync(join(full, "run.lock"));
+            return full;
+          } catch {
+            /* keep scanning */
+          }
+        }
+      }
+      stack.push(full);
+    }
+  }
+  return null;
+};
+
+const inspectRunProcesses = (runDir, runId, excludePids) => {
+  const lockPath = join(runDir, "run.lock");
+  let lockStat = null;
+  try {
+    lockStat = statSync(lockPath);
+  } catch {
+    lockStat = null;
+  }
+  const found = [];
+  let procEntries = [];
+  try {
+    procEntries = readdirSync("/proc");
+  } catch {
+    return found;
+  }
+  for (const name of procEntries) {
+    if (!/^\d+$/.test(name)) continue;
+    const pid = Number(name);
+    if (excludePids.has(pid)) continue;
+    let cmdline = "";
+    let cwd = "";
+    try {
+      cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ").trim();
+    } catch {
+      continue;
+    }
+    try {
+      cwd = readlinkSync(`/proc/${pid}/cwd`);
+    } catch {
+      cwd = "";
+    }
+    let lockHolder = false;
+    if (lockStat) {
+      let fds = [];
+      try {
+        fds = readdirSync(`/proc/${pid}/fd`);
+      } catch {
+        fds = [];
+      }
+      for (const fd of fds) {
+        try {
+          const fdStat = statSync(`/proc/${pid}/fd/${fd}`);
+          if (fdStat.dev !== lockStat.dev || fdStat.ino !== lockStat.ino) continue;
+          const fdinfo = readFileSync(`/proc/${pid}/fdinfo/${fd}`, "utf8");
+          if (fdinfo.split("\n").some((line) => line.startsWith("lock:") && line.includes(" FLOCK "))) {
+            lockHolder = true;
+            break;
+          }
+        } catch {
+          /* fd closed or inaccessible */
+        }
+      }
+    }
+    const matchedRef = cmdline.includes(runId) || cmdline.includes(runDir) || cwd.startsWith(runDir);
+    if (lockHolder || matchedRef) {
+      found.push({ pid, lockHolder, matchedRef, cmdline: cmdline.slice(0, 200) });
+    }
+  }
+  return found;
+};
+
+const canAcquireExclusiveFlock = (lockPath) => {
+  const probe = spawnSync(
+    python,
+    [
+      "-c",
+      "import fcntl, os, sys; fd=os.open(sys.argv[1], os.O_RDONLY); fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); os.close(fd)",
+      lockPath,
+    ],
+    { encoding: "utf8" },
+  );
+  return probe.status === 0;
+};
+
+const formatSourcedValueForWalk = (value) =>
+  Array.isArray(value) ? value.join(" ") : typeof value === "object" && value !== null ? JSON.stringify(value) : String(value);
 
 let browser;
 let context;
@@ -394,20 +503,23 @@ try {
       assert(!hasResidualTargetKey(savedState.requested.flow.values), "saved transient requested.flow.values must omit residual_target");
       assert(!hasResidualTargetKey(savedState.requested.flow.sources), "saved transient requested.flow.sources must omit residual_target");
 
-      if (savedState.active) {
-        await statusBanner.waitFor({ timeout: 15_000 });
-        assert(
-          (await statusBanner.getByRole("button", { name: "Ferma e tieni l'ultimo stato", exact: true }).count()) === 0,
-          "twoPhaseEulerFoam must not offer keep-last stop",
-        );
-        const stopBtn = statusBanner.getByRole("button", { name: "Ferma", exact: true });
-        if (await stopBtn.count()) {
-          await stopBtn.click();
-        }
-        await shot("05-twophase-hard-stop");
-      }
+      assert(savedState.active, `expected active transient sequence so hard stop can be proven, got ${JSON.stringify(savedState)}`);
+      await statusBanner.waitFor({ timeout: 15_000 });
+      assert(
+        (await statusBanner.getByRole("button", { name: "Ferma e tieni l'ultimo stato", exact: true }).count()) === 0,
+        "twoPhaseEulerFoam must not offer keep-last stop",
+      );
+      const stopBtn = statusBanner.getByRole("button", { name: "Ferma", exact: true });
+      await stopBtn.waitFor({ state: "visible", timeout: 10_000 });
+      assert(await stopBtn.isEnabled(), "expected hard Stop button to be enabled for active twoPhaseEulerFoam run");
+      await stopBtn.click();
+      await shot("05-twophase-hard-stop");
       const ended = await waitSequenceIdle(started.request_id);
-      assert(["stopped", "failed", "interrupted", "finished"].includes(ended.flow_state ?? ended.mesh_state ?? ""), `unexpected ended transient state: ${JSON.stringify(ended)}`);
+      const terminalState = ended.flow_state ?? ended.mesh_state ?? "";
+      assert(
+        terminalState === "stopped",
+        `expected stopped transient state after clicking Stop, got ${JSON.stringify(ended)}`,
+      );
       if (ended.flow_run_id) {
         const flowRecord = await get(`${compPath()}/generic-cfd-runs/${encodeURIComponent(ended.flow_run_id)}`);
         assert(!hasResidualTargetKey(flowRecord.settings?.values), "saved flow run values must omit residual_target");
@@ -419,7 +531,7 @@ try {
       const tolInput = journey.getByLabel("Numerics: residual_target", { exact: true });
       await tolInput.waitFor({ timeout: 10_000 });
       assert((await tolInput.inputValue()) === "0.00005", "expected restored residual_target 0.00005 after transient check");
-      return { transient_request_id: started.request_id };
+      return { transient_request_id: started.request_id, stopped_step: ended.flow_state ? "flow" : "mesh", terminal_state: terminalState };
     } finally {
       page.off("request", onRequest);
     }
@@ -442,14 +554,18 @@ try {
       assert(sentBody.flow?.values?.residual_target === 0.00005, "submitted steady payload must include edited residual_target");
       assert(sentBody.flow?.sources?.residual_target === "user", "submitted steady payload must include user source for residual_target");
 
-      // Observe live elapsed/ETA and watch for residuals or live logs while running
+      // Observe live elapsed, numeric ETA (not just "sto stimando"), residuals, and live logs while running.
       let sawResiduals = false;
       let sawLogs = false;
-      let sawEtaOrEstimating = false;
+      let sawElapsed = false;
+      let sawEstimating = false;
+      let sawEta = false;
       const deadline = Date.now() + RUN_TIMEOUT_MS;
       while (Date.now() < deadline) {
         const text = await statusBanner.innerText().catch(() => "");
-        if (text.includes("Passati:") && text.includes("Tempo rimasto:")) sawEtaOrEstimating = true;
+        if (/Passati:\s*\d+\s*(?:s|min|h)\b/.test(text)) sawElapsed = true;
+        if (/Tempo rimasto:\s*sto stimando/.test(text)) sawEstimating = true;
+        if (/Tempo rimasto:\s*\d+\s*(?:s|min|h)\b/.test(text)) sawEta = true;
         if (/Iterazione\s+\d+/.test(text)) sawResiduals = true;
         if (await statusBanner.locator("pre.fluid-journey__log").count()) sawLogs = true;
         const state = await get(`${compPath()}/fluid-starts/latest?request_id=${encodeURIComponent(sentBody.request_id)}`);
@@ -458,15 +574,17 @@ try {
           firstRunId = state.flow_run_id;
           break;
         }
-        await delay(750);
+        await delay(400);
       }
       assert(firstRunId, "first steady run did not finish before timeout");
-      assert(sawEtaOrEstimating, "never observed live elapsed / ETA banner fields");
-      assert(sawResiduals || sawLogs, "never observed live residuals or live logs during steady run");
+      assert(sawElapsed, "never observed live elapsed duration during steady run");
+      assert(sawResiduals, "never observed live residual iteration updates during steady run");
+      assert(sawEta, "never observed a computed numeric ETA (only 'sto stimando' or missing)");
+      assert(sawLogs, "never observed live solver logs during steady run");
       await shot("06-first-run-finished");
       await page.reload();
       await journey.waitFor({ timeout: 30_000 });
-      return { first_run_id: firstRunId, request_id: sentBody.request_id, sawResiduals, sawLogs };
+      return { first_run_id: firstRunId, request_id: sentBody.request_id, sawElapsed, sawEstimating, sawEta, sawResiduals, sawLogs };
     } finally {
       page.off("request", onRequest);
     }
@@ -480,12 +598,58 @@ try {
     await rerunBtn.waitFor({ timeout: 30_000 });
     await rerunBtn.click();
 
+    const firstFlow = await get(`${compPath()}/generic-cfd-runs/${encodeURIComponent(firstRunId)}`);
+    const firstMesh = await get(`${compPath()}/cfd-mesh-runs/${encodeURIComponent(firstFlow.mesh_run_id)}`);
+
     await originBanner.waitFor({ timeout: 30_000 });
+    const originDetails = originBanner.locator("details");
+    if ((await originDetails.getAttribute("open")) === null) {
+      await originDetails.locator("summary").click();
+    }
     const originText = await originBanner.innerText();
     assert(
       originText.includes("Flusso:") && originText.includes("Mesh") && originText.includes("Post-processo 3D:"),
       `origin settings summary incomplete: ${originText}`,
     );
+    assert(
+      originText.includes(`endTime=${FIRST_END_TIME} (${firstFlow.settings?.sources?.endTime ?? "default"})`),
+      `origin summary missing exact endTime value/source: ${originText}`,
+    );
+    assert(
+      originText.includes(`residual_target=0.00005 (${firstFlow.settings?.sources?.residual_target ?? "default"})`),
+      `origin summary missing exact residual_target value/source: ${originText}`,
+    );
+    assert(
+      originText.includes(`solver_mode=${firstFlow.settings?.values?.solver_mode} (${firstFlow.settings?.sources?.solver_mode ?? "default"})`),
+      `origin summary missing exact solver_mode value/source: ${originText}`,
+    );
+    assert(
+      originText.includes(`blocks=${formatSourcedValueForWalk(firstMesh.setup?.settings?.values?.blocks)} (${firstMesh.setup?.settings?.sources?.blocks ?? "default"})`),
+      `origin summary missing exact mesh blocks value/source: ${originText}`,
+    );
+    assert(
+      originText.includes(`memory_bytes=${formatSourcedValueForWalk(firstMesh.setup?.limits?.values?.memory_bytes)} (${firstMesh.setup?.limits?.sources?.memory_bytes ?? "default"})`),
+      `origin summary missing exact mesh memory_bytes value/source: ${originText}`,
+    );
+    assert(
+      originText.includes(`inlet (${firstMesh.setup?.mapping?.inlet?.name})`) && originText.includes(`outlet (${firstMesh.setup?.mapping?.outlet?.name})`),
+      `origin summary missing mesh patch mapping: ${originText}`,
+    );
+    const originPpValues = Object.entries(firstFlow.postprocess_settings?.values ?? {});
+    if (originPpValues.length === 0) {
+      assert(originText.includes("tutti i valori di default"), `origin summary missing default post-process note: ${originText}`);
+    } else {
+      for (const [key, val] of originPpValues) {
+        const src = firstFlow.postprocess_settings?.sources?.[key] ?? "default";
+        if (typeof val !== "object") {
+          assert(originText.includes(`${key}=${val} (${src})`), `origin summary missing post-process ${key}=${val} (${src}): ${originText}`);
+        } else {
+          assert(originText.includes(`${key}=`) && originText.includes(`(${src})`), `origin summary missing post-process ${key} (${src}): ${originText}`);
+        }
+      }
+    }
+    assert((await journey.getByLabel("Numerics: endTime", { exact: true }).inputValue()) === FIRST_END_TIME, "origin endTime not loaded into form");
+    assert((await journey.getByLabel("Numerics: residual_target", { exact: true }).inputValue()) === "0.00005", "origin residual_target not loaded into form");
 
     await journey.getByLabel("Numerics: endTime", { exact: true }).fill(RERUN_END_TIME);
     const startPromise = page.waitForResponse(
@@ -501,6 +665,15 @@ try {
     const ended = await get(`${compPath()}/fluid-starts/latest?request_id=${encodeURIComponent(started.request_id)}`);
     assert(ended && ended.flow_state === "finished", `expected finished rerun, got ${JSON.stringify(ended)}`);
     secondRunId = ended.flow_run_id;
+    const rerunFlow = await get(`${compPath()}/generic-cfd-runs/${encodeURIComponent(secondRunId)}`);
+    assert(
+      rerunFlow.settings?.values?.residual_target === firstFlow.settings?.values?.residual_target
+        && rerunFlow.settings?.sources?.residual_target === firstFlow.settings?.sources?.residual_target,
+      `unchanged residual_target value/source drifted on rerun: ${JSON.stringify({ first: firstFlow.settings?.sources?.residual_target, rerun: rerunFlow.settings?.sources?.residual_target })}`,
+    );
+    const sourceChanges = Object.keys({ ...(firstFlow.settings?.sources ?? {}), ...(rerunFlow.settings?.sources ?? {}) })
+      .filter((key) => firstFlow.settings?.sources?.[key] !== rerunFlow.settings?.sources?.[key])
+      .map((key) => ({ key, before: firstFlow.settings?.sources?.[key], after: rerunFlow.settings?.sources?.[key] }));
     assert(page.url().includes("compare="), `expected comparison URL parameter set automatically, got ${page.url()}`);
 
     const scaleText = await page.getByLabel("Scala comune e compatibilità").innerText();
@@ -508,7 +681,7 @@ try {
     const compatText = await page.getByLabel("Compatibilità tra le due prove").innerText();
     assert(compatText.includes("Geometria:") && compatText.includes("Mesh / griglia:"), `missing compatibility details: ${compatText}`);
     await shot("07-auto-side-by-side-comparison");
-    return { second_run_id: secondRunId, url: page.url() };
+    return { second_run_id: secondRunId, url: page.url(), source_changes: sourceChanges };
   });
 
   // 7. Post-process-only edit keeps the solve current (not stale).
@@ -541,6 +714,16 @@ try {
     const started = await (await startPromise).json();
 
     const liveState = await waitFlowRunning(started.request_id);
+    const runDir = findRunDir(dataRoot, liveState.flow_run_id);
+    assert(runDir, `could not locate run directory for live flow ${liveState.flow_run_id} under ${dataRoot}`);
+    const lockPath = join(runDir, "run.lock");
+    const preKillExclude = new Set([process.pid, server.pid]);
+    let preKillProcesses = [];
+    for (let i = 0; i < 20 && preKillProcesses.length === 0; i++) {
+      preKillProcesses = inspectRunProcesses(runDir, liveState.flow_run_id, preKillExclude);
+      if (preKillProcesses.length === 0) await delay(250);
+    }
+    assert(preKillProcesses.length > 0, `expected at least one live solver/lock process before SIGKILL for ${liveState.flow_run_id}`);
     await shot("09-before-backend-sigkill");
     await killAndRestartBackend();
 
@@ -549,13 +732,27 @@ try {
     assert(afterState.flow_state === "interrupted", `expected interrupted flow after SIGKILL/restart, got ${JSON.stringify(afterState)}`);
     assert((afterState.holder_pids ?? []).length === 0, `expected no live holder_pids after restart, got ${JSON.stringify(afterState.holder_pids)}`);
 
+    // Independently check /proc and OS flock instead of trusting backend's reported holder_pids.
+    const postKillExclude = new Set([process.pid, server.pid]);
+    const postKillProcesses = inspectRunProcesses(runDir, liveState.flow_run_id, postKillExclude);
+    assert(
+      postKillProcesses.length === 0,
+      `surviving solver or lock-holding process(es) found after restart: ${JSON.stringify(postKillProcesses)}`,
+    );
+    assert(canAcquireExclusiveFlock(lockPath), `run.lock is still held by another process after restart: ${lockPath}`);
+
     await page.reload();
     await journey.waitFor({ timeout: 30_000 });
     await statusBanner.waitFor({ timeout: 30_000 });
     const afterBanner = await statusBanner.innerText();
     assert(/Fermato a:|interrupted/i.test(afterBanner), `expected truthful interrupted banner after reload, got: ${afterBanner}`);
     await shot("10-after-backend-restart-interrupted");
-    return { interrupted_flow_id: liveState.flow_run_id };
+    return {
+      interrupted_flow_id: liveState.flow_run_id,
+      pre_kill_pids: preKillProcesses.map((p) => p.pid),
+      post_kill_pids: postKillProcesses.map((p) => p.pid),
+      lock_free_verified: true,
+    };
   });
 
   // 9. Change geometry and verify older runs read as stale.
@@ -572,13 +769,48 @@ try {
     await shot("11-stale-after-geometry-edit");
   });
 
-  // 10. Legacy deep links remain reachable with settings, sources, and evidence.
+  // 10. Legacy deep links remain reachable with settings, sources, evidence, and Back/Forward history.
   await step("legacy_deep_links_work", async () => {
     await page.goto(`${base}/design/project?stage=cfd&component=${encodeURIComponent(ids.component)}&node=mesh`);
-    await page.getByRole("region", { name: "Mesh setup" }).waitFor({ timeout: 30_000 });
+    const meshSetupRegion = page.getByRole("region", { name: "Mesh setup" });
+    await meshSetupRegion.waitFor({ timeout: 30_000 });
+    assert((await meshSetupRegion.getByLabel("Mesh settings: blocks", { exact: true }).inputValue()) === MESH_BLOCKS, "legacy mesh view missing saved blocks value");
+    const meshRunsTable = page.getByRole("table", { name: "Mesh runs of the saved setup" });
+    await meshRunsTable.getByRole("button", { name: "Evidence", exact: true }).first().click();
+    const meshEvidence = page.getByLabel("Mesh run evidence");
+    await meshEvidence.waitFor({ timeout: 30_000 });
+    const meshSettingsText = await meshEvidence.getByRole("table", { name: "Settings this run used" }).innerText();
+    assert(meshSettingsText.includes("blocks") && meshSettingsText.includes(MESH_BLOCKS) && meshSettingsText.includes("user"), `mesh evidence missing blocks value/source: ${meshSettingsText}`);
+    const meshLimitsText = await meshEvidence.getByRole("table", { name: "Limits this run used" }).innerText();
+    assert(meshLimitsText.includes("memory_bytes") && meshLimitsText.includes(String(MEMORY_MB * 1024 * 1024)) && meshLimitsText.includes("user"), `mesh evidence missing memory_bytes value/source: ${meshLimitsText}`);
+
     await page.goto(`${base}/design/project?stage=cfd&component=${encodeURIComponent(ids.component)}&node=physics&run=${encodeURIComponent(firstRunId)}`);
     await page.getByRole("region", { name: "Generic CFD physics setup" }).waitFor({ timeout: 30_000 });
+    const physEvidence = page.getByLabel("Generic CFD run evidence");
+    await physEvidence.waitFor({ timeout: 30_000 });
+    assert((await physEvidence.locator("summary").first().innerText()).includes(firstRunId.slice(0, 8)), "physics deep link did not open requested run evidence");
+    const physSettingsText = await physEvidence.getByRole("table", { name: "Settings this run used" }).innerText();
+    assert(physSettingsText.includes("endTime") && physSettingsText.includes(FIRST_END_TIME) && physSettingsText.includes("user"), `physics evidence missing endTime value/source: ${physSettingsText}`);
+    assert(physSettingsText.includes("residual_target") && physSettingsText.includes("0.00005") && physSettingsText.includes("user"), `physics evidence missing residual_target value/source: ${physSettingsText}`);
+
     await page.goto(`${base}/design/project?stage=cfd&component=${encodeURIComponent(ids.component)}&node=studies`);
+    await journey.waitFor({ timeout: 30_000 });
+
+    // Exercise browser Back/Forward across the legacy links and verify selected run evidence persists.
+    await page.goBack();
+    await physEvidence.waitFor({ timeout: 30_000 });
+    assert(page.url().includes("node=physics") && page.url().includes(`run=${encodeURIComponent(firstRunId)}`), `Back did not restore physics run URL: ${page.url()}`);
+    assert((await physEvidence.locator("summary").first().innerText()).includes(firstRunId.slice(0, 8)), "Back did not restore requested run evidence");
+
+    await page.goBack();
+    await meshSetupRegion.waitFor({ timeout: 30_000 });
+    assert(page.url().includes("node=mesh"), `Back did not restore mesh URL: ${page.url()}`);
+
+    await page.goForward();
+    await physEvidence.waitFor({ timeout: 30_000 });
+    assert(page.url().includes("node=physics") && page.url().includes(`run=${encodeURIComponent(firstRunId)}`), `Forward did not restore physics run URL: ${page.url()}`);
+
+    await page.goForward();
     await journey.waitFor({ timeout: 30_000 });
     await shot("12-legacy-deep-links-ok");
   });

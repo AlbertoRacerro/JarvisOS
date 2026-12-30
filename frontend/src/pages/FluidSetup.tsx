@@ -43,6 +43,7 @@ const suggested = (form: StudyTemplateFormState): StudyTemplateFormState => ({ .
 const drafts = new Map<string, Readonly<{ from: string; form: StudyTemplateFormState; processors: string }>>();
 const ONLY_TURBULENT = ["turbulence_model", "wall_treatment", "inlet.turbulence_intensity", "inlet.mixing_length_over_d"];
 const settled = <T,>(result: PromiseSettledResult<T>) => result.status === "fulfilled" ? result.value : null;
+const noop = () => undefined;
 
 /**
  * A new simulation starts from the one on screen: every setting it was computed with is here, a change is marked
@@ -50,8 +51,8 @@ const settled = <T,>(result: PromiseSettledResult<T>) => result.status === "fulf
  */
 export default function FluidSetup({
   projectId, versionId, component, runs, shown, compared, onChoose, onSaved, onStarted, onOpenNode,
-  genericRuns = [], editGenericRun = null, onEditGenericRunConsumed = () => undefined,
-  onGenericRunsChange = () => undefined, onCompareGeneric = () => undefined,
+  genericRuns = [], editGenericRun = null, onEditGenericRunConsumed = noop,
+  onGenericRunsChange = noop, onCompareGeneric = noop,
 }: Props) {
   const [schema, setSchema] = useState<JsonSchema | null>(null);
   const [schemaFailed, setSchemaFailed] = useState(false);
