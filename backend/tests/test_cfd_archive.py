@@ -20,6 +20,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+
 from app.core.config import get_settings
 from app.modules.bluecad.cfd_pipe import (
     archive,
@@ -754,6 +755,409 @@ def test_offline_threshold_rerun_parent_field_ref_and_restore(tmp_path: Path, mo
     parent_restore = archive.restore_run_archive(parent_dir)
     assert parent_restore["archive_status"] == "restored"
     assert (parent_dir / "field_g_w_m2.npy").read_bytes() == parent_payloads["field_g_w_m2.npy"]
+
+
+def test_offline_child_restore_resolves_parent_and_enforces_conflicts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root, _ = _write_mount_env(monkeypatch, tmp_path)
+    parent_id = "2" * 31 + "a"
+    parent_dir, parent_payloads = _make_run_dir(
+        data_root, parent_id, kind="light_history", with_field_npy=True, with_results=True
+    )
+    assert archive.archive_run_dir(parent_dir)["archive_status"] == "verified"
+
+    # Disconnect mount and create child threshold rerun while offline.
+    _write_mount_env(monkeypatch, tmp_path, mount_present=False)
+    exp_adm = light_settings.admit_exposure_settings({"dark_threshold_w_m2": 80.0}, {"dark_threshold_w_m2": "user"})
+    child = case_runs.rerun_light_history_threshold(
+        "ws1", "comp1", parent_id, exp_adm, setup_digest="sha256:child_restore", source="user"
+    )
+    child_id = child["run_id"]
+    child_dir = parent_dir.parent / child_id
+    assert not (child_dir / "field_g_w_m2.npy").exists()
+
+    # Restoring offline child while unmounted -> typed 503 ArchiveMountUnavailableError.
+    with pytest.raises(archive.ArchiveMountUnavailableError) as exc_off:
+        archive.restore_run_archive(child_dir)
+    assert exc_off.value.status == 503
+
+    # Reconnect mount -> explicit revision request fails with 404.
+    _write_mount_env(monkeypatch, tmp_path, mount_present=True)
+    with pytest.raises(archive.ArchiveError) as exc_rev:
+        archive.restore_run_archive(child_dir, revision=1)
+    assert exc_rev.value.code == "archive_revision_not_found"
+
+    # Conflicting local field_g_w_m2.npy is refused without clobbering.
+    (child_dir / "field_g_w_m2.npy").write_bytes(b"conflicting-child-field")
+    with pytest.raises(archive.ArchiveError) as exc_conf:
+        archive.restore_run_archive(child_dir)
+    assert exc_conf.value.code == "restore_target_conflict"
+    assert (child_dir / "field_g_w_m2.npy").read_bytes() == b"conflicting-child-field"
+    (child_dir / "field_g_w_m2.npy").unlink()
+
+    # Clean offline child restore resolves and verifies parent's field_g_w_m2.npy!
+    restored = archive.restore_run_archive(child_dir)
+    assert restored["archive_status"] == "restored"
+    assert restored["restored_revision"] is None
+    assert restored["restored_parent_revision"] == 1
+    assert restored["restored_items"] == ["field_g_w_m2.npy"]
+    assert (child_dir / "field_g_w_m2.npy").read_bytes() == parent_payloads["field_g_w_m2.npy"]
+    assert archive.read_archive_record(child_dir)["revisions"] == []
+
+
+def test_pinned_root_reopen_temp_replacement_moved_parent_and_post_publish_verify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root, arch_root = _write_mount_env(monkeypatch, tmp_path)
+
+    # 1. Temp file replaced before verification -> refused, replacement NOT unlinked, source preserved.
+    run_dir1, payloads1 = _make_run_dir(data_root, "a1" * 16, kind="pipe", with_processors=False)
+    real_stream = archive._stream_archive_to_fd
+    replaced_path: list[Path] = []
+
+    def _replace_temp_after_stream(tmp_fd, *args, **kwargs):
+        out = real_stream(tmp_fd, *args, **kwargs)
+        rev_dir = arch_root / "runs" / "ws1" / "comp1" / ("a1" * 16)
+        tmps = list(rev_dir.glob("*.tmp"))
+        assert len(tmps) == 1
+        swapped = tmps[0].with_name("swap_src")
+        swapped.write_bytes(tmps[0].read_bytes())
+        os.replace(swapped, tmps[0])
+        replaced_path.append(tmps[0])
+        return out
+
+    monkeypatch.setattr(archive, "_stream_archive_to_fd", _replace_temp_after_stream)
+    res1 = archive.archive_run_dir(run_dir1)
+    assert res1["archive_status"] == "failed"
+    assert res1["archive_error_code"] == "archive_temp_replaced"
+    assert (run_dir1 / "case" / "1" / "U").read_bytes() == payloads1["case/1/U"]
+    assert replaced_path and replaced_path[0].exists()  # replacement preserved
+    assert res1["pending_temp"] is not None  # kept for investigation
+    monkeypatch.setattr(archive, "_stream_archive_to_fd", real_stream)
+
+    # 2. Parent directory moved before publish -> refused, source preserved.
+    run_dir2, payloads2 = _make_run_dir(data_root, "a2" * 16, kind="pipe", with_processors=False)
+    real_verify = archive._read_and_verify_archive_fd
+
+    def _move_parent_after_verify(*args, **kwargs):
+        out = real_verify(*args, **kwargs)
+        rev_dir = arch_root / "runs" / "ws1" / "comp1" / ("a2" * 16)
+        moved = arch_root / "runs" / "ws1" / "comp1" / ("moved_" + "a2" * 16)
+        os.rename(rev_dir, moved)
+        return out
+
+    monkeypatch.setattr(archive, "_read_and_verify_archive_fd", _move_parent_after_verify)
+    res2 = archive.archive_run_dir(run_dir2)
+    assert res2["archive_status"] == "failed"
+    assert res2["archive_error_code"] == "archive_parent_moved"
+    assert (run_dir2 / "case" / "1" / "U").read_bytes() == payloads2["case/1/U"]
+    monkeypatch.setattr(archive, "_read_and_verify_archive_fd", real_verify)
+
+    # 3. Post-publish verification fails -> NOT committed to archive.json, NO cleanup performed.
+    run_dir3, payloads3 = _make_run_dir(data_root, "a3" * 16, kind="pipe", with_processors=False)
+
+    def _fail_post_publish(*_args, **_kwargs):
+        raise archive.ArchiveError("archive_corrupt", "published revision tampered")
+
+    monkeypatch.setattr(archive, "_verify_published_revision", _fail_post_publish)
+    res3 = archive.archive_run_dir(run_dir3)
+    assert res3["archive_status"] == "failed"
+    assert res3["archive_error_code"] == "archive_corrupt"
+    assert res3["revisions"] == []
+    assert res3["current_revision"] is None
+    assert (run_dir3 / "case" / "1" / "U").read_bytes() == payloads3["case/1/U"]
+
+
+def test_orphan_temp_preserved_without_both_dev_and_inode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data_root, arch_root = _write_mount_env(monkeypatch, tmp_path)
+    run_dir, _ = _make_run_dir(data_root, "b1" * 16, kind="pipe", with_processors=False)
+    with archive.open_archive_root(arch_root, data_root=data_root, allow_init=True) as opened:
+        vol = opened.volume_identity
+    rev_dir = arch_root / "runs" / "ws1" / "comp1" / ("b1" * 16)
+    rev_dir.mkdir(parents=True)
+
+    for idx, (rec_dev, rec_ino, bad_vol) in enumerate([
+        (None, 12345, vol),
+        (999, None, vol),
+        (None, None, vol),
+        (1, 2, None),
+    ]):
+        tmp_file = rev_dir / f"rev_0001.tok{idx}.tmp"
+        tmp_file.write_bytes(b"preserve-unproven")
+        st = os.stat(tmp_file)
+        archive.write_archive_record(run_dir, {
+            "schema_version": 1,
+            "run_id": "b1" * 16,
+            "archive_enabled": True,
+            "archive_status": "archiving",
+            "revisions": [],
+            "current_revision": None,
+            "pending_temp": {
+                "temp_relative_path": f"runs/ws1/comp1/{'b1' * 16}/rev_0001.tok{idx}.tmp",
+                "attempt_token": f"tok{idx}",
+                "run_id": "b1" * 16,
+                "revision": 1,
+                "volume_identity": bad_vol,
+                "temp_st_dev": st.st_dev if rec_dev is not None else None,
+                "temp_st_ino": st.st_ino if rec_ino is not None else None,
+            },
+            "orphan_warnings": [],
+        })
+        rec = archive.recover_archive_state(run_dir)
+        assert rec is not None and rec["archive_status"] == "interrupted"
+        assert tmp_file.exists()
+        assert rec["pending_temp"] is not None
+        assert rec["orphan_warnings"]
+
+
+def test_quarantine_validation_rejects_traversal_wrong_token_and_no_clobber(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root, _ = _write_mount_env(monkeypatch, tmp_path)
+    run_dir, payloads = _make_run_dir(data_root, "c1" * 16, kind="pipe", with_processors=False)
+    doc = archive.archive_run_dir(run_dir, cleanup_local=False)
+    snap = archive.snapshot_run_payloads(run_dir)
+    u_entry = next(f for f in snap["files"] if f["rel_path"] == "1/U")
+
+    outside = run_dir.parent / "outside_victim.txt"
+    outside.write_bytes(b"do-not-delete")
+
+    # 1. Traversal, wrong token, wrong original hash all rejected untouched.
+    bad_names = [
+        "../outside_victim.txt",
+        archive._quarantine_name_for("wrongtok", "case/1/U"),
+        archive._quarantine_name_for("tokgood", "case/other/file"),
+    ]
+    for bad_q in bad_names:
+        doc["archive_status"] = "cleaning"
+        doc["cleanup_revision"] = doc["current_revision"]
+        doc["cleanup_attempt_token"] = "tokgood"
+        doc["cleanup_plan"] = []
+        doc["cleanup_dirs"] = []
+        doc["pending_quarantine"] = [{
+            **u_entry,
+            "original_rel_path": "case/1/U",
+            "quarantine_rel_path": bad_q,
+            "cleanup_attempt_token": "tokgood",
+        }]
+        archive.write_archive_record(run_dir, doc)
+        rec = archive.recover_archive_state(run_dir, retry_cleanup=True)
+        assert rec is not None and rec["cleanup_status"] == "source_changed_during_cleanup"
+        assert outside.read_bytes() == b"do-not-delete"
+        assert (run_dir / "case" / "1" / "U").read_bytes() == payloads["case/1/U"]
+
+    # 2. Existing file at quarantine destination is NOT clobbered on cleanup move.
+    q_target = archive._quarantine_name_for("noclob", "case/1/U")
+    (run_dir / q_target).write_bytes(b"existing-quarantine-content")
+    doc["archive_status"] = "cleaning"
+    doc["cleanup_revision"] = doc["current_revision"]
+    doc["cleanup_attempt_token"] = "noclob"
+    doc["cleanup_plan"] = [u_entry]
+    doc["cleanup_dirs"] = []
+    doc["pending_quarantine"] = []
+    archive.write_archive_record(run_dir, doc)
+    rec2 = archive.recover_archive_state(run_dir, retry_cleanup=True)
+    assert rec2 is not None and rec2["cleanup_status"] == "source_changed_during_cleanup"
+    assert (run_dir / q_target).read_bytes() == b"existing-quarantine-content"
+    assert (run_dir / "case" / "1" / "U").read_bytes() == payloads["case/1/U"]
+
+
+def test_explicit_repost_work_case_subdir_archived_and_persisted_for_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root, arch_root = _write_mount_env(monkeypatch, tmp_path)
+    run_id = "d1" * 16
+    run_dir, _ = _make_run_dir(data_root, run_id, kind="generic_flow", with_processors=False)
+    work_subdir = ".repost_work.deadbeef01"
+    other_scratch = ".repost_work.unrelated99"
+    os.rename(run_dir / "case", run_dir / work_subdir)
+    (run_dir / other_scratch).mkdir()
+    (run_dir / other_scratch / "ignore.txt").write_bytes(b"scratch-only")
+
+    # Archive without cleanup first to inspect archive contents and snapshot inclusion.
+    doc = archive.archive_run_dir(run_dir, case_subdir=work_subdir, cleanup_local=False)
+    assert doc["archive_status"] == "verified"
+    rev_path = arch_root / doc["revisions"][0]["rel_path"]
+    with tarfile.open(rev_path, "r:gz") as tar:
+        names = set(tar.getnames())
+    assert "payload/case/1/U" in names
+    assert f"payload/root/{other_scratch}/ignore.txt" not in names
+
+    # Now persist cleanup state with cleanup_case_subdir and simulate interrupted cleanup recovery.
+    snap = archive.snapshot_run_payloads(run_dir, case_subdir=work_subdir)
+    u_entry = next(f for f in snap["files"] if f["category"] == "case" and f["rel_path"] == "1/U")
+    doc["archive_status"] = "cleaning"
+    doc["cleanup_revision"] = doc["current_revision"]
+    doc["cleanup_case_subdir"] = work_subdir
+    doc["cleanup_attempt_token"] = "repoclean1"
+    doc["cleanup_plan"] = [u_entry]
+    doc["cleanup_dirs"] = ["1"]
+    doc["pending_quarantine"] = []
+    archive.write_archive_record(run_dir, doc)
+
+    recovered = archive.recover_archive_state(run_dir, retry_cleanup=True)
+    assert recovered is not None
+    assert recovered["cleanup_status"] == "completed"
+    assert not (run_dir / work_subdir / "1" / "U").exists()
+    assert (run_dir / other_scratch / "ignore.txt").read_bytes() == b"scratch-only"
+
+
+def test_interrupted_cleanup_checks_verified_manifest_no_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root, _ = _write_mount_env(monkeypatch, tmp_path)
+    run_dir, _ = _make_run_dir(data_root, "e1" * 16, kind="pipe", with_processors=False)
+    doc = archive.archive_run_dir(run_dir, cleanup_local=False)
+
+    # Create an unarchived file and forge cleanup_plan + pending_quarantine entries pointing to it.
+    unarchived = run_dir / "case" / "1" / "unarchived_keep.txt"
+    unarchived.write_bytes(b"never-delete-unarchived")
+    ust = os.stat(unarchived)
+    forged_entry = {
+        "rel_path": "1/unarchived_keep.txt",
+        "category": "case",
+        "original_rel_path": "case/1/unarchived_keep.txt",
+        "st_dev": ust.st_dev,
+        "st_ino": ust.st_ino,
+        "st_size": ust.st_size,
+        "st_blocks": getattr(ust, "st_blocks", 0),
+        "allocated_bytes": getattr(ust, "st_blocks", 0) * 512,
+        "sha256": _sha(b"never-delete-unarchived"),
+    }
+    doc["archive_status"] = "cleaning"
+    doc["cleanup_revision"] = doc["current_revision"]
+    doc["cleanup_attempt_token"] = "manifestchk1"
+    doc["cleanup_plan"] = [forged_entry]
+    doc["cleanup_dirs"] = []
+    doc["pending_quarantine"] = []
+    archive.write_archive_record(run_dir, doc)
+    rec = archive.recover_archive_state(run_dir, retry_cleanup=True)
+    assert rec is not None and rec["cleanup_status"] == "source_changed_during_cleanup"
+    assert unarchived.read_bytes() == b"never-delete-unarchived"
+
+    # Also test a forged pending_quarantine entry (not in manifest) -> restored, never unlinked!
+    q_name = archive._quarantine_name_for("manifestchk2", "case/1/unarchived_keep.txt")
+    os.rename(unarchived, run_dir / q_name)
+    doc["archive_status"] = "cleaning"
+    doc["cleanup_attempt_token"] = "manifestchk2"
+    doc["cleanup_plan"] = []
+    doc["pending_quarantine"] = [{**forged_entry, "quarantine_rel_path": q_name, "cleanup_attempt_token": "manifestchk2"}]
+    archive.write_archive_record(run_dir, doc)
+    rec2 = archive.recover_archive_state(run_dir, retry_cleanup=True)
+    assert rec2 is not None and rec2["cleanup_status"] == "source_changed_during_cleanup"
+    assert unarchived.read_bytes() == b"never-delete-unarchived"
+    assert not (run_dir / q_name).exists()
+
+    # Direct call without verified manifest fails closed.
+    with pytest.raises(archive.ArchiveError):
+        archive._execute_cleanup_unlocked(run_dir, doc, verified_manifest_members=None)
+
+
+def test_crash_before_rename_leaving_original_is_recovered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root, _ = _write_mount_env(monkeypatch, tmp_path)
+
+    # 1. Crash after recording pending_quarantine BEFORE rename; original untouched -> cleaned up!
+    run_dir1, payloads1 = _make_run_dir(data_root, "f1" * 16, kind="pipe", with_processors=False)
+    doc1 = archive.archive_run_dir(run_dir1, cleanup_local=False)
+    snap1 = archive.snapshot_run_payloads(run_dir1)
+    u1 = next(f for f in snap1["files"] if f["rel_path"] == "1/U")
+    q1 = archive._quarantine_name_for("pre_rename1", "case/1/U")
+    doc1["archive_status"] = "cleaning"
+    doc1["cleanup_revision"] = doc1["current_revision"]
+    doc1["cleanup_attempt_token"] = "pre_rename1"
+    doc1["cleanup_plan"] = []
+    doc1["cleanup_dirs"] = ["1"]
+    doc1["pending_quarantine"] = [{**u1, "original_rel_path": "case/1/U", "quarantine_rel_path": q1, "cleanup_attempt_token": "pre_rename1"}]
+    archive.write_archive_record(run_dir1, doc1)
+    rec1 = archive.recover_archive_state(run_dir1, retry_cleanup=True)
+    assert rec1 is not None and rec1["cleanup_status"] == "completed"
+    assert not (run_dir1 / "case" / "1" / "U").exists()
+    assert rec1["freed_local_bytes"] >= len(payloads1["case/1/U"])
+
+    # 2. Same crash before rename, except original was modified -> preserved with source_changed_during_cleanup!
+    run_dir2, _ = _make_run_dir(data_root, "f2" * 16, kind="pipe", with_processors=False)
+    doc2 = archive.archive_run_dir(run_dir2, cleanup_local=False)
+    snap2 = archive.snapshot_run_payloads(run_dir2)
+    u2 = next(f for f in snap2["files"] if f["rel_path"] == "1/U")
+    (run_dir2 / "case" / "1" / "U").write_bytes(b"modified-before-recovery")
+    q2 = archive._quarantine_name_for("pre_rename2", "case/1/U")
+    doc2["archive_status"] = "cleaning"
+    doc2["cleanup_revision"] = doc2["current_revision"]
+    doc2["cleanup_attempt_token"] = "pre_rename2"
+    doc2["cleanup_plan"] = []
+    doc2["cleanup_dirs"] = ["1"]
+    doc2["pending_quarantine"] = [{**u2, "original_rel_path": "case/1/U", "quarantine_rel_path": q2, "cleanup_attempt_token": "pre_rename2"}]
+    archive.write_archive_record(run_dir2, doc2)
+    rec2 = archive.recover_archive_state(run_dir2, retry_cleanup=True)
+    assert rec2 is not None and rec2["cleanup_status"] == "source_changed_during_cleanup"
+    assert (run_dir2 / "case" / "1" / "U").read_bytes() == b"modified-before-recovery"
+
+
+def test_volatile_and_missing_mount_fallback_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 1. Volatile mounts refused (tmpfs, ramfs, devtmpfs, shm)
+    for fs_type in ("tmpfs", "ramfs", "devtmpfs", "shm"):
+        data_root, arch_root = _write_mount_env(monkeypatch, tmp_path / fs_type, archive_fs_type=fs_type)
+        with pytest.raises(archive.ArchiveMountUnavailableError, match="volatile|pseudo"):
+            archive.open_archive_root(arch_root, data_root=data_root, allow_init=True)
+
+    # 2. Missing dedicated mount falling back to root "/" refused
+    data_root, arch_root = _write_mount_env(monkeypatch, tmp_path / "rootfb", mount_present=False)
+    root_only = archive.parse_mountinfo(
+        f"1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
+        f"10 1 8:2 / {os.path.normpath(str(data_root))} rw - ext4 /dev/sda2 rw\n"
+    )
+    monkeypatch.setattr(archive, "read_mountinfo", lambda *_a, **_kw: root_only)
+    with pytest.raises(archive.ArchiveMountUnavailableError, match="root filesystem"):
+        archive.open_archive_root(arch_root, data_root=data_root, allow_init=True)
+
+    # 3. Missing data_root mountinfo entry refused instead of silently skipped
+    data_root3, arch_root3 = _write_mount_env(monkeypatch, tmp_path / "nodatami")
+    arch_only = archive.parse_mountinfo(
+        f"20 1 8:16 / {os.path.normpath(str(arch_root3))} rw - ext4 /dev/sdb1 rw\n"
+    )
+    monkeypatch.setattr(archive, "read_mountinfo", lambda *_a, **_kw: arch_only)
+    with pytest.raises(archive.ArchiveMountUnavailableError, match="data_root"):
+        archive.open_archive_root(arch_root3, data_root=data_root3, allow_init=True)
+
+    # 4. Missing JARVISOS_HOST_DISK_PATH mountinfo entry refused instead of silently skipped
+    data_root4, arch_root4 = _write_mount_env(monkeypatch, tmp_path / "nohostmi", host_dev=222)
+    no_host = archive.parse_mountinfo(
+        f"10 1 8:1 / {os.path.normpath(str(data_root4))} rw - ext4 /dev/sda2 rw\n"
+        f"20 1 8:16 / {os.path.normpath(str(arch_root4))} rw - ext4 /dev/sdb1 rw\n"
+    )
+    monkeypatch.setattr(archive, "read_mountinfo", lambda *_a, **_kw: no_host)
+    with pytest.raises(archive.ArchiveMountUnavailableError, match="JARVISOS_HOST_DISK_PATH"):
+        archive.open_archive_root(arch_root4, data_root=data_root4, allow_init=True)
+
+
+def test_fsync_called_for_new_directory_parents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fsync_fds: list[int] = []
+    real_fsync = archive._fsync_fd
+
+    def _track_fsync(fd: int) -> None:
+        fsync_fds.append(fd)
+        real_fsync(fd)
+
+    monkeypatch.setattr(archive, "_fsync_fd", _track_fsync)
+    base = tmp_path / "base"
+    base.mkdir()
+    base_fd = archive._open_dir_nofollow(base)
+    try:
+        sub_fd = archive._open_subdir_nofollow(base_fd, "a/b/c", create=True)
+        os.close(sub_fd)
+    finally:
+        os.close(base_fd)
+    # One parent fsync per newly created directory segment: a, b, c.
+    assert len(fsync_fds) >= 3
+
+    fsync_fds.clear()
+    nested = tmp_path / "stage" / "inner"
+    nfd = archive._mkdir_parents_nofollow_fsync(nested)
+    os.close(nfd)
+    assert len(fsync_fds) >= 2
 
 
 def test_restore_refuses_non_empty_case_and_conflicting_root_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

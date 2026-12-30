@@ -63,7 +63,32 @@ _PATH_TEXT_RE = re.compile(
     r"(?<![A-Za-z0-9._-])/(?:[^\s'\"/]+/)+[^\s'\"]*|"
     r"(?<![A-Za-z0-9._-])/[A-Za-z0-9._-]+(?![A-Za-z0-9._/-]))"
 )
-_PSEUDO_FS_TYPES = frozenset({"tmpfs", "ramfs", "devtmpfs", "shm"})
+_PSEUDO_FS_TYPES = frozenset({
+    "tmpfs",
+    "ramfs",
+    "devtmpfs",
+    "shm",
+    "rootfs",
+    "proc",
+    "sysfs",
+    "cgroup",
+    "cgroup2",
+    "debugfs",
+    "tracefs",
+    "securityfs",
+    "autofs",
+    "devpts",
+    "mqueue",
+    "hugetlbfs",
+    "pstore",
+})
+_VOLUME_IDENTITY_KEYS = (
+    "marker_uuid",
+    "f_fsid",
+    "mountpoint_sha256",
+    "mount_source_sha256",
+    "fs_type",
+)
 _AT_SYMLINK_NOFOLLOW = 0x100
 _RENAME_NOREPLACE = 1
 
@@ -362,6 +387,7 @@ def _open_subdir_nofollow(parent_fd: int, rel_dir: str, *, create: bool = False)
             if create:
                 try:
                     os.mkdir(part, mode=0o755, dir_fd=current_fd)
+                    _fsync_fd(current_fd)
                 except FileExistsError:
                     pass
             next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current_fd)
@@ -396,12 +422,57 @@ def _remove_empty_dirs_nofollow(root_fd: int, rel_dirs: Iterable[str]) -> None:
             os.close(parent_fd)
 
 
-def _rename_noreplace(src_dir_fd: int, src_name: str, dst_dir_fd: int, dst_name: str) -> None:
+def _mkdir_parents_nofollow_fsync(path: Path) -> int:
+    """Safely create ``path`` (and missing ancestors) without symlinks, fsyncing new parents."""
+    if not path.is_absolute() or ".." in path.parts or "\x00" in str(path):
+        raise ArchiveError("archive_unsafe_path", "Staging directory path is unsafe.")
+    if _has_symlink_component(path):
+        raise ArchiveError("archive_unsafe_path", "Staging directory path must not traverse symlinks.")
+    norm = Path(os.path.normpath(str(path)))
+    missing: list[str] = []
+    cur = norm
+    while True:
+        try:
+            st = os.lstat(cur)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                raise ArchiveError("archive_unsafe_path", "Staging ancestor is not a regular directory.")
+            break
+        except FileNotFoundError as exc:
+            if cur == cur.parent:
+                raise ArchiveError("archive_unsafe_path", "Staging directory root does not exist.") from exc
+            missing.append(cur.name)
+            cur = cur.parent
+    anc_fd = _open_dir_nofollow(cur)
+    if not missing:
+        return anc_fd
+    try:
+        return _open_subdir_nofollow(anc_fd, "/".join(reversed(missing)), create=True)
+    finally:
+        os.close(anc_fd)
+
+
+def _rename_noreplace(
+    src_dir_fd: int,
+    src_name: str,
+    dst_dir_fd: int,
+    dst_name: str,
+    *,
+    expected_src_id: tuple[int, int] | None = None,
+) -> None:
     """Publish or move without overwriting an existing destination.
 
     Tries ``os.link`` + ``fsync`` + ``unlink`` first (POSIX atomic no-overwrite), falling back
     to Linux ``renameat2(RENAME_NOREPLACE)`` if hardlinks are unsupported by the filesystem.
+    When ``expected_src_id`` is provided, refuses to link or unlink a replaced source file.
     """
+    if expected_src_id is not None:
+        src_st = os.lstat(src_name, dir_fd=src_dir_fd)
+        if (
+            not stat.S_ISREG(src_st.st_mode)
+            or src_st.st_nlink != 1
+            or (int(src_st.st_dev), int(src_st.st_ino)) != expected_src_id
+        ):
+            raise ArchiveError("archive_source_replaced", "Source file was replaced before move/publish.")
     try:
         os.link(src_name, dst_name, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
     except OSError as exc:
@@ -430,6 +501,10 @@ def _rename_noreplace(src_dir_fd: int, src_name: str, dst_dir_fd: int, dst_name:
             _fsync_fd(src_dir_fd)
         return
     _fsync_fd(dst_dir_fd)
+    if expected_src_id is not None:
+        after_st = os.lstat(src_name, dir_fd=src_dir_fd)
+        if not stat.S_ISREG(after_st.st_mode) or (int(after_st.st_dev), int(after_st.st_ino)) != expected_src_id:
+            raise ArchiveError("archive_source_replaced", "Source file was replaced during publish; refusing unlink.")
     os.unlink(src_name, dir_fd=src_dir_fd)
     _fsync_fd(src_dir_fd)
     if dst_dir_fd != src_dir_fd:
@@ -588,7 +663,11 @@ def _read_or_init_marker(root_fd: int, *, allow_init: bool) -> str:
 
 
 def _verify_volume_identity(actual: Mapping[str, Any], expected: Mapping[str, Any]) -> None:
-    for key in ("marker_uuid", "f_fsid", "mountpoint_sha256", "mount_source_sha256", "fs_type"):
+    for key in _VOLUME_IDENTITY_KEYS:
+        if key not in expected or expected.get(key) is None:
+            raise ArchiveMountUnavailableError(
+                f"Archive volume identity is missing required field '{key}'; refusing operation."
+            )
         if actual.get(key) != expected.get(key):
             raise ArchiveMountUnavailableError(
                 f"Archive volume identity mismatch on field '{key}'; refusing operation."
@@ -652,7 +731,17 @@ def open_archive_root(
         data_mi = find_mount_for_path(norm_data, entries)
         if archive_mi is None:
             raise ArchiveMountUnavailableError("Archive root has no matching mountinfo entry.")
-        if data_mi is not None and _same_backing_fs(archive_mi, data_mi, archive_stat.st_dev, data_stat.st_dev):
+        if archive_mi.fs_type.lower() in _PSEUDO_FS_TYPES:
+            raise ArchiveMountUnavailableError(
+                f"Archive root cannot reside on volatile or pseudo filesystem '{archive_mi.fs_type}'."
+            )
+        if os.path.normpath(archive_mi.mountpoint) == "/":
+            raise ArchiveMountUnavailableError(
+                "Archive root cannot fall back to the root filesystem mount."
+            )
+        if data_mi is None:
+            raise ArchiveMountUnavailableError("data_root has no matching mountinfo entry.")
+        if _same_backing_fs(archive_mi, data_mi, archive_stat.st_dev, data_stat.st_dev):
             raise ArchiveMountUnavailableError("Archive root shares a backing filesystem with data_root.")
 
         host_disk_raw = os.environ.get("JARVISOS_HOST_DISK_PATH", "").strip()
@@ -667,7 +756,9 @@ def open_archive_root(
                 raise ArchiveMountUnavailableError(
                     "Archive root must reside on a distinct device from JARVISOS_HOST_DISK_PATH."
                 )
-            if host_mi is not None and _same_backing_fs(archive_mi, host_mi, archive_stat.st_dev, host_stat.st_dev):
+            if host_mi is None:
+                raise ArchiveMountUnavailableError("JARVISOS_HOST_DISK_PATH has no matching mountinfo entry.")
+            if _same_backing_fs(archive_mi, host_mi, archive_stat.st_dev, host_stat.st_dev):
                 raise ArchiveMountUnavailableError(
                     "Archive root shares a backing filesystem with JARVISOS_HOST_DISK_PATH."
                 )
@@ -899,6 +990,9 @@ def measure_tree_usage(root: Path) -> dict[str, int]:
 
 def snapshot_run_payloads(run_dir: Path, *, case_subdir: str = "case") -> dict[str, Any]:
     """Snapshot all run payloads (excluding live ``run.json``, ``archive.json``, and scratch files)."""
+    case_subdir = _validate_segment(case_subdir, "case_subdir")
+    if case_subdir in (RUN_JSON_NAME, ARCHIVE_JSON_NAME, RUN_LOCK_FILENAME):
+        raise ArchiveError("archive_unsafe_path", "case_subdir must not reference reserved metadata files.")
     run_dir_fd = _open_dir_nofollow(run_dir)
     files: list[dict[str, Any]] = []
     case_dirs: list[str] = []
@@ -931,7 +1025,9 @@ def snapshot_run_payloads(run_dir: Path, *, case_subdir: str = "case") -> dict[s
                         "recompute": "Rebuild index from archive revisions and meta/manifest.json on the archive mount.",
                     })
                 continue
-            if _is_internal_archive_scratch(name):
+            # Explicit case_subdir (e.g. repostprocess .repost_work.<hex>) MUST be included even
+            # when its name matches an internal scratch prefix; all other scratch entries are excluded.
+            if name != case_subdir and _is_internal_archive_scratch(name):
                 try:
                     st = os.lstat(name, dir_fd=run_dir_fd)
                     sz = int(st.st_size) if stat.S_ISREG(st.st_mode) else 0
@@ -1105,6 +1201,7 @@ def _stream_archive_to_fd(
     codec: str,
 ) -> tuple[str, int, dict[str, Any], str]:
     """Stream all snapshot files + frozen solver record + manifest into ``tmp_fd``."""
+    case_subdir = _validate_segment(case_subdir, "case_subdir")
     writer = _HashingWriter(tmp_fd)
     members_meta: list[dict[str, Any]] = []
     run_dir_fd = _open_dir_nofollow(run_dir)
@@ -1340,17 +1437,50 @@ def _read_and_verify_archive_fd(
     return archive_sha, reader.bytes_read, manifest, manifest_sha
 
 
+def _is_valid_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _manifest_member_index(manifest: Mapping[str, Any]) -> dict[tuple[str, str], tuple[int, str]]:
+    """Build ``{(category, rel_path): (size, sha256)}`` from a verified archive manifest."""
+    index: dict[tuple[str, str], tuple[int, str]] = {}
+    for entry in manifest.get("members") or []:
+        if not isinstance(entry, Mapping):
+            continue
+        category = entry.get("category")
+        if category not in ("case", "root"):
+            continue
+        raw_rel = entry.get("rel_path")
+        raw_sha = entry.get("sha256")
+        raw_size = entry.get("size")
+        if not isinstance(raw_rel, str) or not isinstance(raw_sha, str) or not raw_sha or not _is_valid_int(raw_size):
+            continue
+        rel = _validate_relative_path(raw_rel)
+        index[(str(category), rel)] = (int(raw_size), raw_sha)
+    return index
+
+
 def _verify_published_revision(
     opened: OpenedArchiveRoot,
     revision: Mapping[str, Any],
-) -> tuple[int, str]:
-    """Open and verify a published revision archive exists and matches its SHA-256."""
+    *,
+    expected_parent_id: tuple[int, int] | None = None,
+    expected_st_dev: int | None = None,
+    expected_st_ino: int | None = None,
+    expected_manifest: Mapping[str, Any] | None = None,
+) -> tuple[int, str, dict[str, Any]]:
+    """Open via pinned root and verify a published revision archive exists, is unlinked/regular, and matches SHA-256."""
     rel_path = _validate_relative_path(str(revision["rel_path"]))
     parent_rel, _, filename = rel_path.rpartition("/")
     try:
         parent_fd = _open_subdir_nofollow(opened.root_fd, parent_rel, create=False)
     except OSError as exc:
         raise ArchiveMountUnavailableError("Published archive revision directory is missing on mount.") from exc
+    if expected_parent_id is not None:
+        pst = os.fstat(parent_fd)
+        if (int(pst.st_dev), int(pst.st_ino)) != expected_parent_id:
+            os.close(parent_fd)
+            raise ArchiveError("archive_parent_moved", "Published archive revision parent directory changed identity.")
     try:
         fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent_fd)
     except OSError as exc:
@@ -1358,15 +1488,23 @@ def _verify_published_revision(
         raise ArchiveMountUnavailableError("Published archive revision file is missing on mount.") from exc
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise ArchiveError("archive_corrupt", "Published archive revision is not a regular file.")
-        _read_and_verify_archive_fd(
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise ArchiveError("archive_corrupt", "Published archive revision is not a regular unlinked file.")
+        if expected_st_dev is not None and int(st.st_dev) != int(expected_st_dev):
+            raise ArchiveError("archive_corrupt", "Published archive revision device does not match written temp file.")
+        if expected_st_ino is not None and int(st.st_ino) != int(expected_st_ino):
+            raise ArchiveError("archive_corrupt", "Published archive revision inode does not match written temp file.")
+        _vsha, vbytes, vmanifest, _vmsha = _read_and_verify_archive_fd(
             fd,
             codec=str(revision.get("codec") or DEFAULT_ARCHIVE_CODEC),
             expected_archive_sha256=str(revision["archive_sha256"]),
+            expected_manifest=expected_manifest,
             expected_manifest_sha256=str(revision.get("manifest_sha256")) if revision.get("manifest_sha256") else None,
         )
-        return fd, filename
+        exp_bytes = revision.get("archive_bytes")
+        if exp_bytes is not None and _is_valid_int(exp_bytes) and int(vbytes) != int(exp_bytes):
+            raise ArchiveError("archive_corrupt", "Published archive revision byte size mismatch.")
+        return fd, filename, vmanifest
     except Exception:
         with contextlib.suppress(OSError):
             os.close(fd)
@@ -1381,18 +1519,20 @@ def _unlink_orphan_temp_if_proven(
 ) -> tuple[bool, str | None]:
     """Remove a recorded ``temp_relative_path`` orphan ONLY when ownership is strictly proven.
 
-    Returns ``(removed, warning_or_none)``.
+    Requires pinned volume identity, exact ``rev_<n>.<token>.tmp`` filename, and BOTH recorded
+    ``temp_st_dev`` and ``temp_st_ino``. Returns ``(removed, warning_or_none)``.
     """
     if not isinstance(pending_temp, Mapping):
         return False, None
     raw_rel = pending_temp.get("temp_relative_path")
-    token = pending_temp.get("attempt_token")
-    if not isinstance(raw_rel, str) or not raw_rel or not isinstance(token, str) or not token:
+    raw_token = pending_temp.get("attempt_token")
+    if not isinstance(raw_rel, str) or not raw_rel or not isinstance(raw_token, str) or not raw_token:
         return False, "orphan_temp_unproven: missing temp_relative_path or attempt_token"
     try:
+        token = _validate_segment(raw_token, "attempt_token")
         rel_path = _validate_relative_path(raw_rel)
     except ArchiveError:
-        return False, "orphan_temp_unproven: invalid temp_relative_path"
+        return False, "orphan_temp_unproven: invalid temp_relative_path or attempt_token"
     expected_vol = pending_temp.get("volume_identity")
     if isinstance(expected_vol, Mapping):
         try:
@@ -1401,8 +1541,12 @@ def _unlink_orphan_temp_if_proven(
             return False, "orphan_temp_unproven: volume identity mismatch"
     else:
         return False, "orphan_temp_unproven: missing pinned volume_identity"
+    rec_dev = pending_temp.get("temp_st_dev")
+    rec_ino = pending_temp.get("temp_st_ino")
+    if not _is_valid_int(rec_dev) or not _is_valid_int(rec_ino):
+        return False, "orphan_temp_unproven: missing recorded temp_st_dev or temp_st_ino"
     parent_rel, _, filename = rel_path.rpartition("/")
-    if f".{token}.tmp" not in filename:
+    if not re.fullmatch(rf"rev_\d+\.{re.escape(token)}\.tmp", filename):
         return False, "orphan_temp_unproven: filename does not carry recorded attempt token"
     try:
         parent_fd = _open_subdir_nofollow(opened.root_fd, parent_rel, create=False)
@@ -1419,11 +1563,9 @@ def _unlink_orphan_temp_if_proven(
             return False, f"orphan_temp_preserved: {redact_text(rel_path)} is not a regular file"
         if st.st_nlink != 1:
             return False, f"orphan_temp_preserved: {redact_text(rel_path)} has unexpected link count"
-        rec_dev = pending_temp.get("temp_st_dev")
-        rec_ino = pending_temp.get("temp_st_ino")
-        if rec_dev is not None and int(st.st_dev) != int(rec_dev):
+        if int(st.st_dev) != int(rec_dev):
             return False, f"orphan_temp_preserved: {redact_text(rel_path)} device does not match recorded ownership"
-        if rec_ino is not None and int(st.st_ino) != int(rec_ino):
+        if int(st.st_ino) != int(rec_ino):
             return False, f"orphan_temp_preserved: {redact_text(rel_path)} inode does not match recorded ownership"
         os.unlink(filename, dir_fd=parent_fd)
         _fsync_fd(parent_fd)
@@ -1485,10 +1627,94 @@ def _verify_quarantined_entry(run_dir_fd: int, q_name: str, entry: Mapping[str, 
 
 
 def _target_rel_in_run_dir(entry: Mapping[str, Any], case_subdir: str = "case") -> str:
+    case_subdir = _validate_segment(case_subdir, "case_subdir")
     rel = _validate_relative_path(str(entry["rel_path"]))
     if entry.get("category") == "case":
         return f"{case_subdir}/{rel}"
     return rel
+
+
+def _validate_quarantine_mapping(
+    entry: Mapping[str, Any],
+    *,
+    case_subdir: str,
+    expected_token: str | None = None,
+) -> tuple[str, str, str]:
+    """Validate persisted quarantine name matches exact cleanup token and original path.
+
+    Rejects traversal, absolute paths, retained metadata targets, and mismatched tokens or hashes.
+    """
+    case_subdir = _validate_segment(case_subdir, "case_subdir")
+    raw_token = entry.get("cleanup_attempt_token")
+    if not isinstance(raw_token, str) or not raw_token:
+        raise ArchiveError("archive_unsafe_quarantine", "Quarantine entry is missing cleanup_attempt_token.")
+    token = _validate_segment(raw_token, "cleanup_attempt_token")
+    if expected_token is not None and token != expected_token:
+        raise ArchiveError("archive_unsafe_quarantine", "Quarantine entry token does not match recorded cleanup attempt.")
+
+    category = entry.get("category")
+    if category not in ("case", "root"):
+        raise ArchiveError("archive_unsafe_quarantine", "Quarantine entry has invalid payload category.")
+    raw_rel = entry.get("rel_path")
+    if not isinstance(raw_rel, str) or not raw_rel:
+        raise ArchiveError("archive_unsafe_quarantine", "Quarantine entry is missing rel_path.")
+    rel_path = _validate_relative_path(raw_rel)
+    if category == "root" and _is_retained_root_file(rel_path):
+        raise ArchiveError("archive_unsafe_quarantine", "Quarantine entry targets a retained local root file.")
+
+    derived_orig = _target_rel_in_run_dir({"category": category, "rel_path": rel_path}, case_subdir)
+    raw_orig = entry.get("original_rel_path")
+    if raw_orig is None:
+        orig_rel = derived_orig
+    else:
+        if not isinstance(raw_orig, str) or not raw_orig:
+            raise ArchiveError("archive_unsafe_quarantine", "Quarantine entry has invalid original_rel_path.")
+        orig_rel = _validate_relative_path(raw_orig)
+        if orig_rel != derived_orig:
+            raise ArchiveError("archive_unsafe_quarantine", "Quarantine original_rel_path does not match category/rel_path.")
+
+    leaf_check = orig_rel.split("/", 1)[0]
+    if leaf_check in (RUN_JSON_NAME, ARCHIVE_JSON_NAME, RUN_LOCK_FILENAME) or leaf_check.startswith(".quarantine.") or leaf_check.startswith(".restore_staging."):
+        raise ArchiveError("archive_unsafe_quarantine", "Quarantine original_rel_path targets a reserved or internal path.")
+
+    raw_q = entry.get("quarantine_rel_path")
+    if not isinstance(raw_q, str) or not raw_q or "/" in raw_q or "\\" in raw_q or "\x00" in raw_q:
+        raise ArchiveError("archive_unsafe_quarantine", "Quarantine path is invalid or contains traversal characters.")
+    expected_q = _quarantine_name_for(token, orig_rel)
+    if raw_q != expected_q:
+        raise ArchiveError("archive_unsafe_quarantine", "Quarantine name does not match exact token and original path.")
+    return token, orig_rel, raw_q
+
+
+def _entry_matches_manifest(
+    entry: Mapping[str, Any],
+    verified_manifest_members: Mapping[tuple[str, str], tuple[int, str]] | None,
+) -> tuple[bool, str]:
+    """Fail-closed check that a cleanup entry matches a member of the verified archive manifest."""
+    if verified_manifest_members is None:
+        return False, "missing_verified_manifest"
+    category = entry.get("category")
+    if category not in ("case", "root"):
+        return False, "invalid_category"
+    raw_rel = entry.get("rel_path")
+    if not isinstance(raw_rel, str) or not raw_rel:
+        return False, "missing_rel_path"
+    try:
+        rel_path = _validate_relative_path(raw_rel)
+    except ArchiveError:
+        return False, "invalid_rel_path"
+    if category == "root" and _is_retained_root_file(rel_path):
+        return False, "retained_root_file"
+    if not _is_valid_int(entry.get("st_dev")) or not _is_valid_int(entry.get("st_ino")):
+        return False, "missing_device_or_inode"
+    if not _is_valid_int(entry.get("st_size")) or not isinstance(entry.get("sha256"), str) or not entry.get("sha256"):
+        return False, "missing_size_or_sha256"
+    expected = verified_manifest_members.get((str(category), rel_path))
+    if expected is None:
+        return False, "not_in_verified_manifest"
+    if (int(entry["st_size"]), str(entry["sha256"])) != expected:
+        return False, "manifest_digest_or_size_mismatch"
+    return True, "ok"
 
 
 def _process_quarantine_entry(
@@ -1496,26 +1722,38 @@ def _process_quarantine_entry(
     entry: Mapping[str, Any],
     *,
     case_subdir: str = "case",
+    expected_token: str | None = None,
+    verified_manifest_members: Mapping[tuple[str, str], tuple[int, str]] | None = None,
 ) -> tuple[str, int, int, str | None]:
     """Handle one already-recorded quarantine mapping.
 
     Returns ``(outcome, freed_apparent, freed_allocated, warning_or_none)`` where outcome is
-    one of ``"deleted"``, ``"absent"``, ``"restored_changed"``, ``"retained_quarantine"``.
+    one of ``"deleted"``, ``"absent"``, ``"restored_changed"``, ``"retained_quarantine"``,
+    or ``"invalid_quarantine"``.
     """
-    q_name = str(entry["quarantine_rel_path"])
-    orig_rel = _validate_relative_path(str(entry.get("original_rel_path") or _target_rel_in_run_dir(entry, case_subdir)))
+    try:
+        _token, orig_rel, q_name = _validate_quarantine_mapping(
+            entry, case_subdir=case_subdir, expected_token=expected_token
+        )
+    except ArchiveError as exc:
+        return "invalid_quarantine", 0, 0, f"source_changed_during_cleanup: {exc.message}"
     try:
         st = os.lstat(q_name, dir_fd=run_dir_fd)
     except FileNotFoundError:
         return "absent", 0, 0, None
-    ok, reason = _verify_quarantined_entry(run_dir_fd, q_name, entry)
+
+    manifest_ok, manifest_reason = _entry_matches_manifest(entry, verified_manifest_members)
+    if manifest_ok:
+        ok, reason = _verify_quarantined_entry(run_dir_fd, q_name, entry)
+    else:
+        ok, reason = False, manifest_reason
     if ok:
         os.unlink(q_name, dir_fd=run_dir_fd)
         _fsync_fd(run_dir_fd)
         freed_app = int(entry["st_size"])
         freed_alloc = int(st.st_blocks) * 512 if hasattr(st, "st_blocks") else int(entry.get("allocated_bytes", 0))
         return "deleted", freed_app, freed_alloc, None
-    # Changed or non-regular: restore only if original name is absent (never clobber).
+    # Changed, unverified against manifest, or non-regular: restore only if original name is absent (never clobber).
     parent_rel, _, orig_name = orig_rel.rpartition("/")
     restored = False
     try:
@@ -1542,17 +1780,30 @@ def _execute_cleanup_unlocked(
     archive_doc: dict[str, Any],
     *,
     case_subdir: str = "case",
+    verified_manifest_members: Mapping[tuple[str, str], tuple[int, str]] | None = None,
 ) -> dict[str, Any]:
     """Run durable quarantine-based cleanup after ``archive_status='cleaning'`` is committed."""
-    cleanup_plan: list[dict[str, Any]] = list(archive_doc.get("cleanup_plan") or [])
+    case_subdir = _validate_segment(case_subdir, "case_subdir")
+    if verified_manifest_members is None:
+        raise ArchiveError("archive_corrupt", "Cleanup requires a verified archive manifest.")
+    cleanup_plan: list[dict[str, Any]] = [dict(item) for item in (archive_doc.get("cleanup_plan") or []) if isinstance(item, Mapping)]
     cleanup_dirs: list[str] = list(archive_doc.get("cleanup_dirs") or [])
     token = str(archive_doc.get("cleanup_attempt_token") or uuid4().hex)
+    token = _validate_segment(token, "cleanup_attempt_token")
     archive_doc["cleanup_attempt_token"] = token
-    pending_q: list[dict[str, Any]] = list(archive_doc.get("pending_quarantine") or [])
+    archive_doc["cleanup_case_subdir"] = case_subdir
+    pending_q: list[dict[str, Any]] = [dict(item) for item in (archive_doc.get("pending_quarantine") or []) if isinstance(item, Mapping)]
     freed_apparent = int(archive_doc.get("freed_local_bytes") or 0)
     freed_allocated = int(archive_doc.get("freed_local_allocated_bytes") or 0)
     warnings: list[str] = list(archive_doc.get("cleanup_warnings") or [])
     changed = False
+
+    existing_plan_originals: set[str] = set()
+    for item in cleanup_plan:
+        try:
+            existing_plan_originals.add(_target_rel_in_run_dir(item, case_subdir))
+        except ArchiveError:
+            pass
 
     run_dir_fd = _open_dir_nofollow(run_dir)
     try:
@@ -1560,8 +1811,31 @@ def _execute_cleanup_unlocked(
         still_quarantined: list[dict[str, Any]] = []
         handled_originals: set[str] = set()
         for q_entry in pending_q:
-            outcome, f_app, f_alloc, warn = _process_quarantine_entry(run_dir_fd, q_entry, case_subdir=case_subdir)
-            handled_originals.add(str(q_entry.get("original_rel_path") or ""))
+            outcome, f_app, f_alloc, warn = _process_quarantine_entry(
+                run_dir_fd,
+                q_entry,
+                case_subdir=case_subdir,
+                expected_token=token,
+                verified_manifest_members=verified_manifest_members,
+            )
+            if outcome == "invalid_quarantine":
+                changed = True
+                if warn:
+                    warnings.append(warn)
+                still_quarantined.append(q_entry)
+                continue
+            orig_rel = _target_rel_in_run_dir(q_entry, case_subdir)
+            if outcome == "absent":
+                # Crash may have happened BEFORE rename (leaving the original file in place).
+                # Do NOT mark handled; ensure Step 2 checks the original against the manifest.
+                if orig_rel not in existing_plan_originals:
+                    cleanup_plan.append({
+                        k: v for k, v in q_entry.items()
+                        if k not in ("quarantine_rel_path", "cleanup_attempt_token")
+                    })
+                    existing_plan_originals.add(orig_rel)
+                continue
+            handled_originals.add(orig_rel)
             if outcome == "deleted":
                 freed_apparent += f_app
                 freed_allocated += f_alloc
@@ -1573,6 +1847,7 @@ def _execute_cleanup_unlocked(
                     still_quarantined.append(q_entry)
         pending_q = still_quarantined
         archive_doc["pending_quarantine"] = pending_q
+        archive_doc["cleanup_plan"] = cleanup_plan
         archive_doc["freed_local_bytes"] = freed_apparent
         archive_doc["freed_local_allocated_bytes"] = freed_allocated
         archive_doc["cleanup_warnings"] = warnings
@@ -1580,10 +1855,28 @@ def _execute_cleanup_unlocked(
 
         # 2. Quarantine, verify, and unlink remaining entries in cleanup_plan.
         remaining_plan: list[dict[str, Any]] = []
+        seen_plan_originals: set[str] = set()
         for entry in cleanup_plan:
-            orig_rel = _target_rel_in_run_dir(entry, case_subdir)
-            if orig_rel in handled_originals:
+            try:
+                orig_rel = _target_rel_in_run_dir(entry, case_subdir)
+            except ArchiveError:
+                changed = True
+                warnings.append("source_changed_during_cleanup: invalid cleanup_plan path skipped")
+                remaining_plan.append(entry)
                 continue
+            if orig_rel in handled_originals or orig_rel in seen_plan_originals:
+                continue
+            seen_plan_originals.add(orig_rel)
+
+            manifest_ok, manifest_reason = _entry_matches_manifest(entry, verified_manifest_members)
+            if not manifest_ok:
+                changed = True
+                warnings.append(
+                    f"source_changed_during_cleanup: skipped {redact_text(orig_rel)} ({manifest_reason})"
+                )
+                remaining_plan.append(entry)
+                continue
+
             parent_rel, _, orig_name = orig_rel.rpartition("/")
             try:
                 orig_parent_fd = _open_subdir_nofollow(run_dir_fd, parent_rel, create=False)
@@ -1603,6 +1896,14 @@ def _execute_cleanup_unlocked(
                     changed = True
                     warnings.append(f"source_changed_during_cleanup: skipped non-regular or hardlinked {redact_text(orig_rel)}")
                     continue
+                if (
+                    int(pre_st.st_dev) != int(entry["st_dev"])
+                    or int(pre_st.st_ino) != int(entry["st_ino"])
+                    or int(pre_st.st_size) != int(entry["st_size"])
+                ):
+                    changed = True
+                    warnings.append(f"source_changed_during_cleanup: preserved modified {redact_text(orig_rel)} (identity_changed)")
+                    continue
                 q_name = _quarantine_name_for(token, orig_rel)
                 q_entry = {
                     **entry,
@@ -1610,22 +1911,44 @@ def _execute_cleanup_unlocked(
                     "quarantine_rel_path": q_name,
                     "cleanup_attempt_token": token,
                 }
-                # Persist quarantine mapping + ownership proof BEFORE atomic rename!
+                # Persist quarantine mapping + ownership proof BEFORE atomic no-clobber move!
                 pending_q.append(q_entry)
                 archive_doc["pending_quarantine"] = pending_q
                 archive_doc = write_archive_record(run_dir, archive_doc)
 
                 try:
-                    os.rename(orig_name, q_name, src_dir_fd=orig_parent_fd, dst_dir_fd=run_dir_fd)
-                    _fsync_fd(orig_parent_fd)
-                    _fsync_fd(run_dir_fd)
+                    _rename_noreplace(
+                        orig_parent_fd,
+                        orig_name,
+                        run_dir_fd,
+                        q_name,
+                        expected_src_id=(int(entry["st_dev"]), int(entry["st_ino"])),
+                    )
                 except FileNotFoundError:
                     pending_q = [item for item in pending_q if item.get("quarantine_rel_path") != q_name]
                     archive_doc["pending_quarantine"] = pending_q
                     archive_doc = write_archive_record(run_dir, archive_doc)
                     continue
+                except (OSError, ArchiveError) as move_exc:
+                    pending_q = [item for item in pending_q if item.get("quarantine_rel_path") != q_name]
+                    changed = True
+                    reason = move_exc.code if isinstance(move_exc, ArchiveError) else (move_exc.strerror or type(move_exc).__name__)
+                    warnings.append(
+                        f"source_changed_during_cleanup: preserved {redact_text(orig_rel)} (quarantine_move_refused: {reason})"
+                    )
+                    remaining_plan.append(entry)
+                    archive_doc["pending_quarantine"] = pending_q
+                    archive_doc["cleanup_warnings"] = warnings
+                    archive_doc = write_archive_record(run_dir, archive_doc)
+                    continue
 
-                outcome, f_app, f_alloc, warn = _process_quarantine_entry(run_dir_fd, q_entry, case_subdir=case_subdir)
+                outcome, f_app, f_alloc, warn = _process_quarantine_entry(
+                    run_dir_fd,
+                    q_entry,
+                    case_subdir=case_subdir,
+                    expected_token=token,
+                    verified_manifest_members=verified_manifest_members,
+                )
                 if outcome == "deleted":
                     freed_apparent += f_app
                     freed_allocated += f_alloc
@@ -1753,12 +2076,14 @@ def _record_failed_attempt(
     message: str,
     *,
     preserve_last_valid_export: bool = False,
+    clear_pending_temp: bool = True,
 ) -> dict[str, Any]:
     safe_msg = redact_text(message)
     archive_doc["archive_status"] = "failed"
     archive_doc["archive_error_code"] = code
     archive_doc["archive_error"] = safe_msg
-    archive_doc["pending_temp"] = None
+    if clear_pending_temp:
+        archive_doc["pending_temp"] = None
     if preserve_last_valid_export:
         archive_doc["last_valid_export_revision"] = archive_doc.get("last_valid_export_revision")
     archive_doc = write_archive_record(run_dir, archive_doc)
@@ -1792,6 +2117,7 @@ def archive_run_dir(
         return {"archive_status": "disabled", "archive_enabled": False}
     if codec not in _CODEC_EXTENSIONS:
         raise ArchiveError("archive_codec_unsupported", f"Unsupported stdlib tarfile codec: {codec}")
+    case_subdir = _validate_segment(case_subdir, "case_subdir")
 
     with _run_flock(run_dir):
         existing = read_archive_record(run_dir) or {
@@ -1884,16 +2210,23 @@ def archive_run_dir(
 
             tmp_fd = -1
             published = False
+            clear_pending_on_fail = True
+            verified_pub_manifest: dict[str, Any] | None = None
+            rev_entry: dict[str, Any] | None = None
             try:
+                dest_dir_stat = os.fstat(dest_dir_fd)
+                expected_dest_dir_id = (int(dest_dir_stat.st_dev), int(dest_dir_stat.st_ino))
                 tmp_fd = os.open(
                     tmp_name,
                     os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                     0o644,
                     dir_fd=dest_dir_fd,
                 )
+                _fsync_fd(dest_dir_fd)
                 tmp_stat = os.fstat(tmp_fd)
-                pending_temp["temp_st_dev"] = int(tmp_stat.st_dev)
-                pending_temp["temp_st_ino"] = int(tmp_stat.st_ino)
+                expected_tmp_id = (int(tmp_stat.st_dev), int(tmp_stat.st_ino))
+                pending_temp["temp_st_dev"] = expected_tmp_id[0]
+                pending_temp["temp_st_ino"] = expected_tmp_id[1]
                 existing["pending_temp"] = pending_temp
                 existing = write_archive_record(run_dir, existing)
 
@@ -1931,18 +2264,58 @@ def archive_run_dir(
                 os.close(tmp_fd)
                 tmp_fd = -1
 
-                # 6. Reopen via dir_fd and perform full disk read-back verification.
-                verify_fd = os.open(tmp_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dest_dir_fd)
-                try:
-                    verified_sha, verified_bytes, _verified_manifest, verified_manifest_sha = _read_and_verify_archive_fd(
-                        verify_fd,
-                        codec=codec,
-                        expected_archive_sha256=written_sha,
-                        expected_manifest=manifest,
-                        expected_manifest_sha256=manifest_sha,
-                    )
-                finally:
-                    os.close(verify_fd)
+                # 6. Reopen through a freshly pinned archive root, confirm parent & temp identity,
+                #    and perform full disk read-back verification.
+                with open_archive_root(
+                    configured,
+                    data_root=data_root,
+                    allow_init=False,
+                    expected_volume_identity=opened.volume_identity,
+                ) as verify_root:
+                    try:
+                        verify_dest_fd = _open_subdir_nofollow(verify_root.root_fd, ns, create=False)
+                    except OSError as exc:
+                        raise ArchiveError(
+                            "archive_parent_moved",
+                            "Archive destination directory moved or disappeared before verification.",
+                        ) from exc
+                    try:
+                        vdest_st = os.fstat(verify_dest_fd)
+                        if (int(vdest_st.st_dev), int(vdest_st.st_ino)) != expected_dest_dir_id:
+                            raise ArchiveError(
+                                "archive_parent_moved",
+                                "Archive destination directory identity changed before verification.",
+                            )
+                        try:
+                            verify_fd = os.open(tmp_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=verify_dest_fd)
+                        except OSError as exc:
+                            raise ArchiveError(
+                                "archive_temp_replaced",
+                                "Temporary archive file disappeared or became unsafe before verification.",
+                            ) from exc
+                        try:
+                            vst = os.fstat(verify_fd)
+                            if (
+                                not stat.S_ISREG(vst.st_mode)
+                                or vst.st_nlink != 1
+                                or (int(vst.st_dev), int(vst.st_ino)) != expected_tmp_id
+                                or int(vst.st_size) != int(written_bytes)
+                            ):
+                                raise ArchiveError(
+                                    "archive_temp_replaced",
+                                    "Temporary archive file was replaced or altered before verification.",
+                                )
+                            verified_sha, verified_bytes, _verified_manifest, verified_manifest_sha = _read_and_verify_archive_fd(
+                                verify_fd,
+                                codec=codec,
+                                expected_archive_sha256=written_sha,
+                                expected_manifest=manifest,
+                                expected_manifest_sha256=manifest_sha,
+                            )
+                        finally:
+                            os.close(verify_fd)
+                    finally:
+                        os.close(verify_dest_fd)
                 if verified_bytes != written_bytes:
                     raise ArchiveError("archive_corrupt", "Archive size changed between write and read-back verification.")
 
@@ -1954,36 +2327,131 @@ def archive_run_dir(
                         "Run source payloads changed during archival; local source preserved.",
                     )
 
-                # 8. Revalidate volume identity before publish.
+                # 8. Reopen pinned root and confirm parent & temp identity before publish.
                 with open_archive_root(
                     configured,
                     data_root=data_root,
                     allow_init=False,
                     expected_volume_identity=opened.volume_identity,
-                ):
-                    pass
-
-                # 9. Immutable publish (never overwrite existing revisions).
-                try:
-                    _rename_noreplace(dest_dir_fd, tmp_name, dest_dir_fd, final_name)
-                    published = True
-                except OSError as exc:
-                    if exc.errno == errno.EEXIST:
+                ) as pub_root:
+                    try:
+                        pub_dest_fd = _open_subdir_nofollow(pub_root.root_fd, ns, create=False)
+                    except OSError as exc:
                         raise ArchiveError(
-                            "archive_revision_exists",
-                            f"Immutable archive revision already exists: {rev_name}",
-                            status=409,
+                            "archive_parent_moved",
+                            "Archive destination directory moved or disappeared before publish.",
                         ) from exc
-                    raise
+                    try:
+                        pdest_st = os.fstat(pub_dest_fd)
+                        if (int(pdest_st.st_dev), int(pdest_st.st_ino)) != expected_dest_dir_id:
+                            raise ArchiveError(
+                                "archive_parent_moved",
+                                "Archive destination directory identity changed before publish.",
+                            )
+                        try:
+                            pre_pub_st = os.lstat(tmp_name, dir_fd=pub_dest_fd)
+                        except OSError as exc:
+                            raise ArchiveError(
+                                "archive_temp_replaced",
+                                "Temporary archive file disappeared before publish.",
+                            ) from exc
+                        if (
+                            not stat.S_ISREG(pre_pub_st.st_mode)
+                            or pre_pub_st.st_nlink != 1
+                            or (int(pre_pub_st.st_dev), int(pre_pub_st.st_ino)) != expected_tmp_id
+                            or int(pre_pub_st.st_size) != int(verified_bytes)
+                        ):
+                            raise ArchiveError(
+                                "archive_temp_replaced",
+                                "Temporary archive file was replaced before publish.",
+                            )
+                        # 9. Immutable publish (never overwrite existing revisions).
+                        try:
+                            _rename_noreplace(
+                                pub_dest_fd,
+                                tmp_name,
+                                pub_dest_fd,
+                                final_name,
+                                expected_src_id=expected_tmp_id,
+                            )
+                            published = True
+                        except OSError as exc:
+                            if exc.errno == errno.EEXIST:
+                                raise ArchiveError(
+                                    "archive_revision_exists",
+                                    f"Immutable archive revision already exists: {rev_name}",
+                                    status=409,
+                                ) from exc
+                            raise
+                    finally:
+                        os.close(pub_dest_fd)
+
+                # 9b. Reopen published revision through a freshly pinned root and verify
+                #     BEFORE committing archive.json or running any local cleanup.
+                source_bytes = int(before_snapshot["source_bytes"])
+                compression_ratio = (verified_bytes / source_bytes) if source_bytes > 0 else 0.0
+                eff_post_valid = postprocess_export_valid
+                if eff_post_valid is None and raw_run_record.get("postprocess_export_valid") is not None:
+                    eff_post_valid = bool(raw_run_record.get("postprocess_export_valid"))
+                eff_post_digest = postprocess_setup_digest or raw_run_record.get("postprocess_setup_digest")
+                field_item = next(
+                    (item for item in before_snapshot["files"] if item["category"] == "root" and item["rel_path"] == "field_g_w_m2.npy"),
+                    None,
+                )
+                rev_entry = {
+                    "revision": next_rev,
+                    "rel_path": final_rel_path,
+                    "format": "tar",
+                    "codec": codec,
+                    "archive_bytes": int(verified_bytes),
+                    "source_bytes": source_bytes,
+                    "source_allocated_bytes": int(before_snapshot["source_allocated_bytes"]),
+                    "compression_ratio": round(compression_ratio, 6),
+                    "archive_sha256": verified_sha,
+                    "manifest_sha256": verified_manifest_sha,
+                    "file_count": len(before_snapshot["files"]),
+                    "verified_at": _now(),
+                    "omissions": all_omissions,
+                    "volume_identity": opened.volume_identity,
+                    "postprocess_export_valid": eff_post_valid,
+                    "postprocess_setup_digest": eff_post_digest,
+                    "archived_field_npy": field_item is not None,
+                    "archived_field_sha256": field_item["sha256"] if field_item is not None else None,
+                }
+                with open_archive_root(
+                    configured,
+                    data_root=data_root,
+                    allow_init=False,
+                    expected_volume_identity=opened.volume_identity,
+                ) as post_pub_root:
+                    pub_fd, _pub_name, verified_pub_manifest = _verify_published_revision(
+                        post_pub_root,
+                        rev_entry,
+                        expected_parent_id=expected_dest_dir_id,
+                        expected_st_dev=expected_tmp_id[0],
+                        expected_st_ino=expected_tmp_id[1],
+                        expected_manifest=manifest,
+                    )
+                    os.close(pub_fd)
             except (ArchiveError, OSError) as exc:
                 if tmp_fd >= 0:
                     with contextlib.suppress(OSError):
                         os.close(tmp_fd)
                     tmp_fd = -1
                 if not published:
-                    removed, warn = _unlink_orphan_temp_if_proven(opened, pending_temp)
+                    try:
+                        with open_archive_root(
+                            configured,
+                            data_root=data_root,
+                            allow_init=False,
+                            expected_volume_identity=opened.volume_identity,
+                        ) as cleanup_root:
+                            removed, warn = _unlink_orphan_temp_if_proven(cleanup_root, pending_temp)
+                    except ArchiveMountUnavailableError as mount_exc:
+                        removed, warn = False, f"orphan_temp_preserved: {mount_exc.message}"
                     if warn and not removed:
                         existing.setdefault("orphan_warnings", []).append(warn)
+                        clear_pending_on_fail = False
                 if isinstance(exc, ArchiveError):
                     code, msg = exc.code, exc.message
                 elif exc.errno == errno.ENOSPC:
@@ -1991,7 +2459,14 @@ def archive_run_dir(
                 else:
                     code, msg = "archive_io_error", f"Archival I/O failure: {exc.strerror or type(exc).__name__}"
                 os.close(dest_dir_fd)
-                return _record_failed_attempt(run_dir, existing, code, msg, preserve_last_valid_export=bool(revisions))
+                return _record_failed_attempt(
+                    run_dir,
+                    existing,
+                    code,
+                    msg,
+                    preserve_last_valid_export=bool(revisions),
+                    clear_pending_temp=clear_pending_on_fail,
+                )
             finally:
                 if tmp_fd >= 0:
                     with contextlib.suppress(OSError):
@@ -1999,36 +2474,7 @@ def archive_run_dir(
             os.close(dest_dir_fd)
 
             # 10. Commit verified revision in archive.json (single commit point).
-            source_bytes = int(before_snapshot["source_bytes"])
-            compression_ratio = (verified_bytes / source_bytes) if source_bytes > 0 else 0.0
-            eff_post_valid = postprocess_export_valid
-            if eff_post_valid is None and raw_run_record.get("postprocess_export_valid") is not None:
-                eff_post_valid = bool(raw_run_record.get("postprocess_export_valid"))
-            eff_post_digest = postprocess_setup_digest or raw_run_record.get("postprocess_setup_digest")
-            field_item = next(
-                (item for item in before_snapshot["files"] if item["category"] == "root" and item["rel_path"] == "field_g_w_m2.npy"),
-                None,
-            )
-            rev_entry: dict[str, Any] = {
-                "revision": next_rev,
-                "rel_path": final_rel_path,
-                "format": "tar",
-                "codec": codec,
-                "archive_bytes": int(verified_bytes),
-                "source_bytes": source_bytes,
-                "source_allocated_bytes": int(before_snapshot["source_allocated_bytes"]),
-                "compression_ratio": round(compression_ratio, 6),
-                "archive_sha256": verified_sha,
-                "manifest_sha256": verified_manifest_sha,
-                "file_count": len(before_snapshot["files"]),
-                "verified_at": _now(),
-                "omissions": all_omissions,
-                "volume_identity": opened.volume_identity,
-                "postprocess_export_valid": eff_post_valid,
-                "postprocess_setup_digest": eff_post_digest,
-                "archived_field_npy": field_item is not None,
-                "archived_field_sha256": field_item["sha256"] if field_item is not None else None,
-            }
+            assert rev_entry is not None and verified_pub_manifest is not None
             revisions.append(rev_entry)
             existing["revisions"] = revisions
             existing["current_revision"] = next_rev
@@ -2047,11 +2493,15 @@ def archive_run_dir(
                 reconcile_run_json_from_archive(run_dir)
                 return existing
 
-            # 11. Commit cleanup intent BEFORE deleting any local file.
+            # 11. Commit cleanup intent (including case_subdir) BEFORE deleting any local file.
+            verified_manifest_members = _manifest_member_index(verified_pub_manifest)
             cleanup_plan = [
                 {
                     "rel_path": item["rel_path"],
                     "category": item["category"],
+                    "original_rel_path": (
+                        f"{case_subdir}/{item['rel_path']}" if item["category"] == "case" else item["rel_path"]
+                    ),
                     "st_dev": item["st_dev"],
                     "st_ino": item["st_ino"],
                     "st_size": item["st_size"],
@@ -2064,6 +2514,7 @@ def archive_run_dir(
             ]
             existing["archive_status"] = "cleaning"
             existing["cleanup_revision"] = next_rev
+            existing["cleanup_case_subdir"] = case_subdir
             existing["cleanup_attempt_token"] = uuid4().hex
             existing["cleanup_plan"] = cleanup_plan
             existing["cleanup_dirs"] = before_snapshot["case_dirs"]
@@ -2072,7 +2523,12 @@ def archive_run_dir(
             existing = write_archive_record(run_dir, existing)
             reconcile_run_json_from_archive(run_dir)
 
-            existing = _execute_cleanup_unlocked(run_dir, existing, case_subdir=case_subdir)
+            existing = _execute_cleanup_unlocked(
+                run_dir,
+                existing,
+                case_subdir=case_subdir,
+                verified_manifest_members=verified_manifest_members,
+            )
             reconcile_run_json_from_archive(run_dir)
             return existing
 
@@ -2112,20 +2568,26 @@ def recover_archive_state(
             pending_temp = archive_doc.get("pending_temp")
             warnings = list(archive_doc.get("orphan_warnings") or [])
             if pending_temp is not None and configured is not None:
-                try:
-                    with open_archive_root(
-                        configured,
-                        data_root=data_root,
-                        allow_init=False,
-                        expected_volume_identity=pending_temp.get("volume_identity"),
-                    ) as opened, _root_flock(opened):
-                        removed, warn = _unlink_orphan_temp_if_proven(opened, pending_temp)
-                        if warn:
-                            warnings.append(warn)
-                        if removed or warn is None:
-                            archive_doc["pending_temp"] = None
-                except ArchiveMountUnavailableError as exc:
-                    warnings.append(f"orphan_temp_preserved: {exc.message}")
+                expected_vol = pending_temp.get("volume_identity") if isinstance(pending_temp, Mapping) else None
+                if not isinstance(expected_vol, Mapping) or any(
+                    k not in expected_vol or expected_vol.get(k) is None for k in _VOLUME_IDENTITY_KEYS
+                ):
+                    warnings.append("orphan_temp_unproven: missing pinned volume_identity")
+                else:
+                    try:
+                        with open_archive_root(
+                            configured,
+                            data_root=data_root,
+                            allow_init=False,
+                            expected_volume_identity=expected_vol,
+                        ) as opened, _root_flock(opened):
+                            removed, warn = _unlink_orphan_temp_if_proven(opened, pending_temp)
+                            if warn:
+                                warnings.append(warn)
+                            if removed or warn is None:
+                                archive_doc["pending_temp"] = None
+                    except ArchiveMountUnavailableError as exc:
+                        warnings.append(f"orphan_temp_preserved: {exc.message}")
             elif pending_temp is not None:
                 warnings.append("orphan_temp_preserved: archive root is unconfigured")
             archive_doc["orphan_warnings"] = warnings
@@ -2142,6 +2604,10 @@ def recover_archive_state(
                 reconcile_run_json_from_archive(run_dir)
                 return archive_doc
             try:
+                persisted_case_subdir = _validate_segment(
+                    str(archive_doc.get("cleanup_case_subdir") or "case"),
+                    "case_subdir",
+                )
                 revision = _select_revision(archive_doc, int(rev_num) if rev_num is not None else None)
                 with open_archive_root(
                     configured,
@@ -2149,13 +2615,19 @@ def recover_archive_state(
                     allow_init=False,
                     expected_volume_identity=revision.get("volume_identity") or archive_doc.get("volume_identity"),
                 ) as opened, _root_flock(opened):
-                    vfd, _ = _verify_published_revision(opened, revision)
+                    vfd, _, verified_manifest = _verify_published_revision(opened, revision)
                     os.close(vfd)
+                verified_manifest_members = _manifest_member_index(verified_manifest)
             except (ArchiveError, OSError):
-                # Do NOT touch local files until mount, volume identity, and archive SHA-256 are revalidated.
+                # Do NOT touch local files until mount, volume identity, and archive SHA-256/manifest are revalidated.
                 reconcile_run_json_from_archive(run_dir)
                 return archive_doc
-            archive_doc = _execute_cleanup_unlocked(run_dir, archive_doc)
+            archive_doc = _execute_cleanup_unlocked(
+                run_dir,
+                archive_doc,
+                case_subdir=persisted_case_subdir,
+                verified_manifest_members=verified_manifest_members,
+            )
             reconcile_run_json_from_archive(run_dir)
             return archive_doc
 
@@ -2198,6 +2670,9 @@ def read_archived_files(
                 raise ArchiveMountUnavailableError("Archive revision file is unavailable on mount.") from exc
             found: dict[str, bytes] = {}
             try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                    raise ArchiveError("archive_corrupt", "Archive revision is not a regular unlinked file.")
                 _read_and_verify_archive_fd(
                     fd,
                     codec=str(rev.get("codec") or DEFAULT_ARCHIVE_CODEC),
@@ -2279,7 +2754,14 @@ def _read_parent_field_from_ref(
     """Resolve and integrity-verify ``field_g_w_m2.npy`` from a child's durable parent ref."""
     parent_run_id = _validate_segment(str(ref["parent_run_id"]), "parent_run_id")
     member_arcname = str(ref.get("member_arcname") or (PAYLOAD_ROOT_PREFIX + "field_g_w_m2.npy"))
+    expected_member = PAYLOAD_ROOT_PREFIX + "field_g_w_m2.npy"
+    if member_arcname != expected_member:
+        raise ArchiveError("archive_unsafe_member", "Parent field reference must point to payload/root/field_g_w_m2.npy.")
     expected_vol = ref.get("volume_identity")
+    if not isinstance(expected_vol, Mapping) or any(
+        k not in expected_vol or expected_vol.get(k) is None for k in _VOLUME_IDENTITY_KEYS
+    ):
+        raise ArchiveMountUnavailableError("Parent field archive reference is missing pinned volume identity.")
     expected_sha = ref.get("sha256")
     rel_path = _validate_relative_path(str(ref["archive_rel_path"]))
     codec = str(ref.get("codec") or DEFAULT_ARCHIVE_CODEC)
@@ -2299,6 +2781,13 @@ def _read_parent_field_from_ref(
             p_rev = _select_revision(parent_doc, int(ref["archive_revision"]))
             if p_rev.get("archive_sha256") != expected_archive_sha:
                 raise ArchiveError("archive_corrupt", "Parent archive revision digest no longer matches child reference.")
+            if p_rev.get("rel_path") and _validate_relative_path(str(p_rev["rel_path"])) != rel_path:
+                raise ArchiveError("archive_corrupt", "Parent archive revision path no longer matches child reference.")
+            p_field_sha = p_rev.get("archived_field_sha256")
+            if p_field_sha:
+                if expected_sha and str(p_field_sha) != str(expected_sha):
+                    raise ArchiveError("archive_corrupt", "Parent field digest no longer matches child reference.")
+                expected_sha = str(p_field_sha)
         parent_rel, _, filename = rel_path.rpartition("/")
         try:
             parent_fd = _open_subdir_nofollow(opened.root_fd, parent_rel, create=False)
@@ -2311,6 +2800,9 @@ def _read_parent_field_from_ref(
             raise ArchiveMountUnavailableError("Parent archive revision file is unavailable on mount.") from exc
         found: dict[str, bytes] = {}
         try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                raise ArchiveError("archive_corrupt", "Parent archive revision is not a regular unlinked file.")
             _read_and_verify_archive_fd(
                 fd,
                 codec=codec,
@@ -2381,80 +2873,86 @@ def extract_archived_case_to_staging(
     data_root: Path | None = None,
 ) -> dict[str, Any]:
     """Extract only verified ``payload/case/*`` members into a fresh empty ``staging_case_dir``."""
-    staging_case_dir.mkdir(parents=True, exist_ok=True)
-    if any(staging_case_dir.iterdir()):
-        raise ArchiveError("restore_target_not_empty", "Staging case directory must be empty.")
-    with _run_flock(run_dir):
-        archive_doc = read_archive_record(run_dir)
-        if archive_doc is None:
-            raise ArchiveMountUnavailableError("Run has no verified archive metadata.")
-        rev = _select_revision(archive_doc, revision)
-        expected_vol = rev.get("volume_identity") or archive_doc.get("volume_identity")
-        with open_archive_root(
-            archive_root,
-            data_root=data_root,
-            allow_init=False,
-            expected_volume_identity=expected_vol,
-        ) as opened:
-            rel_path = _validate_relative_path(str(rev["rel_path"]))
-            parent_rel, _, filename = rel_path.rpartition("/")
-            try:
-                parent_fd = _open_subdir_nofollow(opened.root_fd, parent_rel, create=False)
-            except OSError as exc:
-                raise ArchiveMountUnavailableError("Archive revision directory is unavailable on mount.") from exc
-            try:
-                fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent_fd)
-            except OSError as exc:
-                os.close(parent_fd)
-                raise ArchiveMountUnavailableError("Archive revision file is unavailable on mount.") from exc
-            stage_fd = _open_dir_nofollow(staging_case_dir)
-            try:
-                def _write_stream(arcname: str, member: tarfile.TarInfo, extracted: Any, _unused: str) -> tuple[str, int]:
-                    rel = _validate_relative_path(arcname[len(PAYLOAD_CASE_PREFIX):])
-                    sub_rel, _, leaf = rel.rpartition("/")
-                    dst_parent_fd = _open_subdir_nofollow(stage_fd, sub_rel, create=True)
-                    out_fd = -1
-                    digest = hashlib.sha256()
-                    size = 0
-                    try:
-                        out_fd = os.open(
-                            leaf,
-                            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                            stat.S_IMODE(member.mode) or 0o644,
-                            dir_fd=dst_parent_fd,
-                        )
-                        while chunk := extracted.read(STREAM_CHUNK_BYTES):
-                            digest.update(chunk)
-                            view = memoryview(chunk)
-                            written = 0
-                            while written < len(view):
-                                n = os.write(out_fd, view[written:])
-                                if n <= 0:
-                                    raise OSError(errno.EIO, "Short write during archive extraction")
-                                written += n
-                            size += len(chunk)
-                        _fsync_fd(out_fd)
-                        _fsync_fd(dst_parent_fd)
-                        return digest.hexdigest(), size
-                    finally:
-                        if out_fd >= 0:
-                            with contextlib.suppress(OSError):
-                                os.close(out_fd)
-                        os.close(dst_parent_fd)
+    stage_fd = _mkdir_parents_nofollow_fsync(Path(staging_case_dir))
+    try:
+        with os.scandir(stage_fd) as it:
+            if any(True for _ in it):
+                raise ArchiveError("restore_target_not_empty", "Staging case directory must be empty.")
+        with _run_flock(run_dir):
+            archive_doc = read_archive_record(run_dir)
+            if archive_doc is None:
+                raise ArchiveMountUnavailableError("Run has no verified archive metadata.")
+            rev = _select_revision(archive_doc, revision)
+            expected_vol = rev.get("volume_identity") or archive_doc.get("volume_identity")
+            with open_archive_root(
+                archive_root,
+                data_root=data_root,
+                allow_init=False,
+                expected_volume_identity=expected_vol,
+            ) as opened:
+                rel_path = _validate_relative_path(str(rev["rel_path"]))
+                parent_rel, _, filename = rel_path.rpartition("/")
+                try:
+                    parent_fd = _open_subdir_nofollow(opened.root_fd, parent_rel, create=False)
+                except OSError as exc:
+                    raise ArchiveMountUnavailableError("Archive revision directory is unavailable on mount.") from exc
+                try:
+                    fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent_fd)
+                except OSError as exc:
+                    os.close(parent_fd)
+                    raise ArchiveMountUnavailableError("Archive revision file is unavailable on mount.") from exc
+                try:
+                    st = os.fstat(fd)
+                    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                        raise ArchiveError("archive_corrupt", "Archive revision is not a regular unlinked file.")
 
-                _sha, _bytes, manifest, _msha = _read_and_verify_archive_fd(
-                    fd,
-                    codec=str(rev.get("codec") or DEFAULT_ARCHIVE_CODEC),
-                    expected_archive_sha256=str(rev["archive_sha256"]),
-                    expected_manifest_sha256=str(rev.get("manifest_sha256")) if rev.get("manifest_sha256") else None,
-                    extract_filter=lambda name: name.startswith(PAYLOAD_CASE_PREFIX),
-                    on_member_stream=_write_stream,
-                )
-                return {"revision": int(rev["revision"]), "manifest": manifest}
-            finally:
-                os.close(stage_fd)
-                os.close(fd)
-                os.close(parent_fd)
+                    def _write_stream(arcname: str, member: tarfile.TarInfo, extracted: Any, _unused: str) -> tuple[str, int]:
+                        rel = _validate_relative_path(arcname[len(PAYLOAD_CASE_PREFIX):])
+                        sub_rel, _, leaf = rel.rpartition("/")
+                        dst_parent_fd = _open_subdir_nofollow(stage_fd, sub_rel, create=True)
+                        out_fd = -1
+                        digest = hashlib.sha256()
+                        size = 0
+                        try:
+                            out_fd = os.open(
+                                leaf,
+                                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                stat.S_IMODE(member.mode) or 0o644,
+                                dir_fd=dst_parent_fd,
+                            )
+                            while chunk := extracted.read(STREAM_CHUNK_BYTES):
+                                digest.update(chunk)
+                                view = memoryview(chunk)
+                                written = 0
+                                while written < len(view):
+                                    n = os.write(out_fd, view[written:])
+                                    if n <= 0:
+                                        raise OSError(errno.EIO, "Short write during archive extraction")
+                                    written += n
+                                size += len(chunk)
+                            _fsync_fd(out_fd)
+                            _fsync_fd(dst_parent_fd)
+                            return digest.hexdigest(), size
+                        finally:
+                            if out_fd >= 0:
+                                with contextlib.suppress(OSError):
+                                    os.close(out_fd)
+                            os.close(dst_parent_fd)
+
+                    _sha, _bytes, manifest, _msha = _read_and_verify_archive_fd(
+                        fd,
+                        codec=str(rev.get("codec") or DEFAULT_ARCHIVE_CODEC),
+                        expected_archive_sha256=str(rev["archive_sha256"]),
+                        expected_manifest_sha256=str(rev.get("manifest_sha256")) if rev.get("manifest_sha256") else None,
+                        extract_filter=lambda name: name.startswith(PAYLOAD_CASE_PREFIX),
+                        on_member_stream=_write_stream,
+                    )
+                    return {"revision": int(rev["revision"]), "manifest": manifest}
+                finally:
+                    os.close(fd)
+                    os.close(parent_fd)
+    finally:
+        os.close(stage_fd)
 
 
 def _check_restore_target_conflicts(run_dir: Path, manifest: Mapping[str, Any]) -> None:
@@ -2500,6 +2998,101 @@ def _check_restore_target_conflicts(run_dir: Path, manifest: Mapping[str, Any]) 
             )
 
 
+def _restore_offline_child_from_parent_ref(
+    run_dir: Path,
+    archive_doc: dict[str, Any],
+    parent_ref: Mapping[str, Any],
+    *,
+    archive_root: Path | None = None,
+    data_root: Path | None = None,
+) -> dict[str, Any]:
+    """Restore ``field_g_w_m2.npy`` for an offline-created child run that has no revision of its own."""
+    parent_field_bytes = _read_parent_field_from_ref(
+        run_dir, parent_ref, archive_root=archive_root, data_root=data_root
+    )
+    verified_sha = _sha256_bytes(parent_field_bytes)
+    run_dir_fd = _open_dir_nofollow(run_dir)
+    staging_name = f".restore_staging.{uuid4().hex}"
+    stage_created = False
+    restored_files: list[str] = []
+    try:
+        local_exists = False
+        try:
+            fst = os.lstat("field_g_w_m2.npy", dir_fd=run_dir_fd)
+            if stat.S_ISLNK(fst.st_mode) or not stat.S_ISREG(fst.st_mode):
+                raise ArchiveError("restore_target_conflict", "Existing field_g_w_m2.npy path is unsafe.", status=409)
+            lfd = os.open("field_g_w_m2.npy", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=run_dir_fd)
+            try:
+                actual_sha, _sz, _alloc = _sha256_fd(lfd)
+            finally:
+                os.close(lfd)
+            if actual_sha != verified_sha:
+                raise ArchiveError(
+                    "restore_target_conflict",
+                    "Existing field_g_w_m2.npy conflicts with parent archive ref.",
+                    status=409,
+                )
+            local_exists = True
+        except FileNotFoundError:
+            pass
+
+        if not local_exists:
+            os.mkdir(staging_name, mode=0o755, dir_fd=run_dir_fd)
+            _fsync_fd(run_dir_fd)
+            stage_created = True
+            stage_fd = os.open(staging_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=run_dir_fd)
+            try:
+                root_stage_fd = _open_subdir_nofollow(stage_fd, "root", create=True)
+                try:
+                    pfd = os.open(
+                        "field_g_w_m2.npy",
+                        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                        0o644,
+                        dir_fd=root_stage_fd,
+                    )
+                    try:
+                        view = memoryview(parent_field_bytes)
+                        written = 0
+                        while written < len(view):
+                            n = os.write(pfd, view[written:])
+                            if n <= 0:
+                                raise OSError(errno.EIO, "Short write staging parent field")
+                            written += n
+                        _fsync_fd(pfd)
+                    finally:
+                        os.close(pfd)
+                    _fsync_fd(root_stage_fd)
+                    _rename_noreplace(root_stage_fd, "field_g_w_m2.npy", run_dir_fd, "field_g_w_m2.npy")
+                    restored_files.append("field_g_w_m2.npy")
+                finally:
+                    os.close(root_stage_fd)
+            finally:
+                os.close(stage_fd)
+
+        local_usage = measure_tree_usage(run_dir)
+        archive_doc["parent_field_archive_ref"] = dict(parent_ref)
+        archive_doc["archive_status"] = "restored"
+        archive_doc["restored_at"] = _now()
+        archive_doc["restored_revision"] = None
+        archive_doc["restored_parent_revision"] = int(parent_ref["archive_revision"])
+        archive_doc["archive_error_code"] = None
+        archive_doc["archive_error"] = None
+        archive_doc["local_apparent_bytes"] = local_usage["apparent_bytes"]
+        archive_doc["local_allocated_bytes"] = local_usage["allocated_bytes"]
+        archive_doc = write_archive_record(run_dir, archive_doc)
+        reconcile_run_json_from_archive(run_dir)
+        return {
+            **archive_summary_fields(archive_doc),
+            "restored_revision": None,
+            "restored_parent_revision": int(parent_ref["archive_revision"]),
+            "restored_items": restored_files,
+        }
+    finally:
+        if stage_created:
+            _rmtree_dir_fd_safe(run_dir_fd, staging_name)
+        os.close(run_dir_fd)
+
+
 def restore_run_archive(
     run_dir: Path,
     *,
@@ -2512,6 +3105,28 @@ def restore_run_archive(
     with _run_flock(run_dir):
         archive_doc = read_archive_record(run_dir)
         if archive_doc is None or not (archive_doc.get("revisions") or []):
+            run_record = _read_json_file(run_dir / RUN_JSON_NAME) or {}
+            parent_ref = (archive_doc or {}).get("parent_field_archive_ref") or run_record.get("parent_field_archive_ref")
+            if isinstance(parent_ref, Mapping):
+                if revision is not None:
+                    raise ArchiveError(
+                        "archive_revision_not_found",
+                        f"Archive revision {revision} was not found for this run.",
+                        status=404,
+                    )
+                doc = dict(archive_doc) if archive_doc is not None else {
+                    "schema_version": ARCHIVE_SCHEMA_VERSION,
+                    "run_id": str(run_record.get("run_id") or run_dir.name),
+                    "archive_enabled": is_archive_configured(archive_root),
+                    "revisions": [],
+                    "current_revision": None,
+                    "freed_local_bytes": 0,
+                    "freed_local_allocated_bytes": 0,
+                    "orphan_warnings": [],
+                }
+                return _restore_offline_child_from_parent_ref(
+                    run_dir, doc, parent_ref, archive_root=archive_root, data_root=data_root
+                )
             raise ArchiveMountUnavailableError("Run has no verified archive to restore.")
         rev = _select_revision(archive_doc, revision)
         expected_vol = rev.get("volume_identity") or archive_doc.get("volume_identity")
@@ -2538,10 +3153,14 @@ def restore_run_archive(
             run_dir_fd = _open_dir_nofollow(run_dir)
             staging_name = f".restore_staging.{uuid4().hex}"
             os.mkdir(staging_name, mode=0o755, dir_fd=run_dir_fd)
+            _fsync_fd(run_dir_fd)
             stage_fd = os.open(staging_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=run_dir_fd)
             stage_case_dir_created = False
             restored_files: list[str] = []
             try:
+                arch_st = os.fstat(fd)
+                if not stat.S_ISREG(arch_st.st_mode) or arch_st.st_nlink != 1:
+                    raise ArchiveError("archive_corrupt", "Archive revision is not a regular unlinked file.")
                 def _stage_stream(arcname: str, member: tarfile.TarInfo, extracted: Any, _unused: str) -> tuple[str, int]:
                     nonlocal stage_case_dir_created
                     if arcname.startswith(PAYLOAD_CASE_PREFIX):
@@ -2609,19 +3228,21 @@ def restore_run_archive(
                 _check_restore_target_conflicts(run_dir, manifest)
 
                 # If this run references a parent's archived field_g_w_m2.npy, resolve and verify it too.
-                parent_ref = archive_doc.get("parent_field_archive_ref")
+                run_record = _read_json_file(run_dir / RUN_JSON_NAME) or {}
+                parent_ref = archive_doc.get("parent_field_archive_ref") or run_record.get("parent_field_archive_ref")
                 staged_parent_field = False
                 if isinstance(parent_ref, Mapping) and not rev.get("archived_field_npy"):
+                    parent_field_bytes = _read_parent_field_from_ref(
+                        run_dir, parent_ref, archive_root=archive_root, data_root=data_root
+                    )
+                    expected_parent_sha = _sha256_bytes(parent_field_bytes)
                     local_field = run_dir / "field_g_w_m2.npy"
                     if local_field.exists() or local_field.is_symlink():
                         if local_field.is_symlink() or not local_field.is_file():
                             raise ArchiveError("restore_target_conflict", "Existing field_g_w_m2.npy path is unsafe.", status=409)
-                        if parent_ref.get("sha256") and _sha256_bytes(local_field.read_bytes()) != str(parent_ref["sha256"]):
+                        if _sha256_bytes(local_field.read_bytes()) != expected_parent_sha:
                             raise ArchiveError("restore_target_conflict", "Existing field_g_w_m2.npy conflicts with parent archive ref.", status=409)
                     else:
-                        parent_field_bytes = _read_parent_field_from_ref(
-                            run_dir, parent_ref, archive_root=archive_root, data_root=data_root
-                        )
                         root_stage_fd = _open_subdir_nofollow(stage_fd, "root", create=True)
                         try:
                             pfd = os.open(
@@ -2646,17 +3267,16 @@ def restore_run_archive(
                             os.close(root_stage_fd)
                         staged_parent_field = True
 
-                # Install staged case/ (after removing empty case/ if present).
+                # Install staged case/ (after removing empty case/ if present) without clobbering.
                 if stage_case_dir_created:
                     try:
                         cst = os.lstat("case", dir_fd=run_dir_fd)
                         if stat.S_ISDIR(cst.st_mode):
                             os.rmdir("case", dir_fd=run_dir_fd)
+                            _fsync_fd(run_dir_fd)
                     except FileNotFoundError:
                         pass
-                    os.rename("case", "case", src_dir_fd=stage_fd, dst_dir_fd=run_dir_fd)
-                    _fsync_fd(stage_fd)
-                    _fsync_fd(run_dir_fd)
+                    _rename_noreplace(stage_fd, "case", run_dir_fd, "case")
                     restored_files.append("case/")
 
                 # Install staged root payloads without overwriting existing files.
