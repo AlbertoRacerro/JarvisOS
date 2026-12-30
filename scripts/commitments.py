@@ -477,7 +477,45 @@ def load_state(control: Path) -> tuple[dict[str, Any], list[str]]:
     return replay(events), warnings
 
 
+def write_rules_copies(control: Path) -> None:
+    """Keep the rules in force readable by every assistant the maintainer talks to, outside this repository too.
+
+    `<control>/commitments/rules-copies.txt` names one file per line. Each is rewritten whole whenever the register or the
+    ledger takes a new directive, so what is said in one place is known in the others at the next start."""
+    targets = events_path(control).parent / "rules-copies.txt"
+    if not targets.is_file():
+        return
+    state, _ = load_state(control)
+    rules = [r for r in state["requirements"].values() if r["kind"] == "rule" and r["status"] != "superseded"]
+    directives, _, replaced = _read_ledger_directives(control) if (control / "ledger.jsonl").is_file() else ([], {}, set())
+    waiting = [d for d in directives if d["id"] not in state["intakes"] and d["id"] not in replaced]
+    lines = [f"# Rules in force: {len(rules)} (written by scripts/commitments.py at {iso(now_utc())}; do not edit)", ""]
+    lines += [f"- {' / '.join(r['text'].splitlines())} [{r['id']}, {', '.join(r.get('origins') or [])}]" for r in reversed(rules)]
+    if waiting:
+        lines += ["", f"## Directives not yet turned into rules or tasks: {len(waiting)}. Read them whole.", ""]
+        lines += [f"- {d['id']}: {(d.get('directive') or {}).get('path')}: {d.get('text', '')}" for d in reversed(waiting)]
+    lines += ["", f"END OF RULES: {len(rules)}. If you do not see this line, read the file again in parts."]
+    for name in filter(None, (line.strip() for line in targets.read_text(encoding="utf-8").splitlines())):
+        target = Path(name)
+        partial = target.with_name(f".{target.name}.{os.getpid()}")
+        try:
+            partial.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            partial.replace(target)
+        except OSError as exc:  # the register itself is written: a copy out of reach is said, not hidden
+            print(f"warning: rules not copied to {target}: {type(exc).__name__}", file=sys.stderr)
+
+
 def _locked_mutate(
+    control: Path,
+    fn: Callable[[dict[str, Any]], list[dict[str, Any]]],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    changed = _append_locked(control, fn)
+    if changed[0]:
+        write_rules_copies(control)
+    return changed
+
+
+def _append_locked(
     control: Path,
     fn: Callable[[dict[str, Any]], list[dict[str, Any]]],
 ) -> tuple[list[dict[str, Any]], list[str]]:

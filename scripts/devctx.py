@@ -321,7 +321,9 @@ def record_directive(env: Env, content: str, *, source: str | None, supersedes: 
     entry = make_entry(env, "directive", title or "(untitled directive)", status="accepted",
                        supersedes=supersedes, author=author,
                        directive={"path": str(path), "sha256": digest, "bytes": len(raw), "source": source})
-    return append_entry(env, entry)
+    recorded = append_entry(env, entry)
+    _load_commitments().write_rules_copies(env.control)
+    return recorded
 
 
 # ---------------------------------------------------------------------------
