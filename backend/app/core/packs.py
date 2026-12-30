@@ -298,19 +298,9 @@ def sensitivity_terms() -> tuple[str, ...]:
     return tuple(seen)
 
 
-_LONG_TERM = 6  # a term this long does not turn up by chance inside another word, so it counts glued to others too
-
-
-def pack_terms_in(text: str) -> list[str]:
-    """The project terms this text names: a short one only as a word of its own (the "ace" of "interface" is no mention),
-    a long one wherever it stands."""
-    lowered = text.lower()
-    return [term for term in sensitivity_terms() if term in lowered and (
-        len(term) >= _LONG_TERM or re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", lowered))]
-
-
 def mentions_pack_term(text: str) -> bool:
-    return bool(pack_terms_in(text))
+    lowered = text.lower()
+    return any(term in lowered for term in sensitivity_terms())
 
 
 def ui_labels() -> dict[str, str]:

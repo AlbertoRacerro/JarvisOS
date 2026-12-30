@@ -62,7 +62,7 @@ _CURL = "jarvis_shell can fetch it itself (curl -sL ADDRESS -o file, then pdftot
 # What can be done instead, by tool and by how the reading ended: said only where another tool really can do the job.
 _OTHER_WAYS: dict[str, dict[str, str]] = {
     "jarvis_browser_page_read": {
-        "blocked_by_challenge": "A bot check stopped the page. " + _CURL + ".",
+        "blocked_by_challenge": "The site lets no program read this page. Look for the same content elsewhere with jarvis_web_search.",
         "browser_unavailable": "The page reader is not available here. " + _CURL + ".",
         "timeout": "The page did not load in time. " + _CURL + ", with a longer wait.",
         "error": "The page could not be read. " + _CURL + ".",

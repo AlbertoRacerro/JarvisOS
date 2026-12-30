@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 
-from app.core import packs
 from app.modules.agents.hermes import calc_run_tool, repo_read_tool
 from app.modules.agents.hermes.browser_page_tool import execute_browser_page_read
 from app.modules.agents.hermes.message_budget import DEFAULT_STEP_OVERHEAD, fit_local_messages
@@ -52,13 +51,6 @@ def test_a_300000_character_result_reaches_the_model_whole(monkeypatch: pytest.M
         assert sent[-1]["content"] == content and payload is not None and payload["over_budget"] is False
 
 
-def test_a_short_project_term_inside_another_word_is_no_mention(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(packs, "sensitivity_terms", lambda: ("ace", "alphaproject"))
-    assert packs.pack_terms_in("https://huggingface.co/models?search=interface") == []
-    assert packs.pack_terms_in("https://example.com/?q=ace pump") == ["ace"]
-    assert packs.pack_terms_in("https://example.com/x/myalphaproject2") == ["alphaproject"]
-
-
 def test_a_field_the_operation_does_not_take_is_left_out_and_said(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(repo_read_tool, "_repo_root", lambda: tmp_path)
     (tmp_path / "a.txt").write_text("one\ntwo\n")
@@ -71,6 +63,6 @@ def test_a_field_the_operation_does_not_take_is_left_out_and_said(monkeypatch: p
 def test_a_technical_failure_names_the_tool_that_can_do_the_job() -> None:
     from app.modules.agents.hermes.refusals import other_way
 
-    assert "jarvis_shell" in str(other_way("mcp__jarvis__jarvis_browser_page_read", {"status": "blocked_by_challenge"}))
+    assert "jarvis_web_search" in str(other_way("mcp__jarvis__jarvis_browser_page_read", {"status": "blocked_by_challenge"}))
     assert other_way("mcp__jarvis__jarvis_browser_page_read", {"status": "succeeded"}) is None
     assert other_way("mcp__jarvis__jarvis_python", {"status": "error"}) is None
