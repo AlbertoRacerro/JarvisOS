@@ -695,8 +695,8 @@ RENEWAL_WAIT_POLL_INTERVAL_SECONDS = 60.0
 
 def renewal_check(root: Path, host: Host, *, safe: bool, on_auth_failed: Callable[[int], None] | None = None) -> str | None:
     """Called only while supervisor.lock is held and no turn may start."""
-    if not safe:
-        return None
+    if not safe or worker_routing.load_exclusions(host.now()).get("claude") is not None:
+        return None  # the renewal spends a Claude turn: not while the maintainer keeps that provider out (the serve loop calls this directly)
     if not _RENEWAL_LOCK.acquire(blocking=False):
         return None
     try:

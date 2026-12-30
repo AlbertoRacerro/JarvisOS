@@ -8426,6 +8426,7 @@ def test_renewal_ping_does_not_touch_an_excluded_claude(tmp_path: Path) -> None:
     sup = env.supervisor()
     sup.state = rc.default_state()
     assert sup._maybe_renewal_check() is None and calls == []
+    assert rc.renewal_check(tmp_path / "control", env.host, safe=True) is None and calls == []  # the serve loop's own call
     (tmp_path / "worker-exclusions.json").unlink()
     sup._maybe_renewal_check()
     assert calls == ["credentials"]
