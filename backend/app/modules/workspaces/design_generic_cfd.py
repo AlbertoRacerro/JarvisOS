@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
 from app.core.database import open_sqlite_connection
+from app.modules.bluecad.cfd_pipe import archive as cfd_archive
 from app.modules.bluecad.cfd_pipe import case_runs, light_settings
 from app.modules.bluecad.cfd_pipe.bubble_regime import bubble_regime
 from app.modules.bluecad.cfd_pipe.generic_flow_execution import resolve_patch_names
@@ -1506,6 +1507,10 @@ def _verify_flow_run_for_light(
     flow_case_dir = case_runs._run_dir(workspace_id, component_id, flow_run_id) / "case"
     try:
         _, velocity_rec = read_source_velocity(flow_run, flow_case_dir, mesh_run)
+    except cfd_archive.ArchiveMountUnavailableError as exc:
+        raise HTTPException(503, detail={"code": exc.code, "message": exc.message}) from exc
+    except cfd_archive.ArchiveError as exc:
+        raise HTTPException(exc.status, detail={"code": exc.code, "message": exc.message}) from exc
     except VelocityError as exc:
         raise HTTPException(409, detail={"code": exc.code, "message": str(exc)}) from exc
 
@@ -1578,6 +1583,10 @@ def _light_setup_staleness(
                 _, vel = read_source_velocity(flow_run, flow_case_dir, loaded_mesh_run)
                 if vel.get("sha256") != saved_velocity.get("sha256"):
                     reasons.append("velocity_changed")
+            except cfd_archive.ArchiveMountUnavailableError:
+                reasons.append(cfd_archive.ARCHIVE_MOUNT_UNAVAILABLE)
+            except cfd_archive.ArchiveError as exc:
+                reasons.append(f"velocity_invalid:{exc.code}")
             except VelocityError as exc:
                 reasons.append(f"velocity_invalid:{exc.code}")
 

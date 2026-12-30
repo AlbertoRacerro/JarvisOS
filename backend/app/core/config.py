@@ -32,6 +32,7 @@ class Settings:
     print_handoff_enabled: bool = False
     print_handoff_dir: str = ""
     theme_dir: str = ""
+    cfd_archive_root: str = ""
 
     @property
     def database_path(self) -> Path:
@@ -70,4 +71,5 @@ def get_settings() -> Settings:
         print_handoff_enabled=os.getenv("JARVISOS_PRINT_HANDOFF_ENABLED") == "1",
         print_handoff_dir=os.getenv("JARVISOS_PRINT_HANDOFF_DIR", "").strip(),
         theme_dir=os.getenv("JARVISOS_THEME_DIR", "").strip(),
+        cfd_archive_root=os.getenv("JARVISOS_CFD_ARCHIVE_ROOT", "").strip(),
     )

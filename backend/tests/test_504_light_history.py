@@ -16,7 +16,6 @@ from threading import Event
 
 import numpy as np
 import pytest
-
 from app.modules.bluecad.cfd_pipe import light_execution, light_settings, streamline_case
 from app.modules.bluecad.cfd_pipe.boundary_faces import boundary_of
 from app.modules.bluecad.cfd_pipe.light_exposure import (
@@ -78,7 +77,8 @@ def recorded_tool(monkeypatch: pytest.MonkeyPatch):
     calls: list[Path] = []
 
     def run_tool(tool_id, args, cwd, timeout, registry_path=None, *, cancel=None, on_stdout=None, limits=None):
-        assert tool_id == "openfoam_postprocess" and limits is not None and limits.disk_path == cwd
+        expected_disk = cwd.parent if cwd.name.startswith("beam") else cwd
+        assert tool_id == "openfoam_postprocess" and limits is not None and limits.disk_path == expected_disk
         assert args == ["-case", str(cwd), "-latestTime", "-fields", "(U)"]
         calls.append(cwd)
         name = f"rays_{cwd.name}.vtp" if cwd.name.startswith("beam") else "tracks.vtp"

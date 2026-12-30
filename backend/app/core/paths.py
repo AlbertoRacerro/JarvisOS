@@ -12,6 +12,7 @@ class JarvisPaths:
     workspaces_dir: Path
     artifacts_dir: Path
     logs_dir: Path
+    cfd_archive_root: Path | None = None
 
     @property
     def local_models_file(self) -> Path:
@@ -97,12 +98,14 @@ class JarvisPaths:
 
 def build_paths(settings: Settings | None = None) -> JarvisPaths:
     resolved = settings or get_settings()
+    archive_raw = resolved.cfd_archive_root.strip()
     return JarvisPaths(
         data_root=resolved.data_root,
         database_file=resolved.database_path,
         workspaces_dir=resolved.data_root / "workspaces",
         artifacts_dir=resolved.data_root / "artifacts",
         logs_dir=resolved.data_root / "logs",
+        cfd_archive_root=Path(archive_raw) if archive_raw else None,
     )
 
 
@@ -117,6 +120,16 @@ def ensure_data_directories(paths: JarvisPaths | None = None) -> JarvisPaths:
     ]:
         directory.mkdir(parents=True, exist_ok=True)
     return resolved
+
+
+def cfd_archive_root(settings: Settings | None = None) -> Path | None:
+    """Return the operator-configured external CFD archive root, or None when disabled.
+
+    Never creates directories: callers must verify mount and volume identity first.
+    """
+    resolved = settings or get_settings()
+    raw = resolved.cfd_archive_root.strip()
+    return Path(raw) if raw else None
 
 
 def resolve_paths(settings: Settings | None = None) -> JarvisPaths:

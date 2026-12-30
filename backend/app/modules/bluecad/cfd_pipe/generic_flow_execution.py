@@ -31,6 +31,8 @@ from typing import Any, Literal
 import numpy as np
 from pydantic import BaseModel, ConfigDict
 
+from app.core.paths import cfd_archive_root
+from app.modules.bluecad.cfd_pipe import archive as cfd_archive
 from app.modules.bluecad.cfd_pipe.foam_dict import fmt_scalar, render
 from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
     GENERIC_FIELDS_3D_FLOW_FUNCTION,
@@ -231,29 +233,48 @@ def verify_checked_mesh(
     recorded_sha = mesh_info.get("polymesh_sha256")
     if not isinstance(recorded_sha, Mapping):
         raise ValueError("mesh run lacks polymesh_sha256 digests")
-    time_raw_dir = Path(mesh_case_dir).resolve() / str(FINAL_TIME)
+    raw_case = Path(mesh_case_dir)
+    if raw_case.is_symlink():
+        raise ValueError("mesh case directory must not be a symlink")
+    resolved_case = raw_case.resolve()
+    time_raw_dir = resolved_case / str(FINAL_TIME)
     polymesh_raw_dir = time_raw_dir / "polyMesh"
     if time_raw_dir.is_symlink() or polymesh_raw_dir.is_symlink():
         raise ValueError(f"{FINAL_TIME}/polyMesh must not be a symlink")
     polymesh_dir = polymesh_raw_dir.resolve()
-    if not polymesh_dir.is_dir():
-        raise ValueError(f"{FINAL_TIME}/polyMesh directory is missing")
     verified_polymesh_bytes: dict[str, bytes] = {}
-    for filename in POLYMESH_FILES:
-        expected = recorded_sha.get(filename)
-        if not isinstance(expected, str) or not expected:
-            raise ValueError(f"mesh run lacks polymesh_sha256 for {filename}")
-        raw_target = polymesh_dir / filename
-        if raw_target.is_symlink():
-            raise ValueError(f"{FINAL_TIME}/polyMesh/{filename} must not be a symlink")
-        target = raw_target.resolve()
-        if not target.is_relative_to(polymesh_dir) or not target.is_file():
-            raise ValueError(f"{FINAL_TIME}/polyMesh/{filename} is missing")
-        data = target.read_bytes()
-        actual = _sha(data)
-        if actual != expected:
-            raise ValueError(f"{FINAL_TIME}/polyMesh/{filename} digest mismatch (mesh tampered or stale)")
-        verified_polymesh_bytes[filename] = data
+    if polymesh_dir.is_dir():
+        for filename in POLYMESH_FILES:
+            expected = recorded_sha.get(filename)
+            if not isinstance(expected, str) or not expected:
+                raise ValueError(f"mesh run lacks polymesh_sha256 for {filename}")
+            raw_target = polymesh_dir / filename
+            if raw_target.is_symlink():
+                raise ValueError(f"{FINAL_TIME}/polyMesh/{filename} must not be a symlink")
+            target = raw_target.resolve()
+            if not target.is_relative_to(polymesh_dir) or not target.is_file():
+                raise ValueError(f"{FINAL_TIME}/polyMesh/{filename} is missing")
+            data = target.read_bytes()
+            actual = _sha(data)
+            if actual != expected:
+                raise ValueError(f"{FINAL_TIME}/polyMesh/{filename} digest mismatch (mesh tampered or stale)")
+            verified_polymesh_bytes[filename] = data
+    elif cfd_archive.has_verified_archive(raw_case.parent):
+        wanted = [f"{FINAL_TIME}/polyMesh/{filename}" for filename in POLYMESH_FILES]
+        archived_files = cfd_archive.read_archived_case_files(raw_case.parent, wanted)
+        for filename in POLYMESH_FILES:
+            expected = recorded_sha.get(filename)
+            if not isinstance(expected, str) or not expected:
+                raise ValueError(f"mesh run lacks polymesh_sha256 for {filename}")
+            rel = f"{FINAL_TIME}/polyMesh/{filename}"
+            data = archived_files.get(rel)
+            if data is None:
+                raise ValueError(f"{rel} is missing from the verified archive")
+            if _sha(data) != expected:
+                raise ValueError(f"{rel} digest mismatch in verified archive (mesh tampered or stale)")
+            verified_polymesh_bytes[filename] = data
+    else:
+        raise ValueError(f"{FINAL_TIME}/polyMesh directory is missing")
 
     try:
         with tempfile.TemporaryDirectory(prefix="jarvis_verified_polymesh_") as tmp_dir:
@@ -1585,7 +1606,7 @@ def execute_generic_flow(
             expected_setup_digest=expected_setup_digest, registry_path=registry_path,
             cancel=cancel, on_log=on_log, on_residual=on_residual, on_progress=on_progress,
         )
-    case_dir = Path(case_dir).resolve()
+    raw_case = Path(case_dir)
     v = admission.values
     solver_mode = v["solver_mode"]
     processors = int(v["processors"])
@@ -1604,6 +1625,10 @@ def execute_generic_flow(
             **extra,
         )
 
+    if raw_case.is_symlink():
+        return refused("Case directory must not be a symlink.")
+    case_dir = raw_case.resolve()
+
     if expected_setup_digest is not None and admission.setup_digest != expected_setup_digest:
         return refused("setup_digest mismatch: settings changed since requested")
     if case_dir.exists() and any(case_dir.iterdir()):
@@ -1617,7 +1642,9 @@ def execute_generic_flow(
             current_candidate_digest=current_candidate_digest,
             current_mesh_setup_digest=current_mesh_setup_digest,
         )
-    except ValueError as exc:
+    except cfd_archive.ArchiveMountUnavailableError as exc:
+        return refused(f"{exc.code}: {exc.message}")
+    except (ValueError, cfd_archive.ArchiveError) as exc:
         return refused(str(exc))
 
     try:
@@ -1905,7 +1932,9 @@ def execute_generic_flow(
                 patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
                 files=files, iterations=rows, coverage=coverage,
             )
-        drop_processor_copies(case_dir)
+        # When archival is configured, retain processor[0-9]* until verified archive cleanup runs.
+        if cfd_archive_root() is None:
+            drop_processor_copies(case_dir)
 
         if resolved_postprocess.values["surfaces_enabled"] and _latest_time_dir(case_dir, allow_zero=False) is not None:
             sim_type_str = str(v.get("simulationType", "RAS"))
@@ -2013,7 +2042,14 @@ def repostprocess_generic_flow(
             "precondition_failed": True,
             "reason": f"3D surface post-process re-sampling is not supported for {solver_mode}.",
         }
-    case_dir = Path(case_dir).resolve()
+    raw_case = Path(case_dir)
+    if raw_case.is_symlink():
+        return {
+            "status": "refused",
+            "precondition_failed": True,
+            "reason": "Case directory must not be a symlink.",
+        }
+    case_dir = raw_case.resolve()
     if not (case_dir / "constant" / "polyMesh").is_dir():
         return {
             "status": "refused",

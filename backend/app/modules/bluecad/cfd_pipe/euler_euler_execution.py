@@ -13,6 +13,8 @@ from typing import Any, overload
 
 import numpy as np
 
+from app.core.paths import cfd_archive_root
+from app.modules.bluecad.cfd_pipe import archive as cfd_archive
 from app.modules.bluecad.cfd_pipe.bubble_regime import bubble_regime
 from app.modules.bluecad.cfd_pipe.foam_dict import fmt_scalar, render
 from app.modules.bluecad.cfd_pipe.generic_flow_execution import (
@@ -829,7 +831,9 @@ def execute_euler_euler(
             current_candidate_digest=current_candidate_digest,
             current_mesh_setup_digest=current_mesh_setup_digest)
         dictionaries = euler_euler_dictionaries(admission, patches, mesh, face_areas)
-    except ValueError as exc:
+    except cfd_archive.ArchiveMountUnavailableError as exc:
+        return refused(f"{exc.code}: {exc.message}")
+    except (ValueError, cfd_archive.ArchiveError) as exc:
         return refused(str(exc))
     coverage = euler_coverage(admission, mesh_run_id, mesh_run_record, mesh_setup, patches)
     processors = int(v["processors"])
@@ -947,7 +951,9 @@ def execute_euler_euler(
             if reason := failure(res, "openfoam_reconstructpar"):
                 return refused(reason, **{**common, "tool_runs": tuple(tool_runs), "limit": res.limit,
                                           "iterations": rows})
-            drop_processor_copies(case_dir)
+            # When archival is configured, retain processor[0-9]* until verified archive cleanup runs.
+            if cfd_archive_root() is None:
+                drop_processor_copies(case_dir)
         res, _ = run_step("openfoam_postprocess", ["-case", str(case_dir), "-dict", "system/postProcessDict",
             "-fields", "(alpha.air alpha.water U.water p_rgh phi.air phi.water)"], "postProcess.log")
         if reason := failure(res, "openfoam_postprocess"):

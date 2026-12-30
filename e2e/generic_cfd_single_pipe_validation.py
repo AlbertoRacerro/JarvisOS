@@ -578,6 +578,45 @@ def _case_files(directory: Path, names: tuple[str, ...], destination: Path) -> l
     return copied
 
 
+def _is_run_settled(detail: dict[str, Any]) -> bool:
+    """Wait until solver state (including ``stopping``) and any configured archive step are terminal."""
+    if detail.get("state") in ("queued", "running", "stopping"):
+        return False
+    arch_status = detail.get("archive_status")
+    if arch_status in ("pending", "archiving", "cleaning"):
+        return False
+    return True
+
+
+def _verified_case_dir(run_path: Path, staging_root: Path, label: str) -> Path:
+    """Return local ``case/`` if populated, otherwise extract verified archive into a staging dir."""
+    from app.modules.bluecad.cfd_pipe import archive as cfd_archive
+
+    local_case = run_path / "case"
+    if local_case.is_symlink():
+        raise HarnessError(f"{label} case directory must not be a symlink")
+    if local_case.is_dir() and any(local_case.iterdir()):
+        return local_case
+    if cfd_archive.has_verified_archive(run_path):
+        staged = staging_root / f"verified_{label}_{run_path.name}"
+        if staged.exists():
+            return staged
+        cfd_archive.extract_archived_case_to_staging(run_path, staged)
+        return staged
+    raise HarnessError(f"{label} case directory is missing and no verified archive exists")
+
+
+def _main_wait_helper(poll, what: str, timeout_s: float) -> dict[str, Any]:
+    deadline = time.time() + timeout_s + 600
+    while True:
+        detail = poll()
+        if _is_run_settled(detail):
+            return detail
+        if time.time() > deadline:
+            raise HarnessError(f"{what} timed out")
+        time.sleep(5)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                      epilog="The bands, the section, the Reynolds number and the geometry are fixed by "
@@ -721,14 +760,7 @@ def main() -> int:
         write_summary()
 
     def wait(poll, what: str) -> dict[str, Any]:
-        deadline = time.time() + args.timeout_s + 600
-        while True:
-            detail = poll()
-            if detail["state"] not in ("queued", "running"):
-                return detail
-            if time.time() > deadline:
-                raise HarnessError(f"{what} timed out")
-            time.sleep(5)
+        return _main_wait_helper(poll, what, args.timeout_s)
 
     try:
         ws = create_workspace_endpoint(WorkspaceCreate(
@@ -801,7 +833,7 @@ def main() -> int:
             record(f"{label}_run", run_id=run["run_id"], state=detail["state"], message=detail.get("message"))
             if detail["state"] != "finished":
                 raise HarnessError(f"{label} solver run {detail['state']}: {detail.get('message')}")
-            case = run_dir(run["run_id"]) / "case"
+            case = _verified_case_dir(run_dir(run["run_id"]), evidence / "archive_reads", label)
             log = case / "simpleFoam.log"
             if not log.is_file():
                 raise HarnessError(f"missing solver log {log}")
@@ -846,7 +878,7 @@ def main() -> int:
             mesh_info = mesh.get("mesh") or {}
             if mesh["state"] != "finished" or mesh_info.get("status") != "meshed":
                 raise HarnessError(f"{label} mesh not finished/meshed: {mesh['state']} {mesh.get('message')}")
-            mesh_case = run_dir(mesh_id) / "case"
+            mesh_case = _verified_case_dir(run_dir(mesh_id), evidence / "archive_reads", f"{label}_mesh")
             entry["mesh_run_id"], entry["mesh"] = mesh_id, mesh_info
             entry["mesh_logs"] = _case_logs(mesh_case, evidence / label / "mesh")
             entry["mesh_dictionaries"] = _case_files(mesh_case / "system", ("blockMeshDict", "snappyHexMeshDict"),
@@ -990,7 +1022,8 @@ def main() -> int:
         print(summary["error"], file=sys.stderr)
         return 2
     finally:
-        summary["data_root_kept"] = str(data_root)
+        summary["data_root_preserved"] = True
+        summary["data_root_kept"] = "<temporary JARVISOS_DATA_ROOT preserved for recovery>"
         write_summary()
 
 

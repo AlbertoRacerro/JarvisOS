@@ -1251,6 +1251,31 @@ class StopRunRequest(BaseModel):
     keep_last_state: bool = False
 
 
+class RestoreRunRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    revision: int | None = None
+
+
+@router.post("/{component_id}/cfd-runs/{run_id}/restore")
+def restore_component_cfd_run(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+    run_id: str,
+    body: RestoreRunRequest | None = None,
+) -> dict:
+    """Explicitly restore a verified archived CFD run (case/ and root payloads) into local disk."""
+    try:
+        return case_runs.restore_run_from_archive(
+            _run_scope(project_id, version_id, component_id),
+            component_id,
+            run_id,
+            revision=body.revision if body is not None else None,
+        )
+    except case_runs.CaseRunError as error:
+        raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
+
+
 @router.post("/{component_id}/cfd-runs/{run_id}/stop")
 def stop_component_cfd_run(
     project_id: str,

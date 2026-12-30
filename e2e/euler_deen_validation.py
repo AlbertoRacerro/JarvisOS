@@ -151,6 +151,31 @@ def build_candidate(data_ws: str, geometry: dict, label: str) -> str:
     return candidate_id
 
 
+def is_run_settled(detail: dict) -> bool:
+    """Wait until solver state (including ``stopping``) and any configured archive step are terminal."""
+    if detail.get("state") in ("queued", "running", "stopping"):
+        return False
+    return detail.get("archive_status") not in ("pending", "archiving", "cleaning")
+
+
+def verified_run_case_dir(run_path: Path, staging_root: Path, label: str) -> Path:
+    """Return local ``case/`` if non-empty, else extract verified archive into ``staging_root``."""
+    from app.modules.bluecad.cfd_pipe import archive as cfd_archive
+
+    local_case = run_path / "case"
+    if local_case.is_symlink():
+        raise RuntimeError(f"{label} case directory must not be a symlink")
+    if local_case.is_dir() and any(local_case.iterdir()):
+        return local_case
+    if cfd_archive.has_verified_archive(run_path):
+        staged = staging_root / f"verified_{label}_{run_path.name}"
+        if staged.exists():
+            return staged
+        cfd_archive.extract_archived_case_to_staging(run_path, staged)
+        return staged
+    raise RuntimeError(f"{label} case directory is missing and no verified archive exists")
+
+
 def main(case=None) -> int:
     global COLUMN_MM
     parser = argparse.ArgumentParser()
@@ -300,7 +325,7 @@ def main(case=None) -> int:
         deadline = time.time() + 1800
         while True:
             mesh = get_component_mesh_run(ws["id"], version_id, component["id"], mesh_id)
-            if mesh["state"] not in ("queued", "running"):
+            if is_run_settled(mesh):
                 break
             if time.time() > deadline:
                 raise RuntimeError("mesh run timed out")
@@ -345,14 +370,28 @@ def main(case=None) -> int:
         deadline = time.time() + args.timeout_s + 600
         while True:
             detail = get_component_generic_cfd_run(ws["id"], version_id, component["id"], run_id)
-            if detail["state"] not in ("queued", "running"):
+            if is_run_settled(detail):
                 break
             if time.time() > deadline:
                 raise RuntimeError("Euler-Euler run timed out")
             time.sleep(15)
         (evidence / "run_detail.json").write_text(json.dumps(detail, indent=2, sort_keys=True))
-        logs = list(data_root.rglob("twoPhaseEulerFoam.log"))
-        solver_log = logs[0].read_text(errors="replace") if len(logs) == 1 else ""
+        from app.modules.bluecad.cfd_pipe.case_runs import _run_dir as _cfd_run_dir
+
+        euler_run_path = _cfd_run_dir(data_ws, component["id"], run_id)
+        solver_log = ""
+        log_found = False
+        try:
+            euler_case = verified_run_case_dir(euler_run_path, evidence / "archive_reads", "euler")
+            log_path = euler_case / "twoPhaseEulerFoam.log"
+            if log_path.is_file() and not log_path.is_symlink():
+                solver_log = log_path.read_text(errors="replace")
+                log_found = True
+        except RuntimeError:
+            logs = [p for p in data_root.rglob("twoPhaseEulerFoam.log") if not p.is_symlink()]
+            if len(logs) == 1:
+                solver_log = logs[0].read_text(errors="replace")
+                log_found = True
         if solver_log:
             (evidence / "twoPhaseEulerFoam.log").write_text(solver_log)
         log_time, _, alpha_min, log_alpha_max, _, log_complete = parse_euler_log(solver_log)
@@ -397,7 +436,7 @@ def main(case=None) -> int:
         summary["observables"] = obs
         summary["run_evidence"] = {"mesh_cells": (mesh.get("mesh") or {}).get("cells"),
                                    "wall_time_s": wall_time_s, "tool_runs": tool_runs,
-                                   "solver_log_found": len(logs) == 1,
+                                   "solver_log_found": log_found,
                                    "observable_errors": errors, "reasons": reasons,
                                    "settings": detail.get("settings"),
                                    "started_at": detail.get("started_at"), "finished_at": detail.get("finished_at")}
@@ -432,7 +471,8 @@ def main(case=None) -> int:
         record("error")
         raise
     finally:
-        summary["data_root_kept"] = str(data_root)
+        summary["data_root_preserved"] = True
+        summary["data_root_kept"] = "<temporary JARVISOS_DATA_ROOT preserved for recovery>"
         (evidence / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True))
 
 

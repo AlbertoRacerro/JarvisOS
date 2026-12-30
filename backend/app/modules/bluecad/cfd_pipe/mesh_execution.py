@@ -23,7 +23,7 @@ from app.modules.bluecad.cfd_pipe.mesh_check import (
     parse_checkmesh,
     plan_refusals,
 )
-from app.modules.bluecad.registry import ToolRunResult, resolve_tool, run_tool
+from app.modules.bluecad.registry import RunLimits, ToolRunResult, resolve_tool, run_tool
 
 
 class MeshExecution(BaseModel):
@@ -43,6 +43,7 @@ def prepare_checked_mesh(
     contract: PipeStudyContract, case_dir: Path, *, registry_path: Path | None = None,
     cancel: Event | None = None, keep_last: Event | None = None,
     on_log: Callable[[str, str], None] | None = None, processors: int = 1,
+    limits: RunLimits | None = None,
 ) -> MeshExecution:
     """Generate one case and run pinned blockMesh/checkMesh, refusing bad meshes."""
     case_dir = Path(case_dir).resolve()
@@ -76,9 +77,11 @@ def prepare_checked_mesh(
                 if on_log is not None:
                     on_log(tool_id, line)
         kwargs: dict[str, Any] = {"on_stdout": live} if live is not None else {}
+        if limits is not None:
+            kwargs["limits"] = limits
         result = run_tool(tool_id, args, case_dir, timeout=120, registry_path=registry_path, cancel=cancel, **kwargs)
         (case_dir / log_name).write_text(result.stdout + result.stderr, encoding="utf-8")
-        if result.returncode != 0:
+        if result.limit is not None or result.returncode != 0:
             return MeshExecution(status="refused", check=evaluate_mesh(contract, plan, None),
                                  reason=f"{tool_id}: {_failure(result)}", case_manifest=manifest)
         if tool_id == "openfoam_checkmesh":

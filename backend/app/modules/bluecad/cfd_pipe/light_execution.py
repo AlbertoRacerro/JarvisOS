@@ -98,8 +98,9 @@ class _Runner:
     """Successive ``postProcess`` runs sharing one wall budget."""
 
     def __init__(self, limits: MeshLimitAdmission, registry_path: Path | None, cancel: Event | None,
-                 on_log: Callable[[str, str], None] | None) -> None:
+                 on_log: Callable[[str, str], None] | None, *, disk_root: Path | None = None) -> None:
         self.limits, self.registry_path, self.cancel, self.on_log = limits, registry_path, cancel, on_log
+        self.disk_root = disk_root
         self.started: float | None = None
         self.runs: list[dict[str, Any]] = []
         self.versions: dict[str, str] = {}
@@ -123,9 +124,10 @@ class _Runner:
                             "measured": round(time.monotonic() - self.started, 3)})
         on_log = self.on_log
         live = (lambda line: on_log(TOOL_ID, line)) if on_log is not None else None
+        disk_target = self.disk_root if self.disk_root is not None else case_dir
         result = run_tool(TOOL_ID, ["-case", str(case_dir), "-latestTime", "-fields", "(U)"], case_dir, remaining,
                           self.registry_path, cancel=self.cancel, on_stdout=live,
-                          limits=run_limits(self.limits, case_dir, remaining))
+                          limits=run_limits(self.limits, disk_target, remaining))
         output = result.stdout + result.stderr
         (case_dir / LOG_NAME).write_text(output, encoding="utf-8")
         self.runs.append({"tool": TOOL_ID, "log": f"{case_dir.name}/{LOG_NAME}",
@@ -162,17 +164,24 @@ def execute_tracks(
     polymesh: Mapping[str, bytes], flow_case_dir: Path, velocity_time: str, velocity_sha256: str,
     inlet_speed_m_s: float, case_dir: Path, limits: MeshLimitAdmission, registry_path: Path | None = None,
     cancel: Event | None = None, on_log: Callable[[str, str], None] | None = None,
+    disk_root: Path | None = None, velocity_bytes: bytes | None = None,
 ) -> TrackExecution:
     """Forward tracks on the exact recorded ``U``, timed and classified."""
     case_dir = Path(case_dir).resolve()
+    shared_disk = Path(disk_root).resolve() if disk_root is not None else case_dir
     values = admission.values
     result = TrackExecution(status="refused", settings=values, sources=admission.sources,
                             settings_digest=admission.digest, polymesh_sha256=_digests(polymesh),
                             velocity={"time": velocity_time, "sha256": velocity_sha256})
-    runner = _Runner(limits, registry_path, cancel, on_log)
+    runner = _Runner(limits, registry_path, cancel, on_log, disk_root=shared_disk)
     try:
         runner.check_cancel()
-        velocity = read_velocity(flow_case_dir, velocity_time, velocity_sha256)
+        if velocity_bytes is not None:
+            if hashlib.sha256(velocity_bytes).hexdigest() != velocity_sha256:
+                raise VelocityError("VELOCITY_MODIFIED", "the velocity field changed after the flow run; rerun the flow")
+            velocity = velocity_bytes
+        else:
+            velocity = read_velocity(flow_case_dir, velocity_time, velocity_sha256)
         dictionaries = streamline_dictionaries(
             velocity_time, values["seeds"], direction="forward", n_sub_cycle=values["nSubCycle"],
             life_time=values["lifeTime"], scheme=values["interpolationScheme"])
@@ -197,14 +206,16 @@ def execute_light(
     admission: light_settings.LightAdmission, *, track_points: list[np.ndarray], mesh: dict[str, Any],
     polymesh: Mapping[str, bytes], case_dir: Path, limits: MeshLimitAdmission, registry_path: Path | None = None,
     cancel: Event | None = None, on_log: Callable[[str, str], None] | None = None,
+    disk_root: Path | None = None,
 ) -> LightExecution:
     """``G`` at every track sample and at every cell centre, one backward run per beam."""
     case_dir = Path(case_dir).resolve()
+    shared_disk = Path(disk_root).resolve() if disk_root is not None else case_dir
     values = admission.values
     beams = values["beams"]
     result = LightExecution(status="refused", settings=values, sources=admission.sources,
                             settings_digest=admission.digest, polymesh_sha256=_digests(polymesh))
-    runner = _Runner(limits, registry_path, cancel, on_log)
+    runner = _Runner(limits, registry_path, cancel, on_log, disk_root=shared_disk)
     try:
         runner.check_cancel()
         face_centres, face_areas = face_geometry(mesh["points"], mesh["faces"])

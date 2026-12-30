@@ -35,7 +35,10 @@ def _sha(data: bytes) -> str:
 
 
 def _field_path(case_dir: Path, time: str) -> Path:
-    case_dir = Path(case_dir).resolve()
+    raw_case = Path(case_dir)
+    if raw_case.is_symlink():
+        raise VelocityError("VELOCITY_SYMLINK", "the flow case directory must not be a symlink")
+    case_dir = raw_case.resolve()
     if isinstance(time, bool) or not isinstance(time, str) or not time or any(ch.isspace() for ch in time) or "_" in time:
         raise VelocityError("VELOCITY_TIME_INVALID", f"{time!r} is not a written time of a flow run")
     try:
@@ -73,6 +76,11 @@ def read_velocity(case_dir: Path, time: str, sha256: str) -> bytes:
 def read_source_velocity(flow_record: Mapping[str, Any], flow_case_dir: Path,
                          mesh_record: Mapping[str, Any]) -> tuple[bytes, dict[str, Any]]:
     """The velocity of a finished, converged single-phase flow run on this mesh run, or a refusal."""
+    from app.modules.bluecad.cfd_pipe import archive as cfd_archive
+
+    raw_case = Path(flow_case_dir)
+    if raw_case.is_symlink():
+        raise VelocityError("VELOCITY_SYMLINK", "the flow case directory must not be a symlink")
     if flow_record.get("kind") != "generic_flow" or flow_record.get("state") != "finished" \
             or flow_record.get("status") != "finished":
         raise VelocityError("SOURCE_NOT_FINISHED", "the source must be a finished generic flow run")
@@ -93,7 +101,23 @@ def read_source_velocity(flow_record: Mapping[str, Any], flow_case_dir: Path,
         raise VelocityError("SOURCE_FOREIGN", "the velocity was recorded on a different mesh")
     if recorded.get("time") != flow_record.get("final_time"):
         raise VelocityError("VELOCITY_TIME_INVALID", "the recorded field is not the final time of the run")
-    return read_velocity(flow_case_dir, recorded["time"], recorded["sha256"]), dict(recorded)
+    time_str = str(recorded["time"])
+    try:
+        return read_velocity(raw_case, time_str, str(recorded["sha256"])), dict(recorded)
+    except VelocityError as exc:
+        if exc.code != "VELOCITY_MISSING":
+            raise
+        run_dir = raw_case.parent
+        if not cfd_archive.has_verified_archive(run_dir):
+            raise
+        rel = f"{time_str}/U"
+        archived = cfd_archive.read_archived_case_files(run_dir, [rel])
+        data = archived.get(rel)
+        if data is None:
+            raise VelocityError("VELOCITY_MISSING", "the velocity field is missing from the verified archive") from exc
+        if _sha(data) != str(recorded["sha256"]):
+            raise VelocityError("VELOCITY_MODIFIED", "the archived velocity field digest does not match") from exc
+        return data, dict(recorded)
 
 
 def uniform_velocity(direction: Sequence[float], patches: Sequence[str]) -> bytes:

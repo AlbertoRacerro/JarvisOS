@@ -21,11 +21,13 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import io
 import json
 import math
 import os
 import re
 import shutil
+import tempfile
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -37,6 +39,7 @@ from uuid import uuid4
 import numpy as np
 
 from app.core.paths import build_paths
+from app.modules.bluecad.cfd_pipe import archive as cfd_archive
 from app.modules.bluecad.cfd_pipe import light_execution, light_settings
 from app.modules.bluecad.cfd_pipe.case_execution import execute_pipe_case
 from app.modules.bluecad.cfd_pipe.casegen import MAX_PROCESSORS, SYMMETRY, manifest_digest
@@ -57,7 +60,13 @@ from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
     admit_generic_flow_postprocess_settings,
 )
 from app.modules.bluecad.cfd_pipe.light_exposure import ExposureError, expose_tracks
-from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitAdmission, MeshLimitError, read_host
+from app.modules.bluecad.cfd_pipe.mesh_limits import (
+    MeshLimitAdmission,
+    MeshLimitError,
+    admit_mesh_limits,
+    read_host,
+    run_limits,
+)
 from app.modules.bluecad.cfd_pipe.mesh_setup import admit_mesh_setup
 from app.modules.bluecad.cfd_pipe.probe_results import ProbeResultError, laminar_comparison, turbulent_comparison
 from app.modules.bluecad.cfd_pipe.region_mapping import RegionMappingError
@@ -67,6 +76,7 @@ from app.modules.bluecad.cfd_pipe.run_quality import run_quality
 from app.modules.bluecad.cfd_pipe.snappy_execution import run_snappy_mesh
 from app.modules.bluecad.cfd_pipe.snappy_settings import MeshSettingError
 from app.modules.bluecad.cfd_pipe.streamline_case import VelocityError, read_source_velocity
+from app.modules.bluecad.registry import RunLimits
 
 MAX_ACTIVE_GLOBAL = 1
 MAX_EVENTS = 20000
@@ -93,7 +103,7 @@ _executor = ThreadPoolExecutor(max_workers=MAX_ACTIVE_GLOBAL, thread_name_prefix
 
 
 def _run_postprocess_lock(run_dir: Path) -> threading.Lock:
-    key = str(run_dir.resolve())
+    key = os.path.normpath(os.path.abspath(str(run_dir)))
     with _lock:
         lock = _postprocess_locks.get(key)
         if lock is None:
@@ -115,9 +125,7 @@ def _now() -> str:
 
 
 def _write(path: Path, value: dict[str, Any]) -> None:
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(json.dumps(value, sort_keys=True, allow_nan=False), encoding="utf-8")
-    os.replace(tmp, path)
+    cfd_archive.atomic_write_json(path, value)
 
 
 def _sanitize_log_line(value: str, limit: int = MAX_LINE_CHARS) -> str:
@@ -166,28 +174,65 @@ def _interrupt(path: Path, record: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
-def _settled(path: Path, record: dict[str, Any]) -> dict[str, Any]:
-    """A record claiming to run that this process does not run was cut off by a restart: say so, invent nothing."""
-    with _lock:
-        if record.get("state") in ACTIVE_STATES and record["run_id"] not in _active:
-            record = _read(path)  # the worker may have finished between the caller's read and this lock
-            if record.get("state") in ACTIVE_STATES and record["run_id"] not in _active:
+def _settled_locked(path: Path, record: dict[str, Any]) -> dict[str, Any]:
+    """Reconcile interrupted runs and ``archive.json`` while caller holds ``_run_postprocess_lock(path)``."""
+    if not RUN_RE.fullmatch(path.name):
+        return record
+    run_id = record.get("run_id")
+    if record.get("state") in ACTIVE_STATES and run_id not in _active:
+        with _lock:
+            record = _read(path)
+            if record.get("state") in ACTIVE_STATES and record.get("run_id") not in _active:
                 record = _interrupt(path, record)
+    archive_doc = cfd_archive.read_archive_record(path)
+    if archive_doc is not None:
+        if archive_doc.get("archive_status") in {"archiving", "cleaning"} and run_id not in _active:
+            cfd_archive.recover_archive_state(path)
+        with _lock:
+            reconciled = cfd_archive.reconcile_run_json_from_archive(path, _read(path))
+            if reconciled is not None:
+                record = reconciled
     return record
 
 
+def _settled(path: Path, record: dict[str, Any]) -> dict[str, Any]:
+    """A record claiming to run that this process does not run was cut off by a restart: say so, invent nothing."""
+    if not RUN_RE.fullmatch(path.name):
+        return record
+    with _run_postprocess_lock(path):
+        return _settled_locked(path, record)
+
+
 def recover_interrupted() -> int:
-    """Mark unfinished runs interrupted when the backend starts, without creating a result."""
+    """Mark unfinished runs interrupted and reconcile archive state when the backend starts."""
     recovered = 0
-    with _lock:
-        for path in build_paths().workspaces_dir.glob("*/design_cfd_runs/*/*/run.json"):
+    # Collect candidates without holding _lock across per-run lock acquisition.
+    candidates = [
+        path for path in build_paths().workspaces_dir.glob("*/design_cfd_runs/*/*/run.json")
+        if RUN_RE.fullmatch(path.parent.name)
+    ]
+    for path in candidates:
+        run_dir = path.parent
+        with _run_postprocess_lock(run_dir):
             try:
-                record = _read(path.parent)
+                record = _read(run_dir)
             except CaseRunError:
                 continue
-            if record.get("state") in ACTIVE_STATES:
-                _interrupt(path.parent, record)
-                recovered += 1
+            was_active = record.get("state") in ACTIVE_STATES
+            if was_active:
+                with _lock:
+                    fresh = _read(run_dir)
+                    if fresh.get("state") in ACTIVE_STATES and fresh.get("run_id") not in _active:
+                        _interrupt(run_dir, fresh)
+                        recovered += 1
+            archive_doc = cfd_archive.read_archive_record(run_dir)
+            if archive_doc is not None:
+                cfd_archive.recover_archive_state(run_dir)
+                with _lock:
+                    try:
+                        cfd_archive.reconcile_run_json_from_archive(run_dir, _read(run_dir))
+                    except CaseRunError:
+                        pass
     return recovered
 
 
@@ -283,6 +328,55 @@ def measure_run(contract: PipeStudyContract, case: Path, execution: Any) -> dict
         return _unmeasured(f"probe results could not be read: {exc}")
 
 
+def _pipe_run_limits(case_dir: Path, contract: PipeStudyContract) -> RunLimits | None:
+    """Build ``RunLimits`` for a pipe run from host ceilings without relaxing safety bounds."""
+    try:
+        readings = read_host(build_paths().data_root)
+        admitted = admit_mesh_limits(None, None, readings)
+        return run_limits(admitted, case_dir, float(contract.solver.wall_time_limit_s))
+    except (MeshLimitError, OSError):
+        return None
+
+
+def _archive_state_stamp() -> dict[str, Any]:
+    if cfd_archive.is_archive_configured():
+        return {"archive_enabled": True, "archive_status": "pending"}
+    return {"archive_enabled": False, "archive_status": "disabled"}
+
+
+def _archive_finished_run_locked(
+    path: Path,
+    run_id: str,
+    *,
+    postprocess_export_valid: bool | None = None,
+    postprocess_setup_digest: str | None = None,
+) -> None:
+    """Run verified archival for a finished run while caller holds ``_run_postprocess_lock(path)``."""
+    if not cfd_archive.is_archive_configured():
+        return
+    try:
+        cfd_archive.archive_run_dir(
+            path,
+            run_id=run_id,
+            postprocess_export_valid=postprocess_export_valid,
+            postprocess_setup_digest=postprocess_setup_digest,
+        )
+    except Exception as exc:  # noqa: BLE001 - keep solver state='finished' intact on archival error
+        safe = cfd_archive.redact_text(str(exc) or type(exc).__name__)
+        with _lock:
+            try:
+                current = _read(path)
+                _write(path / "run.json", {
+                    **current,
+                    "archive_enabled": True,
+                    "archive_status": "failed",
+                    "archive_error_code": getattr(exc, "code", "archive_failed"),
+                    "archive_error": safe,
+                })
+            except CaseRunError:
+                pass
+
+
 def _perform(path: Path, run_id: str, contract: PipeStudyContract, stop: threading.Event,
              processors: int = 1, keep_last: threading.Event | None = None) -> None:
     events = _Events(path)
@@ -299,8 +393,10 @@ def _perform(path: Path, run_id: str, contract: PipeStudyContract, stop: threadi
             else:
                 _write(path / "run.json", {**record, "state": "running", "started_at": _now()})
         if not pre_stopped:
+            pipe_limits = _pipe_run_limits(path / "case", contract)
             execution = execute_pipe_case(contract, path / "case", cancel=stop, keep_last=keep_last,
-                                          on_log=events.log, on_residual=events.residual, processors=processors)
+                                          on_log=events.log, on_residual=events.residual, processors=processors,
+                                          limits=pipe_limits)
             if execution.status == "finished":
                 measurement = measure_run(contract, path / "case", execution)
     except Exception as exc:  # noqa: BLE001 - an unexpected failure ends the run truthfully, without a traceback
@@ -308,48 +404,54 @@ def _perform(path: Path, run_id: str, contract: PipeStudyContract, stop: threadi
         measurement = None
         pre_stopped = False
         final = {"message": _plain(str(exc)) or type(exc).__name__}
-    with _lock:
-        if not pre_stopped:
-            if execution is not None:
-                kept_stop = bool(keep_last is not None and keep_last.is_set())
-                if stop.is_set():
-                    state = "stopped"
-                elif execution.status == "finished":
-                    state = "finished"
-                elif kept_stop and (
-                    (execution.solver is None and "CANCELLED" in (execution.mesh.reason or ""))
-                    or (execution.solver is not None and execution.solver.reason == "CANCELLED")
-                ):
-                    state = "stopped"
+    with _run_postprocess_lock(path):
+        finished_ok = False
+        with _lock:
+            if not pre_stopped:
+                if execution is not None:
+                    kept_stop = bool(keep_last is not None and keep_last.is_set())
+                    if stop.is_set():
+                        state = "stopped"
+                    elif execution.status == "finished":
+                        state = "finished"
+                    elif kept_stop and (
+                        (execution.solver is None and "CANCELLED" in (execution.mesh.reason or ""))
+                        or (execution.solver is not None and execution.solver.reason == "CANCELLED")
+                    ):
+                        state = "stopped"
+                    else:
+                        state = execution.status
+                    user_stopped_kept = state == "finished" and bool(execution.solver and execution.solver.user_stopped_kept)
+                    residual_converged = (
+                        False
+                        if (user_stopped_kept or state != "finished")
+                        else bool(execution.solver and execution.solver.residual_converged)
+                    )
+                    summary = {
+                        "case_status": execution.status,
+                        "mesh_status": execution.mesh.status,
+                        "mesh_reason": _plain(execution.mesh.reason or "") or None,
+                        "solver_status": execution.solver.status if execution.solver else None,
+                        "solver_reason": _plain(execution.solver.reason or "") or None if execution.solver else None,
+                        "residual_converged": residual_converged,
+                        "user_stopped_kept": user_stopped_kept,
+                        "iterations": len(execution.solver.iterations) if execution.solver else 0,
+                    }
+                    final = {"state": state, **summary}
+                    if state == "finished" and measurement is not None:
+                        final["measurement"] = measurement
                 else:
-                    state = execution.status
-                user_stopped_kept = state == "finished" and bool(execution.solver and execution.solver.user_stopped_kept)
-                residual_converged = (
-                    False
-                    if (user_stopped_kept or state != "finished")
-                    else bool(execution.solver and execution.solver.residual_converged)
-                )
-                summary = {
-                    "case_status": execution.status,
-                    "mesh_status": execution.mesh.status,
-                    "mesh_reason": _plain(execution.mesh.reason or "") or None,
-                    "solver_status": execution.solver.status if execution.solver else None,
-                    "solver_reason": _plain(execution.solver.reason or "") or None if execution.solver else None,
-                    "residual_converged": residual_converged,
-                    "user_stopped_kept": user_stopped_kept,
-                    "iterations": len(execution.solver.iterations) if execution.solver else 0,
-                }
-                final = {"state": state, **summary}
-                if state == "finished" and measurement is not None:
-                    final["measurement"] = measurement
-            else:
-                final["state"] = "stopped" if stop.is_set() else "failed"
-        final.setdefault("measurement", _unmeasured(f"the run is {final['state']}; it produced no measurement"))
-        record = _read(path)
-        _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
-                                   "events_truncated": events.truncated})
-        _active.pop(run_id, None)
-        _keep_last.pop(run_id, None)
+                    final["state"] = "stopped" if stop.is_set() else "failed"
+            final.setdefault("measurement", _unmeasured(f"the run is {final['state']}; it produced no measurement"))
+            finished_ok = final.get("state") == "finished"
+            archive_stamp = _archive_state_stamp() if finished_ok else {"archive_enabled": False, "archive_status": "disabled"}
+            record = _read(path)
+            _write(path / "run.json", {**record, **final, **archive_stamp, "finished_at": _now(),
+                                       "events": events.count, "events_truncated": events.truncated})
+            _active.pop(run_id, None)
+            _keep_last.pop(run_id, None)
+        if finished_ok:
+            _archive_finished_run_locked(path, run_id)
 
 
 def _admit_start(workspace_id: str, component_id: str) -> None:
@@ -401,11 +503,16 @@ def _perform_mesh(path: Path, run_id: str, setup: dict[str, Any], geometry_spec:
     except Exception as exc:  # noqa: BLE001 - an unexpected failure ends the run truthfully, without a traceback
         final = {"state": "stopped" if stop.is_set() else "failed",
                  "message": _plain(str(exc)) or type(exc).__name__}
-    with _lock:
-        record = _read(path)
-        _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
-                                   "events_truncated": events.truncated})
-        _active.pop(run_id, None)
+    with _run_postprocess_lock(path):
+        with _lock:
+            finished_ok = final.get("state") == "finished"
+            archive_stamp = _archive_state_stamp() if finished_ok else {"archive_enabled": False, "archive_status": "disabled"}
+            record = _read(path)
+            _write(path / "run.json", {**record, **final, **archive_stamp, "finished_at": _now(),
+                                       "events": events.count, "events_truncated": events.truncated})
+            _active.pop(run_id, None)
+        if finished_ok:
+            _archive_finished_run_locked(path, run_id)
 
 
 def start_mesh_run(workspace_id: str, component_id: str, setup: dict[str, Any], setup_digest: str,
@@ -511,33 +618,43 @@ def _perform_generic_flow(
         execution = None
         pre_stopped = False
         final = {"message": _plain(str(exc)) or type(exc).__name__}
-    with _lock:
-        if not pre_stopped:
-            if execution is not None:
-                payload = _finite(execution.model_dump(mode="json"))
-                kept_stop = bool(keep_last is not None and keep_last.is_set())
-                if stop.is_set():
-                    state = "stopped"
-                elif execution.status == "finished":
-                    state = "finished"
-                elif kept_stop and "CANCELLED" in execution.reasons:
-                    state = "stopped"
+    with _run_postprocess_lock(path):
+        with _lock:
+            if not pre_stopped:
+                if execution is not None:
+                    payload = _finite(execution.model_dump(mode="json"))
+                    kept_stop = bool(keep_last is not None and keep_last.is_set())
+                    if stop.is_set():
+                        state = "stopped"
+                    elif execution.status == "finished":
+                        state = "finished"
+                    elif kept_stop and "CANCELLED" in execution.reasons:
+                        state = "stopped"
+                    else:
+                        state = "failed"
+                    user_stopped_kept = state == "finished" and bool(execution.user_stopped_kept)
+                    payload["user_stopped_kept"] = user_stopped_kept
+                    if user_stopped_kept or state != "finished":
+                        payload["residual_converged"] = False
+                    final = {"state": state, **payload}
+                    if state in {"failed", "stopped"} and execution.reasons:
+                        final["message"] = _plain("; ".join(execution.reasons))
                 else:
-                    state = "failed"
-                user_stopped_kept = state == "finished" and bool(execution.user_stopped_kept)
-                payload["user_stopped_kept"] = user_stopped_kept
-                if user_stopped_kept or state != "finished":
-                    payload["residual_converged"] = False
-                final = {"state": state, **payload}
-                if state in {"failed", "stopped"} and execution.reasons:
-                    final["message"] = _plain("; ".join(execution.reasons))
-            else:
-                final["state"] = "stopped" if stop.is_set() else "failed"
-        record = _read(path)
-        _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
-                                   "events_truncated": events.truncated})
-        _active.pop(run_id, None)
-        _keep_last.pop(run_id, None)
+                    final["state"] = "stopped" if stop.is_set() else "failed"
+            finished_ok = final.get("state") == "finished"
+            archive_stamp = _archive_state_stamp() if finished_ok else {"archive_enabled": False, "archive_status": "disabled"}
+            record = _read(path)
+            _write(path / "run.json", {**record, **final, **archive_stamp, "finished_at": _now(),
+                                       "events": events.count, "events_truncated": events.truncated})
+            _active.pop(run_id, None)
+            _keep_last.pop(run_id, None)
+        if finished_ok:
+            _archive_finished_run_locked(
+                path,
+                run_id,
+                postprocess_export_valid=final.get("postprocess_export_valid"),
+                postprocess_setup_digest=final.get("postprocess_setup_digest"),
+            )
 
 
 def start_generic_flow_run(
@@ -661,7 +778,7 @@ def read_generic_flow_run_fields_3d(
 def _read_generic_flow_run_fields_3d(
     path: Path, run_id: str, *, include_geometry: bool = True
 ) -> dict[str, Any]:
-    record = _settled(path, _read(path))
+    record = _settled_locked(path, _read(path))
     if record.get("kind") != "generic_flow":
         raise CaseRunError("cfd_run_not_found", "Generic CFD run was not found", 404)
 
@@ -684,6 +801,7 @@ def _read_generic_flow_run_fields_3d(
         "residual_converged": bool(record.get("residual_converged", False)),
         "user_stopped_kept": bool(record.get("user_stopped_kept", False)),
         "coverage": record.get("coverage") or {},
+        "archive_last_valid_export_revision": record.get("archive_last_valid_export_revision"),
     }
 
     if solver_mode == "twoPhaseEulerFoam":
@@ -709,9 +827,10 @@ def _read_generic_flow_run_fields_3d(
         or postprocess_runs[-1].get("code") is not None
         or bool(postprocess_runs[-1].get("survivors"))
     )
-    if record.get("postprocess_export_valid") is False or (
+    last_valid_rev = record.get("archive_last_valid_export_revision")
+    if (record.get("postprocess_export_valid") is False or (
         record.get("postprocess_export_valid") is None and last_postprocess_failed
-    ):
+    )) and last_valid_rev is None:
         return {
             **provenance,
             "status": "unavailable",
@@ -726,7 +845,15 @@ def _read_generic_flow_run_fields_3d(
             "source_files": [],
             "reason": "3D surface export is disabled (surfaces_enabled=false) for this run",
         }
-    case = (path / "case").resolve()
+    raw_case = path / "case"
+    if raw_case.is_symlink():
+        return {
+            **provenance,
+            "status": "unavailable",
+            "source_files": [],
+            "reason": "the run case directory must not be a symlink",
+        }
+    case = raw_case.resolve()
     if not case.is_relative_to(path.resolve()):
         return {
             **provenance,
@@ -739,15 +866,52 @@ def _read_generic_flow_run_fields_3d(
         return {**provenance, "status": "unavailable", "source_files": [],
                 "reason": "the run has no recorded final solver time"}
 
-    result = read_generic_field_surfaces_3d(
-        case,
-        final_time=str(record["final_time"]),
-        solver_mode=str(solver_mode or ""),
-        simulation_type=str(settings_values.get("simulationType", "RAS")),
-        patches=record.get("patches") or {},
-        cutting_planes=postprocess_values.get("cutting_planes") or (),
-        include_geometry=include_geometry,
-    )
+    def _read_from(target_case: Path) -> dict[str, Any]:
+        return read_generic_field_surfaces_3d(
+            target_case,
+            final_time=str(record["final_time"]),
+            solver_mode=str(solver_mode or ""),
+            simulation_type=str(settings_values.get("simulationType", "RAS")),
+            patches=record.get("patches") or {},
+            cutting_planes=postprocess_values.get("cutting_planes") or (),
+            include_geometry=include_geometry,
+        )
+
+    if case.is_dir() and any(case.iterdir()) and record.get("postprocess_export_valid") is not False:
+        result = _read_from(case)
+    elif cfd_archive.has_verified_archive(path):
+        rev_to_read = int(last_valid_rev) if last_valid_rev is not None else None
+        try:
+            with tempfile.TemporaryDirectory(prefix="jarvis_arch_f3d_") as tmp_dir:
+                tmp_case = Path(tmp_dir) / "case"
+                cfd_archive.extract_archived_case_to_staging(path, tmp_case, revision=rev_to_read)
+                result = _read_from(tmp_case)
+        except cfd_archive.ArchiveMountUnavailableError as exc:
+            return {
+                **provenance,
+                "status": "unavailable",
+                "code": cfd_archive.ARCHIVE_MOUNT_UNAVAILABLE,
+                "source_files": [],
+                "reason": exc.message,
+            }
+        except cfd_archive.ArchiveError as exc:
+            return {
+                **provenance,
+                "status": "unavailable",
+                "code": exc.code,
+                "source_files": [],
+                "reason": exc.message,
+            }
+    elif record.get("postprocess_export_valid") is False:
+        return {
+            **provenance,
+            "status": "unavailable",
+            "source_files": [],
+            "reason": _plain(str(record.get("postprocess_export_error") or
+                                 "3D surface re-sampling did not complete; the export provenance is unavailable")),
+        }
+    else:
+        result = _read_from(case)
     if isinstance(result.get("reason"), str):
         result = {**result, "reason": _plain(result["reason"])}
     source_files: list[str] = []
@@ -770,7 +934,7 @@ def repostprocess_generic_flow_run(
     """Re-sample 3D surfaces on a finished steady generic CFD run without re-running the solver."""
     path = _run_dir(workspace_id, component_id, run_id)
     with _run_postprocess_lock(path):
-        record = _settled(path, _read(path))
+        record = _settled_locked(path, _read(path))
         if record.get("kind") != "generic_flow":
             raise CaseRunError("cfd_run_not_found", "Generic CFD run was not found", 404)
         if record["state"] != "finished":
@@ -799,6 +963,28 @@ def repostprocess_generic_flow_run(
             sources=dict(settings_obj.get("sources") or {}),
             setup_digest=str(record.get("setup_digest") or ""),
         )
+        local_case = path / "case"
+        if local_case.is_symlink():
+            raise CaseRunError("cfd_postprocess_unsafe_case", "Run case directory must not be a symlink.", 409)
+        using_staging = False
+        work_subdir_name = "case"
+        work_case_dir = local_case
+        if (not local_case.is_dir() or not any(local_case.iterdir())) and cfd_archive.has_verified_archive(path):
+            work_subdir_name = f".repost_work.{uuid4().hex}"
+            work_case_dir = path / work_subdir_name
+            last_valid_rev = record.get("archive_last_valid_export_revision")
+            try:
+                cfd_archive.extract_archived_case_to_staging(
+                    path,
+                    work_case_dir,
+                    revision=int(last_valid_rev) if last_valid_rev is not None else None,
+                )
+            except cfd_archive.ArchiveMountUnavailableError as exc:
+                raise CaseRunError(exc.code, exc.message, 503) from exc
+            except cfd_archive.ArchiveError as exc:
+                raise CaseRunError(exc.code, exc.message, exc.status) from exc
+            using_staging = True
+
         # Only invalidate existing 3D exports once preconditions pass and we are about to clean/resample.
         invalidated = False
 
@@ -808,20 +994,45 @@ def repostprocess_generic_flow_run(
                 _write(path / "run.json", {**record, "postprocess_export_valid": False})
             invalidated = True
 
+        def _cleanup_staging_work_dir() -> None:
+            if not using_staging:
+                return
+            try:
+                rfd = cfd_archive._open_dir_nofollow(path)
+                try:
+                    cfd_archive._rmtree_dir_fd_safe(rfd, work_subdir_name)
+                finally:
+                    os.close(rfd)
+            except OSError:
+                pass
+
         try:
             res = repostprocess_generic_flow(
                 admission,
                 postprocess,
                 patches=patches,
-                case_dir=path / "case",
+                case_dir=work_case_dir,
                 final_time=record.get("final_time"),
                 before_run=_invalidate_export,
             )
         except ValueError as exc:
+            _cleanup_staging_work_dir()
             raise CaseRunError("cfd_postprocess_invalid_patches", _plain(str(exc)), 409) from exc
 
         if res.get("status") != "finished":
             reason = _plain(str(res.get("reason") or "3D post-process re-sampling failed"))
+            # Remove any postProcess3d-*.log written on failure/refusal after recording its digest in tool_runs.
+            if not using_staging:
+                for run_info in res.get("tool_runs") or ():
+                    log_name = run_info.get("log") if isinstance(run_info, dict) else None
+                    if isinstance(log_name, str) and log_name.startswith("postProcess3d-") and log_name.endswith(".log"):
+                        log_path = work_case_dir / log_name
+                        try:
+                            if not log_path.is_symlink() and log_path.is_file():
+                                log_path.unlink()
+                        except OSError:
+                            pass
+            _cleanup_staging_work_dir()
             precondition_failed = bool(res.get("precondition_failed")) and not invalidated
             if not precondition_failed or res.get("tool_runs") or res.get("tool_versions"):
                 with _lock:
@@ -837,7 +1048,10 @@ def repostprocess_generic_flow_run(
                         update["postprocess_export_valid"] = False
                         update["postprocess_export_error"] = reason
                     _write(path / "run.json", update)
+                if cfd_archive.has_verified_archive(path):
+                    cfd_archive.record_failed_repostprocess_export(path, reason)
             raise CaseRunError("cfd_postprocess_failed", reason, 409)
+
         with _lock:
             fresh = _read(path)
             merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
@@ -852,6 +1066,33 @@ def repostprocess_generic_flow_run(
                 "tool_runs": merged_tool_runs,
             }
             _write(path / "run.json", updated)
+
+        if cfd_archive.is_archive_configured():
+            try:
+                arch = cfd_archive.archive_run_dir(
+                    path,
+                    run_id=run_id,
+                    case_subdir=work_subdir_name,
+                    postprocess_export_valid=True,
+                    postprocess_setup_digest=str(res["postprocess_setup_digest"]),
+                )
+            except cfd_archive.ArchiveMountUnavailableError as exc:
+                _cleanup_staging_work_dir()
+                if cfd_archive.has_verified_archive(path):
+                    cfd_archive.record_failed_repostprocess_export(path, exc.message)
+                raise CaseRunError(exc.code, exc.message, 503) from exc
+            if arch.get("archive_status") == "failed":
+                _cleanup_staging_work_dir()
+                if arch.get("archive_error_code") == cfd_archive.ARCHIVE_MOUNT_UNAVAILABLE:
+                    raise CaseRunError(
+                        cfd_archive.ARCHIVE_MOUNT_UNAVAILABLE,
+                        str(arch.get("archive_error") or "Archive mount is unavailable."),
+                        503,
+                    )
+            with _lock:
+                updated = _read(path)
+        else:
+            _cleanup_staging_work_dir()
     return {**updated, "live": False}
 
 
@@ -1117,8 +1358,15 @@ def _perform_light_history(
                     current_candidate_digest=candidate_digest,
                     current_mesh_setup_digest=mesh_setup_digest,
                 )
-                _, velocity_rec = read_source_velocity(flow_run_record, flow_case_dir, mesh_run_record)
-            except (ValueError, VelocityError) as exc:
+                velocity_bytes, velocity_rec = read_source_velocity(flow_run_record, flow_case_dir, mesh_run_record)
+            except cfd_archive.ArchiveMountUnavailableError as exc:
+                final = {
+                    "state": "failed",
+                    "status": "refused",
+                    "reasons": [f"{exc.code}: {exc.message}"],
+                    "message": _plain(exc.message),
+                }
+            except (ValueError, VelocityError, cfd_archive.ArchiveError) as exc:
                 final = {"state": "failed", "status": "refused", "reasons": [str(exc)], "message": _plain(str(exc))}
             else:
                 inlet_speed = light_execution.mean_inlet_speed(
@@ -1138,6 +1386,8 @@ def _perform_light_history(
                     limits=limits,
                     cancel=stop,
                     on_log=events.log,
+                    disk_root=path / "case",
+                    velocity_bytes=velocity_bytes,
                 )
                 tool_versions = dict(track_res.tool_versions)
                 tool_runs = list(track_res.tool_runs)
@@ -1184,6 +1434,7 @@ def _perform_light_history(
                             limits=limits,
                             cancel=stop,
                             on_log=events.log,
+                            disk_root=path / "case",
                         )
                         tool_versions.update(light_res.tool_versions)
                         tool_runs.extend(light_res.tool_runs)
@@ -1255,12 +1506,17 @@ def _perform_light_history(
             "reasons": [str(exc) or type(exc).__name__],
             "message": _plain(str(exc)) or type(exc).__name__,
         }
-    with _lock:
-        record = _read(path)
-        _write(path / "run.json", {
-            **record, **final, "finished_at": _now(), "events": events.count, "events_truncated": events.truncated,
-        })
-        _active.pop(run_id, None)
+    with _run_postprocess_lock(path):
+        with _lock:
+            finished_ok = final.get("state") == "finished"
+            archive_stamp = _archive_state_stamp() if finished_ok else {"archive_enabled": False, "archive_status": "disabled"}
+            record = _read(path)
+            _write(path / "run.json", {
+                **record, **final, **archive_stamp, "finished_at": _now(), "events": events.count, "events_truncated": events.truncated,
+            })
+            _active.pop(run_id, None)
+        if finished_ok:
+            _archive_finished_run_locked(path, run_id)
 
 
 def start_light_history_run(
@@ -1375,21 +1631,48 @@ def read_light_history_run(
     include_field: bool = False,
 ) -> dict[str, Any]:
     path = _run_dir(workspace_id, component_id, run_id)
-    record = _settled(path, _read(path))
-    if record.get("kind") != "light_history":
-        raise CaseRunError("cfd_run_not_found", "Light history run was not found", 404)
-    out = {**record, "live": record["state"] in ACTIVE_STATES}
-    if include_results and (path / "results.json").is_file():
-        try:
-            out["results"] = json.loads((path / "results.json").read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            out["results"] = None
-    if include_field and (path / "field_g_w_m2.npy").is_file():
-        try:
-            out["field_g_w_m2"] = _finite(np.load(path / "field_g_w_m2.npy").tolist())
-        except (OSError, ValueError):
-            out["field_g_w_m2"] = None
-    return out
+    with _run_postprocess_lock(path):
+        record = _settled_locked(path, _read(path))
+        if record.get("kind") != "light_history":
+            raise CaseRunError("cfd_run_not_found", "Light history run was not found", 404)
+        out = {**record, "live": record["state"] in ACTIVE_STATES}
+        if include_results and (path / "results.json").is_file():
+            try:
+                out["results"] = json.loads((path / "results.json").read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                out["results"] = None
+        if include_field:
+            try:
+                field_bytes = cfd_archive.read_light_history_field_bytes(path, record)
+            except cfd_archive.ArchiveMountUnavailableError as exc:
+                out["field_g_w_m2"] = None
+                out["field_status"] = "unavailable"
+                out["code"] = cfd_archive.ARCHIVE_MOUNT_UNAVAILABLE
+                out["field_reason"] = exc.message
+                out["field_unavailable"] = {
+                    "status": "unavailable",
+                    "code": cfd_archive.ARCHIVE_MOUNT_UNAVAILABLE,
+                    "reason": exc.message,
+                }
+            except cfd_archive.ArchiveError as exc:
+                out["field_g_w_m2"] = None
+                out["field_status"] = "unavailable"
+                out["code"] = exc.code
+                out["field_reason"] = exc.message
+                out["field_unavailable"] = {
+                    "status": "unavailable",
+                    "code": exc.code,
+                    "reason": exc.message,
+                }
+            else:
+                if field_bytes is not None:
+                    try:
+                        out["field_g_w_m2"] = _finite(np.load(io.BytesIO(field_bytes)).tolist())
+                        out["field_status"] = "available"
+                    except (OSError, ValueError):
+                        out["field_g_w_m2"] = None
+                        out["field_status"] = "unavailable"
+        return out
 
 
 def list_light_history_runs(workspace_id: str, component_id: str, limit: int = 30) -> list[dict[str, Any]]:
@@ -1483,53 +1766,77 @@ def rerun_light_history_threshold(
         "distribution": dist,
     }
     now = _now()
-    with _lock:
-        run_id = uuid4().hex
-        path = _component_dir(workspace_id, component_id) / run_id
-        path.mkdir(parents=True, exist_ok=False)
-        if (parent_path / "field_g_w_m2.npy").is_file():
-            (path / "field_g_w_m2.npy").write_bytes((parent_path / "field_g_w_m2.npy").read_bytes())
-        _write(path / "results.json", new_results)
-        new_settings = {
-            **dict(parent.get("settings") or {}),
-            "exposure": {"values": dict(exposure_admission.values), "sources": dict(exposure_admission.sources)},
-        }
-        updated_coverage = copy.deepcopy(parent.get("coverage")) if isinstance(parent.get("coverage"), dict) else None
-        if isinstance(updated_coverage, dict):
-            scope = updated_coverage.get("scope")
-            if isinstance(scope, dict) and isinstance(scope.get("physics"), dict):
-                scope["physics"]["exposure"] = True
-            entries = updated_coverage.get("entries")
-            if isinstance(entries, list):
-                for entry in entries:
-                    if isinstance(entry, dict) and entry.get("id") == "modelled_physics":
-                        detail = str(entry.get("detail") or "")
-                        if "dark-spell threshold" not in detail:
-                            entry["detail"] = detail + "; linear-in-time radiant exposure and dark-spell threshold"
-        record = {
-            **{k: v for k, v in parent.items() if k not in {
+    with _run_postprocess_lock(parent_path):
+        parent_field_path = parent_path / "field_g_w_m2.npy"
+        local_field_bytes: bytes | None = None
+        parent_field_ref: dict[str, Any] | None = None
+        if parent_field_path.is_file() and not parent_field_path.is_symlink():
+            local_field_bytes = parent_field_path.read_bytes()
+        else:
+            existing_ref = parent.get("parent_field_archive_ref")
+            if isinstance(existing_ref, dict):
+                parent_field_ref = copy.deepcopy(existing_ref)
+            else:
+                parent_field_ref = cfd_archive.build_parent_field_archive_ref(parent_path, parent_run_id)
+        with _lock:
+            run_id = uuid4().hex
+            path = _component_dir(workspace_id, component_id) / run_id
+            path.mkdir(parents=True, exist_ok=False)
+            if local_field_bytes is not None:
+                (path / "field_g_w_m2.npy").write_bytes(local_field_bytes)
+            _write(path / "results.json", new_results)
+            new_settings = {
+                **dict(parent.get("settings") or {}),
+                "exposure": {"values": dict(exposure_admission.values), "sources": dict(exposure_admission.sources)},
+            }
+            updated_coverage = copy.deepcopy(parent.get("coverage")) if isinstance(parent.get("coverage"), dict) else None
+            if isinstance(updated_coverage, dict):
+                scope = updated_coverage.get("scope")
+                if isinstance(scope, dict) and isinstance(scope.get("physics"), dict):
+                    scope["physics"]["exposure"] = True
+                entries = updated_coverage.get("entries")
+                if isinstance(entries, list):
+                    for entry in entries:
+                        if isinstance(entry, dict) and entry.get("id") == "modelled_physics":
+                            detail = str(entry.get("detail") or "")
+                            if "dark-spell threshold" not in detail:
+                                entry["detail"] = detail + "; linear-in-time radiant exposure and dark-spell threshold"
+            excluded_keys = {
                 "run_id", "queued_at", "started_at", "finished_at", "events", "events_truncated",
                 "threshold_rerun_of", "exposure_digest", "setup_digest", "settings", "track_summaries",
                 "distribution", "source", "live", "coverage",
-            }},
-            "run_id": run_id,
-            "threshold_rerun_of": parent_run_id,
-            "setup_digest": setup_digest,
-            "exposure_digest": exposure_admission.digest,
-            "settings": _finite(new_settings),
-            "track_summaries": new_summary_tracks,
-            "distribution": dist,
-            "coverage": updated_coverage,
-            "source": source if source in {"user", "agent"} else "unknown",
-            "queued_at": now,
-            "started_at": now,
-            "finished_at": now,
-            "events": 0,
-            "events_truncated": False,
-        }
-        _write(path / "setup.json", record["settings"])
-        _write(path / "run.json", record)
-        (path / "events.jsonl").touch()
+            } | set(cfd_archive.MUTABLE_ARCHIVE_FIELDS)
+            archive_stamp = _archive_state_stamp()
+            record = {
+                **{k: v for k, v in parent.items() if k not in excluded_keys},
+                **archive_stamp,
+                "run_id": run_id,
+                "threshold_rerun_of": parent_run_id,
+                "setup_digest": setup_digest,
+                "exposure_digest": exposure_admission.digest,
+                "settings": _finite(new_settings),
+                "track_summaries": new_summary_tracks,
+                "distribution": dist,
+                "coverage": updated_coverage,
+                "source": source if source in {"user", "agent"} else "unknown",
+                "queued_at": now,
+                "started_at": now,
+                "finished_at": now,
+                "events": 0,
+                "events_truncated": False,
+            }
+            if parent_field_ref is not None:
+                record["parent_field_archive_ref"] = parent_field_ref
+            _write(path / "setup.json", record["settings"])
+            _write(path / "run.json", record)
+            (path / "events.jsonl").touch()
+    if parent_field_ref is not None:
+        cfd_archive.record_parent_field_ref(path, parent_field_ref)
+    if cfd_archive.is_archive_configured():
+        with _run_postprocess_lock(path):
+            _archive_finished_run_locked(path, run_id)
+            with _lock:
+                record = _read(path)
     return {**record, "live": False, "results": new_results}
 
 
@@ -1627,31 +1934,88 @@ def read_run(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any
 def read_run_fields(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:
     """Pressure and velocity slice of a finished run's own case; unavailable (never invented) otherwise."""
     path = _run_dir(workspace_id, component_id, run_id)
-    record = _settled(path, _read(path))
-    if record["state"] != "finished":
-        return {"status": "unavailable", "run_id": run_id,
-                "reason": f"the run is {record['state']}; fields exist only for a finished run"}
-    case = (path / "case").resolve()
-    if not case.is_relative_to(path.resolve()):
-        return {"status": "unavailable", "run_id": run_id, "reason": "the run case directory is not inside the run"}
-    return {"run_id": run_id, **read_field_slice(case)}
+    with _run_postprocess_lock(path):
+        record = _settled_locked(path, _read(path))
+        if record["state"] != "finished":
+            return {"status": "unavailable", "run_id": run_id,
+                    "reason": f"the run is {record['state']}; fields exist only for a finished run"}
+        raw_case = path / "case"
+        if raw_case.is_symlink():
+            return {"status": "unavailable", "run_id": run_id,
+                    "reason": "the run case directory must not be a symlink"}
+        case = raw_case.resolve()
+        if not case.is_relative_to(path.resolve()):
+            return {"status": "unavailable", "run_id": run_id, "reason": "the run case directory is not inside the run"}
+        if case.is_dir() and any(case.iterdir()):
+            return {"run_id": run_id, **read_field_slice(case)}
+        if cfd_archive.has_verified_archive(path):
+            try:
+                with tempfile.TemporaryDirectory(prefix="jarvis_arch_slice_") as tmp_dir:
+                    tmp_case = Path(tmp_dir) / "case"
+                    cfd_archive.extract_archived_case_to_staging(path, tmp_case)
+                    return {"run_id": run_id, **read_field_slice(tmp_case)}
+            except cfd_archive.ArchiveMountUnavailableError as exc:
+                return {"status": "unavailable", "code": cfd_archive.ARCHIVE_MOUNT_UNAVAILABLE,
+                        "run_id": run_id, "reason": exc.message}
+            except cfd_archive.ArchiveError as exc:
+                return {"status": "unavailable", "code": exc.code, "run_id": run_id, "reason": exc.message}
+        return {"run_id": run_id, **read_field_slice(case)}
 
 
 def read_run_fields_3d(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:
     """Computed 3D surfaces of a finished, symmetry-qualified run."""
     path = _run_dir(workspace_id, component_id, run_id)
-    record = _settled(path, _read(path))
-    if record["state"] != "finished":
-        return {"status": "unavailable", "run_id": run_id,
-                "reason": f"the run is {record['state']}; fields exist only for a finished run"}
-    symmetry = record.get("symmetry")
-    if symmetry != SYMMETRY:
-        return {"status": "unavailable", "run_id": run_id,
-                "reason": "the run has no supported quarter-domain symmetry record"}
-    case = (path / "case").resolve()
-    if not case.is_relative_to(path.resolve()):
-        return {"status": "unavailable", "run_id": run_id, "reason": "the run case directory is not inside the run"}
-    return {"run_id": run_id, "symmetry": symmetry, **read_field_surfaces_3d(case)}
+    with _run_postprocess_lock(path):
+        record = _settled_locked(path, _read(path))
+        if record["state"] != "finished":
+            return {"status": "unavailable", "run_id": run_id,
+                    "reason": f"the run is {record['state']}; fields exist only for a finished run"}
+        symmetry = record.get("symmetry")
+        if symmetry != SYMMETRY:
+            return {"status": "unavailable", "run_id": run_id,
+                    "reason": "the run has no supported quarter-domain symmetry record"}
+        raw_case = path / "case"
+        if raw_case.is_symlink():
+            return {"status": "unavailable", "run_id": run_id,
+                    "reason": "the run case directory must not be a symlink"}
+        case = raw_case.resolve()
+        if not case.is_relative_to(path.resolve()):
+            return {"status": "unavailable", "run_id": run_id, "reason": "the run case directory is not inside the run"}
+        if case.is_dir() and any(case.iterdir()):
+            return {"run_id": run_id, "symmetry": symmetry, **read_field_surfaces_3d(case)}
+        if cfd_archive.has_verified_archive(path):
+            try:
+                with tempfile.TemporaryDirectory(prefix="jarvis_arch_p3d_") as tmp_dir:
+                    tmp_case = Path(tmp_dir) / "case"
+                    cfd_archive.extract_archived_case_to_staging(path, tmp_case)
+                    return {"run_id": run_id, "symmetry": symmetry, **read_field_surfaces_3d(tmp_case)}
+            except cfd_archive.ArchiveMountUnavailableError as exc:
+                return {"status": "unavailable", "code": cfd_archive.ARCHIVE_MOUNT_UNAVAILABLE,
+                        "run_id": run_id, "symmetry": symmetry, "reason": exc.message}
+            except cfd_archive.ArchiveError as exc:
+                return {"status": "unavailable", "code": exc.code,
+                        "run_id": run_id, "symmetry": symmetry, "reason": exc.message}
+        return {"run_id": run_id, "symmetry": symmetry, **read_field_surfaces_3d(case)}
+
+
+def restore_run_from_archive(
+    workspace_id: str,
+    component_id: str,
+    run_id: str,
+    *,
+    revision: int | None = None,
+) -> dict[str, Any]:
+    """Explicitly restore a run's archived ``case/`` and root payloads into the local run directory."""
+    path = _run_dir(workspace_id, component_id, run_id)
+    with _run_postprocess_lock(path):
+        _read(path)
+        try:
+            result = cfd_archive.restore_run_archive(path, revision=revision)
+        except cfd_archive.ArchiveError as exc:
+            raise CaseRunError(exc.code, exc.message, exc.status) from exc
+        with _lock:
+            record = _read(path)
+        return {**record, "live": record["state"] in ACTIVE_STATES, "restore": result}
 
 
 def read_run_contract(workspace_id: str, component_id: str, run_id: str) -> PipeStudyContract:
@@ -1671,33 +2035,34 @@ def request_stop(
     keep_last_state: bool = False,
 ) -> dict[str, Any]:
     path = _run_dir(workspace_id, component_id, run_id)
-    with _lock:
-        record = _settled(path, _read(path))
-        if keep_last_state and record.get("kind") == "generic_flow" and record.get("solver_mode") == "twoPhaseEulerFoam":
-            raise CaseRunError(
-                "cfd_keep_last_unsupported",
-                "Keeping the last state is not supported for transient twoPhaseEulerFoam runs; use hard stop instead.",
-                409,
-            )
-        if record["state"] in {"queued", "running"} and run_id in _active:
-            if keep_last_state and record["state"] == "running" and run_id in _keep_last:
-                _keep_last[run_id].set()
-                record = {**record, "state": "stopping", "stop_requested_at": _now(), "stop_mode": "keep_last_state"}
-            else:
+    with _run_postprocess_lock(path):
+        record = _settled_locked(path, _read(path))
+        with _lock:
+            if keep_last_state and record.get("kind") == "generic_flow" and record.get("solver_mode") == "twoPhaseEulerFoam":
+                raise CaseRunError(
+                    "cfd_keep_last_unsupported",
+                    "Keeping the last state is not supported for transient twoPhaseEulerFoam runs; use hard stop instead.",
+                    409,
+                )
+            if record["state"] in {"queued", "running"} and run_id in _active:
+                if keep_last_state and record["state"] == "running" and run_id in _keep_last:
+                    _keep_last[run_id].set()
+                    record = {**record, "state": "stopping", "stop_requested_at": _now(), "stop_mode": "keep_last_state"}
+                else:
+                    _active[run_id].set()
+                    record = {**record, "state": "stopping", "stop_requested_at": _now(), "stop_mode": "discard"}
+                _write(path / "run.json", record)
+                return {**record, "live": True, "stop": "requested"}
+            if (
+                not keep_last_state
+                and record["state"] == "stopping"
+                and record.get("stop_mode") == "keep_last_state"
+                and run_id in _active
+            ):
                 _active[run_id].set()
                 record = {**record, "state": "stopping", "stop_requested_at": _now(), "stop_mode": "discard"}
-            _write(path / "run.json", record)
-            return {**record, "live": True, "stop": "requested"}
-        if (
-            not keep_last_state
-            and record["state"] == "stopping"
-            and record.get("stop_mode") == "keep_last_state"
-            and run_id in _active
-        ):
-            _active[run_id].set()
-            record = {**record, "state": "stopping", "stop_requested_at": _now(), "stop_mode": "discard"}
-            _write(path / "run.json", record)
-            return {**record, "live": True, "stop": "requested"}
+                _write(path / "run.json", record)
+                return {**record, "live": True, "stop": "requested"}
     return {**record, "live": record["state"] in ACTIVE_STATES, "stop": "noop"}
 
 

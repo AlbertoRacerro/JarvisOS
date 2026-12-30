@@ -10,7 +10,7 @@ import math
 from pathlib import Path
 
 import numpy as np
-from euler_deen_validation import main
+from euler_deen_validation import main, verified_run_case_dir
 from fastapi import HTTPException
 
 COLUMN_MM = (200.0, 50.0, 600.0)
@@ -149,7 +149,8 @@ class AirliftCase:
         )
 
         del data_root
-        case_dir = _run_dir(data_ws, component["id"], run_id) / "case"
+        case_dir = verified_run_case_dir(_run_dir(data_ws, component["id"], run_id),
+                                         Path(args.evidence) / "archive_reads", "airlift")
         circulation = None
         circulation_error = None
         try:

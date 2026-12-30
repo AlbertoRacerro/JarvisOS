@@ -9,6 +9,7 @@ import os
 import resource
 import shlex
 import signal
+import stat
 import subprocess
 import threading
 import time
@@ -324,18 +325,30 @@ def _shared_once_bytes(processes: dict[int, tuple[str, int]]) -> int:
     return total
 
 
-def _tree_bytes(root: Path) -> int:
-    """Apparent size of the regular files under root, without following links."""
-    total = 0
+def _tree_usage(root: Path) -> tuple[int, int]:
+    """Return ``(apparent_bytes, allocated_bytes)`` for regular files under root without following links."""
+    apparent = 0
+    allocated = 0
+    seen_inodes: set[tuple[int, int]] = set()
     for directory, _dirs, files in os.walk(root):
         for name in files:
+            path = os.path.join(directory, name)
             try:
-                info = os.lstat(os.path.join(directory, name))
+                info = os.lstat(path)
             except OSError:
                 continue
-            if not os.path.islink(os.path.join(directory, name)):
-                total += info.st_size
-    return total
+            if not stat.S_ISLNK(info.st_mode) and stat.S_ISREG(info.st_mode):
+                apparent += info.st_size
+                key = (info.st_dev, info.st_ino)
+                if key not in seen_inodes:
+                    seen_inodes.add(key)
+                    allocated += getattr(info, "st_blocks", 0) * 512
+    return apparent, allocated
+
+
+def _tree_bytes(root: Path) -> int:
+    """Apparent size of the regular files under root, without following links."""
+    return _tree_usage(root)[0]
 
 
 def _signal_tool(process: subprocess.Popen, processes: _ToolProcesses, sig: int) -> None:
@@ -386,7 +399,10 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
         stdin=subprocess.PIPE if lifeline else None, start_new_session=True,
     )
     # Set from outside rather than with preexec_fn, which can deadlock in a threaded server;
-    # the polled directory size stays the primary disk check.
+    # note the inherent race window between Popen returning and prlimit taking effect during
+    # which an immediate burst write can exceed RLIMIT_FSIZE before the kernel limit applies.
+    # The polled directory usage (apparent st_size and allocated st_blocks * 512) remains the
+    # primary disk check.
     with contextlib.suppress(ProcessLookupError):
         resource.prlimit(process.pid, resource.RLIMIT_FSIZE, (limits.disk_bytes, limits.disk_bytes))
     lock = threading.Lock()
@@ -430,7 +446,7 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
     for reader in readers:
         reader.start()
     processes = _ToolProcesses(process.pid)
-    peak_memory = peak_disk = 0
+    peak_memory = peak_disk = peak_disk_allocated = 0
     next_memory = next_disk = started
     while process.poll() is None and state["limit"] is None and state["callback_error"] is None:
         now = time.monotonic()
@@ -451,11 +467,12 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
                 fire("memory_bytes", limits.memory_bytes, used)
                 break
         if now >= next_disk:
-            size = _tree_bytes(limits.disk_path)
+            size, allocated = _tree_usage(limits.disk_path)
             peak_disk = max(peak_disk, size)
+            peak_disk_allocated = max(peak_disk_allocated, allocated)
             next_disk = now + limits.disk_poll_seconds
-            if size >= limits.disk_bytes:
-                fire("disk_bytes", limits.disk_bytes, size)
+            if max(size, allocated) >= limits.disk_bytes:
+                fire("disk_bytes", limits.disk_bytes, max(size, allocated))
                 break
         time.sleep(0.02)
     stopped = state["limit"] is not None or state["callback_error"] is not None
@@ -466,15 +483,17 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
         reader.join(timeout=5.0)  # a process out of reach can still hold the pipes
     if state["callback_error"] is not None:
         raise state["callback_error"]
-    size = _tree_bytes(limits.disk_path)
+    size, allocated = _tree_usage(limits.disk_path)
     peak_disk = max(peak_disk, size)
-    if state["limit"] is None and (size >= limits.disk_bytes or process.returncode == -signal.SIGXFSZ):
-        fire("disk_bytes", limits.disk_bytes, size)
+    peak_disk_allocated = max(peak_disk_allocated, allocated)
+    if state["limit"] is None and (max(size, allocated) >= limits.disk_bytes or process.returncode == -signal.SIGXFSZ):
+        fire("disk_bytes", limits.disk_bytes, max(size, allocated))
     limit = state["limit"]
     usage = {
         "elapsed_seconds": round(time.monotonic() - started, 3),
         "peak_memory_bytes": peak_memory,
         "peak_disk_bytes": peak_disk,
+        "peak_disk_allocated_bytes": peak_disk_allocated,
         "output_bytes": state["output"],
         "output_open": any(reader.is_alive() for reader in readers),
     }

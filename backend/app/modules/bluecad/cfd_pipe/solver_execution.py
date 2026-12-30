@@ -9,7 +9,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
+import stat
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
@@ -18,6 +20,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from app.core.paths import cfd_archive_root
 from app.modules.bluecad.cfd_pipe.casegen import MANIFEST_NAME, MAX_PROCESSORS, control_dict, mesh_plan
 from app.modules.bluecad.cfd_pipe.contract import PipeStudyContract, contract_digest
 from app.modules.bluecad.cfd_pipe.mesh_execution import MeshExecution
@@ -28,7 +31,9 @@ from app.modules.bluecad.cfd_pipe.residuals import (
     converged,
     required_fields,
 )
-from app.modules.bluecad.registry import ToolRegistryError, resolve_tool, run_tool
+from app.modules.bluecad.registry import RunLimits, ToolRegistryError, resolve_tool, run_tool
+
+_PROCESSOR_RE = re.compile(r"^processor[0-9]+$")
 
 PARALLEL_TOOLS = ("openfoam_decomposepar", "openfoam_mpiexec", "openfoam_reconstructpar")
 PARALLEL_STEP_TIMEOUT_S = 600
@@ -88,17 +93,54 @@ def _case_input_error(contract: PipeStudyContract, case_dir: Path, mesh: MeshExe
     return None
 
 
-def drop_processor_copies(case_dir: Path) -> None:
-    """Once reconstructPar has put every written time together, the parts are a second copy of the results."""
-    parts = list(case_dir.glob("processor[0-9]*"))
-    if all((case_dir / time.name).is_dir() for part in parts for time in part.iterdir()):
+def drop_processor_copies(case_dir: Path) -> list[str]:
+    """Remove ``processor[0-9]*`` only on non-archival paths after symlink-safe directory checks.
+
+    Refuses symlinked ``case_dir`` roots, symlinked or non-directory ``processor[0-9]*`` entries,
+    and symlinked time directories; propagates deletion errors instead of swallowing them.
+    """
+    raw_case = Path(case_dir)
+    if raw_case.is_symlink():
+        raise OSError("case directory must not be a symlink")
+    case_fd = os.open(raw_case, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    removed: list[str] = []
+    try:
+        with os.scandir(case_fd) as it:
+            parts = sorted(entry.name for entry in it if _PROCESSOR_RE.fullmatch(entry.name))
+        if not parts:
+            return []
         for part in parts:
-            shutil.rmtree(part, ignore_errors=True)
+            part_st = os.lstat(part, dir_fd=case_fd)
+            if stat.S_ISLNK(part_st.st_mode):
+                raise OSError(f"{part} must not be a symlink")
+            if not stat.S_ISDIR(part_st.st_mode):
+                raise OSError(f"{part} is not a directory")
+            part_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=case_fd)
+            try:
+                with os.scandir(part_fd) as sub_it:
+                    for time_entry in sub_it:
+                        t_st = os.lstat(time_entry.name, dir_fd=part_fd)
+                        if stat.S_ISLNK(t_st.st_mode):
+                            raise OSError(f"{part}/{time_entry.name} must not be a symlink")
+                        try:
+                            top_st = os.lstat(time_entry.name, dir_fd=case_fd)
+                        except FileNotFoundError:
+                            return []
+                        if stat.S_ISLNK(top_st.st_mode) or not stat.S_ISDIR(top_st.st_mode):
+                            return []
+            finally:
+                os.close(part_fd)
+        for part in parts:
+            shutil.rmtree(part, dir_fd=case_fd)
+            removed.append(part)
+        return removed
+    finally:
+        os.close(case_fd)
 
 
 def _parallel_step(case_dir: Path, tool_id: str, args: list[str], registry_path: Path | None, cancel: Event | None,
                    on_log: Callable[[str, str], None] | None, version: str,
-                   keep_last: Event | None = None) -> SolverExecution | None:
+                   keep_last: Event | None = None, limits: RunLimits | None = None) -> SolverExecution | None:
     """Run decomposePar or reconstructPar; a refusal when it did not finish cleanly, otherwise None."""
     live: Callable[[str], None] | None = None
     if on_log is not None or keep_last is not None:
@@ -108,10 +150,12 @@ def _parallel_step(case_dir: Path, tool_id: str, args: list[str], registry_path:
             if on_log is not None:
                 on_log(tool_id, line)
     kwargs: dict[str, Any] = {"on_stdout": live} if live is not None else {}
+    if limits is not None:
+        kwargs["limits"] = limits
     result = run_tool(tool_id, args, case_dir, timeout=PARALLEL_STEP_TIMEOUT_S, registry_path=registry_path,
                       cancel=cancel, **kwargs)
     (case_dir / f"{tool_id.removeprefix('openfoam_')}.log").write_text(result.stdout + result.stderr, encoding="utf-8")
-    if result.returncode != 0:
+    if result.limit is not None or result.returncode != 0:
         return SolverExecution(status="refused", reason=f"{tool_id}: {result.code or f'exit_{result.returncode}'}",
                                solver_version=version)
     return None
@@ -142,10 +186,11 @@ def execute_serial_solver(
     keep_last: Event | None = None,
     on_residual: Callable[[IterationResiduals], None] | None = None,
     on_log: Callable[[str, str], None] | None = None,
+    limits: RunLimits | None = None,
 ) -> SolverExecution:
     """Run pinned simpleFoam only for the exact case whose mesh was accepted."""
     return execute_solver(contract, case_dir, mesh, 1, registry_path=registry_path, cancel=cancel,
-                          keep_last=keep_last, on_residual=on_residual, on_log=on_log)
+                          keep_last=keep_last, on_residual=on_residual, on_log=on_log, limits=limits)
 
 
 def execute_solver(
@@ -154,6 +199,7 @@ def execute_solver(
     keep_last: Event | None = None,
     on_residual: Callable[[IterationResiduals], None] | None = None,
     on_log: Callable[[str, str], None] | None = None,
+    limits: RunLimits | None = None,
 ) -> SolverExecution:
     """Run pinned simpleFoam (serial, or decomposePar + mpiexec + reconstructPar) on the exact accepted case."""
     case_dir = Path(case_dir).resolve()
@@ -180,7 +226,7 @@ def execute_solver(
             return SolverExecution(status="refused", reason="MPI Pstream library is missing",
                                    solver_version=version)
         refusal = _parallel_step(case_dir, "openfoam_decomposepar", ["-case", str(case_dir)], registry_path, cancel,
-                                 on_log, version, keep_last=keep_last)
+                                 on_log, version, keep_last=keep_last, limits=limits)
         if refusal is not None:
             return refusal
         if keep_last is not None and keep_last.is_set():
@@ -254,9 +300,12 @@ def execute_solver(
         watcher = Thread(target=_watch_keep_last, daemon=True)
         watcher.start()
     try:
+        solver_kwargs: dict[str, Any] = {"on_stdout": forward}
+        if limits is not None:
+            solver_kwargs["limits"] = limits
         result = run_tool(solver_tool, solver_args, case_dir,
                           timeout=contract.solver.wall_time_limit_s, registry_path=registry_path, cancel=cancel,
-                          on_stdout=forward)
+                          **solver_kwargs)
     finally:
         with stop_lock:
             solver_exited = True
@@ -282,10 +331,12 @@ def execute_solver(
                                iterations=rows, solver_version=version)
     if processors > 1:
         refusal = _parallel_step(case_dir, "openfoam_reconstructpar", ["-latestTime", "-case", str(case_dir)],
-                                 registry_path, cancel, on_log, version)
+                                 registry_path, cancel, on_log, version, limits=limits)
         if refusal is not None:
             return refusal.model_copy(update={"iterations": rows})
-        drop_processor_copies(case_dir)
+        # When archival is configured, keep processor[0-9]* until verified archive cleanup runs.
+        if cfd_archive_root() is None:
+            drop_processor_copies(case_dir)
     kept_stop = user_stopped_kept and max(row.iteration for row in rows) < contract.solver.max_iterations
     passed = False if kept_stop else converged(rows, fields, contract.solver.residual_target, window=CONVERGED_WINDOW)
     return SolverExecution(status="finished", iterations=rows, residual_converged=passed,

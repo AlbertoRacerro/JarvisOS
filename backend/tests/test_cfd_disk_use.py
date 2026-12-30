@@ -4,7 +4,6 @@ from collections import namedtuple
 from pathlib import Path
 
 import pytest
-
 from app.modules.bluecad.cfd_pipe import mesh_limits
 from app.modules.bluecad.cfd_pipe.solver_execution import drop_processor_copies
 
@@ -40,3 +39,31 @@ def test_free_space_is_that_of_the_drive_under_a_virtual_disk(tmp_path: Path, mo
     monkeypatch.setenv("JARVISOS_HOST_DISK_PATH", "/host")
     readings = mesh_limits.read_host(tmp_path)
     assert readings.disk_free_bytes == 10 * GB and "/host" in readings.disk_source
+
+
+def test_drop_processor_copies_refuses_symlinks_and_non_directories(tmp_path: Path) -> None:
+    # Non-directory processor0 entry raises OSError instead of being swallowed.
+    case1 = tmp_path / "case_nondir"
+    case1.mkdir()
+    (case1 / "processor0").write_text("not a dir", encoding="utf-8")
+    with pytest.raises(OSError, match="not a directory"):
+        drop_processor_copies(case1)
+
+    # Symlinked processor0 entry raises OSError.
+    case2 = tmp_path / "case_symlink_proc"
+    case2.mkdir()
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (case2 / "processor0").symlink_to(target)
+    with pytest.raises(OSError, match="symlink"):
+        drop_processor_copies(case2)
+    assert target.is_dir()
+
+    # Symlinked case root raises OSError.
+    case3_real = tmp_path / "case3_real"
+    _case(case3_real, ["0", "1"], ["0", "1"])
+    case3_link = tmp_path / "case3_link"
+    case3_link.symlink_to(case3_real)
+    with pytest.raises(OSError, match="symlink"):
+        drop_processor_copies(case3_link)
+    assert (case3_real / "processor0").is_dir()

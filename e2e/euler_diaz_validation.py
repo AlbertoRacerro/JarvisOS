@@ -47,7 +47,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from euler_deen_validation import ALPHA_MIN_ROUNDOFF_TOL, main, temperature_telemetry_clean
+from euler_deen_validation import ALPHA_MIN_ROUNDOFF_TOL, main, temperature_telemetry_clean, verified_run_case_dir
 
 COLUMN_WIDTH_MM, COLUMN_DEPTH_MM = 200.0, 40.0
 LIQUID_ABOVE_INLET_M = 0.45
@@ -250,8 +250,9 @@ class DiazCase:
         oscillation = None
         error = None
         try:
-            velocity, region = self._samples(_run_dir(data_ws, component["id"], run_id) / "case",
-                                             args.averaging_start, args.end_time)
+            case_dir = verified_run_case_dir(_run_dir(data_ws, component["id"], run_id),
+                                             Path(args.evidence) / "archive_reads", "diaz")
+            velocity, region = self._samples(case_dir, args.averaging_start, args.end_time)
             Path(args.evidence, "probe_series.csv").write_text(
                 "time_s,probe_u_x_m_s,region_gas_fraction\n"
                 + "".join(f"{t},{u},{a}\n" for (t, u), (_t, a) in zip(velocity, region, strict=True)))

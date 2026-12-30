@@ -31,9 +31,9 @@ from typing import Any
 
 import numpy as np
 
-os.environ.setdefault("JARVISOS_DATA_ROOT", tempfile.mkdtemp(prefix="jarvisos-504-data-"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
+from app.modules.bluecad.cfd_pipe import archive as cfd_archive
 from app.modules.bluecad.cfd_pipe import light_exposure, light_settings, streamline_case
 from app.modules.bluecad.cfd_pipe.generic_flow_execution import (
     execute_generic_flow,
@@ -100,22 +100,56 @@ def _write(path: Path, value: Any) -> None:
 
 
 def _fresh(path: Path) -> Path:
-    shutil.rmtree(path, ignore_errors=True)
+    """Create a fresh run directory without blind recursive deletion or symlink traversal."""
+    if path.is_symlink():
+        raise HarnessError(f"refusing symlinked working directory: {path.name}")
+    if path.exists():
+        if not path.is_dir():
+            raise HarnessError(f"expected directory at working path: {path.name}")
+        if any(path.iterdir()):
+            raise HarnessError(
+                f"working directory {path.name} is not empty; refusing blind recursive cleanup"
+            )
+        return path
     path.mkdir(parents=True)
     return path
 
 
+def _archive_completed_run(
+    run_dir: Path,
+    label: str,
+    data_root: Path,
+    *,
+    kind: str,
+    case_subdir: str = "case",
+    cleanup_local: bool = True,
+) -> dict[str, Any]:
+    """Call ``archive.py::archive_run_dir`` directly after each completed harness run."""
+    if not cfd_archive.is_archive_configured():
+        return {"archive_status": "disabled", "archive_enabled": False}
+    return cfd_archive.archive_run_dir(
+        run_dir,
+        run_id=label,
+        data_root=data_root,
+        namespace=f"e2e/light_history/{label}",
+        case_subdir=case_subdir,
+        cleanup_local=cleanup_local,
+        solver_record={"run_id": label, "kind": kind, "state": "finished"},
+    )
+
+
 class Context:
-    def __init__(self, evidence: Path, registry: Path, pipe_runs: Path) -> None:
-        self.evidence, self.registry, self.pipe_runs = evidence, registry, pipe_runs
+    def __init__(self, evidence: Path, registry: Path, pipe_runs: Path, data_root: Path) -> None:
+        self.evidence, self.registry, self.pipe_runs, self.data_root = evidence, registry, pipe_runs, data_root
         self.work = evidence / "work"
         self.work.mkdir(parents=True, exist_ok=True)
-        readings = read_host(evidence)
+        readings = read_host(data_root)
         memory = min(6 << 30, readings.available_memory_bytes // 2 - (1 << 28))
         self.limits = admit_mesh_limits({"wall_seconds": 600.0, "memory_bytes": int(memory)},
                                         {"wall_seconds": "user", "memory_bytes": "user"}, readings)
         self.tool_runs: list[dict[str, Any]] = []
         self.tool_versions: dict[str, str] = {}
+        self.archive_results: list[dict[str, Any]] = []
         self._pipes: dict[str, dict[str, Any]] | None = None
 
     def note_runs(self, execution: Any, label: str) -> None:
@@ -208,6 +242,10 @@ class Context:
         patches, mesh, _, _, polymesh = verify_checked_mesh(
             record, setup, root / "mesh", current_candidate_digest=mapping.candidate_digest,
             current_mesh_setup_digest=record["setup_digest"])
+        arch = _archive_completed_run(
+            root, f"{name}_mesh", self.data_root, kind="mesh", case_subdir="mesh", cleanup_local=False
+        )
+        self.archive_results.append({"label": f"{name}_mesh", "archive_status": arch.get("archive_status")})
         return {"root": root, "patches": patches, "mesh": mesh, "polymesh": polymesh, "record": record,
                 "setup": setup, "cells": execution.cells, "settings": chosen}
 
@@ -217,14 +255,17 @@ class Context:
         values: dict[str, Any] = {"seeds": seeds}
         if n_sub_cycle is not None:
             values["nSubCycle"] = n_sub_cycle
+        run_dir = _fresh(self.work / "runs" / label)
         execution = execute_tracks(
             light_settings.admit_track_settings(values, dict.fromkeys(values, "user")), patches=case["patches"],
             mesh=case["mesh"], polymesh=case["polymesh"], flow_case_dir=flow_dir, velocity_time=velocity["time"],
             velocity_sha256=velocity["sha256"], inlet_speed_m_s=inlet_speed,
-            case_dir=_fresh(self.work / "runs" / label), limits=self.limits, registry_path=self.registry)
+            case_dir=run_dir, limits=self.limits, registry_path=self.registry, disk_root=run_dir)
         self.note_runs(execution, label)
         if execution.status != "finished":
             raise HarnessError(f"{label}: {execution.reasons}")
+        arch = _archive_completed_run(run_dir, label, self.data_root, kind="light_history")
+        self.archive_results.append({"label": label, "archive_status": arch.get("archive_status")})
         return execution
 
     def light(self, case: dict[str, Any], track_points: list[np.ndarray], window: str, direction: tuple, k: float,
@@ -235,12 +276,19 @@ class Context:
         execution = execute_light(
             light_settings.admit_light_settings(values, dict.fromkeys(values, "user"), case["patches"]),
             track_points=track_points, mesh=case["mesh"], polymesh=case["polymesh"], case_dir=run_dir,
-            limits=self.limits, registry_path=self.registry)
+            limits=self.limits, registry_path=self.registry, disk_root=run_dir)
         self.note_runs(execution, label)
         if execution.status != "finished":
             raise HarnessError(f"{label}: {execution.reasons}")
-        for output in run_dir.glob("beam*/postProcessing"):
-            shutil.rmtree(output)  # hundreds of MB; the logs, dictionaries and digests stay
+        # Archive full beam*/postProcessing payloads BEFORE any cleanup; when unconfigured, preserve unarchived outputs.
+        if cfd_archive.is_archive_configured():
+            arch = _archive_completed_run(run_dir, label, self.data_root, kind="light_history")
+            self.archive_results.append({"label": label, "archive_status": arch.get("archive_status")})
+            if arch.get("archive_status") == "verified":
+                for output in run_dir.glob("beam*/postProcessing"):
+                    if output.is_symlink() or not output.is_dir():
+                        raise HarnessError(f"refusing unsafe beam postProcessing path: {output.name}")
+                    shutil.rmtree(output)
         return execution
 
 
@@ -349,6 +397,10 @@ def internal_body_tracks(ctx: Context) -> dict[str, Any]:
     grid = np.linspace(0.032, 0.068, 7)
     seeds = [[0.01, float(y) + 1.7e-6, float(z) + 2.3e-6] for y in grid for z in grid]
     execution = ctx.tracks(case, seeds, case["root"] / "flow", velocity, BODY_FLOW_SPEED, "tracks_body")
+    flow_arch = _archive_completed_run(
+        case["root"] / "flow", "body_flow", ctx.data_root, kind="generic_flow"
+    )
+    ctx.archive_results.append({"label": "body_flow", "archive_status": flow_arch.get("archive_status")})
     low, high = (CUBE_MM - BODY_MM) / 2000, (CUBE_MM + BODY_MM) / 2000
     crossing = sum(_segments_in_box(t["points"], low + GEOMETRY_TOLERANCE, high - GEOMETRY_TOLERANCE)
                    for t in execution.tracks)
@@ -548,27 +600,34 @@ def main() -> int:
     if evidence == pipe_runs or evidence.is_relative_to(pipe_runs):
         raise SystemExit("the evidence directory must be outside the source runs")
     evidence.mkdir(parents=True, exist_ok=True)
-    ctx = Context(evidence, args.registry.resolve(), pipe_runs)
+    data_root = Path(os.environ.get("JARVISOS_DATA_ROOT") or tempfile.mkdtemp(prefix="jarvisos-504-data-"))
+    os.environ["JARVISOS_DATA_ROOT"] = str(data_root)
+    ctx = Context(evidence, args.registry.resolve(), pipe_runs, data_root)
     commit = subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "describe", "--always", "--dirty"],
                             capture_output=True, text=True, check=False).stdout.strip()
-    for number in (int(item) for item in args.only.split(",")):
-        started, first_run = time.monotonic(), len(ctx.tool_runs)
-        try:
-            outcome = CRITERIA[number](ctx)
-            result = {"verdict": "PASS" if outcome["validated"] else "MISS", "checks": outcome["benchmark"],
-                      "numbers": outcome["requested"]}
-        except Exception as exc:  # noqa: BLE001 - recorded as an error, never as a result
-            result = {"verdict": "ERROR", "error": f"{type(exc).__name__}: {exc}"}
-        result.update({"commit": commit, "seconds": round(time.monotonic() - started, 1),
-                       "registry_sha256": _sha(args.registry), "tool_versions": ctx.tool_versions,
-                       "tool_runs": ctx.tool_runs[first_run:]})
-        _write(evidence / f"criterion_{number}.json", result)
-        print(f"criterion {number}: {result['verdict']} in {result['seconds']} s {result.get('error', '')}", flush=True)
-        for check in result.get("checks", []):
-            print(f"  {'ok  ' if check['passed'] else 'MISS'} {check['name']}: {check['value']} "
-                  f"(reference {check['reference']:g}, band {check['band']:g})", flush=True)
-    summary = summarise(evidence)
-    _write(evidence / "summary.json", summary)
+    try:
+        for number in (int(item) for item in args.only.split(",")):
+            started, first_run = time.monotonic(), len(ctx.tool_runs)
+            try:
+                outcome = CRITERIA[number](ctx)
+                result = {"verdict": "PASS" if outcome["validated"] else "MISS", "checks": outcome["benchmark"],
+                          "numbers": outcome["requested"]}
+            except Exception as exc:  # noqa: BLE001 - recorded as an error, never as a result
+                result = {"verdict": "ERROR", "error": f"{type(exc).__name__}: {exc}"}
+            result.update({"commit": commit, "seconds": round(time.monotonic() - started, 1),
+                           "registry_sha256": _sha(args.registry), "tool_versions": ctx.tool_versions,
+                           "tool_runs": ctx.tool_runs[first_run:]})
+            _write(evidence / f"criterion_{number}.json", result)
+            print(f"criterion {number}: {result['verdict']} in {result['seconds']} s {result.get('error', '')}", flush=True)
+            for check in result.get("checks", []):
+                print(f"  {'ok  ' if check['passed'] else 'MISS'} {check['name']}: {check['value']} "
+                      f"(reference {check['reference']:g}, band {check['band']:g})", flush=True)
+    finally:
+        summary = summarise(evidence)
+        summary["data_root_preserved"] = True
+        summary["data_root_kept"] = "<temporary JARVISOS_DATA_ROOT preserved for recovery>"
+        summary["archives"] = ctx.archive_results
+        _write(evidence / "summary.json", summary)
     print("summary:", summary["overall"], summary["verdicts"])
     return {"PASS": 0, "MISS": 1, "ERROR": 2}[summary["overall"]]
 
