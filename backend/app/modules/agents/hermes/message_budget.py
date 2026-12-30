@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from app.modules.agents.hermes.oversize import TRIMMED_MARKER, keep_whole
 from app.modules.agents.hermes.worker_shim import _PLAN_HEADER, shrink_tool_history
 from app.modules.ai.agent_contracts import MAX_PROMPT_CHARS
 
@@ -21,7 +22,6 @@ DEFAULT_STEP_OVERHEAD = 2500  # tokens the runtime adds outside the envelope, un
 MAX_STEP_OVERHEAD = 4000
 KEEP_WHOLE_TOOL_RESULTS = 4
 TOOL_RESULT_LIMIT = 700
-TRIMMED_MARKER = " …[trimmed]"
 STEP_CONTENT_LIMIT = 300
 STEP_ARGUMENTS_LIMIT = 200
 CONTENT_MARKER = " [older step shortened]"
@@ -218,13 +218,13 @@ def trim_old_tool_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]
         content = messages[i].get("content")
         if i not in whole and isinstance(content, str) and len(content) > TOOL_RESULT_LIMIT:
             patent = _trim_patent_result(content)
-            result[i] = {**messages[i], "content": patent or content[:TOOL_RESULT_LIMIT] + TRIMMED_MARKER}
+            result[i] = {**messages[i], "content": patent or keep_whole(content, TOOL_RESULT_LIMIT)}
     return result
 
 
 def _trimmed_count(messages: list[dict[str, Any]]) -> int:
     """Tool results in what is sent that carry the 700-char cut (the fallback may shorten or drop some)."""
-    return sum(1 for m in messages if m.get("role") == "tool" and str(m.get("content", "")).endswith(TRIMMED_MARKER))
+    return sum(1 for m in messages if m.get("role") == "tool" and TRIMMED_MARKER in str(m.get("content", "")))
 
 
 def _lost_text_chars(original: list[dict[str, Any]], sent: list[dict[str, Any]],
@@ -387,7 +387,7 @@ def _giving_up_reasoning(messages: list[dict[str, Any]], room: int) -> Iterator[
 
 
 def _cut_results(messages: list[dict[str, Any]], indexes: list[int], room: int,
-                 cut: Callable[[str, int], str] = lambda text, limit: text[:limit] + TRIMMED_MARKER) -> list[dict[str, Any]]:
+                 cut: Callable[[str, int], str] = keep_whole) -> list[dict[str, Any]]:
     """Cut the longest of these results until together they take at most `room` characters."""
     lengths = sorted(_length(messages[i].get("content")) for i in indexes)
     limit, left = 0, room
@@ -404,7 +404,7 @@ def _cut_results(messages: list[dict[str, Any]], indexes: list[int], room: int,
 
 def _without_middle(text: str, limit: int) -> str:
     """A long pasted text keeps its beginning and its end, where the question usually is."""
-    return f"{text[:limit * 2 // 3]}{TRIMMED_MARKER}\n{text[-(limit // 3):]}"
+    return keep_whole(text, limit, middle=True)
 
 
 def fit_local_messages(
@@ -457,7 +457,7 @@ def fit_local_messages(
         return min(MAX_STEP_CHARS, int(max(0, budget - overhead) * len(text) / max(1, count(text))))
 
     def settle(current: list[dict[str, Any]], sizes: dict[str, Any], role: str = "tool",
-               cut: Callable[[str, int], str] = lambda text, limit: text[:limit] + TRIMMED_MARKER,
+               cut: Callable[[str, int], str] = keep_whole,
                ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         question = max((i for i, m in enumerate(current) if m.get("role") == "user"), default=-1)
         for _ in range(16):  # a little at a time: what remains can be denser than the whole was

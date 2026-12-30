@@ -56,3 +56,34 @@ NO_INTERNET = (
     "Nothing on the internet answers: this computer seems to be offline. Tell the user in the first lines that nothing "
     "could be looked up. What you know by heart still helps, said as such; products, prices and links are only to be checked."
 )
+
+
+_CURL = "jarvis_shell can fetch it itself (curl -sL ADDRESS -o file, then pdftotext file - for a PDF, and grep for the part needed)"
+# What can be done instead, by tool and by how the reading ended: said only where another tool really can do the job.
+_OTHER_WAYS: dict[str, dict[str, str]] = {
+    "jarvis_browser_page_read": {
+        "blocked_by_challenge": "The site lets no program read this page. Look for the same content elsewhere with jarvis_web_search.",
+        "browser_unavailable": "The page reader is not available here. " + _CURL + ".",
+        "timeout": "The page did not load in time. " + _CURL + ", with a longer wait.",
+        "error": "The page could not be read. " + _CURL + ".",
+        "dns_resolution_failed": "The host name did not resolve: check the address, or search for the page with jarvis_web_search.",
+    },
+    "jarvis_paper_pdf_read": {
+        "no_open_access_pdf": "No open copy of this paper is known. If you have the address of one, jarvis_browser_page_read or jarvis_shell (curl, pdftotext) reads it.",
+        "no_text_layer": "The PDF is a scan without text. " + _CURL + ", then an OCR tool if one is installed.",
+    },
+    "jarvis_patent_read": {
+        "source_unavailable": "The patent source did not answer. jarvis_browser_page_read can open the page of the patent (patents.google.com/patent/NUMBER).",
+    },
+    "jarvis_web_search": {
+        "unavailable": "The search did not answer. If you know an address, jarvis_browser_page_read opens it.",
+    },
+}
+
+
+def other_way(tool: str, payload: Any) -> str | None:
+    """A sentence on why a technical failure happened and which other tool can do the job, when one can."""
+    if not isinstance(payload, dict):
+        return None
+    ways = _OTHER_WAYS.get(tool.removeprefix("mcp__jarvis__"), {})
+    return ways.get(str(payload.get("status") or payload.get("error") or ""))

@@ -965,7 +965,7 @@ _JARVIS_WEB_SEARCH_TOOL = {
 }
 _JARVIS_BROWSER_PAGE_TOOL = {
     "name": "jarvis_browser_page_read",
-    "description": ("Read a known public HTTPS page or PDF datasheet; continue from next_start. For one or two facts give "
+    "description": ("Read a known public HTTPS page or PDF datasheet; it comes back whole. For one or two facts give "
                     "search_term: only the passages with those words come back. Prefer paper_search for literature."),
     "inputSchema": {
         "type": "object",

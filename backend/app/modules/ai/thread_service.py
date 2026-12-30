@@ -816,7 +816,6 @@ def _run_document_turn(
             ("jarvis.web_search", "mcp__jarvis__jarvis_web_search", local_route_constraints),
             ("jarvis.browser_page_read", "mcp__jarvis__jarvis_browser_page_read", local_route_constraints),
         ]
-        grant_parts: list[str] = []
         for cap_id, tool_name, constraints in extra_specs:
             gid = str(uuid4())
             worker.live_grants[gid] = CapabilityGrantRef(
@@ -826,7 +825,6 @@ def _run_document_turn(
                 issued_at=now, expires_at=now + lifetime,
             )
             allowed_tools.append(tool_name)
-            grant_parts.append(f"{tool_name} grant_id={gid}")
         from zoneinfo import ZoneInfo
 
         local_now_str = now.astimezone(ZoneInfo("Europe/Rome")).strftime("%Y-%m-%d %H:%M %Z")

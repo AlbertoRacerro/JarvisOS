@@ -15,7 +15,6 @@ from app.modules.ai.agent_contracts import StructuredToolCall
 from app.modules.events.service import log_event
 
 MAX_CODE_CHARS = 60_000
-MAX_TEXT_CHARS = 16_000
 MAX_STDERR_CHARS = 1_500
 CALC_RUN_EVENT = "hermes.calc_run"
 _MAIN_SUFFIX = "\n\ndef main(inputs):\n    return None\n"
@@ -62,8 +61,8 @@ def _limit_text(limit: str | None, value: int | None) -> str:
     return f"error: {limit} limit reached ({detail})"
 
 
-_MORE_PRINTED = ("[more was printed than fits here: print the part you need, or run it with jarvis_shell, "
-                 "which keeps the whole output in a file]")
+_MORE_PRINTED = ("[the printout reached the 8 MB the sandbox keeps and the rest was dropped: print the part you need, "
+                 "or run it with jarvis_shell, which keeps the whole output in a file]")
 
 
 def _result_text(record: Any) -> str:
@@ -77,12 +76,12 @@ def _result_text(record: Any) -> str:
         suffix = f"error: {record.classification}"
     if not stdout and not suffix:
         return _NOTHING_PRINTED
-    if not suffix and (len(stdout) > MAX_TEXT_CHARS or getattr(record, "logs_truncated", False)):
+    if not suffix and getattr(record, "logs_truncated", False):
         suffix = _MORE_PRINTED
     if not suffix:
         return stdout
     separator = "\n" if stdout else ""
-    return stdout[:MAX_TEXT_CHARS - len(separator) - len(suffix)] + separator + suffix
+    return stdout + separator + suffix
 
 
 def _log_run(call: StructuredToolCall, workspace_id: str, record: Any) -> None:

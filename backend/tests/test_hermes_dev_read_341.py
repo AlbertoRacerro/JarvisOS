@@ -202,12 +202,11 @@ def test_op_spec_text_success_truncation_and_refusal(tmp_path: Path, monkeypatch
     assert res["truncated"] is False
     assert res["content"] == short_content
 
-    # 2. Long spec truncated to 16,000 chars
+    # 2. A long spec comes whole
     call_long = _make_call({"op": "spec_text", "spec_id": "340"})
     res_long, _ = dispatch_dev_read_tool(call_long, "workspace-test", "err")
     assert res_long is not None
-    assert res_long["truncated"] is True
-    assert len(res_long["content"]) == 16_000
+    assert res_long["truncated"] is False
 
     # 3. Path traversal refusal
     for bad_id in ("../secret", "../../etc/passwd", "341/foo", "341..", "", "a12345", "tool!bar"):

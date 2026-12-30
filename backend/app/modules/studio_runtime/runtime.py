@@ -23,6 +23,7 @@ MAX_SOURCE_BYTES = 65_536
 MAX_REQUEST_BYTES = 131_072
 MAX_RESULT_BYTES = 65_536
 MAX_LOG_BYTES = 16_384
+PYTHON_LOG_BYTES = 8 * 1024 * 1024  # what a script of the local assistant may print: generous, said when reached
 # One table of host-selected profiles (spec 189). These are engineering defaults, not
 # architectural limits; user code and requests can never select a profile or exceed it.
 PROFILES: dict[str, dict[str, int]] = {
@@ -30,7 +31,7 @@ PROFILES: dict[str, dict[str, int]] = {
                     "file_bytes": 131_072, "scratch_bytes": 4 * 1024 * 1024, "artifact_bytes": 0},
     # Scripts the local assistant writes for long calculations: ten minutes; the user's Stop ends a run at once.
     "python": {"wall_seconds": 600, "cpu_seconds": 600, "memory_bytes": 1_073_741_824, "processes": 32,
-               "file_bytes": 131_072, "scratch_bytes": 4 * 1024 * 1024, "artifact_bytes": 0},
+               "file_bytes": 16 * 1024 * 1024, "scratch_bytes": 64 * 1024 * 1024, "artifact_bytes": 0},
     # CPU is four times wall time: the OCCT mesher may use several threads; wall time binds.
     "geometry": {"wall_seconds": 120, "cpu_seconds": 480, "memory_bytes": 4 * 1_073_741_824, "processes": 32,
                  "file_bytes": 64 * 1024 * 1024, "scratch_bytes": 256 * 1024 * 1024,
@@ -171,16 +172,16 @@ def _launch(args: list[str], scratch: Path, limits: AppliedLimits,
                 return process.returncode, True
 
 
-def _log(path: Path) -> tuple[str, bool]:
+def _log(path: Path, limit: int = MAX_LOG_BYTES) -> tuple[str, bool]:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("not a regular file")
-        data = os.read(fd, MAX_LOG_BYTES)
+        data = os.read(fd, limit)
     finally:
         os.close(fd)
-    return data.decode("utf-8", errors="replace"), info.st_size > MAX_LOG_BYTES
+    return data.decode("utf-8", errors="replace"), info.st_size > limit
 
 
 def _result(path: Path) -> Any:
@@ -356,8 +357,9 @@ def run(request: RunRequest, profile: Literal["calculation", "python", "geometry
             record.duration_seconds = time.monotonic() - started
             return record
         try:
-            record.stdout, out_cut = _log(scratch / "stdout.log")
-            record.stderr, err_cut = _log(scratch / "stderr.log")
+            read = PYTHON_LOG_BYTES if profile == "python" else MAX_LOG_BYTES
+            record.stdout, out_cut = _log(scratch / "stdout.log", read)
+            record.stderr, err_cut = _log(scratch / "stderr.log", read)
         except (OSError, ValueError):
             record.classification = "invalid_result"
             record.duration_seconds = time.monotonic() - started

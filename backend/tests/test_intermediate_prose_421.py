@@ -156,7 +156,7 @@ def test_preserved_context_and_explicit_failure(monkeypatch: pytest.MonkeyPatch)
     assert compact_tool_payload({"result": exact}, max_chars=10) != {"result": exact}
     oversized_payload = {"result": exact * 10_000}
     monkeypatch.delenv("JARVISOS_BENCH_PRESERVE_CONTEXT", raising=False)
-    assert tool_payload_for_context(oversized_payload) != oversized_payload
+    assert tool_payload_for_context(oversized_payload) == oversized_payload  # whole: only the window bounds it
     monkeypatch.setenv("JARVISOS_BENCH_PRESERVE_CONTEXT", "1")
     assert tool_payload_for_context(oversized_payload) is oversized_payload
     sent, calls, _db = _relay(monkeypatch, True, messages)

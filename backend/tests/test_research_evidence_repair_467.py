@@ -148,11 +148,10 @@ def test_unverified_provider_reference_is_omitted() -> None:
 def test_truncated_abstract_is_marked_in_evidence_and_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = {"results": [{
         "id": "https://openalex.org/W12345678", "title": "Long abstract",
-        "abstract": "A" * (paper_search_tool.MAX_ABSTRACT_CHARS + 1),
+        "abstract": "A" * (4_000 + 1),
     }]}
     monkeypatch.setattr(paper_search_tool, "_safe_fetch_json", lambda _url, **_kw: payload)
     papers = paper_search_tool.search_openalex("public question")
-    assert papers[0]["abstract_truncated"] is True
     records, _, _ = research_jobs._gather_evidence(
         "workspace", "public question", thread_id=None, include_public_search=True,
         literature_searcher=lambda _ws, _q: [],
@@ -195,7 +194,7 @@ def test_legacy_untraceable_candidate_removed_without_rewriting_history() -> Non
 
 
 def test_legacy_truncation_inferred_from_adapter_boundary() -> None:
-    excerpt = "A" * paper_search_tool.MAX_ABSTRACT_CHARS + "..."
+    excerpt = "A" * 4_000 + "..."
     detail = research_jobs._to_detail({
         "job_id": "res-old", "workspace_id": "workspace", "question": "public question", "status": "completed",
         "evidence_records": [{"evidence_id": "ev-1", "source_id": "doi:10.1000/example",

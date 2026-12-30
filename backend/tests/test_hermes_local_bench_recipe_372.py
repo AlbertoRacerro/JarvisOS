@@ -11,6 +11,7 @@ from app.modules.agents.hermes.message_budget import (
     TRIMMED_MARKER,
     compact_local_messages,
 )
+from app.modules.agents.hermes.oversize import keep_whole
 from app.modules.agents.hermes.supervisor import (
     CONTINUATION_REQUEST,
     RELAY_TOOL_PROTOCOL,
@@ -141,7 +142,7 @@ def test_older_tool_results_are_trimmed_and_the_last_four_kept_whole() -> None:
     tools = [m for m in sent if m["role"] == "tool"]
     originals = [m["content"] for m in messages if m["role"] == "tool"]
     for m, original in zip(tools[:4], originals[:4], strict=True):
-        assert m["content"] == original[:700] + TRIMMED_MARKER
+        assert m["content"] == keep_whole(original, 700) and TRIMMED_MARKER in m["content"]
     assert [m["content"] for m in tools[4:]] == originals[4:]
     assert sent[0] == messages[0] and sent[1] == messages[1]
     assert [m.get("content") for m in sent if m["role"] == "assistant"] == [

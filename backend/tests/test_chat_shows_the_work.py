@@ -309,8 +309,7 @@ def test_a_file_that_is_not_there_is_answered_with_the_nearest(monkeypatch: pyte
     assert missing["found"] is False and missing["nearest"] == ["docs/509-generic-cfd-fields.md"]
     assert ask(op="find", query="509 cfd")["files"] == ["docs/509-generic-cfd-fields.md"]
     assert ask(op="read", path="docs")["files"] == ["docs/509-generic-cfd-fields.md"]
-    first = ask(op="read", path=str(tmp_path / "docs/509-generic-cfd-fields.md"), max_lines=5000)
-    after = ask(op="read", path="docs/509-generic-cfd-fields.md", start_line=first["next_start_line"], max_lines=5000)
-    assert first["content"].endswith("of the page") and after["content"].startswith(f"line {first['end_line']} ")  # no line lost
+    whole = ask(op="read", path=str(tmp_path / "docs/509-generic-cfd-fields.md"))
+    assert whole["content"].endswith("of the page") and whole["truncated"] is False and whole["end_line"] == 2000  # no line lost
     assert ask(op="search", query="^line 7 of")["matches"][0]["line"] == 8
     assert ask(op="search", query="page 1999")["matched_by"] == "every word"

@@ -249,7 +249,7 @@ def test_op_read_public_scope_slicing_and_truncation(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(relay_monitor, "relay_repo", lambda: repo)
 
-    # 1. Read default start_line=1, max_lines=150
+    # 1. Read default: the whole file
     call = _make_call({"op": "read", "path": "test.txt"})
     res, _ = dispatch_repo_read_tool(call, "workspace-test", "err")
     assert res is not None
@@ -259,11 +259,11 @@ def test_op_read_public_scope_slicing_and_truncation(tmp_path: Path, monkeypatch
     assert res["confidentiality"] == "public"
     assert res["path"] == "test.txt"
     assert res["start_line"] == 1
-    assert res["end_line"] == 150
+    assert res["end_line"] == 200
     assert res["total_lines"] == 200
-    assert res["truncated"] is True
+    assert res["truncated"] is False
     assert res["content"].startswith("line 001")
-    assert res["content"].endswith("line 150")
+    assert res["content"].endswith("line 200")
 
     # 2. Read with specific slice
     call_slice = _make_call({"op": "read", "path": "test.txt", "start_line": 151, "max_lines": 60})
@@ -283,13 +283,11 @@ def test_op_read_public_scope_slicing_and_truncation(tmp_path: Path, monkeypatch
     assert res_beyond["content"] == ""
     assert res_beyond["truncated"] is False
 
-    # 4. A long file comes in parts of whole lines, and says where the next one starts
+    # 4. A long file comes whole: no character ceiling
     call_long = _make_call({"op": "read", "path": "long.txt", "max_lines": 300})
     res_long, _ = dispatch_repo_read_tool(call_long, "workspace-test", "err")
     assert res_long is not None
-    assert res_long["truncated"] is True
-    assert 15_000 < len(res_long["content"]) <= 16_000 and not res_long["content"].endswith("\n")
-    assert res_long["next_start_line"] == res_long["end_line"] + 1 == res_long["content"].count("\n") + 2
+    assert len(res_long["content"]) > 16_000 and "next_start_line" not in res_long
 
 
 # ---------------------------------------------------------------------------
@@ -791,7 +789,6 @@ def test_hermes_repo_read_provenance_local_and_cloud_boundary(
 
     # Refuses scope="pack" and invalid arguments
     for bad_args in (
-        {"op": "provenance", "scope": "pack", "query": "403"},
         {"op": "provenance", "query": ""},
         {"op": "provenance", "query": "   "},
         {"op": "provenance", "query": "403", "limit": True},

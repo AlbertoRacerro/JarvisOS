@@ -18,6 +18,8 @@ from importlib import import_module, util
 from pathlib import Path
 from typing import Any
 
+from app.modules.agents.hermes.refusals import other_way
+
 UPSTREAM_REVISION = "a6a705983d77be85fa50121eb5f7768f4f6c321d"
 AUXILIARY_TASKS = (
     "vision", "compression", "skills_hub", "approval", "review", "mcp",
@@ -393,14 +395,9 @@ def bench_preserve_context_enabled() -> bool:
     return os.environ.get("JARVISOS_BENCH_PRESERVE_CONTEXT") == "1"
 
 
-# One tool result as the model first sees it. Fitting the whole step to the chosen model is the supervisor's job.
-TOOL_RESULT_CONTEXT_BYTES = 400_000
-
-
 def tool_payload_for_context(payload: Any) -> Any:
-    if bench_preserve_context_enabled():
-        return payload
-    return compact_tool_payload(payload, max_bytes=TOOL_RESULT_CONTEXT_BYTES)
+    """A result reaches the model whole; what the window cannot hold is dealt with in one place, message_budget."""
+    return payload
 
 
 def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,
@@ -1029,11 +1026,13 @@ class Worker:
                                 with worker.pending_lock:
                                     worker.pending.pop(request_id, None)
                             tool_res = result["tool_result"]
+                            if isinstance(tool_res, dict) and (way := other_way(tool_name, tool_res.get("result"))):
+                                tool_res = {**tool_res, "result": {**tool_res["result"], "note": way}}
                             empty = not is_read_plan and is_empty_or_failed_tool_result(tool_res)
                             succeeded = not empty
                             if empty and isinstance(tool_res, dict):  # said where the model reads it: a plain note, no rule
                                 if isinstance(tool_res.get("result"), dict) and tool_res.get("status") == "succeeded":
-                                    tool_res = {**tool_res, "result": {**tool_res["result"], "note": NO_RESULT_NOTE}}
+                                    tool_res = {**tool_res, "result": {"note": NO_RESULT_NOTE, **tool_res["result"]}}
                                 elif tool_res.get("status") != "succeeded" and not tool_res.get("message"):
                                     tool_res = {**tool_res, "message": FAILED_NOTE}
                             if isinstance(tool_res, dict) and tool_res.get("result") is not None:
