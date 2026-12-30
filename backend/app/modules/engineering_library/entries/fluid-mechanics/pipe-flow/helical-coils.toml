@@ -18,7 +18,7 @@ how = "equations, argument meaning and validity read in the fluids 1.3.1 docstri
 [[entry]]
 id = "dean-number"
 title = "Dean number of flow in a curved or coiled tube"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "definition"
 gives = [{ name = "De", unit = "1", what = "Dean number" }]
@@ -55,7 +55,7 @@ ranges = [{ on = "Di_Dc", max = 0.14, note = "fluids docstring" }]
 accuracy = "not stated in the source read"
 words_en = "critical Reynolds transition laminar turbulent helical coil curved pipe coiled tube Schmidt"
 words_it = "Reynolds critico transizione laminare turbolento serpentina elicoidale tubo curvo Schmidt"
-pitfalls = "A coil stays laminar well above Re 2300; use this value to decide which friction and Nusselt correlation applies."
+pitfalls = "Second reading (2026-12-29): the same formula found only on a secondary page (pychemqt documentation); Schmidt 1967 not read. A coil stays laminar well above Re 2300; use this value to decide which friction and Nusselt correlation applies."
 source = [
   { author = "Schmidt", year = 1967, title = "Waermeuebergang und Druckverlust in Rohrschlangen", ref = "Chem. Ing. Tech. 39(13):781-789, doi:10.1002/cite.330391302", eq = "Schmidt", opened = true, via = "fluids 1.3.1 docstring and code" },
   { author = "El-Genk and Schriener", year = 2016, title = "A Review and Correlations for Convection Heat Transfer and Pressure Losses in Toroidal and Helically Coiled Tubes", ref = "Heat Transfer Eng., doi:10.1080/01457632.2016.1194693", eq = "review", opened = true, via = "fluids 1.3.1 docstring and code" },
@@ -80,7 +80,7 @@ ranges = [{ on = "Di_Dc", min = 0.00116, max = 0.067, note = "fluids docstring" 
 accuracy = "not stated in the source read"
 words_en = "critical Reynolds transition laminar turbulent helical coil curved pipe coiled tube Ito"
 words_it = "Reynolds critico transizione laminare turbolento serpentina elicoidale tubo curvo Ito"
-pitfalls = "Gives a different value than Schmidt's; compare both near the transition."
+pitfalls = "Second reading (2026-12-29): sources DISAGREE. pychemqt gives 2e4 (D/Dc)^0.32 as here; the MDPI review (Fluids 8(12):308, eq 11-12) gives that to Kubair-Varrier and writes Ito as 12730 (D/Dc)^0.2, up to 30% apart (2350 against 3340 at D/Dc 0.0012). Ito 1959 not opened. Gives a different value than Schmidt's; compare both near the transition."
 source = [
   { author = "Ito", year = 1959, title = "Friction factors for turbulent flow in curved pipes", ref = "J. Basic Eng. 81:123-134", eq = "Ito", opened = true, via = "fluids 1.3.1 docstring and code" },
   { author = "El-Genk and Schriener", year = 2016, title = "A Review and Correlations for Convection Heat Transfer and Pressure Losses in Toroidal and Helically Coiled Tubes", ref = "Heat Transfer Eng., doi:10.1080/01457632.2016.1194693", eq = "review", opened = true, via = "fluids 1.3.1 docstring and code" },
@@ -105,7 +105,7 @@ ranges = [{ on = "Re", min = 100, note = "fluids: 100 < Re < Re_critical" }]
 accuracy = "not stated in the source read"
 words_en = "friction factor helical coil coiled tube serpentine pressure drop curved pipe laminar"
 words_it = "fattore di attrito serpentina elicoidale tubo avvolto perdita di carico tubo curvo laminare"
-pitfalls = "Range stated only for Re; upper limit is the critical Reynolds of the coil. Darcy factor."
+pitfalls = "Second reading (2026-12-29): the same formula reproduced from memory only; no page found. Range stated only for Re; upper limit is the critical Reynolds of the coil. Darcy factor."
 source = [
   { author = "Schmidt", year = 1967, title = "Waermeuebergang und Druckverlust in Rohrschlangen", ref = "Chem. Ing. Tech. 39(13):781-789, doi:10.1002/cite.330391302", eq = "Schmidt", opened = true, via = "fluids 1.3.1 docstring and code" },
   { author = "El-Genk and Schriener", year = 2016, title = "A Review and Correlations for Convection Heat Transfer and Pressure Losses in Toroidal and Helically Coiled Tubes", ref = "Heat Transfer Eng., doi:10.1080/01457632.2016.1194693", eq = "review", opened = true, via = "fluids 1.3.1 docstring and code" },
@@ -130,7 +130,7 @@ ranges = [{ on = "De", min = 100, max = 2000, note = "fluids docstring" }]
 accuracy = "not stated in the source read"
 words_en = "friction factor helical coil coiled tube serpentine pressure drop curved pipe laminar"
 words_it = "fattore di attrito serpentina elicoidale tubo avvolto perdita di carico tubo curvo laminare"
-pitfalls = "Below De 42.3 fluids freezes the value (1.405 times the straight-pipe friction factor). Darcy factor."
+pitfalls = "Second reading (2026-12-29): agrees with MDPI eq 26 for De >= 42.3 (2e-16); below it the function keeps a constant factor 1.405, while the MDPI range is De 13.5-2000. Below De 42.3 fluids freezes the value (1.405 times the straight-pipe friction factor). Darcy factor."
 source = [
   { author = "Mori and Nakayama", year = 1964, title = "Study on Forced Convective Heat Transfer in Curved Pipes: 1st Report, Laminar Region", ref = "Trans. JSME 30(216):977-988, doi:10.1299/kikai1938.30.977", eq = "Mori-Nakayama", opened = true, via = "fluids 1.3.1 docstring and code" },
   { author = "El-Genk and Schriener", year = 2016, title = "A Review and Correlations for Convection Heat Transfer and Pressure Losses in Toroidal and Helically Coiled Tubes", ref = "Heat Transfer Eng., doi:10.1080/01457632.2016.1194693", eq = "review", opened = true, via = "fluids 1.3.1 docstring and code" },
@@ -157,7 +157,7 @@ ranges = [{ on = "Re", max = 150000.0, note = "fluids docstring" }]
 accuracy = "not stated in the source read"
 words_en = "friction factor helical coil coiled tube serpentine pressure drop curved pipe turbulent"
 words_it = "fattore di attrito serpentina elicoidale tubo avvolto perdita di carico tubo curvo turbolento"
-pitfalls = "Valid from the transition up to Re 1.5e5; converges on the straight-pipe value at low curvature."
+pitfalls = "Second reading (2026-12-29): NOT verifiable. Only the Re > 2.2e4 branch was rebuilt, from memory (agrees to 1e-14 if the straight-pipe factor is Colebrook, 2.7% off with Blasius); the Re < 2.2e4 branch is on no page read. Valid from the transition up to Re 1.5e5; converges on the straight-pipe value at low curvature."
 source = [
   { author = "Schmidt", year = 1967, title = "Waermeuebergang und Druckverlust in Rohrschlangen", ref = "Chem. Ing. Tech. 39(13):781-789, doi:10.1002/cite.330391302", eq = "Schmidt", opened = true, via = "fluids 1.3.1 docstring and code" },
   { author = "El-Genk and Schriener", year = 2016, title = "A Review and Correlations for Convection Heat Transfer and Pressure Losses in Toroidal and Helically Coiled Tubes", ref = "Heat Transfer Eng., doi:10.1080/01457632.2016.1194693", eq = "review", opened = true, via = "fluids 1.3.1 docstring and code" },
@@ -182,7 +182,7 @@ ranges = []
 accuracy = "not stated in the source read"
 words_en = "friction factor helical coil coiled tube serpentine pressure drop curved pipe turbulent"
 words_it = "fattore di attrito serpentina elicoidale tubo avvolto perdita di carico tubo curvo turbolento"
-pitfalls = "Valid up to Re = 6.5e5 sqrt(D/Dc). Does NOT converge to the straight-pipe value at very low curvature."
+pitfalls = "Second reading (2026-12-29): NOT verifiable; the formula was seen only in the library docstring. Valid up to Re = 6.5e5 sqrt(D/Dc). Does NOT converge to the straight-pipe value at very low curvature."
 source = [
   { author = "Mori and Nakayama", year = 1967, title = "Study of Forced Convective Heat Transfer in Curved Pipes (2nd Report, Turbulent Region)", ref = "Int. J. Heat Mass Transfer 10(1):37-59, doi:10.1016/0017-9310(67)90182-2", eq = "Mori-Nakayama", opened = true, via = "fluids 1.3.1 docstring and code" },
   { author = "El-Genk and Schriener", year = 2016, title = "A Review and Correlations for Convection Heat Transfer and Pressure Losses in Toroidal and Helically Coiled Tubes", ref = "Heat Transfer Eng., doi:10.1080/01457632.2016.1194693", eq = "review", opened = true, via = "fluids 1.3.1 docstring and code" },

@@ -86,11 +86,15 @@ def _spread(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def subjects() -> list[str]:
-    """Titles of the branches that exist (with how many entries each), for the tool description."""
+    """The areas of the library (first level of the tree) with how many entries each, for the tool description.
+
+    Grouped by area, not by branch: the text stays the same size however many branches are added.
+    """
     counts: dict[str, int] = {}
     for entry in registry.load().entries.values():
-        counts[entry["branch_title"]] = counts.get(entry["branch_title"], 0) + 1
-    return [f"{title.lower()} ({n})" for title, n in sorted(counts.items())]
+        area = entry["branch"].split("/")[0].replace("-", " ")
+        counts[area] = counts.get(area, 0) + 1
+    return [f"{area} ({n})" for area, n in sorted(counts.items())]
 
 
 def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = None) -> dict[str, Any]:

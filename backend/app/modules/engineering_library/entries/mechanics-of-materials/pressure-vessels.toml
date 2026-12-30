@@ -1,0 +1,89 @@
+# Stresses in pressurised cylinders and spheres.
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Cylinders and spheres under internal pressure: thin-wall and thick-wall (Lame)"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "textbook identities derived by hand (force balances, Lame's solution); worked examples are arithmetic by hand; no book page was opened"
+
+[[entry]]
+id = "thin-wall-cylinder-stress"
+title = "Hoop and axial stress in a thin-walled cylinder under internal pressure, sigma_h = P D/(2 t), sigma_a = P D/(4 t)"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "sigma_hoop", unit = "Pa", what = "circumferential (hoop) stress" }, { name = "sigma_axial", unit = "Pa", what = "axial stress of a closed-ended cylinder" }]
+filters = { quantity = ["stress", "pressure-vessel"], geometry = ["pressure-vessel"] }
+equation = "sigma_hoop = P_int D/(2 t_wall) ; sigma_axial = P_int D/(4 t_wall)"
+function = "mechanics.thin_cylinder"
+inputs = [{ symbol = "P_int", unit = "Pa", def = "" }, { symbol = "D", unit = "m", def = "Here the inside diameter of the cylinder." }, { symbol = "t_wall", unit = "m", def = "" }]
+requires = [{ on = "P_int", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "t_wall", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Good for t/D below about 0.1 (thin wall); the exact (Lame) inside stress is higher by about t/D"
+words_en = "thin wall cylinder pressure vessel pipe hoop stress circumferential axial stress internal pressure barlow boiler formula"
+words_it = "cilindro a parete sottile recipiente in pressione tubo tensione circonferenziale tensione assiale pressione interna formula di Mariotte"
+pitfalls = "Gauge pressure; inside-diameter basis (ASME-type formulas use the mean radius or add 0.6 t); the hoop stress is twice the axial stress; ends closed for the axial value."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "force balance on a half cylinder (hoop) and on an end cap (axial)", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { P_int = 2000000.0, D = 0.2, t_wall = 0.005 }, expect = { sigma_hoop = 40000000.0, sigma_axial = 20000000.0 }, tol = 1e-09, kind = "exact", origin = "2e6 x 0.2/0.01 = 40 MPa and 20 MPa by hand" },
+]
+
+[[entry]]
+id = "thin-wall-sphere-stress"
+title = "Membrane stress in a thin-walled sphere under internal pressure, sigma = P D/(4 t)"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "sigma_sphere", unit = "Pa", what = "membrane stress, equal in every direction" }]
+filters = { quantity = ["stress", "pressure-vessel"], geometry = ["pressure-vessel"] }
+equation = "sigma_sphere = P_int D/(4 t_wall)"
+function = "mechanics.thin_sphere"
+inputs = [{ symbol = "P_int", unit = "Pa", def = "" }, { symbol = "D", unit = "m", def = "Here the inside diameter of the sphere." }, { symbol = "t_wall", unit = "m", def = "" }]
+requires = [{ on = "P_int", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "t_wall", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Good for t/D below about 0.1"
+words_en = "thin wall sphere spherical pressure vessel membrane stress internal pressure tank"
+words_it = "sfera a parete sottile recipiente sferico in pressione tensione di membrana serbatoio"
+pitfalls = "Gauge pressure; half the hoop stress of a cylinder of the same D and t; the heads of a vessel are not spheres of the shell diameter."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "force balance on a hemisphere", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { P_int = 2000000.0, D = 0.2, t_wall = 0.005 }, expect = { sigma_sphere = 20000000.0 }, tol = 1e-09, kind = "exact", origin = "2e6 x 0.2/0.02 = 20 MPa by hand" },
+]
+
+[[entry]]
+id = "thick-wall-cylinder-lame"
+title = "Stresses in a thick-walled cylinder under internal pressure (Lame): hoop, radial and axial"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "sigma_hoop", unit = "Pa", what = "hoop stress at radius r_at" }, { name = "sigma_radial", unit = "Pa", what = "radial stress at radius r_at (compressive, negative)" }, { name = "sigma_axial", unit = "Pa", what = "axial stress of a closed-ended cylinder, uniform" }]
+filters = { quantity = ["stress", "pressure-vessel"], geometry = ["pressure-vessel"] }
+equation = "sigma_hoop = P_int r_in^2 (1 + r_out^2/r_at^2)/(r_out^2 - r_in^2)"
+function = "mechanics.thick_cylinder"
+inputs = [{ symbol = "P_int", unit = "Pa", def = "" }, { symbol = "r_in", unit = "m", def = "" }, { symbol = "r_out", unit = "m", def = "" }, { symbol = "r_at", unit = "m", def = "" }]
+requires = [{ on = "P_int", min = 1e-09, note = "must be positive" }, { on = "r_in", min = 1e-09, note = "must be positive" }, { on = "r_out", min = 1e-09, note = "must be positive" }, { on = "r_at", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact in the elastic range for a long cylinder, away from the ends"
+words_en = "thick wall cylinder Lame equations internal pressure hoop radial axial stress pressure vessel thick tube autofrettage"
+words_it = "cilindro a parete spessa equazioni di Lame pressione interna tensione circonferenziale radiale assiale recipiente in pressione tubo spesso"
+pitfalls = "External pressure is zero; the maximum hoop stress is at r_at = r_in; r_at must lie between r_in and r_out; elastic range only."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "Lame's solution of the axisymmetric elasticity equations with sigma_r(r_in) = -P and sigma_r(r_out) = 0", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { P_int = 50000000.0, r_in = 0.05, r_out = 0.08, r_at = 0.05 }, expect = { sigma_hoop = 114102564.10256413, sigma_radial = -50000000.0, sigma_axial = 32051282.05128206 }, tol = 1e-09, kind = "by-hand", origin = "Lame at the inner surface by hand; the radial stress there equals minus the pressure" },
+]

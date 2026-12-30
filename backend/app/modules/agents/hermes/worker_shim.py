@@ -1010,7 +1010,7 @@ class Worker:
                             if empty and isinstance(tool_res, dict):  # said where the model reads it: a plain note, no rule
                                 if isinstance(tool_res.get("result"), dict) and tool_res.get("status") == "succeeded":
                                     tool_res = {**tool_res, "result": {**tool_res["result"], "note": NO_RESULT_NOTE}}
-                                elif tool_res.get("status") != "succeeded":
+                                elif tool_res.get("status") != "succeeded" and not tool_res.get("message"):
                                     tool_res = {**tool_res, "message": FAILED_NOTE}
                             if isinstance(tool_res, dict) and tool_res.get("result") is not None:
                                 raw_res_data = tool_res.get("result")

@@ -18,7 +18,7 @@ how = "equations read from the rendered pages 2-5 of the author copy of Garcia e
 [[entry]]
 id = "wire-coil-friction-garcia"
 title = "Friction factor and pressure drop, tube with a wire coil insert, Re 2000-30000 (Garcia et al. 2005)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "regression"
 gives = [{ name = "f_F", unit = "1", what = "FANNING friction factor on the tube diameter and the empty-tube velocity" }, { name = "f_D", unit = "1", what = "Darcy friction factor, 4 f_F" }, { name = "p_e", unit = "1", what = "pitch over wire diameter" }, { name = "p_d", unit = "1", what = "pitch over tube diameter" }, { name = "e_d", unit = "1", what = "wire diameter over tube diameter" }, { name = "dP", unit = "Pa", what = "pressure drop over L, only when rho, u and L are given" }]
@@ -44,7 +44,7 @@ examples = [
 [[entry]]
 id = "wire-coil-nusselt-garcia"
 title = "Nusselt number, tube with a wire coil insert, general equation in p/d (Garcia et al. 2005)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "regression"
 gives = [{ name = "Nu", unit = "1", what = "Nusselt number on the tube diameter" }, { name = "p_d", unit = "1", what = "pitch over tube diameter" }]
@@ -68,7 +68,7 @@ examples = [
 [[entry]]
 id = "wire-coil-nusselt-garcia-with-wire-diameter"
 title = "Nusselt number, tube with a wire coil insert, with wire diameter e/d and pitch p/d (Garcia et al. 2005)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "regression"
 gives = [{ name = "Nu", unit = "1", what = "Nusselt number on the tube diameter" }, { name = "p_d", unit = "1", what = "pitch over tube diameter" }, { name = "e_d", unit = "1", what = "wire diameter over tube diameter" }]

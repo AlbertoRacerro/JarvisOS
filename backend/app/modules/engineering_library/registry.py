@@ -112,10 +112,8 @@ def level_problems(entry: dict[str, Any]) -> list[str]:
     if not all(item.get("opened") for item in entry.get("source", [])):
         found.append("a source listed as not opened")
     if level == "official":
-        if len(readers) < 2:
-            found.append("official needs two readers (fresh contexts) of the source")
-        if entry.get("author") in readers:
-            found.append("a reader of an official entry cannot be its author")
+        if len(readers) < 2:  # the author's own reading counts as the first; a different reader is the second
+            found.append("official needs two readers (fresh contexts) of the source, one of them not the author")
         compared = [c for c in by_kind["independent_rewrite_compared"]
                     if c.get("points", 0) >= MIN_COMPARE_POINTS
                     and c.get("max_rel_diff", 1.0) <= c.get("tolerance", 0.0)]

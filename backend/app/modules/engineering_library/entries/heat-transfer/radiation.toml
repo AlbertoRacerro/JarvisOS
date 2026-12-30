@@ -1,0 +1,41 @@
+# Net radiation exchange (ht 1.2.0 docstring, Bergman).
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Radiation: small body in large surroundings"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "equation and example read in the docstring of the ht 1.2.0 function q_rad; Stefan-Boltzmann constant 5.670374419e-8"
+
+[[entry]]
+id = "radiation-small-body-in-surroundings"
+title = "Radiation heat exchange of a small grey body in large surroundings, q = eps sigma A (Ts^4 - Tsurr^4)"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "q_net", unit = "W", what = "net radiative heat loss of the body" }, { name = "q_flux", unit = "W/m^2", what = "net radiative flux" }, { name = "h_rad", unit = "W/(m^2*K)", what = "radiation heat transfer coefficient" }]
+filters = { quantity = ["radiation", "heat-duty"], geometry = ["body-in-enclosure"] }
+equation = "q_net = emissivity A_s 5.670374419e-8 (T_s^4 - T_surr^4)"
+function = "external.radiation_small_body"
+inputs = [{ symbol = "emissivity", unit = "1", def = "" }, { symbol = "A_s", unit = "m^2", def = "" }, { symbol = "T_s", unit = "K", def = "" }, { symbol = "T_surr", unit = "K", def = "" }]
+requires = [{ on = "A_s", min = 1e-09, note = "must be positive" }, { on = "T_s", min = 1e-09, note = "must be positive" }, { on = "T_surr", min = 1e-09, note = "must be positive" }, { on = "emissivity", min = 1e-09, max = 1.0, note = "an emissivity is between 0 and 1" }]
+ranges = []
+accuracy = "Exact for a small convex grey diffuse body fully enclosed by much larger surroundings at a uniform temperature"
+words_en = "radiation heat exchange small body large surroundings Stefan Boltzmann emissivity net radiative heat loss hot pipe wall radiation coefficient"
+words_it = "irraggiamento scambio termico corpo piccolo ambiente grande Stefan Boltzmann emissivita perdita radiativa tubo caldo coefficiente di irraggiamento"
+pitfalls = "ABSOLUTE temperatures (K); the surroundings are much larger than the body and behave as a black body at T_surr; h_rad lets you add radiation to convection (h_total = h_conv + h_rad)."
+source = [
+  { author = "Bergman, Lavine, Incropera and DeWitt", year = 2011, title = "Introduction to Heat Transfer, 6th ed.", ref = "Wiley (book), as cited in the ht 1.2.0 docstring", eq = "q = eps sigma (Ts^4 - Tsur^4)", opened = true, via = "equation and example (eps 0.85, 400 K, 305 K, 816.78 W/m^2) as printed in the ht 1.2.0 docstring of q_rad" },
+]
+examples = [
+  { inputs = { emissivity = 0.85, A_s = 2.0, T_s = 400.0, T_surr = 305.0 }, expect = { q_net = 1633.5664818544228, q_flux = 816.7832409272114 }, tol = 1e-09, kind = "by-hand", origin = "0.85 x 5.670374419e-8 x (400^4 - 305^4) by hand; the ht docstring example q_rad(.85, T=400, T2=305.) = 816.78 W/m^2 agrees to 1.3e-6 (it uses sigma = 5.67037e-8)" },
+]

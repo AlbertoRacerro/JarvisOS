@@ -199,3 +199,12 @@ def test_no_entry_shows_a_derived_value_of_a_symbol_it_works_out_itself(entry_id
     for note in resolve(example).notes:
         if "worked out" in note:
             assert note.endswith(")") and note.split(" ", 1)[0] in DEFINITIONS
+
+
+def test_a_failure_keeps_everything_it_says() -> None:
+    from app.modules.agents.hermes.tool_result_view import for_the_model
+
+    inner = json.dumps({"status": "failed", "capability_id": "jarvis.python", "error_code": "script_error",
+                        "message": "line 3", "result": {"stderr": "NameError: rho"}})
+    said = for_the_model([{"role": "tool", "name": "mcp__jarvis__jarvis_python", "content": json.dumps({"result": inner})}])
+    assert "script_error line 3" in said[0]["content"] and "NameError: rho" in said[0]["content"]
