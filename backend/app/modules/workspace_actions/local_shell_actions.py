@@ -45,6 +45,7 @@ from app.modules.workspace_actions.undoable_run import (
 
 # cap: inline preview size; complete output is written verbatim to /tmp/jarvis-output/*.txt and its path is returned
 MAX_STDOUT_CHARS = 16_000
+# cap: inline preview size; complete output is written verbatim to /tmp/jarvis-output/*.txt and its path is returned
 MAX_STDERR_CHARS = 8_000
 DEFAULT_TIMEOUT_S = 600
 MAX_TIMEOUT_S = 3600
@@ -201,9 +202,8 @@ def redact_shell_output(text: str, limit: int) -> tuple[str, bool]:
         folder.mkdir(mode=0o700, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=folder, suffix=".txt", delete=False) as whole:
             whole.write(cleaned)
-        # cap: shows head/tail preview inline while linking the complete output file written above
-        cleaned = (f"{cleaned[:limit // 2]}\n… [{len(cleaned) - limit} characters in between: the whole output is in "
-                   f"{whole.name}]\n{cleaned[-(limit - limit // 2):]}")
+        cleaned = (f"{cleaned[:limit // 2]}\n… [{len(cleaned) - limit} characters in between: the whole output is in "  # cap: head/tail preview; full output is in whole.name
+                   f"{whole.name}]\n{cleaned[-(limit - limit // 2):]}")  # cap: head/tail preview; full output is in whole.name
     return cleaned, truncated
 
 
