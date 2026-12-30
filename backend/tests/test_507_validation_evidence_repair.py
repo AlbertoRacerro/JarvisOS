@@ -4,15 +4,40 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import shutil
 import sys
 import types
 from argparse import Namespace
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+_MAIN_ENV_KEYS = (
+    "JARVISOS_DATA_ROOT",
+    "JARVISOS_BLUECAD_TOOL_REGISTRY",
+    "XDG_STATE_HOME",
+    "LOCALAPPDATA",
+    "LANG",
+    "LC_ALL",
+)
+
+
+@contextmanager
+def _isolate_main_env() -> Iterator[None]:
+    """Restore environment keys mutated by ``euler_iate_validation.main()`` on all exits."""
+    saved = {key: os.environ.get(key) for key in _MAIN_ENV_KEYS}
+    try:
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def _load_iate_val():
@@ -513,7 +538,7 @@ def test_main_cli_suite_budget_partial_stop_and_invalid_budget(
 
     # Invalid --suite-budget-s is refused by parser
     monkeypatch.setattr(sys, "argv", ["prog", str(ev_dir), "--registry", str(reg), "--suite-budget-s", "0"])
-    with pytest.raises(SystemExit) as exc_info:
+    with _isolate_main_env(), pytest.raises(SystemExit) as exc_info:
         val.main()
     assert exc_info.value.code != 0
 
@@ -569,7 +594,8 @@ def test_main_cli_suite_budget_partial_stop_and_invalid_budget(
         ["prog", str(ev_dir), "--registry", str(reg), "--suite", "all", "--timeout-s", "15", "--suite-budget-s", "10"],
     )
 
-    rc = val.main()
+    with _isolate_main_env():
+        rc = val.main()
     assert rc == 1
     assert called_c2 == []
     summary = json.loads((ev_dir / "summary.json").read_text(encoding="utf-8"))
@@ -1849,13 +1875,13 @@ def test_main_partial_until_complete_outcome_and_resume_usage_errors(
         module.__dict__.update(members)
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setattr(val, "check_host_memory", lambda *_a: None)
-    for key in ("JARVISOS_DATA_ROOT", "JARVISOS_BLUECAD_TOOL_REGISTRY", "XDG_STATE_HOME", "LOCALAPPDATA",
-                "LANG", "LC_ALL"):
+    for key in _MAIN_ENV_KEYS:
         monkeypatch.setenv(key, "before")
 
     def main(evidence: Path, *extra: str) -> int:
         monkeypatch.setattr(sys, "argv", ["prog", str(evidence), "--registry", str(reg), *extra])
-        return val.main()
+        with _isolate_main_env():
+            return val.main()
 
     seen: dict[str, Any] = {}
     verdict = ["miss"]
@@ -1899,6 +1925,34 @@ def test_main_partial_until_complete_outcome_and_resume_usage_errors(
         assert stopped.value.code == 2, extra
     assert _tree(earlier) == before
     assert not (tmp_path / "old").exists()
+
+
+def test_main_fixtures_do_not_leak_env_keys(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Causal regression: neither val.main() test fixture may leak mutated env keys on exit."""
+    for key in _MAIN_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("JARVISOS_DATA_ROOT", str(tmp_path / "sentinel-data"))
+    monkeypatch.setenv("LANG", "C.UTF-8")
+    before = {key: os.environ.get(key) for key in _MAIN_ENV_KEYS}
+
+    for idx, test_fn in enumerate((
+        test_main_cli_suite_budget_partial_stop_and_invalid_budget,
+        test_main_partial_until_complete_outcome_and_resume_usage_errors,
+    )):
+        case_dir = tmp_path / f"case_{idx}"
+        case_dir.mkdir()
+        with pytest.MonkeyPatch.context() as mp:
+            test_fn(mp, case_dir)
+        after = {key: os.environ.get(key) for key in _MAIN_ENV_KEYS}
+        assert after == before, f"{test_fn.__name__} leaked env keys: {before!r} -> {after!r}"
+
+    # Verify _isolate_main_env restores all keys on exception / SystemExit too.
+    with pytest.raises(RuntimeError, match="boom"):
+        with _isolate_main_env():
+            for key in _MAIN_ENV_KEYS:
+                os.environ[key] = "leaked"
+            raise RuntimeError("boom")
+    assert {key: os.environ.get(key) for key in _MAIN_ENV_KEYS} == before
 
 
 def test_c3_attempt_list_and_only_defaults_can_pass(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
