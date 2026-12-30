@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
@@ -85,6 +86,14 @@ def _case_input_error(contract: PipeStudyContract, case_dir: Path, mesh: MeshExe
         if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
             return f"case input {relative} changed after mesh preparation"
     return None
+
+
+def drop_processor_copies(case_dir: Path) -> None:
+    """Once reconstructPar has put every written time together, the parts are a second copy of the results."""
+    parts = list(case_dir.glob("processor[0-9]*"))
+    if all((case_dir / time.name).is_dir() for part in parts for time in part.iterdir()):
+        for part in parts:
+            shutil.rmtree(part, ignore_errors=True)
 
 
 def _parallel_step(case_dir: Path, tool_id: str, args: list[str], registry_path: Path | None, cancel: Event | None,
@@ -276,6 +285,7 @@ def execute_solver(
                                  registry_path, cancel, on_log, version)
         if refusal is not None:
             return refusal.model_copy(update={"iterations": rows})
+        drop_processor_copies(case_dir)
     kept_stop = user_stopped_kept and max(row.iteration for row in rows) < contract.solver.max_iterations
     passed = False if kept_stop else converged(rows, fields, contract.solver.residual_target, window=CONVERGED_WINDOW)
     return SolverExecution(status="finished", iterations=rows, residual_converged=passed,
