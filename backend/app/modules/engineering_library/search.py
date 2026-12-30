@@ -340,11 +340,10 @@ def match(q: str, *, known_re: float | None = None) -> dict[str, Any]:
         top = max(scores.values())
         floor = max(1.2, 0.45 * top)
         scores = {k: v for k, v in scores.items() if v >= floor}
-        known = [t for t in set(query_tokens) if idx.df.get(t)]
-        if len(known) * 2 <= len(set(query_tokens)) and len(set(query_tokens)) >= 3:
-            # most words of the request are unknown to the library ("melting point of aluminium"): one shared word
-            # ("point") is not an answer
-            scores = {k: v for k, v in scores.items() if len(set(query_tokens) & idx.bags[k]) >= 2}
+        if len(set(query_tokens)) >= 3:
+            # a request of three words or more: an entry that has only one of them ("melting point of aluminium" and
+            # "point", "terminal velocity of a sphere" and "sphere") is not an answer; half of the words are needed
+            scores = {k: v for k, v in scores.items() if 2 * len(set(query_tokens) & idx.bags[k]) >= len(set(query_tokens))}
     if wanted and set(wanted) <= {"regime"} and words:
         # a regime alone ("turbulent") lists nothing by itself: when the request also names something (a method, a
         # person), the regime only narrows the entries that answer those words, as without a regime
