@@ -11,11 +11,12 @@ from pathlib import Path
 import pytest
 
 from app.modules import engineering_library as lib
-from app.modules.engineering_library import equation_check, evaluate, local, registry
+from app.modules.engineering_library import equation_check, evaluate, local, packages, registry
+from app.modules.engineering_library.units import to_unit
 from tests.engineering_library_requests import EXACT_SETS, INSERT_REQUESTS, NEW_AREA_REQUESTS, NOT_IN_LIBRARY, REQUESTS
 
 CATALOG = registry.load()
-ENTRIES = list(CATALOG.entries.values())
+ENTRIES = [e for e in CATALOG.entries.values() if e["level"] != "package"]  # the entries kept and checked in the repository
 REVIEWED_ONLY = CATALOG.entries["helical-critical-re-schmidt"]  # one reader so far, so it never reaches official
 
 
@@ -195,7 +196,8 @@ def test_what_the_request_leaves_out_is_named_with_counts():
 def test_what_the_library_does_not_have_is_said_and_written_to_the_missing_list(tmp_path: Path):
     for request in NOT_IN_LIBRARY:
         answer = lib.find(request, local_dir=tmp_path)
-        assert answer.get("answer") == lib.NOT_IN_LIBRARY, (request, _ids(answer))
+        assert answer.get("answer") in (lib.NOT_IN_LIBRARY, lib.NOTHING_WHOLE), (request, _ids(answer))
+        assert (answer["answer"] == lib.NOTHING_WHOLE) == bool(answer.get("weaker_matches", {}).get("branches"))  # named, not only counted
         assert not answer.get("entries")
     rows = local.missing_list(tmp_path)
     assert len(rows) == len(NOT_IN_LIBRARY)
@@ -204,7 +206,7 @@ def test_what_the_library_does_not_have_is_said_and_written_to_the_missing_list(
 
 def test_a_filter_shows_everything_that_applies_and_nothing_of_other_subjects():
     for request, expected in EXACT_SETS:
-        shown = set(_ids(lib.find(request)))
+        shown = {i for i in _ids(lib.find(request)) if registry.load().entries[i]["level"] != "package"}
         assert shown == expected, (request, shown ^ expected)
 
 
@@ -249,12 +251,15 @@ def test_suggest_is_a_cheap_pointer_that_never_returns_a_body():
     assert lib.suggest("") == {}
 
 
-def test_library_level_functions_are_listed_after_the_curated_entries():
-    answer = lib.find("friction factor turbulent")
-    assert answer["entries"] and answer["library"]
-    assert all(row["level"] == "library" and row["source"] for row in answer["library"])
-    assert all(row["name"].startswith(("fluids.", "ht.")) for row in answer["library"])
-    assert "value" not in answer["library"][0]
+def test_package_functions_are_listed_after_the_curated_entries_and_are_callable():
+    answer = lib.find("helical coil turbulent nusselt")
+    levels = [row["level"] for row in answer["entries"]]
+    assert "package" in levels and levels == sorted(levels, key=lambda level: level == "package")  # packages come last
+    package = next(row for row in answer["entries"] if row["level"] == "package")
+    assert package["id"].startswith(("fluids.", "ht.")) and "value" not in package
+    assert registry.load().entries[package["id"]]["source"]
+    value = lib.calc("fluids.friction.friction_factor_curved", Re=1e5, Di=0.01, Dc=0.2)
+    assert value > 0
 
 
 def test_drafts_are_only_reported_as_already_found(tmp_path: Path):
@@ -274,14 +279,14 @@ def test_a_reported_problem_takes_the_entry_off_the_formula_list(tmp_path: Path)
 def test_browse_names_sub_branches_and_the_planned_empty_ones():
     root = lib.browse("")
     assert {row["name"] for row in root["sub_branches"]} >= {"fluid-mechanics", "heat-transfer"}
-    assert "mass-transfer" in root["planned_empty_branches"]
+    assert root["planned_empty_branches"] == list(registry.PLANNED_BRANCHES)  # a branch with entries is no longer planned
     leaf = lib.browse("heat-transfer/internal-convection/laminar")
     assert {e["id"] for e in leaf["entries"]} >= {"nu-hausen-laminar-entry"}
 
 
 def test_a_function_can_be_called_and_its_source_printed():
     value = lib.calc("nu-dittus-boelter", Re=1e5, Pr=1.2)
-    assert value == pytest.approx(247.40036409449127) and value.warnings == []
+    assert value == pytest.approx(247.40036409449127) and value.warnings == ["heating = 1 assumed"]
     assert "def nu_dittus_boelter" in lib.source("nu-dittus-boelter")
     with pytest.raises(ValueError, match="missing inputs: Pr"):
         lib.calc("nu-dittus-boelter", Re=1e5)
@@ -318,7 +323,7 @@ def test_the_tool_finds_uses_browses_records_and_refuses_bad_arguments(isolated_
     assert dispatch_formulas_tool(_call({"q": "x", "known": {"a": [1]}})) == (None, "invalid_arguments")
     assert dispatch_formulas_tool(_call({"bogus": 1})) == (None, "invalid_arguments")
     missing, _ = dispatch_formulas_tool(_call({"q": "melting point of aluminium"}))
-    assert missing["answer"] == lib.NOT_IN_LIBRARY
+    assert missing["answer"] == lib.NOTHING_WHOLE and missing["missing_recorded"] and missing["weaker_matches"]["branches"]
 
 
 def test_the_tool_is_registered_everywhere_a_tool_must_be():
@@ -426,3 +431,95 @@ def test_the_second_reading_of_the_new_entries_is_recorded_only_where_the_source
     for weak in ("k-bend-rounded-crane", "ft-crane-fully-turbulent-friction-factor", "k-sudden-contraction",
                  "blend-time-turbulent", "power-number-turbulent-rushton", "k-entrance-sharp"):
         assert CATALOG.entries[weak]["level"] == "reviewed", weak
+
+
+def test_a_speed_in_turns_is_never_read_as_an_angular_speed():
+    power = {"Np": 5, "rho": 1000, "Di": 0.3}
+    for speed in ("150 rpm", "2.5 1/s", "2.5 rev/s", 2.5, "15.707963267948966 rad/s", "2.5 Hz"):
+        assert lib.calc("impeller-power-from-power-number", N=speed, **power) == pytest.approx(189.84, rel=1e-3), speed
+    assert lib.calc("fluids.mixing.Power_number" if "fluids.mixing.Power_number" in CATALOG.entries else "fluids.core.Power_number",
+                    P="180 W", L=0.01, N="150 rpm", rho=800.0) == pytest.approx(180 / (800 * 2.5**3 * 0.01**5), rel=1e-6)
+
+
+def test_a_temperature_difference_is_not_an_absolute_temperature():
+    water = dict(rhol=957.854, rhog=0.595593, mul=2.79e-4, kl=0.680, Cpl=4217, Hvap=2.257e6, sigma=0.0589, Csf=0.011, n=1.26)
+    assert lib.calc("ht.boiling_nucleic.Rohsenow", Te="4.9 °C", **water) == pytest.approx(lib.calc("ht.boiling_nucleic.Rohsenow", Te=4.9, **water))
+    assert to_unit("9 degF", "K", difference=True) == pytest.approx(5.0)
+    assert to_unit("20 °C", "K") == pytest.approx(293.15)
+
+
+def test_a_small_positive_value_is_possible_and_zero_is_not():
+    assert lib.calc("schmidt-number", nu=1e-6, D_diff=6.7e-10) == pytest.approx(1492.5, rel=1e-3)
+    with pytest.raises(ValueError, match="must be positive"):
+        lib.calc("schmidt-number", nu=1e-6, D_diff=0.0)
+
+
+def test_the_printed_call_of_a_package_function_gives_the_calculated_result():
+    known = {"V": "0.5 m/s", "L": "2 mm", "rho": 1000, "sigma": "0.072 N/m"}
+    shown = lib.use("fluids.core.Weber", known)
+    scope: dict = {"lib": lib}
+    printed = shown["call"].replace("import engineering_library as lib\n", "")
+    assert eval(printed, scope) == pytest.approx(next(iter(shown["result"]["value"].values())), rel=1e-5)  # noqa: S307 - our own text
+    for value in known.values():
+        assert repr(value) in shown["call"]
+
+
+def test_defaults_misnamed_inputs_and_unchecked_ranges_are_said():
+    bed = dict(dp=8e-4, voidage=0.4, vs=1e-3, rho=1e3, mu=1e-3)
+    value = lib.calc("fluids.packed_bed.Ergun", H="2 m", **bed)
+    said = " | ".join(value.warnings)
+    assert "L = 1" in said and "H was given but this function does not use it" in said and "range not checked" in said
+    result = lib.use("fluids.packed_bed.Ergun", {"H": "2 m", **bed})["result"]
+    assert result["not_used"] == ["H"] and result["assumed"] and result["range_checked"] is False
+    assert lib.calc("nu-gnielinski", Re=5e4, Pr=7).warnings == ["eD = 0 assumed"]  # a smooth pipe: said, not hidden
+
+
+def test_flags_are_read_as_true_or_false():
+    case = dict(Thi=100.0, Tho=60.0, Tci=30.0, Tco=40.2)
+    parallel = lib.calc("ht.core.LMTD", counterflow=False, **case)
+    assert parallel == pytest.approx(39.75, abs=0.01)
+    assert lib.calc("ht.core.LMTD", counterflow="no", **case) == parallel != lib.calc("ht.core.LMTD", **case)
+    with pytest.raises(ValueError, match="true or false"):
+        lib.calc("ht.core.LMTD", counterflow="maybe", **case)
+
+
+def test_a_function_that_solves_for_what_is_left_out():
+    entry = CATALOG.entries["fluids.compressible.Weymouth"]
+    case = dict(entry["examples"][0]["inputs"])
+    flow = lib.calc(entry["id"], **case)
+    assert flow == pytest.approx(entry["examples"][0]["expect"]["Q"])
+    diameter = case.pop("D")
+    assert lib.calc(entry["id"], Q=float(flow), **case) == pytest.approx(diameter, rel=1e-6)
+    with pytest.raises(ValueError, match="all but one"):
+        lib.calc(entry["id"], **case)
+
+
+def test_the_search_does_not_say_missing_when_something_is_there():
+    for words, wanted in {"void fraction bubble column": "voidage", "ebollizione nucleata": "boiling_nucleic", "Weymouth": "Weymouth",
+                          "LMTD scambiatore controcorrente": "ht.core.LMTD",
+                          "coefficiente di scambio termico ebollizione nucleata": "boiling_nucleic"}.items():
+        answer = lib.find(words)
+        assert wanted in str(answer), words
+        assert "does not have" not in answer.get("answer", "") and not answer.get("too_broad", "").startswith("0 "), words
+        assert not answer["request"]["typos_fixed"], words
+    assert not lib.find("drift flux")["request"]["typos_fixed"]  # a word only a docstring uses is not a typing mistake
+
+
+def test_units_the_docstrings_print_wrong_are_corrected():
+    entry = CATALOG.entries["ht.boiling_nucleic.h_nucleic"]
+    assert next(i["unit"] for i in entry["inputs"] if i["symbol"] == "Tsat") == "K" and entry["gives"][0]["unit"] == "W/m^2/K"
+    for (name, _), unit in packages.UNIT_FIXES.items():  # a fix for a function that is gone or renamed is stale
+        assert any(e["id"].endswith(f".{name}") and unit in str(e["inputs"]) + str(e["gives"]) for e in CATALOG.entries.values()), name
+
+
+def test_a_value_that_cannot_be_read_is_not_called_missing():
+    with pytest.raises(ValueError, match="cannot read '150 bananas'"):
+        lib.calc("impeller-power-from-power-number", N="150 bananas", Np=5, rho=1000, Di=0.3)
+
+
+def test_the_tool_takes_a_flag():
+    from app.modules.agents.hermes.formulas_tool import dispatch_formulas_tool
+
+    case = {"Thi": 100.0, "Tho": 60.0, "Tci": 30.0, "Tco": 40.2, "counterflow": False}
+    answer, code = dispatch_formulas_tool(_call({"id": "ht.core.LMTD", "known": case}))
+    assert code == "" and next(iter(answer["result"]["value"].values())) == pytest.approx(39.75, abs=0.01)

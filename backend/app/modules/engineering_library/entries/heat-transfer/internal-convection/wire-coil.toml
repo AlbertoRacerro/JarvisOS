@@ -26,7 +26,7 @@ filters = { quantity = ["friction-factor", "pressure-drop"], geometry = ["wire-c
 equation = "f_F = 9.35 (p_coil/e_wire)^(-1.16) Re^(-0.217)"
 function = "inserts.wire_coil_friction"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "p_coil", unit = "1", def = "" }, { symbol = "e_wire", unit = "1", def = "" }, { symbol = "rho", unit = "1", def = "", optional = true }, { symbol = "u", unit = "1", def = "", optional = true }, { symbol = "L", unit = "1", def = "", optional = true }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "p_coil", min = 1e-09, note = "must be positive" }, { on = "e_wire", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "p_coil", above = 0.0, note = "must be positive" }, { on = "e_wire", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Re", min = 2000, max = 30000, note = "stated range of eq 2 (8% on 95% of the data); 30000-80000 over-predicts up to 15%" }, { on = "p_e", min = 13.9, max = 33.4, note = "from the tested wires W01-W06 (Fig. 5 legend)" }, { on = "p_d", min = 1.17, max = 2.68, note = "stated" }, { on = "e_d", min = 0.0744, max = 0.1011, note = "Fig. 5-6 legends (the text prints 0.75 to 0.1, a misprint)" }]
 accuracy = "8% for 95% of the data for Re 2000-30000 (stated)"
 words_en = "friction factor pressure drop wire coil insert helical wire spring turbulent tube Garcia pitch wire diameter"
@@ -52,7 +52,7 @@ filters = { quantity = ["nusselt"], geometry = ["wire-coil"], regime = ["turbule
 equation = "Nu = 0.132 (p_coil/D)^(-0.372) Re^0.72 Pr^0.37"
 function = "inserts.wire_coil_nusselt"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "p_coil", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "p_coil", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "Pr", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "p_coil", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Re", min = 3000, note = "NOT stated for the equation: the text puts the Re^0.72 Pr^0.37 dependence above about Re 3000; the tests covered Re 80-90000" }, { on = "Pr", min = 2.8, max = 160, note = "range of the tests (stated)" }, { on = "p_d", min = 1.17, max = 2.68, note = "tested geometry (stated)" }]
 accuracy = "9% for 95% of the experimental data (stated)"
 words_en = "Nusselt wire coil insert helical wire spring heat transfer tube Garcia pitch Prandtl turbulent transition"
@@ -76,7 +76,7 @@ filters = { quantity = ["nusselt"], geometry = ["wire-coil"], regime = ["turbule
 equation = "Nu = 0.303 (e_wire/D)^0.12 (p_coil/D)^(-0.377) Re^0.72 Pr^0.37"
 function = "inserts.wire_coil_nusselt_with_wire"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "p_coil", unit = "1", def = "" }, { symbol = "e_wire", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "p_coil", min = 1e-09, note = "must be positive" }, { on = "e_wire", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "Pr", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "p_coil", above = 0.0, note = "must be positive" }, { on = "e_wire", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Re", min = 3000, note = "NOT stated for the equation (see the general equation)" }, { on = "Pr", min = 2.8, max = 160, note = "range of the tests (stated)" }, { on = "p_d", min = 1.17, max = 2.68, note = "stated" }, { on = "e_d", min = 0.0744, max = 0.1011, note = "legends of Fig. 5-6" }]
 accuracy = "not stated for this form; the general equation (p/d only) is 9% for 95% of the data"
 words_en = "Nusselt wire coil insert helical wire spring heat transfer tube Garcia wire diameter pitch Prandtl"

@@ -27,7 +27,7 @@ filters = { quantity = ["friction-factor", "pressure-drop"], geometry = ["circul
 equation = "f_D = 64 / Re"
 function = "pipe.darcy_laminar"
 inputs = [{ symbol = "Re", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-9, note = "Re must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "Re must be positive" }]
 ranges = [{ on = "Re", max = 2040, note = "laminar; fluids notes it holds below Re 2040" }]
 accuracy = "Theory; fluids cites McKeon et al. 2004 for a mean deviation of about 4% from Re = 10 up"
 words_en = "friction factor laminar pipe Hagen Poiseuille 64/Re Darcy low Reynolds viscous flow pressure drop"
@@ -52,7 +52,7 @@ equation_check = "reader"
 equation_check_note = "implicit in f_D"
 function = "pipe.colebrook"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "eD", unit = "1", def = "", default = 0.0 }]
-requires = [{ on = "Re", min = 1e-9, note = "Re must be positive" }, { on = "eD", min = 0.0, note = "roughness cannot be negative" }]
+requires = [{ on = "Re", above = 0.0, note = "Re must be positive" }, { on = "eD", min = 0.0, note = "roughness cannot be negative" }]
 ranges = [{ on = "Re", min = 4000, note = "turbulent; transitional 2100-4000 is uncertain" }, { on = "eD", max = 0.05, note = "Moody chart range" }]
 accuracy = "Implicit equation solved exactly by fluids (numerical agreement 1e-5 or better); the equation itself is a fit of pipe data, scatter of several % is normal"
 words_en = "friction factor turbulent rough pipe Colebrook White Moody roughness commercial steel Reynolds relative roughness implicit"
@@ -72,7 +72,7 @@ filters = { quantity = ["friction-factor", "pressure-drop"], geometry = ["circul
 equation = "f_D = 1 / (-1.8 log10( (eD/3.7)^1.11 + 6.9/Re ))^2"
 function = "pipe.haaland"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "eD", unit = "1", def = "", default = 0.0 }]
-requires = [{ on = "Re", min = 1e-9, note = "Re must be positive" }, { on = "eD", min = 0.0, note = "roughness cannot be negative" }]
+requires = [{ on = "Re", above = 0.0, note = "Re must be positive" }, { on = "eD", min = 0.0, note = "roughness cannot be negative" }]
 ranges = [{ on = "Re", min = 4000, max = 1e8, note = "range given in fluids" }, { on = "eD", min = 1e-6, max = 0.05, note = "range given in fluids" }]
 accuracy = "Explicit fit; Winning and Coole 2013 compare it with Colebrook (not opened); not stated here"
 words_en = "friction factor explicit Haaland turbulent rough pipe approximation Colebrook no iteration"
@@ -92,7 +92,7 @@ filters = { quantity = ["friction-factor", "pressure-drop"], geometry = ["circul
 equation = "f_D = 4 / (-4 log10( (6.97/Re)^0.9 + eD/3.7 ))^2"
 function = "pipe.swamee_jain"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "eD", unit = "1", def = "", default = 0.0 }]
-requires = [{ on = "Re", min = 1e-9, note = "Re must be positive" }, { on = "eD", min = 0.0, note = "roughness cannot be negative" }]
+requires = [{ on = "Re", above = 0.0, note = "Re must be positive" }, { on = "eD", min = 0.0, note = "roughness cannot be negative" }]
 ranges = [{ on = "Re", min = 5000, max = 1e8, note = "range given in fluids" }, { on = "eD", min = 1e-6, max = 0.05, note = "range given in fluids" }]
 accuracy = "not stated in the source read"
 words_en = "friction factor explicit Swamee Jain turbulent rough pipe approximation water supply"
@@ -112,7 +112,7 @@ filters = { quantity = ["friction-factor", "pressure-drop"], geometry = ["circul
 equation = "f_D = 0.3164 / Re^0.25"
 function = "pipe.blasius"
 inputs = [{ symbol = "Re", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-9, note = "Re must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "Re must be positive" }]
 ranges = [{ on = "Re", min = 4000, max = 1e5, note = "Rohde: 4e3 < Re < 1e5 (fluids: 3000 < Re < 200000)" }]
 accuracy = "not stated"
 words_en = "friction factor smooth pipe Blasius turbulent power law 0.316 Reynolds 0.25 plastic glass hydraulically smooth"
@@ -135,13 +135,13 @@ filters = { quantity = ["friction-factor", "pressure-drop"], geometry = ["circul
 equation = "f_D = 0.184 / Re^0.2"
 function = "pipe.mcadams"
 inputs = [{ symbol = "Re", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-9, note = "Re must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "Re must be positive" }]
 ranges = [{ on = "Re", min = 1e4, max = 1e6, note = "Rohde: 1e4 < Re < 1e6" }]
 accuracy = "not stated"
 words_en = "friction factor smooth pipe McAdams turbulent 0.184 Reynolds 0.2 power law"
 words_it = "fattore di attrito tubo liscio McAdams turbolento 0.184 Reynolds 0.2 legge di potenza"
 pitfalls = "Smooth pipes only; Darcy factor (Rohde's 4f)."
-source = [{ author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN, doi:10.59490/mt.248, PDF p.12, table Flow", eq = "4f = 0.184 Re^-0.20, 1e4 < Re < 1e6", opened = true, via = "rendered page read by eye" }]
+source = [{ author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN, doi:10.59490/mt.248, PDF p.12, table Flow", eq = "4f = 0.184 Re^-0.20, 1e4 < Re < 1e6", opened = true, via = "rendered page read by eye" }, { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 12 (printed 7)", eq = "4f = 0.184 Re^(-0.20), 1e4 < Re < 1e6", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" }]
 examples = [{ inputs = { Re = 100000 }, expect = { f_D = 0.0184 }, tol = 1e-9, kind = "exact", origin = "0.184 * (1e5)^-0.2 = 0.184 * 0.1 by hand" }]
 
 [[entry]]
@@ -157,7 +157,7 @@ equation_check = "reader"
 equation_check_note = "implicit in f_D"
 function = "pipe.prandtl_karman"
 inputs = [{ symbol = "Re", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-9, note = "Re must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "Re must be positive" }]
 ranges = [{ on = "Re", min = 4000, note = "turbulent smooth pipe" }]
 accuracy = "not stated"
 words_en = "friction factor smooth pipe Prandtl von Karman Nikuradse turbulent very high Reynolds implicit"
@@ -179,7 +179,7 @@ equation_check = "reader"
 equation_check_note = "piecewise and implicit"
 function = "pipe.friction_any_regime"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "eD", unit = "1", def = "", default = 0.0 }]
-requires = [{ on = "Re", min = 1e-9, note = "Re must be positive" }, { on = "eD", min = 0.0, note = "roughness cannot be negative" }]
+requires = [{ on = "Re", above = 0.0, note = "Re must be positive" }, { on = "eD", min = 0.0, note = "roughness cannot be negative" }]
 ranges = [{ on = "eD", max = 0.05, note = "Moody chart range" }]
 accuracy = "The transition 2040-4000 is not described physically; treat results there as a range"
 words_en = "friction factor any regime laminar turbulent automatic Darcy Moody pipe general use default"
@@ -211,11 +211,11 @@ inputs = [
   { symbol = "rho", unit = "kg/m^3", def = "" }, { symbol = "u", unit = "m/s", def = "" }, { symbol = "D", unit = "m", def = "" },
   { symbol = "L", unit = "m", def = "" }, { symbol = "mu", unit = "Pa*s", def = "" }, { symbol = "eps", unit = "m", def = "", default = 0.0 },
 ]
-requires = [{ on = "D", min = 1e-9, note = "diameter must be positive" }, { on = "L", min = 0.0, note = "length cannot be negative" }, { on = "mu", min = 1e-12, note = "viscosity must be positive" }, { on = "u", min = 1e-12, note = "velocity must be positive" }]
+requires = [{ on = "D", above = 0.0, note = "diameter must be positive" }, { on = "L", min = 0.0, note = "length cannot be negative" }, { on = "mu", above = 0.0, note = "viscosity must be positive" }, { on = "u", above = 0.0, note = "velocity must be positive" }]
 ranges = [{ on = "Re", max = 2040, note = "laminar part is reliable below this" }, { on = "L_D", min = 10, note = "very short pipes are dominated by entrance effects" }]
 accuracy = "Friction part only; add minor losses (loss coefficients) and elevation separately. Turbulent roughness scatter is several %"
 words_en = "pressure drop straight pipe tube Darcy Weisbach friction head loss flow rate length diameter water pump"
 words_it = "perdita di carico tubo rettilineo Darcy Weisbach attrito portata lunghezza diametro acqua pompa caduta di pressione"
 pitfalls = "u is the mean velocity in the inside diameter (Q/(pi D^2/4)); roughness eps defaults to 0; nominal sizes are not inside diameters; no fittings, no height difference."
-source = [{ author = "Crane Co.", year = 2009, title = "Flow of Fluids Through Valves, Fittings, and Pipe", ref = "Technical Paper 410 (book)", eq = "Darcy-Weisbach", opened = true, via = "named in the fluids 1.3.1 docstring of one_phase_dP; the formula is the definition of the Darcy factor" }]
+source = [{ author = "Crane Co.", year = 2009, title = "Flow of Fluids Through Valves, Fittings, and Pipe", ref = "Technical Paper 410 (book)", eq = "Darcy-Weisbach", opened = true, via = "named in the fluids 1.3.1 docstring of one_phase_dP; the formula is the definition of the Darcy factor" }, { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF pages 21, 22 (printed 16, 17)", eq = "dp = 4 f (L/D_h) rho <v>^2/2 with the Fanning factor f", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" }]
 examples = [{ inputs = { rho = 1000.0, u = 0.1, D = 0.01, L = 1.0, mu = 1e-3 }, expect = { Re = 1000.0, f_D = 0.064, dP = 32.0 }, tol = 1e-9, kind = "exact", origin = "Re = 1000*0.1*0.01/1e-3 = 1000; f = 64/1000; dP = 0.064*100*1000*0.01/2 = 32 Pa, by hand" }]

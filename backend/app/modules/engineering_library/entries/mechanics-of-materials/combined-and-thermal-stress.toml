@@ -73,7 +73,7 @@ filters = { quantity = ["stress", "thermal-stress"], geometry = ["solid"] }
 equation = "sigma_th = -E alpha_exp dT_th"
 function = "mechanics.thermal_stress"
 inputs = [{ symbol = "E", unit = "Pa", def = "" }, { symbol = "alpha_exp", unit = "1/K", def = "" }, { symbol = "dT_th", unit = "K", def = "" }]
-requires = [{ on = "E", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "E", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact for a fully rigid restraint and uniform temperature, elastic range"
 words_en = "thermal stress restrained bar constrained expansion fixed ends heating compression E alpha delta T"
@@ -97,7 +97,7 @@ filters = { quantity = ["thermal-stress"], geometry = ["solid"] }
 equation = "dL_th = alpha_exp Lb dT_th"
 function = "mechanics.thermal_expansion"
 inputs = [{ symbol = "alpha_exp", unit = "1/K", def = "" }, { symbol = "Lb", unit = "m", def = "Here the length of the bar." }, { symbol = "dT_th", unit = "K", def = "" }]
-requires = [{ on = "Lb", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Lb", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact for small strains and a constant alpha"
 words_en = "thermal expansion bar pipe length change heating alpha delta T free expansion"

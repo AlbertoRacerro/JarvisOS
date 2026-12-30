@@ -170,6 +170,9 @@ def test_the_printed_call_runs_as_printed_with_every_input_by_name(entry_id: str
     call_text = lib.use(entry_id)["call"]
     for item in registry.load().entries[entry_id]["inputs"]:
         assert item["symbol"] in call_text
+    if "still needed:" in call_text:  # a package function whose documentation has no example: there are no values to print
+        assert registry.load().entries[entry_id]["level"] == "package" and not registry.load().entries[entry_id]["examples"][0]["inputs"]
+        return
     monkeypatch.setitem(sys.modules, "engineering_library", lib)
     namespace: dict[str, Any] = {}
     exec(call_text + "\nresult = lib.calc.__name__", namespace)  # noqa: S102 - the point is to run it

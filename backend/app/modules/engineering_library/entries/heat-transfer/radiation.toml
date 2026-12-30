@@ -27,7 +27,7 @@ filters = { quantity = ["radiation", "heat-duty"], geometry = ["body-in-enclosur
 equation = "q_net = emissivity A_s 5.670374419e-8 (T_s^4 - T_surr^4)"
 function = "external.radiation_small_body"
 inputs = [{ symbol = "emissivity", unit = "1", def = "" }, { symbol = "A_s", unit = "m^2", def = "" }, { symbol = "T_s", unit = "K", def = "" }, { symbol = "T_surr", unit = "K", def = "" }]
-requires = [{ on = "A_s", min = 1e-09, note = "must be positive" }, { on = "T_s", min = 1e-09, note = "must be positive" }, { on = "T_surr", min = 1e-09, note = "must be positive" }, { on = "emissivity", min = 1e-09, max = 1.0, note = "an emissivity is between 0 and 1" }]
+requires = [{ on = "A_s", above = 0.0, note = "must be positive" }, { on = "T_s", above = 0.0, note = "must be positive" }, { on = "T_surr", above = 0.0, note = "must be positive" }, { on = "emissivity", above = 0.0, max = 1.0, note = "an emissivity is between 0 and 1" }]
 ranges = []
 accuracy = "Exact for a small convex grey diffuse body fully enclosed by much larger surroundings at a uniform temperature"
 words_en = "radiation heat exchange small body large surroundings Stefan Boltzmann emissivity net radiative heat loss hot pipe wall radiation coefficient"

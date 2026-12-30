@@ -26,7 +26,7 @@ filters = { quantity = ["fin-efficiency"], geometry = ["fin"], regime = ["any"] 
 equation = "eta = tanh(m L_fin)/(m L_fin) ; m = sqrt(2 h / (k_s t_fin))"
 function = "inserts.fin_efficiency_strip"
 inputs = [{ symbol = "h", unit = "1", def = "" }, { symbol = "k_s", unit = "1", def = "" }, { symbol = "t_fin", unit = "1", def = "" }, { symbol = "L_fin", unit = "1", def = "" }]
-requires = [{ on = "h", min = 1e-09, note = "must be positive" }, { on = "k_s", min = 1e-09, note = "must be positive" }, { on = "t_fin", min = 1e-09, note = "must be positive" }, { on = "L_fin", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "h", above = 0.0, note = "must be positive" }, { on = "k_s", above = 0.0, note = "must be positive" }, { on = "t_fin", above = 0.0, note = "must be positive" }, { on = "L_fin", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact for the stated assumptions"
 words_en = "fin efficiency thin strip plate fin extended surface conduction convection adiabatic tip tanh"

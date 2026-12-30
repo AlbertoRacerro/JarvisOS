@@ -635,3 +635,273 @@ def = "Product Re Pr of the same flow."
 symbol = "H_over_T"
 unit = "1"
 def = "Liquid height divided by the vessel diameter."
+
+[[variable]]
+symbol = "A1"
+unit = "1"
+def = "Bend factor A1 read from a chart of the source as a function of the bend angle."
+
+[[variable]]
+symbol = "A_1"
+unit = "m^2"
+def = "Area of the radiating surface 1."
+
+[[variable]]
+symbol = "A_2"
+unit = "m^2"
+def = "Area of the surface 2."
+
+[[variable]]
+symbol = "A_or"
+unit = "1"
+def = "Orifice factor A read from a chart of the source as a function of Re."
+
+[[variable]]
+symbol = "A_perp"
+unit = "m^2"
+def = "Cross-sectional area of the body seen by the flow."
+
+[[variable]]
+symbol = "B1"
+unit = "1"
+def = "Bend factor B1 read from a chart of the source as a function of R0/Dh."
+
+[[variable]]
+symbol = "B_duct"
+unit = "m"
+def = "Height of a rectangular duct."
+
+[[variable]]
+symbol = "C1"
+unit = "1"
+def = "Bend factor C1: 1 for a round duct, read from a chart as a function of a0/b0 for a rectangular one."
+
+[[variable]]
+symbol = "C_D"
+unit = "1"
+def = "Drag coefficient of the body (read from a chart or table, or from a correlation)."
+
+[[variable]]
+symbol = "D_1"
+unit = "m"
+def = "Inner diameter of an annulus (or diameter of the inner body)."
+
+[[variable]]
+symbol = "D_2"
+unit = "m"
+def = "Outer diameter of an annulus."
+
+[[variable]]
+symbol = "D_diff"
+unit = "m^2/s"
+def = "Diffusion coefficient of the species in the fluid."
+
+[[variable]]
+symbol = "D_g"
+unit = "m"
+def = "Diameter of the cylinder, circle, sphere or round pipe in a geometry formula."
+
+[[variable]]
+symbol = "D_h"
+unit = "m"
+def = "Hydraulic diameter 4 A/S of the duct."
+
+[[variable]]
+symbol = "F_12"
+unit = "1"
+def = "Form (view) factor from surface 1 to surface 2: the fraction of the radiation leaving 1 that reaches 2."
+
+[[variable]]
+symbol = "Gz_inv"
+unit = "1"
+def = "INVERSE Graetz number as the transport phenomena data book prints it: a x/(D^2 u) = x/(D Re Pr) at the distance x from the start of heating (small values mean a developing flow). Not the registry Gz."
+
+[[variable]]
+symbol = "Gz_m_inv"
+unit = "1"
+def = "Inverse Graetz number of mass transfer: x/(D Re Sc) at the distance x from the start of the mass transfer."
+
+[[variable]]
+symbol = "H_fill"
+unit = "m"
+def = "Depth of the liquid in a partially filled round pipe."
+
+[[variable]]
+symbol = "H_g"
+unit = "m"
+def = "Height (length) of the cylinder or tube in a geometry formula."
+
+[[variable]]
+symbol = "K_phi"
+unit = "1"
+def = "Orifice term K_phi read from a chart of the source as a function of Re and F0/F1."
+
+[[variable]]
+symbol = "K_prime"
+unit = "1"
+def = "Factor K' of a contraction read from a table of the source as a function of angle and length."
+
+[[variable]]
+symbol = "Le"
+unit = "1"
+def = "Lewis number a_th/D_diff (thermal diffusivity over diffusion coefficient)."
+
+[[variable]]
+symbol = "Q1_Q3"
+unit = "1"
+def = "Flow rate of branch 1 over that of branch 3 in a T-junction."
+
+[[variable]]
+symbol = "Q2_Q3"
+unit = "1"
+def = "Flow rate of branch 2 over that of branch 3 in a T-junction."
+
+[[variable]]
+symbol = "Ra_m"
+unit = "1"
+def = "Rayleigh number of mass transfer, Gr Sc with the solutal buoyancy, built on the length the entry names."
+
+[[variable]]
+symbol = "Sc"
+unit = "1"
+def = "Schmidt number nu/D_diff of the species in the fluid."
+
+[[variable]]
+symbol = "W_duct"
+unit = "m"
+def = "Width of a rectangular duct."
+
+[[variable]]
+symbol = "a_th"
+unit = "m^2/s"
+def = "Thermal diffusivity lambda/(rho cp) of the material."
+
+[[variable]]
+symbol = "beta_01"
+unit = "1"
+def = "Area ratio F0/F1: the small (orifice, outlet or contraction) area over the inlet area."
+
+[[variable]]
+symbol = "beta_02"
+unit = "1"
+def = "Area ratio F0/F2: the orifice area over the outlet area."
+
+[[variable]]
+symbol = "conc_1"
+unit = "mol/m^3"
+def = "Concentration of the species at the inlet 1 (any one concentration unit, the same at 2; the result is in that unit per second)."
+
+[[variable]]
+symbol = "conc_2"
+unit = "mol/m^3"
+def = "Concentration of the species at the outlet 2."
+
+[[variable]]
+symbol = "d_g"
+unit = "m"
+def = "Inner diameter of a tube in a geometry formula."
+
+[[variable]]
+symbol = "e_1"
+unit = "J/kg"
+def = "Total energy per kg at the inlet 1 (internal + kinetic + potential)."
+
+[[variable]]
+symbol = "e_2"
+unit = "J/kg"
+def = "Total energy per kg at the outlet 2."
+
+[[variable]]
+symbol = "e_eff"
+unit = "1"
+def = "Effective emission coefficient of the pair of surfaces."
+
+[[variable]]
+symbol = "emissivity_1"
+unit = "1"
+def = "Emission coefficient of surface 1 (0 to 1)."
+
+[[variable]]
+symbol = "emissivity_2"
+unit = "1"
+def = "Emission coefficient of surface 2 (0 to 1)."
+
+[[variable]]
+symbol = "f_F"
+unit = "1"
+def = "FANNING friction factor (a quarter of the Darcy one): dp = 4 f_F (L/D) rho u^2/2."
+
+[[variable]]
+symbol = "k_m"
+unit = "m/s"
+def = "Mass transfer coefficient (flux over concentration difference)."
+
+[[variable]]
+symbol = "l_char"
+unit = "m"
+def = "Characteristic length of the problem (a diameter, or the half thickness times two, as the entry says)."
+
+[[variable]]
+symbol = "p_1"
+unit = "Pa"
+def = "Absolute pressure at the inlet 1."
+
+[[variable]]
+symbol = "p_2"
+unit = "Pa"
+def = "Absolute pressure at the outlet 2."
+
+[[variable]]
+symbol = "p_i"
+unit = "Pa"
+def = "Partial pressure of the gas i over the water."
+
+[[variable]]
+symbol = "r_Dj"
+unit = "1"
+def = "Radius of the corner of a T-junction divided by the pipe diameter, r'/D."
+
+[[variable]]
+symbol = "rho_1"
+unit = "kg/m^3"
+def = "Density at the inlet 1."
+
+[[variable]]
+symbol = "rho_2"
+unit = "kg/m^3"
+def = "Density at the outlet 2."
+
+[[variable]]
+symbol = "t_time"
+unit = "s"
+def = "Time."
+
+[[variable]]
+symbol = "u_int"
+unit = "J/kg"
+def = "Specific internal energy."
+
+[[variable]]
+symbol = "v_1"
+unit = "m/s"
+def = "Velocity component in the direction of the force at the inlet 1 (mean over the section)."
+
+[[variable]]
+symbol = "v_2"
+unit = "m/s"
+def = "Velocity component in the direction of the force at the outlet 2 (mean over the section)."
+
+[[variable]]
+symbol = "v_inf"
+unit = "m/s"
+def = "Free-stream velocity far from the body."
+
+[[variable]]
+symbol = "x_i"
+unit = "1"
+def = "Mole fraction of the gas i in the water."
+
+[[variable]]
+symbol = "z_h"
+unit = "m"
+def = "Height above the reference level."
