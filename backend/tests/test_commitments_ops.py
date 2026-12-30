@@ -270,3 +270,14 @@ def test_rules_and_waiting_directives_reach_every_copy_named(fixture, monkeypatc
     assert first == copies[1].read_text(encoding="utf-8") and first.startswith("# Rules in force: 2")
     assert long.strip() in first and first.index("Everything arrives") < first.index("Before the copies")
     assert first.rstrip().endswith("read the file again in parts.") and added
+
+
+def test_the_host_rewrites_the_copies_after_a_rule_recorded_where_they_are_out_of_reach(control: Path, tmp_path: Path) -> None:
+    copy = tmp_path / "chat" / "rules.md"
+    c.add_requirement(control, kind="rule", text="First", origins=["maintainer"])
+    (control / "commitments/rules-copies.txt").write_text(f"{copy}\n", encoding="utf-8")
+    c.add_requirement(control, kind="rule", text="Recorded in the sandbox", origins=["maintainer"])  # the folder does not exist there
+    assert not copy.exists()
+    copy.parent.mkdir()
+    assert c.refresh_rules_copies(control) and "Recorded in the sandbox" in copy.read_text(encoding="utf-8")
+    assert not c.refresh_rules_copies(control)  # nothing new: the file is left alone

@@ -619,6 +619,12 @@ def command_watch(args: argparse.Namespace) -> int:
                                                       doing=observe.doing_lines(repo, now))))
             except Exception as exc:  # noqa: BLE001 - observation never stops the watcher
                 log(f"observe: internal error {type(exc).__name__}")
+            try:
+                control = Path(os.environ.get("JARVIS_CONTROL_DIR", str(root.parent)))
+                if load_sibling("commitments", "commitments.py").refresh_rules_copies(control):
+                    log("rules: copies rewritten")
+            except Exception as exc:  # noqa: BLE001 - a copy out of reach never stops the watcher
+                log(f"rules: copies not rewritten ({type(exc).__name__})")
             store.save(state, now)
             if args.once:
                 break
