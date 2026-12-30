@@ -275,9 +275,6 @@ export function SettingSectionTable({
                   </td>
                   <td>
                     {valueText(displayDefault) || <Empty />}
-                    {isTolerance ? (
-                      <small className="draft-hint"> (valore suggerito)</small>
-                    ) : null}
                     {field.current_default !== undefined ? (
                       <small className="draft-hint"> (kept from the saved setup; new setups: {valueText(field.current_default)})</small>
                     ) : null}

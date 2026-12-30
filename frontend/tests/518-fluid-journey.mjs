@@ -1269,4 +1269,248 @@ installDom();
   await uiDirty.unmount();
 }
 
+// 13. Regression tests for review repair wave (P1/P2/P3):
+{
+  // 13a. pressure_drop_kind set-vs-null refuses shared scale for p & p_rgh; field digest wins over run digest
+  const pField = (over = {}) => mkField({
+    exported_fields: ["U", "p", "p_rgh"],
+    surfaces: [{
+      name: "wall", kind: "wall", provenance: "computed",
+      points: [[0, 0, 0], [1, 0, 0], [0, 1, 0]], polygons: [[0, 1, 2]],
+      point_count: 3, cell_count: 1, source_files: ["wall.vtk"],
+      fields: {
+        U: { values: [[1, 0, 0], [2, 0, 0], [0, 0, 0]], magnitude_min: 0, magnitude_max: 2, units: "m/s" },
+        p: { values: [1, 2, 3], min: 1, max: 3, units: "m2/s2" },
+        p_rgh: { values: [4, 5, 6], min: 4, max: 6, units: "m2/s2" },
+      },
+    }],
+    ...over,
+  });
+  const cmpSetVsNull = fluidJourney.compareGenericRuns(
+    { ...runA, observables: { pressure_drop_kind: "static", pressure_drop_pa: 100, inlet_pressure_pa: 200, outlet_pressure_pa: 100 } },
+    pField(),
+    { ...runB, observables: { pressure_drop_kind: null, pressure_drop_pa: 110, inlet_pressure_pa: 210, outlet_pressure_pa: 100 } },
+    pField(),
+  );
+  assert.equal(cmpSetVsNull.fieldStatuses.p.compatible, false);
+  assert.match(cmpSetVsNull.fieldStatuses.p.reason, /static vs n\/d/);
+  assert.equal(cmpSetVsNull.fieldStatuses.p_rgh.compatible, false);
+  assert.match(cmpSetVsNull.fieldStatuses.p_rgh.reason, /static vs n\/d/);
+  for (const key of ["pressure_drop_pa", "inlet_pressure_pa", "outlet_pressure_pa"]) {
+    assert.equal(cmpSetVsNull.compatibleObservables.some((r) => r.key === key), false, `${key} should be incompatible on pressure basis mismatch`);
+    assert.equal(cmpSetVsNull.incompatibleObservables.some((r) => r.key === key), true, `${key} should appear in incompatibleObservables`);
+  }
+
+  // Drag operating-basis guards on solid_total_force_mag_n and solid_force_vector_n
+  const cmpDragBasis = fluidJourney.compareGenericRuns(
+    { ...runA, observables: { solid_drag_basis: "pressure_plus_viscous", solid_drag_force_n: 2, solid_total_force_mag_n: 2.5, solid_force_vector_n: [2, 1, 0] } },
+    pField(),
+    { ...runB, observables: { solid_drag_basis: "pressure_only", solid_drag_force_n: 1.8, solid_total_force_mag_n: 2.1, solid_force_vector_n: [1.8, 0.9, 0] } },
+    pField(),
+  );
+  for (const key of ["solid_drag_force_n", "solid_total_force_mag_n", "solid_force_vector_n"]) {
+    assert.equal(cmpDragBasis.compatibleObservables.some((r) => r.key === key), false, `${key} should be incompatible on drag basis mismatch`);
+    assert.equal(cmpDragBasis.incompatibleObservables.some((r) => r.key === key), true, `${key} should appear in incompatibleObservables`);
+  }
+
+  // Field payload postprocess_setup_digest takes precedence over run.postprocess_setup_digest
+  const cmpFieldDigest = fluidJourney.compareGenericRuns(
+    { ...runA, postprocess_setup_digest: "sha256:pp1" },
+    pField({ postprocess_setup_digest: "sha256:fieldA" }),
+    { ...runB, postprocess_setup_digest: "sha256:pp1" },
+    pField({ postprocess_setup_digest: "sha256:fieldB" }),
+  );
+  assert.equal(cmpFieldDigest.fieldStatuses.U.compatible, false);
+  assert.match(cmpFieldDigest.fieldStatuses.U.reason, /fieldA.*fieldB/);
+
+  // 13b. DesignPartView choosePrimary swaps [runA, runB] instead of collapsing to single-run mode
+  {
+    const comparedPairs = [];
+    const load = loader({
+      "components/space3d/SpaceCanvas": { __esModule: true, default: () => null },
+      "components/space3d/FluidDock": { __esModule: true, default: () => null, MotionDock: () => null },
+      "components/space3d/LiveRun": { __esModule: true, default: () => null },
+    });
+    const ui = mount(load);
+    const PartView = load("pages/DesignPartView").default;
+    fakeFetch((_method, path) => {
+      if (path.endsWith("/fields-3d")) return mkField();
+      return {};
+    });
+    await ui.render(ui.React.createElement(PartView, {
+      projectId: "p1", versionId: "v1", componentId: "c1",
+      geometryUrl: null, geometryState: "none", lens: "fluid",
+      runs: [], genericRuns: [runA, runB], genericRunsLoading: false, genericRefreshKey: "swap1",
+      runsRead: "ready", motion: null,
+      follow: { runId: null, points: [], cursor: 0 },
+      past: { follow: { runId: null, points: [], cursor: 0 }, failed: null },
+      problem: null, onStop: async () => {}, onLook: () => {},
+      onCompareGenericIds: (ids) => comparedPairs.push(ids),
+    }));
+    const primarySel = all(ui.container, "select").find((s) => s.getAttribute("id") === "generic-results-run");
+    assert.equal(props(primarySel).value, runB.run_id);
+    await ui.type(primarySel, runA.run_id);
+    assert.deepEqual(comparedPairs.at(-1), [runA.run_id, runB.run_id]);
+    assert.equal(props(all(ui.container, "select").find((s) => s.getAttribute("id") === "generic-results-run")).value, runA.run_id);
+    assert.equal(props(all(ui.container, "select").find((s) => s.getAttribute("id") === "generic-results-compare")).value, runB.run_id);
+    await ui.unmount();
+  }
+
+  // 13c. FluidJourneyPanel refreshes savedMesh/savedFlow/savedPp after coordinated start (clears ppDirty),
+  // shows Centre column in face table, and wires hostCeilings / typed number input / Reset in mesh limits table.
+  {
+    const richMeshSchema = {
+      ...meshSchema,
+      limits: {
+        memory_bytes: { default: 1024, minimum: 512, maximum: 8192, unit: "bytes", integer: true },
+      },
+      host_ceilings: {
+        memory_bytes: 4096,
+        read_at: "2026-12-30T10:00:00Z",
+        memory_source: "test-mem",
+        disk_source: "test-disk",
+      },
+    };
+    let savedMeshCalls = 0;
+    let savedFlowCalls = 0;
+    let savedPpCalls = 0;
+    let currentPp = {
+      component_id: "c1",
+      settings: { values: { surfaces_enabled: true, cutting_planes: [] }, sources: { surfaces_enabled: "default", cutting_planes: "default" } },
+      postprocess_setup_digest: "sha256:pp1", updated_at: null, source: "default", saved: false,
+    };
+    let currentMesh = null;
+    let currentFlow = null;
+    let postedStart = false;
+    const load = loader({ "pages/CfdMeshPanel": { __esModule: true, default: () => null } });
+    const FluidJourneyPanel = load("pages/FluidJourneyPanel").default;
+    const ui = mount(load);
+    fakeFetch((method, path, body) => {
+      if (path.endsWith("/cfd-mesh/faces")) return faces;
+      if (path.endsWith("/cfd-mesh/schema")) return richMeshSchema;
+      if (path.endsWith("/cfd-mesh/setup")) { savedMeshCalls += 1; return currentMesh; }
+      if (path.endsWith("/cfd-mesh-runs")) return [];
+      if (path.endsWith("/generic-cfd-schema")) return flowSchema;
+      if (path.endsWith("/generic-cfd-setup")) { savedFlowCalls += 1; return currentFlow; }
+      if (path.endsWith("/generic-cfd-postprocess-schema")) return { version: "v1", settings: { surfaces_enabled: { default: true }, cutting_planes: { default: [], max_items: 6 } }, fixed_settings: {}, sources: ["default", "user"] };
+      if (path.endsWith("/generic-cfd-postprocess-setup")) { savedPpCalls += 1; return currentPp; }
+      if (path.includes("/fluid-starts/latest")) return null;
+      if (path.endsWith("/generic-cfd-runs")) return [];
+      if (method === "POST" && path.endsWith("/fluid-starts")) {
+        postedStart = true;
+        currentMesh = {
+          mapping: body.mesh_setup.mapping,
+          settings: body.mesh_setup.settings,
+          limits: body.mesh_setup.limits,
+          bands: body.mesh_setup.bands,
+          location: { point: null, source: "default" },
+          candidate_digest: faces.candidate_digest,
+          setup_digest: "sha256:ms-new",
+          updated_at: "2026-12-30T11:00:00Z",
+          source: "user",
+          stale: false,
+          stale_reason: null,
+        };
+        currentFlow = {
+          component_id: "c1", mesh_run_id: "m1", setup_digest: "sha256:fs-new",
+          updated_at: "2026-12-30T11:00:00Z", source: "user", stale: false, stale_reasons: [],
+          settings: body.flow,
+        };
+        if (body.postprocess) {
+          currentPp = {
+            ...currentPp,
+            settings: body.postprocess,
+            postprocess_setup_digest: "sha256:pp-new",
+            source: "user",
+            saved: true,
+          };
+        }
+        return [202, { ...baseState, request_id: body.request_id, active: false, flow_run_id: "f_ok", flow_state: "finished" }];
+      }
+      return {};
+    });
+    const comp = { id: "c1", project_id: "p1", version_id: "v1", parent_id: null, name: "Part", revision: 1, models: [], geometry_candidate_id: "cand1" };
+    await ui.render(ui.React.createElement(FluidJourneyPanel, {
+      projectId: "p1", versionId: "v1", component: comp, runs: [runA], editRun: null,
+      onEditRunConsumed: () => {}, onSaved: async () => {}, onGenericRunsChange: () => {}, onCompareGeneric: () => {}, onOpenNode: () => {},
+    }));
+
+    // Verify Centre column in face table
+    const faceTable = all(ui.container, "table").find((t) => t.getAttribute("aria-label") === "Ruoli facce mesh");
+    assert.ok(faceTable);
+    assert.match(faceTable.textContent, /Centre/);
+    assert.match(faceTable.textContent, /1\.000, 0\.000, 0\.000 mm/);
+
+    // Verify hostCeilings, typed numeric input, and Reset button in mesh limits table
+    const limitsTable = all(ui.container, "table").find((t) => t.getAttribute("aria-label") === "Limiti esecuzione mesh");
+    assert.ok(limitsTable);
+    assert.match(limitsTable.textContent, /Host ceiling/);
+    assert.match(limitsTable.textContent, /4096/);
+    assert.match(limitsTable.textContent, /512 to 8192/);
+    assert.match(ui.container.textContent, /memory from test-mem, disk from test-disk/);
+    const memInput = one(ui.container, "input", "Limiti esecuzione mesh: memory_bytes");
+    assert.equal(props(memInput).role, "spinbutton");
+    assert.equal(props(memInput).inputMode, "numeric");
+    assert.equal(props(memInput)["aria-valuemin"], 512);
+    assert.equal(props(memInput)["aria-valuemax"], 8192);
+    await ui.type(memInput, "2048");
+    const resetBtn = all(limitsTable, "button").find((b) => b.textContent.trim() === "Reset");
+    assert.ok(resetBtn, "expected Reset button on overridden mesh limit");
+    await ui.click(resetBtn);
+    assert.equal(one(ui.container, "input", "Limiti esecuzione mesh: memory_bytes").value, "");
+
+    // Dirty post-process -> start -> verify savedMesh/savedFlow/savedPp refreshed and ppDirty cleared
+    await ui.click(one(ui.container, "button", "Aggiungi piano"));
+    assert.match(ui.container.textContent, /Modifiche post-processo non salvate/);
+    const callsBefore = [savedMeshCalls, savedFlowCalls, savedPpCalls];
+    await ui.type(one(ui.container, "select", "Fluid role of face box:face:1"), "inlet");
+    await ui.type(one(ui.container, "select", "Fluid role of face box:face:2"), "outlet");
+    await ui.click(one(ui.container, "button", "Avvia la prova"));
+    assert.equal(postedStart, true);
+    assert.ok(savedMeshCalls > callsBefore[0], "savedMesh should refresh after start");
+    assert.ok(savedFlowCalls > callsBefore[1], "savedFlow should refresh after start");
+    assert.ok(savedPpCalls > callsBefore[2], "savedPp should refresh after start");
+    assert.doesNotMatch(ui.container.textContent, /Modifiche post-processo non salvate/);
+    await ui.unmount();
+  }
+
+  // 13d. SpaceCanvas camera sync source check: wheel, damping inertia, and look(direction, true) propagate
+  {
+    const spaceCanvasSrc = read("src/components/space3d/SpaceCanvas.tsx");
+    assert.doesNotMatch(spaceCanvasSrc, /if\s*\(held\)\s*\{[\s\S]*notifyCamera\.current/);
+    assert.match(spaceCanvasSrc, /emitCamera\(\)/);
+    assert.match(spaceCanvasSrc, /look\(direction,\s*true\)/);
+    assert.match(spaceCanvasSrc, /addEventListener\("wheel"/);
+  }
+
+  // 13e. CfdGenericFlowPanel renders "(valore suggerito)" once on default residual_target and never when overridden
+  {
+    const load = loader({});
+    const { SettingSectionTable } = load("pages/CfdGenericFlowPanel");
+    const ui = mount(load);
+    const fields = [["residual_target", flowSchema.settings.residual_target]];
+    await ui.render(ui.React.createElement(SettingSectionTable, {
+      title: "Numerics",
+      fields,
+      draft: { residual_target: { text: "", source: "default" } },
+      effective: { solver_mode: "simpleFoam" },
+      hostCeilings: {},
+      onEdit: () => {},
+      onReset: () => {},
+    }));
+    assert.equal((ui.container.textContent.match(/\(valore suggerito\)/g) ?? []).length, 1);
+    await ui.render(ui.React.createElement(SettingSectionTable, {
+      title: "Numerics",
+      fields,
+      draft: { residual_target: { text: "0.00005", source: "user" } },
+      effective: { solver_mode: "simpleFoam" },
+      hostCeilings: {},
+      onEdit: () => {},
+      onReset: () => {},
+    }));
+    assert.equal((ui.container.textContent.match(/\(valore suggerito\)/g) ?? []).length, 0);
+    await ui.unmount();
+  }
+}
+
 console.log("518 freeform Fluid journey ok");

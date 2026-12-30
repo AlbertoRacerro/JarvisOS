@@ -35,6 +35,7 @@ import {
 } from "../api/designProject";
 import { Empty } from "../components/design/DesignStatus";
 import { readableProse } from "../components/design/designText";
+import NumericInput from "../components/ui/NumericInput";
 import { duration, follow as foldFollow, noFollow, progress as steadyProgress, timeLeft as steadyTimeLeft, type Follow } from "../components/space3d/fluidRunLogic";
 import { SettingSectionTable } from "./CfdGenericFlowPanel";
 import {
@@ -449,6 +450,18 @@ export default function FluidJourneyPanel({
     };
   }, [editRun, faces, meshSchema, rawFlowSchema, savedFlow, projectId, versionId, componentId]);
 
+  const refreshSavedSetups = useCallback(async () => {
+    const [meshRes, flowRes, ppRes] = await Promise.allSettled([
+      getComponentMeshSetup(projectId, versionId, componentId),
+      getComponentGenericCfdSetup(projectId, versionId, componentId),
+      getComponentGenericCfdPostprocessSetup(projectId, versionId, componentId),
+    ]);
+    if (!alive.current) return;
+    if (meshRes.status === "fulfilled") setSavedMesh(meshRes.value);
+    if (flowRes.status === "fulfilled") setSavedFlow(flowRes.value);
+    if (ppRes.status === "fulfilled") setSavedPp(ppRes.value);
+  }, [projectId, versionId, componentId]);
+
   // Poll active sequence state
   useEffect(() => {
     if (!fluidState?.active) return;
@@ -475,6 +488,7 @@ export default function FluidJourneyPanel({
                   : [nextState.flow_run_id];
                 onCompareGenericRef.current(pair);
               }
+              await refreshSavedSetups();
               void onSavedRef.current();
             }
           }
@@ -487,7 +501,7 @@ export default function FluidJourneyPanel({
       window.clearInterval(clock);
       window.clearInterval(timer);
     };
-  }, [fluidState?.active, fluidState?.request_id, projectId, versionId, componentId, clearPending]);
+  }, [fluidState?.active, fluidState?.request_id, projectId, versionId, componentId, clearPending, refreshSavedSetups]);
 
   // Poll mesh run events while running/inspecting
   const activeMeshRunId = fluidState?.mesh_run_id ?? null;
@@ -596,6 +610,7 @@ export default function FluidJourneyPanel({
       // Backend returned a pre-existing active sequence instead of accepting this new request_id.
       clearPending();
     }
+    await refreshSavedSetups();
     await onSaved();
   };
 
@@ -1033,7 +1048,7 @@ export default function FluidJourneyPanel({
             </fieldset>
             <div style={TABLE_SCROLL}>
               <table className="design-project__table" aria-label="Ruoli facce mesh">
-                <thead><tr><th>Faccia</th><th>Parte</th><th>Tipo</th><th>Area</th><th>Ruolo</th></tr></thead>
+                <thead><tr><th>Faccia</th><th>Parte</th><th>Tipo</th><th>Area</th><th>Centre</th><th>Ruolo</th></tr></thead>
                 <tbody>
                   {faces.solids.flatMap((solid) =>
                     solid.faces.map((face) => (
@@ -1042,6 +1057,7 @@ export default function FluidJourneyPanel({
                         <td>{solid.part_id}</td>
                         <td>{readableProse(face.type.replace(/^GeomType\./, ""))}</td>
                         <td>{face.area.toPrecision(4)} {solid.units}²</td>
+                        <td>{face.center.map((v) => v.toPrecision(4)).join(", ")} {solid.units}</td>
                         <td>
                           <select
                             aria-label={`Fluid role of face ${face.id}`}
@@ -1061,31 +1077,90 @@ export default function FluidJourneyPanel({
             </div>
             {(["settings", "limits", "bands"] as const).map((part) => {
               const fields = meshSchema[part];
-              const title = part === "settings" ? "Impostazioni mesh" : part === "limits" ? "Limiti esecuzione mesh" : "Bande lettura mesh";
+              const isLimits = part === "limits";
+              const meshCeilings = meshSchema.host_ceilings ?? {};
+              const title = part === "settings" ? "Impostazioni mesh" : isLimits ? "Limiti esecuzione mesh" : "Bande lettura mesh";
               return (
                 <div key={part} style={TABLE_SCROLL}>
                   <h5>{title}</h5>
                   <table className="design-project__table" aria-label={title}>
-                    <thead><tr><th>Setting</th><th>Value</th><th>Default</th><th>Unit</th><th>Source</th></tr></thead>
+                    <thead>
+                      <tr>
+                        <th>Setting</th>
+                        <th>Value</th>
+                        <th>Default</th>
+                        <th>Unit</th>
+                        <th>Allowed</th>
+                        <th>Source</th>
+                        {isLimits ? <th>Host ceiling</th> : null}
+                      </tr>
+                    </thead>
                     <tbody>
-                      {Object.entries(fields).map(([name, field]) => (
-                        <tr key={name}>
-                          <td>{name}</td>
-                          <td>
-                            <input
-                              aria-label={`${title}: ${name}`}
-                              value={meshDraft[part][name]?.text ?? ""}
-                              placeholder={valueText(field.default) || "none"}
-                              onChange={(event) => editMeshPart(part)(name, event.target.value)}
-                            />
-                          </td>
-                          <td>{valueText(field.default) || <Empty />}</td>
-                          <td>{field.unit}</td>
-                          <td>{meshDraft[part][name]?.source ?? "default"}</td>
-                        </tr>
-                      ))}
+                      {Object.entries(fields).map(([name, field]) => {
+                        const entry = meshDraft[part][name] ?? { text: "", source: "default" };
+                        const limitField = isLimits ? (field as MeshSchema["limits"][string]) : null;
+                        const settingDict = "dictionary" in field ? field.dictionary : undefined;
+                        const allowed = "domain" in field
+                          ? field.domain
+                          : [limitField?.minimum, limitField?.maximum].map((v) => v ?? "–").join(" to ");
+                        return (
+                          <tr key={name}>
+                            <td title={settingDict}>{name}</td>
+                            <td>
+                              {limitField ? (
+                                <NumericInput
+                                  aria-label={`${title}: ${name}`}
+                                  value={entry.text}
+                                  min={limitField.minimum ?? undefined}
+                                  max={limitField.maximum ?? undefined}
+                                  integer={limitField.integer}
+                                  placeholder={valueText(field.default) || "none"}
+                                  onValueChange={(nextText) => editMeshPart(part)(name, nextText)}
+                                />
+                              ) : (
+                                <input
+                                  aria-label={`${title}: ${name}`}
+                                  value={entry.text}
+                                  placeholder={valueText(field.default) || "none"}
+                                  onChange={(event) => editMeshPart(part)(name, event.target.value)}
+                                />
+                              )}
+                            </td>
+                            <td>{valueText(field.default) || <Empty />}</td>
+                            <td>{field.unit}</td>
+                            <td>{allowed}</td>
+                            <td>
+                              <span>{entry.source}</span>
+                              {entry.source !== "default" ? (
+                                <>
+                                  {" "}
+                                  <button
+                                    type="button"
+                                    onClick={() => editMeshPart(part)(name, "")}
+                                    title={`Reset ${name} to default`}
+                                  >
+                                    Reset
+                                  </button>
+                                </>
+                              ) : null}
+                            </td>
+                            {isLimits ? (
+                              <td>{name in meshCeilings ? valueText(meshCeilings[name]) : <Empty />}</td>
+                            ) : null}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
+                  {isLimits ? (
+                    "unavailable" in meshCeilings ? (
+                      <p role="status">Host ceilings unavailable: {String(meshCeilings.unavailable)}</p>
+                    ) : (
+                      <p className="draft-hint">
+                        Host ceilings read {valueText(meshCeilings.read_at) || "at an unknown time"}; memory from {valueText(meshCeilings.memory_source) || "unknown"}, disk from {valueText(meshCeilings.disk_source) || "unknown"}.
+                      </p>
+                    )
+                  ) : null}
                 </div>
               );
             })}

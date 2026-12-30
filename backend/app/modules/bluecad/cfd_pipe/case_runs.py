@@ -181,6 +181,12 @@ def _interrupt(path: Path, record: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
+def _fail_submission(path: Path, record: dict[str, Any], exc: BaseException) -> None:
+    """Record a submission failure so run.json is never left as a stale queued record."""
+    message = _plain(f"Failed to submit run worker: {exc}") or type(exc).__name__
+    _write(path / "run.json", {**record, "state": "failed", "finished_at": _now(), "message": message})
+
+
 def _recover() -> int:
     """Stop what outlived the backend that ran it, then mark unfinished runs interrupted; call under ``_lock``."""
     recovered = 0
@@ -602,8 +608,9 @@ def start_mesh_run(workspace_id: str, component_id: str, setup: dict[str, Any], 
         _active[run_id] = stop
         try:
             _submit(path, run_id, _perform_mesh, path, run_id, setup, geometry_spec, stop, then)
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError) as exc:
             _active.pop(run_id, None)
+            _fail_submission(path, record, exc)
             raise
     return {**record, "live": True}
 
@@ -818,9 +825,10 @@ def start_generic_flow_run(
                 keep_last,
                 resolved_post,
             )
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError) as exc:
             _active.pop(run_id, None)
             _keep_last.pop(run_id, None)
+            _fail_submission(path, record, exc)
             raise
     return {**record, "live": True}
 
@@ -996,7 +1004,8 @@ def repostprocess_generic_flow_run(
         def _invalidate_export() -> None:
             nonlocal invalidated
             with _lock:
-                _write(path / "run.json", {**record, "postprocess_export_valid": False})
+                fresh = _read(path)
+                _write(path / "run.json", {**fresh, "postprocess_export_valid": False})
             invalidated = True
 
         slot_holder = object()
@@ -1572,8 +1581,9 @@ def start_light_history_run(
                 stop=stop,
                 pre_execute_check=pre_execute_check,
             )
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError) as exc:
             _active.pop(run_id, None)
+            _fail_submission(path, record, exc)
             raise
     return {**record, "live": True}
 
@@ -1785,9 +1795,10 @@ def start_run(workspace_id: str, component_id: str, regime: str, contract: PipeS
         _keep_last[run_id] = keep_last
         try:
             _submit(path, run_id, _perform, path, run_id, contract, stop, processors, keep_last)
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError) as exc:
             _active.pop(run_id, None)
             _keep_last.pop(run_id, None)
+            _fail_submission(path, record, exc)
             raise
     return {**record, "live": True}
 

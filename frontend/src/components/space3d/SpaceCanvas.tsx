@@ -111,7 +111,7 @@ export default function SpaceCanvas({
   const [hover, setHover] = useState<Hover | null>(null);
   const view = useRef<{
     scene: THREE.Scene; content: THREE.Group;
-    look(direction: readonly [number, number, number]): void;
+    look(direction: readonly [number, number, number], userInitiated?: boolean): void;
     applyCamera(position: readonly [number, number, number], target: readonly [number, number, number]): void;
   } | null>(null);
   const framed = useRef<string | null>(null);
@@ -141,10 +141,34 @@ export default function SpaceCanvas({
     renderer.domElement.setAttribute("aria-label", "Pezzo in 3D: trascina per ruotare, rotella per avvicinare, passa sopra per leggere i valori");
     host.appendChild(renderer.domElement);
     let dirty = true, moved = false, last: readonly [number, number, number] | null = null;
-    const look = (direction: readonly [number, number, number]) => {
+    const POSE_EPS = 1e-6;
+    let lastPose: [number, number, number, number, number, number] | null = null;
+    const currentPose = (): [number, number, number, number, number, number] => [
+      camera.position.x, camera.position.y, camera.position.z,
+      controls.target.x, controls.target.y, controls.target.z,
+    ];
+    const poseChanged = (next: [number, number, number, number, number, number]) =>
+      !lastPose || next.some((value, idx) => Math.abs(value - lastPose![idx]!) > POSE_EPS);
+    const emitCamera = (force = false) => {
+      if (syncingRef.current || !notifyCamera.current) return;
+      const next = currentPose();
+      if (!force && !poseChanged(next)) return;
+      lastPose = next;
+      notifyCamera.current({
+        position: [next[0], next[1], next[2]],
+        target: [next[3], next[4], next[5]],
+      });
+    };
+    const snapControls = () => {
+      const prevDamping = controls.enableDamping;
+      controls.enableDamping = false;
+      controls.update();
+      controls.enableDamping = prevDamping;
+    };
+    const look = (direction: readonly [number, number, number], userInitiated = false) => {
       const box = new THREE.Box3().setFromObject(content);
       if (box.isEmpty()) return;
-      last = direction; moved = false;
+      last = direction; moved = userInitiated;
       const centre = box.getCenter(new THREE.Vector3()), towards = new THREE.Vector3(...direction).normalize();
       // Fit the box as this direction sees it, not its diagonal: a long tube fills the width.
       const seen = new THREE.PerspectiveCamera(camera.fov, camera.aspect);
@@ -159,13 +183,21 @@ export default function SpaceCanvas({
       const radius = box.getSize(new THREE.Vector3()).length();
       camera.position.copy(centre).addScaledVector(towards, distance * 1.12);
       camera.near = radius / 500; camera.far = radius * 50; camera.updateProjectionMatrix();
-      controls.target.copy(centre); controls.update(); dirty = true;
+      controls.target.copy(centre);
+      const prevSync = syncingRef.current;
+      syncingRef.current = true;
+      snapControls();
+      syncingRef.current = prevSync;
+      dirty = true;
+      if (userInitiated) emitCamera(true);
+      else lastPose = currentPose();
     };
     const applyCamera = (position: readonly [number, number, number], target: readonly [number, number, number]) => {
       syncingRef.current = true;
       camera.position.set(position[0], position[1], position[2]);
       controls.target.set(target[0], target[1], target[2]);
-      controls.update();
+      snapControls();
+      lastPose = currentPose();
       moved = true;
       dirty = true;
       syncingRef.current = false;
@@ -195,24 +227,20 @@ export default function SpaceCanvas({
       if (found) { setHover(found); pickStation.current(found.x); }
     };
     const onLeave = () => setHover(null);
+    const onWheel = () => { moved = true; };
     const canvas = renderer.domElement;
     canvas.addEventListener("pointermove", onMove); canvas.addEventListener("pointerdown", onDown);
     canvas.addEventListener("pointerup", onUp); canvas.addEventListener("pointerleave", onLeave);
+    canvas.addEventListener("wheel", onWheel, { passive: true });
     // Reading a point is a click, not a move: only a turned or zoomed view stops the automatic framing.
     let held = false;
     controls.addEventListener("start", () => { held = true; });
     controls.addEventListener("end", () => { held = false; });
     controls.addEventListener("change", () => {
       dirty = true;
-      if (held) {
-        moved = true;
-        if (!syncingRef.current && notifyCamera.current) {
-          notifyCamera.current({
-            position: [camera.position.x, camera.position.y, camera.position.z],
-            target: [controls.target.x, controls.target.y, controls.target.z],
-          });
-        }
-      }
+      if (syncingRef.current) return;
+      if (held) moved = true;
+      emitCamera();
     });
     let frame = 0;
     // Still unless something changed: a results view must not keep the graphics card busy.
@@ -220,6 +248,7 @@ export default function SpaceCanvas({
     draw();
     return () => {
       cancelAnimationFrame(frame); observer.disconnect(); controls.dispose(); view.current = null; framed.current = null;
+      canvas.removeEventListener("wheel", onWheel);
       dispose(content); renderer.dispose(); canvas.remove();
     };
   }, []);
@@ -499,7 +528,7 @@ export default function SpaceCanvas({
     </div> : null}
     {moving && part ? <p className="space3d__caption">Moto dell'intera struttura nella prova scelta a destra, in misura vera. Le linee d'ormeggio sono schematiche.</p> : null}
     {bounds ? <div className="space3d__tools" role="group" aria-label="Punto di vista">
-      {VIEWS.map(([label, title, direction]) => <button key={label} type="button" title={title} onClick={() => view.current?.look(direction)}>{label}</button>)}
+      {VIEWS.map(([label, title, direction]) => <button key={label} type="button" title={title} onClick={() => view.current?.look(direction, true)}>{label}</button>)}
       {ratio > 1 && !moving ? <button type="button" aria-pressed={enlarged} title="Disegna la sezione più grande per leggerla. Valori e posizioni restano quelli calcolati."
         onClick={() => setChoice(!enlarged)}>Sezione ×{number(ratio)}</button> : null}
       {painted?.symmetry.mirror_planes.length ? <button type="button" aria-pressed={closed} title="Chiude il tubo e mostra la parete tutta intorno" onClick={() => setClosed(!closed)}>Tubo intero</button> : null}

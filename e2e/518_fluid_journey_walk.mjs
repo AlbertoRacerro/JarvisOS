@@ -431,7 +431,12 @@ try {
   });
 
   // 3. Open Fluido directly, check residual_target policy & restore edit after round-trip, map mesh.
+  const getSettingSource = async (inputLabel) => {
+    const row = journey.locator("tr").filter({ has: journey.getByLabel(inputLabel, { exact: true }) }).first();
+    return (await row.locator("td").last().innerText()).trim();
+  };
   let enclosurePlanes = [];
+  let sawEstimatingDuringMesh = false;
   await step("open_fluid_and_check_residual_target_policy", async () => {
     await openModelStage("Fluido");
     await journey.waitFor({ timeout: 60_000 });
@@ -444,6 +449,7 @@ try {
     assert(journeyText.includes("valore suggerito"), "residual_target default should be labelled valore suggerito");
 
     await tolInput.fill("0.00005");
+    assert(/^user\b/.test(await getSettingSource("Numerics: residual_target")), "expected residual_target source to become user after edit");
     await journey.getByLabel("Numerics: endTime", { exact: true }).fill(FIRST_END_TIME);
 
     // Switch to twoPhaseEulerFoam -> residual_target hidden with reason
@@ -453,20 +459,44 @@ try {
     assert((await tolInput.count()) === 0, "residual_target input must be hidden for twoPhaseEulerFoam");
     await shot("03-twophase-residual-inapplicable");
 
-    // Return to steady in same open form -> prior edit restored
+    // Return to steady in same open form -> prior edit and source restored
     await solverSelect.selectOption("simpleFoam");
     await tolInput.waitFor({ timeout: 10_000 });
     assert((await tolInput.inputValue()) === "0.00005", "expected restored residual_target 0.00005");
+    assert(/^user\b/.test(await getSettingSource("Numerics: residual_target")), "expected restored residual_target source user");
 
-    // Map enclosure end faces + native mesh settings
+    // Map enclosure end faces from the UI Centre column (no GET /cfd-mesh/faces call) + native mesh settings
     await journey.locator("summary", { hasText: "Mesh e mappatura facce" }).click();
-    const faces = await get(`${compPath()}/cfd-mesh/faces`);
-    assert(faces.solids.length === 2, `expected 2 solids, found ${faces.solids.length}`);
-    const planes = faces.solids
-      .flatMap((solid) => solid.faces.map((f) => ({ ...f, part: solid.part_id })))
-      .filter((face) => face.part === "tube_run_1" && /PLANE/i.test(face.type))
+    const faceTable = journey.getByRole("table", { name: "Ruoli facce mesh" });
+    await faceTable.waitFor({ timeout: 15_000 });
+    const uiRows = await faceTable.locator("tbody tr").evaluateAll((trs) =>
+      trs.map((tr) => {
+        const tds = Array.from(tr.querySelectorAll("td"));
+        const select = tr.querySelector("select");
+        const aria = select?.getAttribute("aria-label") ?? "";
+        const idMatch = aria.match(/^Fluid role of face (.+)$/);
+        return {
+          id: idMatch ? idMatch[1] : (tds[0]?.getAttribute("title") ?? ""),
+          part: (tds[1]?.textContent ?? "").trim(),
+          type: (tds[2]?.textContent ?? "").trim(),
+          centreText: (tds[4]?.textContent ?? "").trim(),
+        };
+      }),
+    );
+    const solidIds = new Set(uiRows.map((row) => row.part));
+    assert(solidIds.size === 2, `expected 2 solids in UI face table, found ${[...solidIds].join(", ")}`);
+    const parseCentre = (text) => {
+      const match = text.trim().match(/^(.+?)\s+([a-zA-Z]+)$/);
+      assert(match, `unexpected Centre cell format: ${text}`);
+      const coords = match[1].split(",").map((s) => Number(s.trim()));
+      assert(coords.length === 3 && coords.every(Number.isFinite), `invalid Centre coordinates: ${text}`);
+      return { center: coords, unit: match[2] };
+    };
+    const planes = uiRows
+      .filter((row) => row.part === "tube_run_1" && /plane/i.test(row.type))
+      .map((row) => ({ ...row, ...parseCentre(row.centreText) }))
       .sort((a, b) => a.center[0] - b.center[0]);
-    assert(planes.length === 2, `expected 2 enclosure end faces, found ${planes.length}`);
+    assert(planes.length === 2, `expected 2 enclosure end faces in UI Centre column, found ${planes.length}`);
     enclosurePlanes = planes;
     await journey.getByLabel(`Fluid role of face ${planes[0].id}`, { exact: true }).selectOption({ label: "Inlet" });
     await journey.getByLabel(`Fluid role of face ${planes[1].id}`, { exact: true }).selectOption({ label: "Outlet" });
@@ -476,7 +506,7 @@ try {
   });
 
   // 4. Submit twoPhaseEulerFoam, verify BOTH submitted and saved payloads omit residual_target key & source,
-  //    verify keep-last is NOT offered for twoPhaseEulerFoam, and exercise hard Stop.
+  //    observe "sto stimando" during meshing, wait for flow to run, verify keep-last is NOT offered, and hard Stop.
   await step("transient_payload_omits_residual_target_and_hard_stop", async () => {
     const solverSelect = journey.getByLabel("Solver: solver_mode", { exact: true });
     await solverSelect.selectOption("twoPhaseEulerFoam");
@@ -506,41 +536,65 @@ try {
       assert(!hasResidualTargetKey(savedState.requested.flow.values), "saved transient requested.flow.values must omit residual_target");
       assert(!hasResidualTargetKey(savedState.requested.flow.sources), "saved transient requested.flow.sources must omit residual_target");
 
-      assert(savedState.active, `expected active transient sequence so hard stop can be proven, got ${JSON.stringify(savedState)}`);
       await statusBanner.waitFor({ timeout: 15_000 });
+      const flowDeadline = Date.now() + RUN_TIMEOUT_MS;
+      let runningState = null;
+      while (Date.now() < flowDeadline) {
+        const text = await statusBanner.innerText().catch(() => "");
+        if (/Tempo rimasto:\s*sto stimando/.test(text) && /Fase:\s*mesh\b/.test(text)) {
+          sawEstimatingDuringMesh = true;
+        }
+        const cur = await get(`${compPath()}/fluid-starts/latest?request_id=${encodeURIComponent(started.request_id)}`);
+        if (cur && cur.flow_run_id && cur.flow_state === "running") {
+          runningState = cur;
+          break;
+        }
+        if (cur && !cur.active) {
+          throw new Error(`expected twoPhaseEulerFoam to enter running flow before Stop, got: ${JSON.stringify(cur)}`);
+        }
+        await delay(200);
+      }
+      assert(runningState && runningState.flow_run_id, "twoPhaseEulerFoam never reached running flow state");
+      await statusBanner.getByText(/Fase:\s*flow\b/).waitFor({ timeout: 10_000 });
       assert(
         (await statusBanner.getByRole("button", { name: "Ferma e tieni l'ultimo stato", exact: true }).count()) === 0,
         "twoPhaseEulerFoam must not offer keep-last stop",
       );
       const stopBtn = statusBanner.getByRole("button", { name: "Ferma", exact: true });
       await stopBtn.waitFor({ state: "visible", timeout: 10_000 });
-      assert(await stopBtn.isEnabled(), "expected hard Stop button to be enabled for active twoPhaseEulerFoam run");
+      assert(await stopBtn.isEnabled(), "expected hard Stop button to be enabled for active twoPhaseEulerFoam flow");
       await stopBtn.click();
       await shot("05-twophase-hard-stop");
       const ended = await waitSequenceIdle(started.request_id);
-      const terminalState = ended.flow_state ?? ended.mesh_state ?? "";
+      assert(ended.flow_run_id, `expected twoPhaseEulerFoam flow_run_id after stopping running flow, got ${JSON.stringify(ended)}`);
       assert(
-        terminalState === "stopped",
-        `expected stopped transient state after clicking Stop, got ${JSON.stringify(ended)}`,
+        ended.flow_state === "stopped",
+        `expected stopped transient flow state after clicking Stop, got ${JSON.stringify(ended)}`,
       );
-      if (ended.flow_run_id) {
-        const flowRecord = await get(`${compPath()}/generic-cfd-runs/${encodeURIComponent(ended.flow_run_id)}`);
-        assert(!hasResidualTargetKey(flowRecord.settings?.values), "saved flow run values must omit residual_target");
-        assert(!hasResidualTargetKey(flowRecord.settings?.sources), "saved flow run sources must omit residual_target");
-      }
+      const flowRecord = await get(`${compPath()}/generic-cfd-runs/${encodeURIComponent(ended.flow_run_id)}`);
+      assert(!hasResidualTargetKey(flowRecord.settings?.values), "saved flow run values must omit residual_target");
+      assert(!hasResidualTargetKey(flowRecord.settings?.sources), "saved flow run sources must omit residual_target");
 
-      // Return to simpleFoam -> prior residual_target edit restored
+      // Return to simpleFoam -> prior residual_target edit AND source restored
       await solverSelect.selectOption("simpleFoam");
       const tolInput = journey.getByLabel("Numerics: residual_target", { exact: true });
       await tolInput.waitFor({ timeout: 10_000 });
       assert((await tolInput.inputValue()) === "0.00005", "expected restored residual_target 0.00005 after transient check");
-      return { transient_request_id: started.request_id, stopped_step: ended.flow_state ? "flow" : "mesh", terminal_state: terminalState };
+      const restoredSource = await getSettingSource("Numerics: residual_target");
+      assert(/^user\b/.test(restoredSource), `expected restored residual_target source user after transient check, got ${restoredSource}`);
+      return {
+        transient_request_id: started.request_id,
+        stopped_flow_run_id: ended.flow_run_id,
+        stopped_step: "flow",
+        terminal_state: ended.flow_state,
+        sawEstimatingDuringMesh,
+      };
     } finally {
       page.off("request", onRequest);
     }
   });
 
-  // 5. One coordinated steady start -> observe live stage, residuals, elapsed, ETA, logs -> finish.
+  // 5. One coordinated steady start -> observe live stage, residuals, elapsed, ETA, logs, stop/keep-last buttons -> finish.
   let firstRunId;
   await step("single_start_live_progress_residuals_logs_and_finish", async () => {
     let sentBody = null;
@@ -557,13 +611,14 @@ try {
       assert(sentBody.flow?.values?.residual_target === 0.00005, "submitted steady payload must include edited residual_target");
       assert(sentBody.flow?.sources?.residual_target === "user", "submitted steady payload must include user source for residual_target");
 
-      // Observe live elapsed, numeric ETA (not just "sto stimando"), residuals, and live logs while running.
+      // Observe live elapsed, numeric ETA (not just "sto stimando"), residuals, live logs, and steady stop/keep-last buttons while running.
       let sawResiduals = false;
       let sawLogs = false;
       let sawElapsed = false;
       let sawEstimating = false;
-      let sawEstimatingDuringMesh = false;
       let sawEta = false;
+      let sawSteadyHardStop = false;
+      let sawSteadyKeepLast = false;
       const deadline = Date.now() + RUN_TIMEOUT_MS;
       while (Date.now() < deadline) {
         const text = await statusBanner.innerText().catch(() => "");
@@ -574,6 +629,12 @@ try {
         }
         if (/Tempo rimasto:\s*\d+\s*(?:s|min|h)\b/.test(text)) sawEta = true;
         if (/Iterazione\s+\d+/.test(text)) sawResiduals = true;
+        if (/Fase:\s*flow\b/.test(text)) {
+          const hardStopBtn = statusBanner.getByRole("button", { name: "Ferma", exact: true });
+          const keepLastBtn = statusBanner.getByRole("button", { name: "Ferma e tieni l'ultimo stato", exact: true });
+          if ((await hardStopBtn.count()) && (await hardStopBtn.isEnabled())) sawSteadyHardStop = true;
+          if ((await keepLastBtn.count()) && (await keepLastBtn.isEnabled())) sawSteadyKeepLast = true;
+        }
         if (await statusBanner.locator("pre.fluid-journey__log").count()) sawLogs = true;
         const state = await get(`${compPath()}/fluid-starts/latest?request_id=${encodeURIComponent(sentBody.request_id)}`);
         if (state && !state.active) {
@@ -586,13 +647,27 @@ try {
       assert(firstRunId, "first steady run did not finish before timeout");
       assert(sawElapsed, "never observed live elapsed duration during steady run");
       assert(sawEstimating, "never observed 'Tempo rimasto: sto stimando' before numeric ETA became available");
+      assert(sawEstimatingDuringMesh, "never observed 'Tempo rimasto: sto stimando' during meshing");
+      assert(sawSteadyHardStop, "never observed enabled 'Ferma' button during running steady flow");
+      assert(sawSteadyKeepLast, "never observed enabled 'Ferma e tieni l'ultimo stato' button during running steady flow");
       assert(sawResiduals, "never observed live residual iteration updates during steady run");
       assert(sawEta, "never observed a computed numeric ETA (only 'sto stimando' or missing)");
       assert(sawLogs, "never observed live solver logs during steady run");
       await shot("06-first-run-finished");
       await page.reload();
       await journey.waitFor({ timeout: 30_000 });
-      return { first_run_id: firstRunId, request_id: sentBody.request_id, sawElapsed, sawEstimating, sawEstimatingDuringMesh, sawEta, sawResiduals, sawLogs };
+      return {
+        first_run_id: firstRunId,
+        request_id: sentBody.request_id,
+        sawElapsed,
+        sawEstimating,
+        sawEstimatingDuringMesh,
+        sawSteadyHardStop,
+        sawSteadyKeepLast,
+        sawEta,
+        sawResiduals,
+        sawLogs,
+      };
     } finally {
       page.off("request", onRequest);
     }
@@ -688,8 +763,30 @@ try {
     assert(scaleText.includes("Scala comune") || scaleText.includes("non confrontabile"), `missing scale status: ${scaleText}`);
     const compatText = await page.getByLabel("Compatibilità tra le due prove").innerText();
     assert(compatText.includes("Geometria:") && compatText.includes("Mesh / griglia:"), `missing compatibility details: ${compatText}`);
+
+    // Verify both SpaceCanvas panes render a <canvas> with a loaded 3D field, legend, and working camera sync.
+    const paneA = compareGrid.getByLabel(`Prova A: ${secondRunId.slice(0, 8)}`, { exact: true });
+    const paneB = compareGrid.getByLabel(`Prova B: ${firstRunId.slice(0, 8)}`, { exact: true });
+    for (const [label, pane] of [["Prova A", paneA], ["Prova B", paneB]]) {
+      const canvas = pane.locator("canvas");
+      await canvas.waitFor({ state: "visible", timeout: 30_000 });
+      const box = await canvas.boundingBox();
+      assert(box && box.width > 0 && box.height > 0, `${label} canvas has zero size: ${JSON.stringify(box)}`);
+      await pane.getByRole("group", { name: "Campo mostrato" }).waitFor({ state: "visible", timeout: 30_000 });
+      await pane.getByLabel("Scala dei colori").waitFor({ state: "visible", timeout: 30_000 });
+    }
+    await waitRenderFrames();
+    const paneBCanvas = paneB.locator("canvas");
+    const paneBBefore = await paneBCanvas.screenshot();
+    await paneA.getByRole("button", { name: "Alto", exact: true }).click();
+    await waitRenderFrames();
+    await delay(250);
+    await waitRenderFrames();
+    const paneBAfter = await paneBCanvas.screenshot();
+    assert(!paneBBefore.equals(paneBAfter), "camera sync did not update Prova B canvas after clicking Alto preset on Prova A");
+
     await shot("07-auto-side-by-side-comparison");
-    return { second_run_id: secondRunId, url: page.url(), source_changes: sourceChanges };
+    return { second_run_id: secondRunId, url: page.url(), source_changes: sourceChanges, camera_sync_verified: true };
   });
 
   // 7. Post-process-only edit keeps the solve current (not stale), targets the selected run explicitly,
@@ -711,16 +808,17 @@ try {
     await page.locator("#generic-results-run").selectOption(firstRunId);
     await journey.getByRole("button", { name: `Riesegui post-processo 3D su ${firstRunId}`, exact: true }).waitFor({ timeout: 10_000 });
     assert((await resampleSelect.inputValue()) === firstRunId, `expected resample target to follow older run ${firstRunId}, got ${await resampleSelect.inputValue()}`);
+    await compareGrid.waitFor({ timeout: 10_000 });
     await page.locator("#generic-results-run").selectOption(secondRunId);
     await journey.getByRole("button", { name: `Riesegui post-processo 3D su ${secondRunId}`, exact: true }).waitFor({ timeout: 10_000 });
     assert((await resampleSelect.inputValue()) === secondRunId, `expected resample target back on ${secondRunId}`);
-    // Selecting firstRunId (which was the secondary run) collapsed the pair into single-run mode; restore comparison.
-    await page.locator("#generic-results-compare").selectOption(firstRunId);
-    await compareGrid.waitFor({ timeout: 30_000 });
+    await compareGrid.waitFor({ timeout: 10_000 });
 
-    // Add a cutting plane through the midpoint of the duct (mm -> m) via visible inputs.
+    // Add a cutting plane through the midpoint of the duct (in meters) via visible inputs from UI Centre column.
     assert(enclosurePlanes.length === 2, "missing enclosure end faces for cutting plane midpoint");
-    const midPtM = [0, 1, 2].map((axis) => ((enclosurePlanes[0].center[axis] + enclosurePlanes[1].center[axis]) / 2000).toFixed(4));
+    const scaleToM = enclosurePlanes[0].unit === "mm" ? 1000 : enclosurePlanes[0].unit === "m" ? 1 : 0;
+    assert(scaleToM > 0, `unexpected Centre unit: ${enclosurePlanes[0].unit}`);
+    const midPtM = [0, 1, 2].map((axis) => ((enclosurePlanes[0].center[axis] + enclosurePlanes[1].center[axis]) / (2 * scaleToM)).toFixed(4));
     await journey.getByRole("button", { name: "Aggiungi piano", exact: true }).click();
     await journey.getByLabel("Fluid plane 1 name", { exact: true }).fill("mid_x");
     await journey.getByLabel("Fluid plane 1 point x", { exact: true }).fill(midPtM[0]);
@@ -774,9 +872,8 @@ try {
     const fieldButtons = await fieldGroup.getByRole("button").allInnerTexts();
     assert(fieldButtons.length >= 2, `expected at least 2 exported field buttons, got ${JSON.stringify(fieldButtons)}`);
     const pressureBtn = fieldGroup.getByRole("button", { name: "Pressione p", exact: true });
-    if (await pressureBtn.count()) {
-      await pressureBtn.click();
-    }
+    assert((await pressureBtn.count()) === 1, `expected 'Pressione p' button in field group, got ${JSON.stringify(fieldButtons)}`);
+    await pressureBtn.click();
     const scaleAfter = await page.getByLabel("Scala comune e compatibilità").innerText();
     assert(/non confrontabile|post-processo 3D diversa/i.test(scaleAfter), `expected post-process mismatch reported honestly: ${scaleAfter}`);
     await shot("08-postprocess-resampled-field-evidence");
@@ -903,8 +1000,31 @@ try {
     const afterBanner = await statusBanner.innerText();
     assert(/Fermato a:|interrupted/i.test(afterBanner), `expected truthful interrupted banner after reload, got: ${afterBanner}`);
     await shot("10-after-backend-restart-interrupted");
+
+    // AC 2: verify the finished mesh is reused and a new start works immediately after restart.
+    const existingMeshRunId = afterState.mesh_run_id;
+    assert(existingMeshRunId, "expected finished mesh_run_id preserved after restart");
+    const meshCountBeforeRestartStart = (await get(`${compPath()}/cfd-mesh-runs`)).length;
+    await journey.getByLabel("Numerics: endTime", { exact: true }).fill("20");
+    await journey.getByLabel("Numerics: residual_target", { exact: true }).fill("0.0001");
+    await journey.getByLabel("Run limits & resources: processors", { exact: true }).fill("1");
+    const restartStartPromise = page.waitForResponse(
+      (res) => res.request().method() === "POST" && res.url().endsWith("/fluid-starts"),
+      { timeout: 30_000 },
+    );
+    await journey.getByRole("button", { name: /Avvia( nuova)? prova/ }).click();
+    const restartStarted = await (await restartStartPromise).json();
+    const restartEnded = await waitSequenceIdle(restartStarted.request_id);
+    assert(restartEnded && restartEnded.flow_state === "finished", `new start after restart did not finish: ${JSON.stringify(restartEnded)}`);
+    assert(restartEnded.mesh_run_id === existingMeshRunId, `expected finished mesh ${existingMeshRunId} reused after restart, got ${restartEnded.mesh_run_id}`);
+    assert(restartEnded.flow_run_id !== liveState.flow_run_id, "expected a new flow run after restart");
+    const meshCountAfterRestartStart = (await get(`${compPath()}/cfd-mesh-runs`)).length;
+    assert(meshCountAfterRestartStart === meshCountBeforeRestartStart, `expected no new mesh run created after restart (${meshCountBeforeRestartStart} -> ${meshCountAfterRestartStart})`);
+
     return {
       interrupted_flow_id: liveState.flow_run_id,
+      reused_mesh_run_id: restartEnded.mesh_run_id,
+      post_restart_flow_id: restartEnded.flow_run_id,
       processors: PARALLEL_PROCESSORS,
       processor_dirs: processorDirs,
       pre_kill_pids: preKillProcesses.map((p) => p.pid),
@@ -914,14 +1034,14 @@ try {
     };
   });
 
-  // 9. Change geometry and verify older runs read as stale.
+  // 9. Change geometry and navigate back to Fluido via visible UI controls to verify older runs read as stale.
   await step("geometry_edit_stales_older_runs", async () => {
     await openModelStage("Geometria");
     await tree.getByRole("treeitem", { name: /^Geometria\b/ }).click();
     await featureInspector.locator("#feature-tube_run_1-length_mm").fill(CHANGED_LENGTH);
     await featureInspector.getByRole("button", { name: "Rebuild geometry", exact: true }).click();
     await lineage.getByText(/Feature history revision 2 /).waitFor({ timeout: 120_000 });
-    await page.goto(`${base}/design/project?stage=cfd&component=${encodeURIComponent(ids.component)}&node=results&compare=${encodeURIComponent(`${secondRunId},${firstRunId}`)}`);
+    await openModelStage("Fluido");
     await compareGrid.waitFor({ timeout: 30_000 });
     const alerts = await compareGrid.getByRole("alert").allInnerTexts();
     assert(alerts.some((text) => /Obsoleta/i.test(text)), `expected stale alert after geometry change, got: ${JSON.stringify(alerts)}`);

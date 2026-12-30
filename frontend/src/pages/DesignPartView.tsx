@@ -192,9 +192,21 @@ export default function DesignPartView({ projectId, versionId, componentId, geom
     setCameraSync((prev) => ({ position: state.position, target: state.target, sourceId, seq: (prev?.seq ?? 0) + 1 }));
   };
   const choosePrimary = (nextId: string) => {
+    const prevPrimary = activeGenericRun?.run_id ?? null;
+    const prevSecondary = secondaryId;
+    const swapped = Boolean(
+      activeGenericFinished
+      && prevPrimary
+      && prevSecondary
+      && nextId === prevSecondary
+      && prevPrimary !== nextId,
+    );
+    const nextSecondary = swapped
+      ? prevPrimary
+      : (prevSecondary && prevSecondary !== nextId ? prevSecondary : null);
     setChosenGenericId(nextId);
-    const other = secondaryId && secondaryId !== nextId ? secondaryId : null;
-    onCompareGenericIds?.(other ? [nextId, other] : [nextId]);
+    setChosenCompareId(nextSecondary ?? "");
+    onCompareGenericIds?.(nextSecondary ? [nextId, nextSecondary] : [nextId]);
   };
   const chooseSecondary = (nextId: string) => {
     setChosenCompareId(nextId);

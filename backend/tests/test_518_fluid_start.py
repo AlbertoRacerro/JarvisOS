@@ -47,7 +47,7 @@ class Tools:
         return SnappyMeshExecution(status="refused", reasons=("checkMesh failed",), settings={}, limits={})
 
     def flow(self, admission, **kwargs):
-        self.flows.append(admission.values["endTime"])
+        self.flows.append(admission.values.get("endTime", admission.values.get("end_time_s")))
         keep_last = kwargs["keep_last"]
         while not self.flow_gate.wait(0.01) and not kwargs["cancel"].is_set():
             if keep_last is not None and keep_last.is_set():
@@ -435,6 +435,26 @@ def test_a_stop_during_the_flow_keeps_today_s_choices(tools: Tools, keep_last: b
         assert part.stop("request-1")["flow_state"] == state["flow_state"]  # a late stop reports the outcome
 
 
+def test_two_phase_keep_last_stop_is_refused_and_hard_stop_works(tools: Tools) -> None:
+    with TestClient(app) as client:
+        part = Part(client, "fluid-tp-stop")
+        tools.flow_gate.clear()
+        body = part.body("request-tp-stop")
+        body["flow"] = {"values": {"solver_mode": "twoPhaseEulerFoam"}, "sources": {"solver_mode": "user"}}
+        started = part.start(body)
+        assert started["active"], started
+        wait_for(lambda: tools.flows, 10)
+        refused = client.post(
+            f"{part.url}/fluid-starts/request-tp-stop/stop",
+            json={"keep_last_state": True},
+        )
+        assert refused.status_code == 409
+        assert refused.json()["detail"]["code"] == "cfd_keep_last_unsupported"
+        part.stop("request-tp-stop", keep_last_state=False)
+        state = part.ended("request-tp-stop")
+        assert state["flow_state"] == "stopped"
+
+
 def fluid_backend() -> None:
     """The other process of the restart test: a start whose mesh never ends, then wait to be killed."""
     initialize_database()
@@ -442,7 +462,10 @@ def fluid_backend() -> None:
     tools.mesh_gate.clear()
     with TestClient(app) as client:
         part = Part(client, "fluid-killed")
-        state = part.start(part.body("request-1", end_time=350))
+        state = part.start(part.body(
+            "request-1", end_time=350,
+            postprocess={"values": {"surfaces_enabled": False}, "sources": {"surfaces_enabled": "user"}},
+        ))
         wait_for(lambda: tools.meshes)
         print(json.dumps({"project_id": part.project_id, "base": part.base, "component_id": part.component_id,
                           "mesh_run_id": state["mesh_run_id"]}), flush=True)
@@ -458,6 +481,10 @@ def test_a_backend_killed_during_meshing_keeps_the_values_for_continue(monkeypat
         state = client.get(f"{url}/latest").json()
         assert state["mesh_run_id"] == info["mesh_run_id"] and state["mesh_state"] == "interrupted"
         assert state["requested"]["flow"]["values"] == {"endTime": 350}
+        assert state["requested"]["postprocess"] == {
+            "values": {"surfaces_enabled": False},
+            "sources": {"surfaces_enabled": "user"},
+        }
         assert state["flow_run_id"] is None and state["failed_step"] == "mesh" and state["continue_possible"]
         mapping = client.get(f"{info['base']}/{info['component_id']}/cfd-mesh/setup").json()
         revision = next(c for c in client.get(info["base"]).json() if c["id"] == info["component_id"])["revision"]
@@ -465,11 +492,15 @@ def test_a_backend_killed_during_meshing_keeps_the_values_for_continue(monkeypat
             "request_id": "request-continue",
             "mesh_setup": {"mapping": mapping["mapping"], "settings": {
                 "values": mapping["settings"]["values"], "sources": mapping["settings"]["sources"]}},
-            "flow": state["requested"]["flow"], "expected_revision": revision,
+            "flow": state["requested"]["flow"],
+            "postprocess": state["requested"]["postprocess"],
+            "expected_revision": revision,
             "expected_active_version_id": info["project_id"]})
         assert response.status_code == 202, response.text
         done = wait_for(lambda: not (now := client.get(f"{url}/latest").json())["active"] and now, 15)
         assert done["flow_state"] == "finished" and tools.flows == [350]
+        saved_pp = client.get(f"{info['base']}/{info['component_id']}/generic-cfd-postprocess-setup").json()
+        assert saved_pp["settings"]["values"]["surfaces_enabled"] is False
 
 
 def _saved(part: Part) -> tuple:

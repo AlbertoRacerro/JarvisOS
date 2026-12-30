@@ -866,8 +866,8 @@ export function compareGenericRuns(
   const cellsA = runA.coverage?.scope?.domain?.cells ?? null;
   const cellsB = runB.coverage?.scope?.domain?.cells ?? null;
   const sameSolver = runA.solver_mode === runB.solver_mode;
-  const ppA = runA.postprocess_setup_digest ?? (fieldA?.postprocess_setup_digest ?? null);
-  const ppB = runB.postprocess_setup_digest ?? (fieldB?.postprocess_setup_digest ?? null);
+  const ppA = fieldA?.postprocess_setup_digest ?? runA.postprocess_setup_digest ?? null;
+  const ppB = fieldB?.postprocess_setup_digest ?? runB.postprocess_setup_digest ?? null;
   const samePp = ppA !== null && ppA === ppB;
 
   const items: CompatibilityItem[] = [
@@ -992,12 +992,12 @@ export function compareGenericRuns(
       };
       continue;
     }
-    if ((key === "p" || key === "p_rgh") && pressureBasisDiff && pressureDropKindA && pressureDropKindB) {
+    if ((key === "p" || key === "p_rgh") && pressureBasisDiff) {
       fieldStatuses[key] = {
         compatible: false,
         field: key,
         label,
-        reason: `Significato pressione diverso (${pressureDropKindA} vs ${pressureDropKindB}): scala comune rifiutata.`,
+        reason: `Significato pressione diverso (${pressureDropKindA ?? "n/d"} vs ${pressureDropKindB ?? "n/d"}): scala comune rifiutata.`,
         rangeA,
         rangeB,
       };
@@ -1096,7 +1096,7 @@ export function compareGenericRuns(
       });
       continue;
     }
-    if (key === "pressure_drop_pa" && pressureBasisDiff) {
+    if ((key === "pressure_drop_pa" || key === "inlet_pressure_pa" || key === "outlet_pressure_pa") && pressureBasisDiff) {
       incompatibleObservables.push({
         key,
         label: a.label,
@@ -1108,7 +1108,7 @@ export function compareGenericRuns(
       });
       continue;
     }
-    if (key === "solid_drag_force_n" && dragBasisDiff) {
+    if ((key === "solid_drag_force_n" || key === "solid_total_force_mag_n" || key === "solid_force_vector_n") && dragBasisDiff) {
       incompatibleObservables.push({
         key,
         label: a.label,

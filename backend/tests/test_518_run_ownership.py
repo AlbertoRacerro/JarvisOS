@@ -328,6 +328,54 @@ def test_resampling_occupies_the_global_run_slot(monkeypatch) -> None:
         _finished(mesh_run["run_id"], "part-a")
 
 
+def test_submit_failure_marks_run_failed_instead_of_leaving_queued(monkeypatch) -> None:
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("executor shut down")
+
+    monkeypatch.setattr(case_runs, "_submit", _boom)
+    with pytest.raises(RuntimeError, match="executor shut down"):
+        start("part-a")
+    runs = case_runs.list_mesh_runs("ws-518", "part-a")
+    assert len(runs) == 1
+    assert runs[0]["state"] == "failed"
+    assert "Failed to submit run worker" in runs[0]["message"]
+    assert not case_runs._active
+
+    with pytest.raises(RuntimeError, match="executor shut down"):
+        case_runs.start_generic_flow_run(
+            "ws-518", "part-a", _flow_admission(), mesh_run_id="0" * 32,
+            mesh_run_record={}, mesh_setup={}, candidate_digest="d", mesh_setup_digest="m",
+        )
+    flows = case_runs.list_generic_flow_runs("ws-518", "part-a")
+    assert len(flows) == 1
+    assert flows[0]["state"] == "failed"
+    assert "Failed to submit run worker" in flows[0]["message"]
+    assert not case_runs._active and not case_runs._keep_last
+
+
+def test_invalidate_export_rereads_fresh_run_json(monkeypatch) -> None:
+    path = _finished_flow("e" * 32, "part-a")
+    pp = admit_generic_flow_postprocess_settings(None, None)
+
+    def _mutate_then_invalidate(_admission, _postprocess, *, before_run, **_kwargs):
+        current = case_runs._read(path)
+        case_runs._write(path / "run.json", {**current, "concurrent_marker": "kept"})
+        before_run()
+        after_invalidate = case_runs._read(path)
+        assert after_invalidate["postprocess_export_valid"] is False
+        assert after_invalidate["concurrent_marker"] == "kept"
+        return {
+            "status": "finished",
+            "postprocess_settings": {"values": {}, "sources": {}},
+            "postprocess_setup_digest": "sha256:pp",
+        }
+
+    monkeypatch.setattr(case_runs, "repostprocess_generic_flow", _mutate_then_invalidate)
+    updated = case_runs.repostprocess_generic_flow_run("ws-518", "part-a", path.name, pp)
+    assert updated["concurrent_marker"] == "kept"
+    assert updated["postprocess_export_valid"] is True
+
+
 def _call(errors: list[Exception], fn, *args, **kwargs) -> None:
     try:
         fn(*args, **kwargs)
