@@ -328,3 +328,38 @@ def test_a_date_in_words_is_not_a_measure(words: str) -> None:
 @pytest.mark.parametrize("words", ["it may 37 m be", "a dicembre 37,5 m", "37 m di marzo", "37 marzapani"])
 def test_a_number_near_a_month_is_still_checked(words: str) -> None:
     assert [item["raw"][:2] for item in pre_answer_findings(words, [], [])] == ["37"]
+
+
+@pytest.mark.parametrize(("last", "expected", "note"), [
+    ("The result is 999 => The result is 42", "The result is 42. The rest stays.", ""),
+    ("OK", "The result is 999. The rest stays.", ""),
+    ("411420 => remove the link", "The result is 999. The rest stays.", ""),
+    ("In steel it weighs more.", "In steel it weighs more.", "Do it in steel"),  # the draft is overtaken by the user
+])
+def test_a_check_that_calls_a_tool_still_delivers_the_answer(
+    monkeypatch: pytest.MonkeyPatch, last: str, expected: str, note: str,
+) -> None:
+    """2026-12-29: the check called Python, and the user got only its list of corrections instead of the answer."""
+    supervisor = HermesSupervisor("unused")
+    supervisor.session = SESSION
+    supervisor.active_turn_prompt = "Question"
+    sent: list[dict[str, Any]] = []
+    asked: list[str] = []
+    monkeypatch.setattr(supervisor, "_send", sent.append)
+    replies = iter(["Answer: The result is 999. The rest stays.",
+                    '{"tool_calls":[{"name":"mcp__jarvis__jarvis_knowledge_read","arguments":{}}]}', f"Answer: {last}"])
+
+    def runner(**kwargs: Any):
+        asked.append(kwargs["user_prompt"])
+        return _outcome(next(replies))
+
+    supervisor.runner = runner
+    frame = {"id": "relay-428", "session_ref": SESSION.model_dump(mode="json"), "task_kind": "general",
+             "messages": [{"role": "user", "content": "Question"}], "tools": [TOOL],
+             "allowed_tools": [TOOL["function"]["name"]], "max_output_tokens": 2048}
+    supervisor._handle_relay(dict(frame))
+    assert "tool_calls" in sent[-1]["text"]
+    supervisor.waiting_notes = [note] if note else []
+    supervisor._handle_relay(dict(frame))
+    assert sent[-1]["text"].removeprefix("Answer: ") == expected
+    assert (note or "The result is 999") in asked[-1]  # the model sees what it is checking

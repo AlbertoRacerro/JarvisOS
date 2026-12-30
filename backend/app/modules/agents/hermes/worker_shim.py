@@ -103,6 +103,42 @@ def repair_proposal(text: str) -> Any:
 MAX_CALLS_PER_STEP = 32  # a fault stop: a model that calls tools in its own format may ask for many at once
 
 
+def offered_name(name: str, offered: Any) -> str | None:
+    """The offered tool a model means, however much of the prefix it wrote."""
+    bare = name.removeprefix("mcp__jarvis__")
+    return next((full for full in (name, f"mcp__jarvis__{bare}", f"mcp__jarvis__jarvis_{bare}") if full in offered), None)
+
+
+def unread_call_reason(text: str, tools: Any) -> str:
+    """Why a tool call was not run, in words the model can act on."""
+    offered = [str(tool["function"]["name"]) for tool in tools if isinstance(tool, dict)]
+    try:
+        proposal = json.loads(text)
+    except (ValueError, TypeError) as exc:
+        proposal = repair_proposal(text)
+        if proposal is None:
+            return f"it is not readable JSON ({exc})"
+    calls = proposal.get("tool_calls") if isinstance(proposal, dict) else None
+    if not isinstance(calls, list) or not calls:
+        return "`tool_calls` must be a list with at least one call"
+    if len(calls) > MAX_CALLS_PER_STEP:
+        return f"there are {len(calls)} calls together; at most {MAX_CALLS_PER_STEP} run at once, the others in the next step"
+    for call in calls:
+        name = call.get("name") if isinstance(call, dict) else None
+        if not isinstance(name, str):
+            return "a call has no `name`"
+        if offered_name(name, offered) is None:
+            return f"`{name}` is not among the tools at hand: {', '.join(item.removeprefix('mcp__jarvis__') for item in offered)}"
+        if isinstance(call.get("arguments"), str):
+            try:
+                json.loads(call["arguments"])
+            except ValueError as exc:
+                return f"the arguments of `{name}` are not readable JSON ({exc})"
+        elif not isinstance(call.get("arguments"), dict):
+            return f"the arguments of `{name}` must be an object"
+    return "its form was not recognised"
+
+
 def completion_message(text: str, tools: Any) -> dict[str, Any]:
     """Promote a bounded text proposal into the one broker tool OpenAI shape."""
     if not isinstance(tools, list) or not tools:
@@ -111,13 +147,14 @@ def completion_message(text: str, tools: Any) -> dict[str, Any]:
         proposal = json.loads(text)
     except (ValueError, TypeError):
         proposal = None
-    if isinstance(proposal, dict) and set(proposal) == {"answer"} and isinstance(proposal["answer"], str):
+    if isinstance(proposal, dict) and isinstance(proposal.get("answer"), str) and not proposal.get("tool_calls") \
+            and set(proposal) <= {"answer", "tool_calls"}:
         return {"role": "assistant", "content": proposal["answer"]}
     calls = proposal.get("tool_calls") if isinstance(proposal, dict) else None
     if not isinstance(calls, list) or any(isinstance(call, dict) and isinstance(call.get("arguments"), str)
                                           for call in calls):
         proposal = repair_proposal(text)
-    if not isinstance(proposal, dict) or set(proposal) != {"tool_calls"}:
+    if not isinstance(proposal, dict) or "tool_calls" not in proposal:
         return {"role": "assistant", "content": text}
     calls = proposal["tool_calls"]
     if not isinstance(calls, list) or not 1 <= len(calls) <= MAX_CALLS_PER_STEP:
@@ -127,31 +164,13 @@ def completion_message(text: str, tools: Any) -> dict[str, Any]:
     for call in calls:
         if not isinstance(call, dict) or not isinstance(call.get("name"), str) or not isinstance(call.get("arguments"), dict):
             return {"role": "assistant", "content": text}
-        name = call["name"]
-        admitted = name if name in permitted else None
-        if admitted is None and name.startswith("mcp__jarvis__"):
-            bare = name.removeprefix("mcp__jarvis__")
-            if f"mcp__jarvis__{bare}" in permitted:
-                admitted = f"mcp__jarvis__{bare}"
-        elif admitted is None and f"mcp__jarvis__{name}" in permitted:
-            admitted = f"mcp__jarvis__{name}"
-        elif admitted is None and name == "paper_search" and "mcp__jarvis__jarvis_paper_search" in permitted:
-            admitted = "mcp__jarvis__jarvis_paper_search"
-        elif admitted is None and name == "patent_read" and "mcp__jarvis__jarvis_patent_read" in permitted:
-            admitted = "mcp__jarvis__jarvis_patent_read"
-        elif admitted is None and name == "web_search" and "mcp__jarvis__jarvis_web_search" in permitted:
-            admitted = "mcp__jarvis__jarvis_web_search"
-        elif admitted is None and name == "browser_page_read" and "mcp__jarvis__jarvis_browser_page_read" in permitted:
-            admitted = "mcp__jarvis__jarvis_browser_page_read"
-        elif admitted is None and name == "paper_pdf_read" and "mcp__jarvis__jarvis_paper_pdf_read" in permitted:
-            admitted = "mcp__jarvis__jarvis_paper_pdf_read"
-        elif admitted is None and name == "turn_plan" and "mcp__jarvis__jarvis_turn_plan" in permitted:
-            admitted = "mcp__jarvis__jarvis_turn_plan"
+        admitted = offered_name(call["name"], permitted)
         if admitted is None:
             return {"role": "assistant", "content": text}
         promoted.append({"id": uuid.uuid4().hex, "type": "function", "function": {
             "name": admitted, "arguments": json.dumps(call["arguments"], separators=(",", ":"))}})
-    return {"role": "assistant", "content": None, "tool_calls": promoted}
+    said = proposal.get("answer")
+    return {"role": "assistant", "content": said if isinstance(said, str) and said else None, "tool_calls": promoted}
 
 
 def verify_upstream() -> None:
