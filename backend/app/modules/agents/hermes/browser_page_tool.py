@@ -36,7 +36,7 @@ from app.modules.agents.hermes.ip_boundary import (
     check_sensitivity_floor,
     sanitize_text,
 )
-from app.modules.agents.hermes.page_math import MathBuilder, tex_text
+from app.modules.agents.hermes.page_math import MathBuilder, mathml_text, plain_tag, tex_of_article, tex_text
 from app.modules.agents.hermes.refusals import note_kept_in
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 
@@ -112,6 +112,7 @@ class _DOMTextExtractor(HTMLParser):
         self.tex_parts: list[str] = []
         self.last_formula = ""
         self.space_after = False
+        self.drawn_at = -1  # where a formula given as MathML stands: the TeX of the same one, if it follows, takes its place
 
     def _formula(self, text: str) -> None:
         text = " ".join(text.split())
@@ -124,7 +125,7 @@ class _DOMTextExtractor(HTMLParser):
         self.space_after = True
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        t = tag.lower()
+        t = plain_tag(tag)
         values = {name.lower(): value or "" for name, value in attrs}
         if self.math is not None:
             self.math.start(t, values)
@@ -142,6 +143,11 @@ class _DOMTextExtractor(HTMLParser):
                 if t not in _VOID_TAGS:
                     self.skip_tag, self.skip_depth = t, 1
                 return
+            if drawn := mathml_text(values.get("data-mathml", "")):
+                self._formula(drawn)
+                self.drawn_at = len(self.text_parts)
+                self.skip_tag, self.skip_depth = t, 1
+                return
             classes = set(values.get("class", "").lower().split())
             if classes & _MATH_COPY_CLASSES and t not in _VOID_TAGS:
                 self.skip_tag, self.skip_depth = t, 1
@@ -153,7 +159,7 @@ class _DOMTextExtractor(HTMLParser):
                     if tex_text(alt) != self.last_formula or not self.space_after:
                         self._formula(tex_text(alt))
                 return
-        if t == "script" and values.get("type", "").lower().startswith("math/tex") and self.in_ignored == 0:
+        if (t == "tex-math" or t == "script" and values.get("type", "").lower().startswith("math/tex")) and self.in_ignored == 0:
             self.tex_script = True
             self.tex_parts = []
         if t in self.ignored_tags:
@@ -164,19 +170,23 @@ class _DOMTextExtractor(HTMLParser):
             self.text_parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
-        t = tag.lower()
+        t = plain_tag(tag)
         if self.math is not None:
             if self.math.end(t):
                 self._formula(self.math.result())
+                self.drawn_at = len(self.text_parts)
                 self.math = None
             return
         if self.skip_depth:
             if t == self.skip_tag:
                 self.skip_depth -= 1
             return
-        if t == "script" and self.tex_script:
+        if t in ("script", "tex-math") and self.tex_script:
             self.tex_script = False
-            self._formula(tex_text("".join(self.tex_parts)))
+            tex = tex_of_article("".join(self.tex_parts))
+            if tex and self.drawn_at >= 0 and not "".join(self.text_parts[self.drawn_at:]).strip():
+                del self.text_parts[self.drawn_at - 1:]
+            self._formula(tex)
         if t in self.ignored_tags:
             self.in_ignored = max(0, self.in_ignored - 1)
         elif t == "title":
@@ -824,6 +834,24 @@ def _open_article(url: str, folder: str, dns_resolver: Callable[[str], list[str]
     return _extract_dom_text(found[1])[1] if found else "", _extract_dom_text(body)[1]
 
 
+_ARXIV_PDF = re.compile(r"^https://(?:www\.|export\.)?arxiv\.org/pdf/([\w.\-/]+?)(?:\.pdf)?/?$", re.I)
+
+
+def _arxiv_article(url: str, folder: str, dns_resolver: Callable[[str], list[str]]) -> tuple[str, str] | None:
+    """Title and words of an arXiv paper from its web version, which keeps the formulas a PDF loses; None when it has none."""
+    from app.modules.agents.hermes.paper_pdf_tool import download_pdf
+
+    named = _ARXIV_PDF.match(url)
+    if named is None:
+        return None
+    target = Path(folder) / "article.html"
+    if not download_pdf(f"https://arxiv.org/html/{named[1]}", target, dns_resolver=dns_resolver,
+                        starts_with=(b"<!DOCTYPE html", b"<!doctype html", b"<html"))[0]:
+        return None
+    title, text = _extract_dom_text(target.read_text(encoding="utf-8", errors="replace"))
+    return (title, text) if text else None
+
+
 def execute_browser_page_read(
     url: str,
     *,
@@ -999,7 +1027,7 @@ def execute_browser_page_read(
     temp_dir = tempfile.mkdtemp(prefix="jarvis_browser_")
     try:
         # Datasheets and catalogues are PDFs, which the browser only shows as a picture.
-        article = _open_article(clean_url, temp_dir, resolver)
+        article = _open_article(clean_url, temp_dir, resolver) or _arxiv_article(clean_url, temp_dir, resolver)
         pdf = article[1] if article else _pdf_text(clean_url, temp_dir, resolver) if parsed.path.lower().endswith(".pdf") else None
         if pdf is not None:
             final_text, is_truncated = _process_text_and_search_term(pdf[start:], clean_search_term)
@@ -1032,6 +1060,7 @@ def execute_browser_page_read(
             "--proxy-bypass-list=<-loopback>",
             "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
             f"--user-data-dir={temp_dir}",
+            "--virtual-time-budget=5000",  # the page finishes drawing itself: formulas used to be there only by chance
             "--dump-dom",
             clean_url,
         ]
@@ -1095,6 +1124,8 @@ def execute_browser_page_read(
                 "observed_at": now_iso,
             }
 
+        if not clean_text.strip() and (pdf := _pdf_text(clean_url, temp_dir, resolver)):  # a PDF whose address does not say so
+            clean_text = pdf
         if not clean_text.strip() and parsed.path.lower().endswith(".pdf"):
             return {
                 "status": "error",
