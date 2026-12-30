@@ -98,6 +98,7 @@ class AIProviderErrorCode(StrEnum):
     provider_bad_request = "provider_bad_request"
     provider_response_invalid = "provider_response_invalid"
     provider_unknown_error = "provider_unknown_error"
+    stopped = "stopped"  # cut short on purpose, by the user or to give their question the model: not a failure
 
 
 class AIMessage(BaseModel):

@@ -23,15 +23,17 @@ from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCal
 from app.modules.coding import relay_monitor
 from app.modules.coding.capability_provenance import trace_capability
 
-_ALLOWED_OPS = frozenset({"list", "search", "read", "provenance", "calls"})
+_ALLOWED_OPS = frozenset({"list", "find", "search", "read", "provenance", "calls"})
 
 _OP_ALLOWED_KEYS = {
     "list": {"op", "scope", "pack_id", "path", "limit"},
+    "find": {"op", "scope", "pack_id", "path", "query", "limit"},
     "search": {"op", "scope", "pack_id", "path", "query", "limit"},
     "read": {"op", "scope", "pack_id", "path", "start_line", "max_lines"},
     "provenance": {"op", "query", "limit"},
     "calls": {"op", "scope", "query", "limit"},
 }
+_KNOWN_KEYS = frozenset().union(*_OP_ALLOWED_KEYS.values())
 
 _SKIP_DIR_NAMES = frozenset({
     ".git",
@@ -144,6 +146,70 @@ def _resolve_relative_path(
     if rel_posix == ".":
         rel_posix = ""
     return resolved, rel_posix
+
+
+def _kept_result(call: StructuredToolCall, args: dict[str, Any]) -> dict[str, Any] | None:
+    """An earlier result of this conversation, asked by the file name Hermes gave when it shortened it."""
+    from app.core.paths import build_paths
+    from app.modules.agents.hermes.kept_results import is_shortened_file, read_shortened
+
+    path, offset = args.get("path"), args.get("offset", 0)
+    if args.get("op") != "read" or not isinstance(path, str) or "/cache/" not in path or call.session_ref is None \
+            or not is_shortened_file(path.rsplit("/", 1)[-1]):
+        return None
+    for folder in ("hermes", "hermes-documents"):
+        found = read_shortened(build_paths().data_root / folder, call.session_ref.hermes_session_id, path,
+                               offset if isinstance(offset, int) else 0)
+        if found["status"] == "ok":
+            return found
+    return None
+
+
+def _is_on_the_computer(path: Any) -> bool:
+    """A path in one of the folders the chat may read, and not in this repository."""
+    from app.modules.agents.hermes.document_chat import pc_document_roots, relative_document_path
+
+    root = _repo_root()
+    if not isinstance(path, str) or not path.strip():
+        return False
+    inside = _in_this_repository(path, root)
+    if inside != path.strip() or (not inside.startswith("/") and (root / inside.partition("/")[0]).exists()):
+        return False
+    roots = pc_document_roots()
+    return bool(roots) and relative_document_path(path.strip(), roots).partition("/")[0] in roots
+
+
+def _in_this_repository(path: Any, scope_root: Path) -> Any:
+    """The same file written from the home folder, from the root of the disk or with the name of the repository in front."""
+    if not isinstance(path, str):
+        return path
+    text = path.strip().strip("`\"'").replace("~/", f"{Path.home()}/", 1) if path.strip().startswith("~/") else path.strip().strip("`\"'")
+    for root in (str(scope_root), str(Path.home() / "src" / "JarvisOS")):
+        if text == root or text.startswith(f"{root}/"):
+            return text[len(root):].strip("/")
+    first, _, rest = text.partition("/")
+    if first == "JarvisOS" and not (scope_root / first).exists():
+        return rest
+    return text
+
+
+def _all_files(scope_root: Path, start: Path) -> list[str]:
+    found, _ = _handle_list(scope_root, start, "", 1_000_000, "public", None, "public")
+    return list(found["files"]) if found else []
+
+
+def _not_here(op: str, scope_root: Path, clean_rel: str, facts: dict[str, Any]) -> dict[str, Any]:
+    """A name that is not there is an answer, with the names most like it: nothing to try again blindly."""
+    import difflib
+
+    files = _all_files(scope_root, scope_root)
+    name = Path(clean_rel).name.casefold()
+    close = [path for path in files if Path(path).name.casefold() == name]
+    close += difflib.get_close_matches(clean_rel, files, n=6, cutoff=0.6)
+    words = [word for word in re.split(r"[^a-z0-9]+", Path(name).stem) if len(word) > 2 or word.isdigit()]
+    close += sorted((path for path in files if any(word in path.casefold() for word in words)),
+                    key=lambda path: -sum(word in path.casefold() for word in words))[:6]
+    return {**facts, "op": op, "path": clean_rel, "found": False, "nearest": list(dict.fromkeys(close))[:8]}
 
 
 def _trace_calls(scope_root: Path, name: str) -> dict[str, Any]:
@@ -259,24 +325,36 @@ def _handle_search(
 
     candidate_files.sort(key=lambda item: item[1])
     query_lower = query.lower()
-    matches: list[dict[str, Any]] = []
-
+    words = query_lower.split()
+    tests: list[tuple[str, Any]] = [("exact", lambda line: query_lower in line)]
+    try:
+        pattern = re.compile(query, re.I) if len(query) <= 200 else None
+    except re.error:
+        pattern = None
+    if pattern is not None and re.escape(query) != query:
+        tests.append(("pattern", lambda line: pattern.search(line[:2000]) is not None))
+    if len(words) > 1:
+        tests.append(("every word", lambda line: all(word in line for word in words)))
+    kept: list[tuple[str, list[str]]] = []
     for file_path, rel_path in candidate_files:
         try:
-            text = file_path.read_text(encoding="utf-8", errors="replace")
+            kept.append((rel_path, file_path.read_text(encoding="utf-8", errors="replace").splitlines()))
         except OSError:
             continue
-        for line_no, line in enumerate(text.splitlines(), start=1):
-            if query_lower in line.lower():
-                snippet = line.strip()[:240]
-                matches.append({
-                    "path": rel_path,
-                    "line": line_no,
-                    "snippet": snippet,
-                })
-                if len(matches) >= limit:
-                    break
-        if len(matches) >= limit:
+    matches: list[dict[str, Any]] = []
+    matched_by, more = "exact", False
+    for way, fits in tests:
+        matched_by = way
+        for rel_path, lines in kept:
+            for line_no, line in enumerate(lines, start=1):
+                if fits(line.lower()):
+                    if len(matches) >= limit:
+                        more = True
+                        break
+                    matches.append({"path": rel_path, "line": line_no, "snippet": line.strip()[:240]})
+            if more:
+                break
+        if matches:
             break
 
     return {
@@ -287,6 +365,8 @@ def _handle_search(
         "query": query,
         "path": clean_rel,
         "count": len(matches),
+        "matched_by": matched_by,
+        "more": more,
         "matches": matches,
     }, "ok"
 
@@ -318,11 +398,7 @@ def _slice_text_content(
         end_line = end_idx
         raw_slice = "\n".join(selected_lines)
         truncated = end_idx < total_lines
-        if len(raw_slice) > 16_000:
-            content = raw_slice[:16_000]
-            truncated = True
-        else:
-            content = raw_slice
+        content = raw_slice
 
     return {
         "op": "read",
@@ -334,6 +410,7 @@ def _slice_text_content(
         "end_line": end_line,
         "total_lines": total_lines,
         "truncated": truncated,
+        **({"next_start_line": end_line + 1} if truncated else {}),
         "content": content,
     }, "ok"
 
@@ -370,6 +447,27 @@ def dispatch_repo_read_tool(
     document_counts: DocumentCounts | None = None,
     route_class: str | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
+    """The read, and for a local model a few words on any field this operation does not take (it is left out, not refused)."""
+    result, error = _dispatch_repo_read(call, workspace_id, default_error, grant=grant, document_counts=document_counts,
+                                        route_class=route_class)
+    op = call.arguments.get("op")
+    if result is not None and _is_local_route(route_class, grant) and op in _OP_ALLOWED_KEYS:
+        unused = sorted(str(name)[:40] for name in call.arguments
+                        if name not in _OP_ALLOWED_KEYS[op] | {"tool_name", "grant_id", "limit"})
+        if unused:
+            result = {**result, "not_used": f"{op} does not take {', '.join(unused[:5])}: left out"}
+    return result, error
+
+
+def _dispatch_repo_read(
+    call: StructuredToolCall,
+    workspace_id: str,
+    default_error: str,
+    *,
+    grant: CapabilityGrantRef | None = None,
+    document_counts: DocumentCounts | None = None,
+    route_class: str | None = None,
+) -> tuple[dict[str, Any] | None, str]:
     """Execute a strictly read-only repository and private pack read operation for Hermes."""
     if call.capability_id != "jarvis.repo_read":
         return None, "capability_denied"
@@ -378,9 +476,14 @@ def dispatch_repo_read_tool(
     raw_args.pop("tool_name", None)
     raw_args.pop("grant_id", None)
 
+    kept = _kept_result(call, raw_args) if _is_local_route(route_class, grant) else None
+    if kept is not None:
+        return kept, default_error
+
     if grant is not None and (
         grant.constraints.get("local_documents") is True
         or (raw_args.get("scope") == "local" and grant.constraints.get("pc_access") is True)
+        or (grant.constraints.get("pc_access") is True and "scope" not in raw_args and _is_on_the_computer(raw_args.get("path")))
     ):
         from app.modules.agents.hermes.document_chat import pc_document_roots, relative_document_path
         from app.modules.agents.hermes.local_documents import read_documents
@@ -399,9 +502,14 @@ def dispatch_repo_read_tool(
     if not isinstance(op, str) or op not in _ALLOWED_OPS:
         return None, "invalid_arguments"
 
-    allowed_keys = _OP_ALLOWED_KEYS[op]
-    if set(raw_args.keys()) - allowed_keys:
+    if op == "read" and "limit" in raw_args:
+        raw_args.setdefault("max_lines", raw_args["limit"])
+    is_local = _is_local_route(route_class, grant)
+    unused = sorted(str(name)[:40] for name in raw_args if name not in _OP_ALLOWED_KEYS[op])
+    if unused and not is_local:  # a cloud model does not get to try fields
         return None, "invalid_arguments"
+    # A field this operation does not take changes nothing here: it is no reason to refuse the reading.
+    raw_args = {name: value for name, value in raw_args.items() if name in _OP_ALLOWED_KEYS[op]}
 
     scope = raw_args.get("scope", "public")
     if not isinstance(scope, str) or scope not in {"public", "pack"}:
@@ -411,7 +519,6 @@ def dispatch_repo_read_tool(
     if pack_id is not None and (not isinstance(pack_id, str) or not pack_id.strip() or len(pack_id) > 64):
         return None, "invalid_arguments"
 
-    is_local = _is_local_route(route_class, grant)
     egress_mode = resolve_cloud_ip_mode() if not is_local else None
 
     if scope == "pack":
@@ -471,16 +578,38 @@ def dispatch_repo_read_tool(
         scope_root = _repo_root()
         confidentiality = "public"
 
-    raw_path = raw_args.get("path")
+    raw_path = _in_this_repository(raw_args.get("path"), scope_root)
     target_path, clean_rel = _resolve_relative_path(raw_path, scope_root)
     if target_path is None:
         return None, "invalid_arguments"
+    if is_local and op in {"list", "find", "search", "read"} and not (
+            target_path.is_file() if op == "read" else target_path.exists()):
+        facts = {"scope": scope, "pack_id": pack_id, "confidentiality": confidentiality}
+        if op == "read" and target_path.is_dir():
+            op = "list"  # asked to read a folder: what is in it
+        else:
+            return _not_here(op, scope_root, clean_rel, facts), default_error
+    if op == "find" and target_path.is_file():
+        op = "search"  # looked for inside a file: its lines, not its name
+    if op == "find":
+        query = raw_args.get("query")
+        words = re.split(r"[\s*]+", query.casefold().strip()) if isinstance(query, str) else [""]
+        base = f"{clean_rel}/" if clean_rel else ""
+        names = [path for path in _all_files(scope_root, target_path) if all(word in path[len(base):].casefold() for word in words)]
+        asked = raw_args.get("limit")
+        most = max(1, min(asked, 1000)) if isinstance(asked, int) else 100
+        found = {"op": "find", "scope": scope, "pack_id": pack_id, "confidentiality": confidentiality, "path": clean_rel,
+                 "total": len(names), "count": min(len(names), most), "truncated": len(names) > most, "files": names[:most]}
+        if is_local or scope == "public":
+            return found, default_error
+        return None, "egress_pack_blocked"
 
     if op == "list":
         limit = raw_args.get("limit", 100)
-        if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 200):
+        if isinstance(limit, bool) or not isinstance(limit, int):
             return None, "invalid_arguments"
-        res, err = _handle_list(scope_root, target_path, clean_rel, limit, scope, pack_id, confidentiality)
+        limit = max(1, limit)
+        res, err = _handle_list(scope_root, target_path, clean_rel, min(limit, 1000), scope, pack_id, confidentiality)
         if res is not None and not is_local and scope == "pack":
             files = res.get("files", [])
             kept_files = []
@@ -525,9 +654,10 @@ def dispatch_repo_read_tool(
         if not isinstance(query, str) or not (1 <= len(query) <= 200) or "\x00" in query:
             return None, "invalid_arguments"
         limit = raw_args.get("limit", 20)
-        if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 50):
+        if isinstance(limit, bool) or not isinstance(limit, int):
             return None, "invalid_arguments"
-        res, err = _handle_search(scope_root, target_path, clean_rel, query, limit, scope, pack_id, confidentiality)
+        limit = max(1, limit)
+        res, err = _handle_search(scope_root, target_path, clean_rel, query, min(limit, 1000), scope, pack_id, confidentiality)
         if res is not None and not is_local and scope == "pack":
             matches = res.get("matches", [])
             kept_matches = []
@@ -590,9 +720,10 @@ def dispatch_repo_read_tool(
         start_line = raw_args.get("start_line", 1)
         if isinstance(start_line, bool) or not isinstance(start_line, int) or start_line < 1:
             return None, "invalid_arguments"
-        max_lines = raw_args.get("max_lines", 150)
-        if isinstance(max_lines, bool) or not isinstance(max_lines, int) or not (1 <= max_lines <= 300):
+        max_lines = raw_args.get("max_lines", 1_000_000_000)  # the whole file unless the model asks for lines
+        if isinstance(max_lines, bool) or not isinstance(max_lines, int):
             return None, "invalid_arguments"
+        max_lines = max(1, max_lines)
 
         if not is_local and scope == "pack":
             if not clean_rel or not target_path.is_file():
@@ -657,15 +788,14 @@ def dispatch_repo_read_tool(
         if not isinstance(raw_query, str):
             return None, "invalid_arguments"
         limit = raw_args.get("limit", 10)
-        if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 30):
+        if isinstance(limit, bool) or not isinstance(limit, int):
             return None, "invalid_arguments"
+        limit = max(1, limit)
         try:
             if op == "calls":
-                if scope != "public":
-                    return None, "invalid_arguments"
                 trace = _trace_calls(scope_root, raw_query.strip().removesuffix("()"))
             else:
-                trace = trace_capability(scope_root, raw_query, limit=limit)
+                trace = trace_capability(scope_root, raw_query, limit=min(limit, 1000))
         except ValueError:
             return None, "invalid_arguments"
         res_prov: dict[str, Any] = {

@@ -74,8 +74,12 @@ export function RequirementRow({ row, busy, onOpen, onEdit, onRemove }: Readonly
   </li>;
 }
 
-export default function DesignRequirements({ projectId, versionId, place, onOpen }: Readonly<{
+export default function DesignRequirements({ projectId, versionId, place, onOpen, onRows, openSignal = 0 }: Readonly<{
   projectId: string; versionId: string; place: string; onOpen: (source: RequirementSource, componentId: string | null) => void;
+  /** Hands the checked requirements to the page, so a flowsheet node can show its own. */
+  onRows?: (rows: RequirementCheck[]) => void;
+  /** Each increase opens the panel (a click on a mark on the flowsheet). */
+  openSignal?: number;
 }>) {
   const [data, setData] = useState<DesignRequirementsRead | null>(null);
   const [open, setOpen] = useState(false);
@@ -104,6 +108,18 @@ export default function DesignRequirements({ projectId, versionId, place, onOpen
     void poll();
     return () => { live = false; if (timer) clearTimeout(timer); };
   }, [projectId, versionId, place, open]);
+
+  useEffect(() => { onRows?.(data?.requirements ?? []); }, [data, onRows]);
+  // The panel belongs to the page it was opened on, and Esc closes it wherever the focus is.
+  const page = place.split(":")[0];
+  useEffect(() => { setOpen(false); setChoosing(false); setEditing(null); setError(null); }, [page]);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) { setOpen(false); setChoosing(false); setEditing(null); setError(null); } };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+  useEffect(() => { if (openSignal > 0) { setOpen(true); setChoosing(false); setEditing(null); } }, [openSignal]);
 
   // The button that was pressed is gone after a save or a removal: keep the keyboard (and Esc) in the panel.
   useEffect(() => { if (open && !choosing && !editing) panel.current?.focus(); }, [open, choosing, editing, removed]);

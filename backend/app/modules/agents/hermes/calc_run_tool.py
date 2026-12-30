@@ -14,8 +14,7 @@ from app.core.database import open_sqlite_connection
 from app.modules.ai.agent_contracts import StructuredToolCall
 from app.modules.events.service import log_event
 
-MAX_CODE_CHARS = 16_384
-MAX_TEXT_CHARS = 16_000
+MAX_CODE_CHARS = 60_000
 MAX_STDERR_CHARS = 1_500
 CALC_RUN_EVENT = "hermes.calc_run"
 _MAIN_SUFFIX = "\n\ndef main(inputs):\n    return None\n"
@@ -49,12 +48,22 @@ def _scrub(text: str) -> str:
 
 def _limit_text(limit: str | None, value: int | None) -> str:
     if limit is None:
-        return "error: resource limit reached"
+        return ("[the system ended the script before it finished, most likely because the computer was short of memory. "
+                "What it printed is above.]")
+    if limit in {"wall_seconds", "cpu_seconds"} and value is not None:
+        what = "running" if limit == "wall_seconds" else "computing"
+        return (f"[stopped after {value} seconds of {what}: the time limit of one script. What it printed is above. "
+                "To go on: print partial results as it runs, use fewer points or a coarser step, "
+                "or run it with jarvis_shell, which can run longer.]")
     if limit.endswith("_seconds"):
         detail = f"{limit[:-len('_seconds')]} {value} s" if value is not None else limit
     else:
         detail = f"{limit} {value}" if value is not None else limit
     return f"error: {limit} limit reached ({detail})"
+
+
+_MORE_PRINTED = ("[the printout reached the 8 MB the sandbox keeps and the rest was dropped: print the part you need, "
+                 "or run it with jarvis_shell, which keeps the whole output in a file]")
 
 
 def _result_text(record: Any) -> str:
@@ -68,10 +77,12 @@ def _result_text(record: Any) -> str:
         suffix = f"error: {record.classification}"
     if not stdout and not suffix:
         return _NOTHING_PRINTED
+    if not suffix and getattr(record, "logs_truncated", False):
+        suffix = _MORE_PRINTED
     if not suffix:
-        return stdout[:MAX_TEXT_CHARS]
+        return stdout
     separator = "\n" if stdout else ""
-    return stdout[:MAX_TEXT_CHARS - len(separator) - len(suffix)] + separator + suffix
+    return stdout + separator + suffix
 
 
 def _log_run(call: StructuredToolCall, workspace_id: str, record: Any) -> None:
@@ -102,12 +113,15 @@ def argument_problem(arguments: dict[str, Any]) -> str:
     return "invalid arguments: `code` is too large to run"
 
 
-def _run_sandboxed(source: str) -> Any:
+def _run_sandboxed(source: str, stopped: Any = None) -> Any:
+    """Run in the ``python`` profile (ten minutes; the user's Stop ends it at once); ``stopped`` None means the short one."""
     from app.modules.studio_runtime import runtime
 
-    table = runtime.PROFILES["calculation"]
-    limits = runtime.Limits(**{name: table[name] for name in runtime.AppliedLimits.model_fields})
-    return runtime.run(runtime.RunRequest(source=source, inputs={}, limits=limits), profile="calculation")
+    if stopped is None:
+        table = runtime.PROFILES["calculation"]
+        limits = runtime.Limits(**{name: table[name] for name in runtime.AppliedLimits.model_fields})
+        return runtime.run(runtime.RunRequest(source=source, inputs={}, limits=limits), profile="calculation")
+    return runtime.run(runtime.RunRequest(source=source, inputs={}), profile="python", stopped=stopped)
 
 
 def run_script(code: str) -> tuple[str, bool]:
@@ -117,7 +131,7 @@ def run_script(code: str) -> tuple[str, bool]:
 
 
 def dispatch_calc_run_tool(call: StructuredToolCall, workspace_id: str,
-                           error: str) -> tuple[dict[str, Any] | None, str]:
+                           error: str, stopped: Any = None) -> tuple[dict[str, Any] | None, str]:
     """Run the script; refusals return (None, code) and run nothing. Never raises."""
     from app.modules.studio_runtime import runtime
 
@@ -131,7 +145,7 @@ def dispatch_calc_run_tool(call: StructuredToolCall, workspace_id: str,
     except UnicodeEncodeError:
         return None, "invalid_arguments"
     try:
-        record = _run_sandboxed(source)
+        record = _run_sandboxed(source, stopped or (lambda: False))
     except Exception:
         return None, "calc_unavailable"
     _log_run(call, workspace_id, record)

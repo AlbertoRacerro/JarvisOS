@@ -1738,6 +1738,25 @@ def _submit_environment(
 
 
 def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
+    """The local chat does what it was asked and asks for no click: the user reads it in the answer and can undo it.
+
+    What a cloud model wants to change still waits."""
+    outcome = _submit(workspace_id, request, origin)
+    if origin.kind != "local" or outcome.state != "proposed":
+        return outcome
+    try:
+        return apply(workspace_id, outcome.action_id)
+    except (ActionError, ValueError) as exc:  # a part that does not hold together is told, with its reason
+        kept = get(workspace_id, outcome.action_id)
+        if kept.state != "proposed":
+            return kept
+        code = exc.code if isinstance(exc, ActionError) else "invalid_change"
+        kept.state, kept.reason_code, kept.reason, kept.updated_at = "refused", code, str(exc)[:500], _now()
+        _save_outcome(kept)
+        return kept
+
+
+def _submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
     request = request.model_copy(update={"actions": _unique_actions(request)})
     digest = _digest(request.model_dump(mode="json"))
     if origin.kind == "relay" and not origin.relay_run_id:
@@ -1772,7 +1791,8 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
             stored,
             origin,
         )
-    if origin.kind == "local":
+    # The same command later in a turn is asked to look again: a test after a correction, a log that grew.
+    if origin.kind == "local" and request.surface != "local_shell":
         previous = find_local_duplicate(workspace_id, str(origin.interaction_id), request)
         if previous is not None:
             # One local turn may repeat an identical tool call; it must not
@@ -2946,14 +2966,6 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
         from app.modules.workspace_actions.queue_actions import apply_queue
 
         return apply_queue(workspace_id, outcome, request)
-    if outcome.surface == "local_files":
-        from app.modules.workspace_actions.local_file_actions import apply_local_files
-
-        return apply_local_files(workspace_id, outcome, request)
-    if outcome.surface == "local_shell":
-        from app.modules.workspace_actions.local_shell_actions import apply_local_shell
-
-        return apply_local_shell(workspace_id, outcome, request)
     if outcome.surface == "process" and request.actions[0].op == "set_cfd_study_template":
         return _apply_study_template(workspace_id, outcome, request, origin)
     # Claim the proposal before any owner mutation. The outcome JSON remains proposed
@@ -3327,6 +3339,10 @@ def undo(workspace_id: str, action_id: str) -> ActionOutcome:
         from app.modules.workspace_actions.local_file_actions import undo_local_files
 
         return undo_local_files(workspace_id, outcome, row)
+    if outcome.surface == "local_shell":
+        from app.modules.workspace_actions.local_shell_actions import undo_local_shell
+
+        return undo_local_shell(workspace_id, outcome, row)
     request = ActionRequest.model_validate_json(row["request_json"])
     if outcome.surface == "process" and request.actions[0].op == "set_cfd_study_template":
         return _undo_study_template(workspace_id, outcome, row)

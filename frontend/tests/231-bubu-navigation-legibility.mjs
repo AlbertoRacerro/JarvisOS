@@ -26,7 +26,7 @@ function load(path, imports = {}) {
 
 // ---- Acceptance 1: readable reply ----------------------------------------------------------------------------
 const mathText = load("src/components/ai/mathText.ts");
-const JarvisMessageText = load("src/components/ai/JarvisMessageText.tsx", { "./mathText": mathText, "katex/dist/katex.min.css": {} }).default;
+const JarvisMessageText = load("src/components/ai/JarvisMessageText.tsx", { "./mathText": mathText, "./linksAndTables": load("src/components/ai/linksAndTables.ts"), "katex/dist/katex.min.css": {} }).default;
 const html = (text, marks = true) => renderToStaticMarkup(React.createElement(JarvisMessageText, { text, marks }));
 const page = { "design.tree.component.c1-cfd": "C1-CFD", "design.back": "Back to project" };
 const nameOf = (id) => (id in page ? page[id] : null);

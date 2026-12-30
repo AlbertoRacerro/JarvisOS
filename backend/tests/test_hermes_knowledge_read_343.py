@@ -275,7 +275,7 @@ def test_knowledge_read_tool_registered_in_allowlists_and_broker() -> None:
     assert schema["properties"]["node_ref"]["type"] == "string"
     assert schema["properties"]["node_ref"]["maxLength"] == 160
     assert schema["properties"]["limit"]["minimum"] == 1
-    assert schema["properties"]["limit"]["maximum"] == 100
+    assert schema["properties"]["limit"]["maximum"] == 1000
 
     # 2. supervisor._TOOL_CAPABILITIES maps jarvis_knowledge_read -> jarvis.knowledge_read
     assert _TOOL_CAPABILITIES.get("jarvis_knowledge_read") == "jarvis.knowledge_read"
@@ -586,16 +586,16 @@ def test_unknown_view_refused(isolated_db) -> None:
 
 
 def test_invalid_arguments_refused(isolated_db) -> None:
-    """Invalid limits or extra unauthorized keys are rejected with invalid_arguments."""
-    # Limit out of bounds
-    call_limit = _make_call({"grant_id": "g-1", "view": "memory_records", "limit": 200})
-    res_limit, err_limit = dispatch_knowledge_read_tool(call_limit, "workspace-a", "default_error")
-    assert res_limit is None and err_limit == "invalid_arguments"
-
-    # Extra key
-    call_extra = _make_call({"grant_id": "g-1", "view": "memory_records", "inject": "DROP TABLE"})
-    res_extra, err_extra = dispatch_knowledge_read_tool(call_extra, "workspace-a", "default_error")
-    assert res_extra is None and err_extra == "invalid_arguments"
+    """How much to read, or a field the view does not know, loses no reading; what is not a number is refused."""
+    plain, _ = dispatch_knowledge_read_tool(_make_call({"grant_id": "g-1", "view": "memory_records"}), "workspace-a", "err")
+    for extra in ({"limit": 5000}, {"inject": "DROP TABLE"}):
+        call = _make_call({"grant_id": "g-1", "view": "memory_records", **extra})
+        read, _ = dispatch_knowledge_read_tool(call, "workspace-a", "err")
+        assert plain is not None and read is not None
+        assert ("not_used" in read) is ("inject" in extra)
+        assert {key: value for key, value in read.items() if key != "not_used"} == plain
+    call_limit = _make_call({"grant_id": "g-1", "view": "memory_records", "limit": True})
+    assert dispatch_knowledge_read_tool(call_limit, "workspace-a", "err") == (None, "invalid_arguments")
 
 
 def test_read_only_pragma_enforced(monkeypatch: pytest.MonkeyPatch, isolated_db) -> None:

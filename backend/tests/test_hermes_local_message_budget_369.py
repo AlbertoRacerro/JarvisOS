@@ -285,17 +285,25 @@ def test_supervisor_keeps_default_overhead_for_estimated_usage(monkeypatch: pyte
     assert supervisor.step_overhead == DEFAULT_STEP_OVERHEAD
 
 
-def test_one_result_longer_than_the_model_is_cut_to_fit_and_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_one_result_longer_than_the_model_is_read_in_parts_and_never_cut(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from app.modules.agents.hermes import batch_reading, oversize
+
+    for module in (batch_reading, oversize):
+        monkeypatch.setattr(module, "spillover_folder", lambda: tmp_path)
     monkeypatch.setattr(supervisor_module, "bench_input_capacity", lambda *_a: (8000, 16_192, 8192))
     messages = _transcript(3)
-    messages[-1]["content"] = "r" * 40_000
+    messages[-1]["content"] = "r " * 20_000
     prompts: list[str] = []
     sent, connection = _relay(monkeypatch, messages, prompts)
     assert sent[-1]["status"] == "success" and prompts
-    payload = json.loads(connection.execute("SELECT payload FROM events").fetchone()["payload"])
-    assert payload["over_budget"] is False and payload["trimmed_tool_results"] == 1
-    assert estimate_tokens(len(prompts[0])) + DEFAULT_STEP_OVERHEAD <= 8000
-    assert "r" * 2000 in prompts[0]
+    payload = json.loads(connection.execute(
+        "SELECT payload FROM events WHERE event_type = 'hermes.step_size'").fetchone()["payload"])
+    assert payload["over_budget"] is False and payload["trimmed_tool_results"] == 0
+    parts = [prompt for prompt in prompts if "\nPART " in prompt]
+    assert len(parts) > 1 and sum(prompt.count("r r") for prompt in parts) * 4 >= 40_000 - 4 * len(parts)
+    assert "Notes for the question" in prompts[-1] and estimate_tokens(len(prompts[-1])) + DEFAULT_STEP_OVERHEAD <= 8000
+    assert [path.read_text(encoding="utf-8") for path in tmp_path.glob("*.txt")] == ["r " * 20_000]
 
 
 def test_a_large_model_reads_every_result_whole(monkeypatch: pytest.MonkeyPatch) -> None:

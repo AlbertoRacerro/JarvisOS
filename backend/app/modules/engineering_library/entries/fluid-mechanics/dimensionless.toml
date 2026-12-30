@@ -1,0 +1,88 @@
+# Generated once from a script; edit this file by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Dimensionless numbers"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "definitions read in the fluids 1.3.1 docstrings and the Rohde Definitions section"
+
+[[entry]]
+id = "reynolds"
+title = "Reynolds number of flow in a tube"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "Re", unit = "1", what = "Reynolds number" }]
+filters = { quantity = ["dimensionless"] }
+equation = "Re = rho u D / mu"
+function = "pipe.reynolds"
+inputs = [{ symbol = "rho", unit = "1", def = "" }, { symbol = "u", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "mu", unit = "1", def = "" }]
+requires = [{ on = "rho", min = 1e-09, note = "must be positive" }, { on = "u", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "mu", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "not stated in the source read"
+words_en = "Reynolds number tube flow regime laminar turbulent velocity diameter viscosity density"
+words_it = "numero di Reynolds moto in tubo regime laminare turbolento velocita diametro viscosita densita"
+pitfalls = "D is the INSIDE diameter; u the mean velocity; mu dynamic (not kinematic) viscosity."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN, doi:10.59490/mt.248, Definitions", eq = "Re = rho u D/mu", opened = true, via = "rendered contents page; definition also in the fluids 1.3.1 docstring of Reynolds" },
+]
+examples = [
+  { inputs = { rho = 1.1613, u = 2.5, D = 0.25, mu = 1.9e-05 }, expect = { Re = 38200.65789473684 }, tol = 1e-09, kind = "published", origin = "fluids 1.3.1 docstring example Reynolds(2.5, 0.25, 1.1613, 1.9e-5)" },
+]
+
+[[entry]]
+id = "prandtl"
+title = "Prandtl number of a fluid"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "Pr", unit = "1", what = "Prandtl number" }]
+filters = { quantity = ["dimensionless"] }
+equation = "Pr = cp mu / k"
+function = "pipe.prandtl"
+inputs = [{ symbol = "cp", unit = "1", def = "" }, { symbol = "mu", unit = "1", def = "" }, { symbol = "k", unit = "1", def = "" }]
+requires = [{ on = "cp", min = 1e-09, note = "must be positive" }, { on = "mu", min = 1e-09, note = "must be positive" }, { on = "k", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "not stated in the source read"
+words_en = "Prandtl number fluid properties heat capacity viscosity conductivity"
+words_it = "numero di Prandtl proprieta del fluido calore specifico viscosita conducibilita"
+pitfalls = "Properties at the same temperature; k is the conductivity of the fluid, not of the wall."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN, doi:10.59490/mt.248, Definitions", eq = "Pr = cp mu/k", opened = true, via = "definition; also fluids 1.3.1 docstring of Prandtl" },
+]
+examples = [
+  { inputs = { cp = 1637.0, mu = 4.61e-06, k = 0.01 }, expect = { Pr = 0.754657 }, tol = 1e-06, kind = "published", origin = "fluids 1.3.1 docstring example Prandtl(Cp=1637, k=0.010, mu=4.61e-6)" },
+]
+
+[[entry]]
+id = "graetz"
+title = "Graetz number Gz = Re Pr D/L of a heated or cooled tube (the inverse L/(D Re Pr) also exists)"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "Gz", unit = "1", what = "Graetz number" }]
+filters = { quantity = ["dimensionless"] }
+equation = "Gz = (D/L) Re Pr"
+function = "pipe.graetz"
+inputs = [{ symbol = "D", unit = "1", def = "" }, { symbol = "L", unit = "1", def = "" }, { symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }]
+requires = [{ on = "D", min = 1e-09, note = "must be positive" }, { on = "L", min = 1e-09, note = "must be positive" }, { on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "not stated in the source read"
+words_en = "Graetz number thermal entry tube heated length laminar developing temperature profile"
+words_it = "numero di Graetz ingresso termico tubo riscaldato lunghezza laminare profilo di temperatura in sviluppo"
+pitfalls = "Definition used here: Gz = Re Pr D/L (Bergman eq 8.56; the Hausen and Sieder-Tate entries use it). The INVERSE, L/(D Re Pr), is also called the Graetz number (Rohde, TU Delft, p.2), and some texts use pi/4 of this one: check which one a correlation expects."
+source = [
+  { author = "Bergman, Lavine, Incropera and DeWitt", year = 2011, title = "Introduction to Heat Transfer, 6th ed.", ref = "Wiley (book)", eq = "Graetz number", opened = true, via = "as cited in the fluids 1.3.1 docstring of Graetz_heat" },
+]
+examples = [
+  { inputs = { D = 0.01, L = 1.0, Re = 1000.0, Pr = 7.0 }, expect = { Gz = 70.0 }, tol = 1e-09, kind = "exact", origin = "0.01/1*1000*7 = 70 by hand" },
+]

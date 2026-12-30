@@ -9,7 +9,7 @@ assert.match(sidecar, /Come ci è arrivato/);
 assert.match(sidecar, /interaction\.input_tokens/);
 assert.match(sidecar, /interaction\.latency_ms/);
 assert.match(sidecar, /interaction\.activity \?\? "Sta pensando…"/);
-assert.match(sidecar, /Math\.floor\(\(now - Date\.parse\(interaction\.created_at\)\) \/ 1000\)/);
+assert.match(sidecar, /seconds=\{\(now - Date\.parse\(interaction\.created_at\)\) \/ 1000\}/);
 assert.match(sidecar, /Modello più forte</);
 assert.match(sidecar, /draftInteractionEscalation/);
 assert.match(sidecar, /Approve text and escalate/);

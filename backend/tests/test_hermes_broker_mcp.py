@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.modules.agents.hermes import broker_mcp
 
 
@@ -34,8 +36,8 @@ def test_mcp_broker_tools_list() -> None:
     assert "grant_id" in schema["required"]
     assert "url" in schema["required"]
     assert "search_term" in schema["properties"]
-    assert schema["properties"]["url"]["maxLength"] == 1024
-    assert schema["properties"]["search_term"]["maxLength"] == 160
+    assert schema["properties"]["url"]["maxLength"] == 4096
+    assert schema["properties"]["search_term"]["maxLength"] == 2000
 
 
 def test_mcp_broker_tools_call_unknown_tool() -> None:
@@ -110,3 +112,31 @@ def test_mcp_broker_invalid_method_and_missing_id() -> None:
     unknown = broker_mcp._reply({"method": "custom/random", "id": 99})
     assert unknown is not None
     assert unknown["error"]["code"] == -32601
+
+
+def test_a_refusal_is_an_answer_and_never_closes_the_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hermes counts errors: three refused or failed readings together closed every tool of Jarvis for a minute."""
+    monkeypatch.setenv("JARVIS_HERMES_BROKER_URL", "http://127.0.0.1:8000/v1/jarvis/tool")
+    monkeypatch.setenv("JARVIS_HERMES_BROKER_TOKEN", "mock-token-123")
+    for status in ("refused", "failed"):
+        response = MagicMock()
+        response.read.return_value = json.dumps({"status": status, "message": "limit must be from 1 to 200"}).encode()
+        response.__enter__.return_value = response
+        opener = MagicMock()
+        opener.open.return_value = response
+        with patch("app.modules.agents.hermes.broker_mcp.build_opener", return_value=opener):
+            reply = broker_mcp._reply({"method": "tools/call", "id": "c", "params": {
+                "name": "jarvis_repo_read", "arguments": {"grant_id": "g", "op": "list"}}})
+        assert reply is not None and reply["result"]["isError"] is False
+        assert "limit must be" in reply["result"]["content"][0]["text"]
+
+
+def test_what_does_not_fit_is_said_from_the_form_without_the_value() -> None:
+    from app.modules.agents.hermes.tool_arguments import what_does_not_fit
+
+    form = next(tool["inputSchema"] for tool in broker_mcp._TOOLS if tool["name"] == "jarvis_repo_read")
+    said = what_does_not_fit({"op": "secret-word", "limit": 9999, "lines": 3}, form)
+    assert "op must be one of: list, find" in said and "limit must be from 1 to 1000" in said and "no field lines" in said
+    assert "secret-word" not in said and "9999" not in said and "grant_id" not in said
+    assert "op is missing" in what_does_not_fit({}, form)
+    assert "is not here" in what_does_not_fit({"op": "read", "path": "nowhere.py"}, form)

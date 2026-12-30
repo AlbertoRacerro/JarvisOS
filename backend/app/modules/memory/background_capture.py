@@ -35,6 +35,7 @@ from typing import Any
 from app.modules.agents.hermes.document_chat import is_pc_access_enabled, pc_document_roots
 from app.modules.agents.hermes.ip_boundary import check_sensitivity_floor, sanitize_text
 from app.modules.agents.hermes.local_documents import resolve_safe_local_path
+from app.modules.agents.hermes.number_check import BEHIND_SESSION, when_free
 from app.modules.memory.living_memory import (
     CANONICAL_FILES,
     STYLE_FILE,
@@ -45,8 +46,6 @@ from app.modules.memory.living_memory import (
 )
 
 logger = logging.getLogger(__name__)
-
-_BG_SESSION = "jarvis-bg-capture"
 
 # Every saved item carries the user's own words: a conclusion of the assistant, once saved, comes back as a fact.
 _USER_WORDS: dict[str, Any] = {"type": "string", "minLength": 8, "maxLength": 300}
@@ -240,7 +239,7 @@ def _invoke_runner(
             task_kind="general",
             route_class=route_class,
             workspace_id=workspace_id,
-            metadata={"reasoning_effort": "none", "session": _BG_SESSION},
+            metadata={"reasoning_effort": "none", "session": BEHIND_SESSION},
             structured_output_schema=_CAPTURE_SCHEMA,
         )
     except TypeError:
@@ -720,7 +719,7 @@ def schedule_background_capture(
                 route_class=route_class,
                 user_text=user_text,
                 assistant_text=assistant_text,
-                runner=runner,
+                runner=when_free(runner),
                 allow_external_research=allow_external_research,
             )
         except Exception as exc:

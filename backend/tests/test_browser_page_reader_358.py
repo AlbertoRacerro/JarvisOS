@@ -20,11 +20,14 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from app.core import packs
 from app.modules.agents.hermes import broker_mcp, browser_page_tool, supervisor, worker_shim
 from app.modules.agents.hermes.browser_page_tool import (
     _is_numeric_ip,
     _is_safe_global_ip,
+    _process_text_and_search_term,
     _ValidatingProxyServer,
     execute_browser_page_read,
     override_dns_resolver,
@@ -67,7 +70,8 @@ def test_url_scheme_validation() -> None:
         "example.com/datasheet",
         "",
         "https://",
-        "https://" + "a" * 1020 + ".com",  # Exceeds MAX_URL_LENGTH (1024)
+        "https://example.com/" + "a" * 4096,  # Exceeds MAX_URL_LENGTH
+        "https://" + "a" * 1020 + ".com",  # no such host name can exist
     ]:
         res = execute_browser_page_read(bad_url, runner=runner, dns_resolver=_public_dns)
         assert res.get("status") == "error"
@@ -209,11 +213,11 @@ def test_egress_sanitization_blocks_secrets_and_pack_terms_in_search_term(monkey
 
 
 def test_search_term_max_length_and_type_check() -> None:
-    """search_term exceeding 160 characters or invalid type is rejected."""
+    """search_term exceeding 1000 characters or invalid type is rejected."""
     runner = _make_html_runner("<html><body>OK</body></html>")
     res_toolong = execute_browser_page_read(
         "https://example.com/spec",
-        search_term="x" * 161,
+        search_term="x" * 1001,
         runner=runner,
         dns_resolver=_public_dns,
     )
@@ -284,17 +288,15 @@ def test_clean_html_text_extraction() -> None:
 
 
 def test_a_long_page_is_read_on_from_where_it_stopped() -> None:
-    """One reading is bounded; `next_start` gives the rest."""
+    """A page reaches the model whole: no length cut, no continuation."""
     long_body = "<p>" + ("Kinetics analysis data block. " * 2_000) + "</p>"
     sample_html = f"<html><head><title>Large Page</title></head><body>{long_body}</body></html>"
 
     runner = _make_html_runner(sample_html)
     res = execute_browser_page_read("https://example.com/large", runner=runner, dns_resolver=_public_dns)
     assert res["status"] == "succeeded"
-    assert len(res["text"]) == res["next_start"] == 40_000
-    rest = execute_browser_page_read("https://example.com/large", start=res["next_start"], runner=runner, dns_resolver=_public_dns)
-    assert rest["truncated"] is False and "next_start" not in rest
-    assert (res["text"] + rest["text"]).count("Kinetics analysis data block.") == 2_000
+    assert res["truncated"] is False and "next_start" not in res
+    assert res["text"].count("Kinetics analysis data block.") == 2_000
 
 
 def test_search_term_windowing() -> None:
@@ -638,29 +640,6 @@ def test_supervisor_dispatch_refuses_expired_or_mismatched_grant() -> None:
     assert result.error_code == "grant_expired"
 
 
-def test_per_turn_research_budget_enforcement() -> None:
-    """browser_page_read calls count against research budget and budget cap is enforced."""
-    sup = supervisor.HermesSupervisor.__new__(supervisor.HermesSupervisor)
-    sup.turn_research_count = 0
-    sup.research_budget = 3
-    sup.turn_tool_hashes = set()
-
-    # is_research_tool recognizes browser_page_read and aliases
-    assert supervisor.is_research_tool("jarvis_browser_page_read")
-    assert supervisor.is_research_tool("browser_page_read")
-    assert supervisor.is_research_tool("mcp__jarvis__jarvis_browser_page_read")
-    assert worker_shim.is_research_tool("jarvis_browser_page_read")
-    assert worker_shim.is_research_tool("browser_page_read")
-
-    # Simulate supervisor checking research budget
-    for _i in range(3):
-        assert sup.turn_research_count < sup.research_budget
-        sup.turn_research_count += 1
-
-    # At budget cap, next research call is stopped with notice
-    assert sup.turn_research_count >= sup.research_budget
-
-
 def test_worker_shim_completion_message_promotes_browser_page_read() -> None:
     """worker_shim promotes bare browser_page_read to mcp__jarvis__jarvis_browser_page_read."""
     tools = [{"function": {"name": "mcp__jarvis__jarvis_browser_page_read"}}]
@@ -929,3 +908,30 @@ def test_proxy_tunnel_success_and_bidirectional_data() -> None:
     finally:
         proxy.stop()
         mock_upstream.close()
+
+
+def test_words_that_do_not_stand_together_bring_the_passages_that_hold_them() -> None:
+    page = "Fine-tune this model on your own data. " * 300 + "Q4_K_M 1.28 GB, Q5_K_M 1.44 GB. " + "Run it with any app. " * 300
+    text, cut = _process_text_and_search_term(page, "Q4_K_M file size GB")
+    assert "Q4_K_M 1.28 GB" in text and cut and len(text) < 12_000 < len(page)
+    assert _process_text_and_search_term(page, "zebra")[0] == page  # nothing of it there: the page as it is
+
+
+def test_an_open_article_is_read_from_the_service_made_for_programs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.agents.hermes import paper_pdf_tool
+
+    asked: list[str] = []
+
+    def download(url: str, target: Any, **_options: Any) -> tuple[bool, None, str]:
+        asked.append(url)
+        target.write_text("<!DOCTYPE article><article><front><article-title>Mixing in <italic>tubes</italic></article-title></front>"
+                          "<body><sec><title>Results</title><p>The pressure drop was 72 Pa/m.</p></sec></body></article>")
+        return True, None, url
+
+    monkeypatch.setattr(paper_pdf_tool, "download_pdf", download)
+    result = browser_page_tool.execute_browser_page_read(
+        "https://pmc.ncbi.nlm.nih.gov/articles/PMC6477735/", dns_resolver=lambda _host: ["93.184.216.34"],
+        runner=lambda *_a, **_k: pytest.fail("the page with the captcha"))
+    assert asked == ["https://www.ebi.ac.uk/europepmc/webservices/rest/PMC6477735/fullTextXML"]
+    assert result["status"] == "succeeded" and result["title"] == "Mixing in tubes"
+    assert "Results" in result["text"] and "72 Pa/m" in result["text"] and "<" not in result["text"]

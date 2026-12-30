@@ -196,12 +196,7 @@ def dispatch_freecad_params_act_tool(
             ai_job_id=ai_job_id,
         ),
     )
-    if outcome.state == "proposed":
-        summary = (
-            f"Proposed (NOT applied yet): {outcome.summary} "
-            "The operator must click Apply on the card to confirm and recompute FreeCAD."
-        )
-    elif outcome.state == "applied":
+    if outcome.state == "applied":
         summary = f"Applied: {outcome.summary}"
     else:
         summary = f"Not applied: {outcome.summary}"

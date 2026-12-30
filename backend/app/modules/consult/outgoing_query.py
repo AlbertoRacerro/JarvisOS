@@ -10,8 +10,10 @@ import json
 import logging
 import re
 import sqlite3
+import threading
+import time
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,10 +26,15 @@ logger = logging.getLogger(__name__)
 
 NOT_CHECKED = "outgoing_check_unavailable"
 NOT_CHECKED_MESSAGE = (
-    "The local model that checks what leaves this computer did not answer, so nothing was searched. "
-    "Try once more; if it happens again, go on without the web and say so."
+    "The search did not start: the check of what leaves this computer did not answer. The web is not available now."
+)
+NOTHING_LEFT = "outgoing_all_private"
+NOTHING_LEFT_MESSAGE = (
+    "Nothing was searched: the query described only this project. A query on the general problem or kind of device works."
 )
 _LOCAL_ROUTE = "local:llamacpp"
+# A second request of the same session ends the first, so searches asked together used to refuse each other.
+_one_check = threading.Lock()
 _EARLIER = 15
 _SEARCH_FIELDS = frozenset({"q", "query", "search", "s", "k", "keyword", "keywords", "text", "term", "searchterm"})
 _SEARCH_PATH = re.compile(r"/(?:search|s|cerca|ricerca|suche|find|wholesale)/([^?]*[^\W\d_]{3,}[^?]*)", re.I)
@@ -49,6 +56,10 @@ _INSTRUCTIONS = (
     "- Look at the queries already sent: cut only a detail of the design that would complete its picture, never a field.\n"
     "`cut`: the exact words of the query to take away. `put`: what goes in their place, usually empty; a wider range, or a "
     "more general word. Never add anything the query does not say."
+    "\n\nFirst `tells_the_design`: true only if the query itself describes how this project's own device is made or works, even "
+    "one solution of its own (a part doing an unusual job), gives its working numbers, says who asks or why, or holds one of its "
+    "names, people or places. False for a product, a software, a model, a material, a standard, a method, a general phenomenon or kind "
+    "of device, also when the project uses it. When it is false, `changes` is empty."
 )
 _SCHEMA: dict[str, object] = {
     "type": "object",
@@ -57,6 +68,20 @@ _SCHEMA: dict[str, object] = {
         "required": ["cut", "put"], "additionalProperties": False}}},
     "required": ["changes"], "additionalProperties": False,
 }
+# Asked only for the pieces to cut, a small model always finds some: "EPDM vs NBR seal lifetime" lost both materials.
+_QUERY_SCHEMA: dict[str, object] = {
+    **_SCHEMA, "properties": {"tells_the_design": {"type": "boolean"}, **_SCHEMA["properties"]},  # type: ignore[dict-item]
+    "required": ["tells_the_design", "changes"],
+}
+_COMMAND_INSTRUCTIONS = (
+    "A command is about to run with the internet, on a computer that holds a private engineering project. It sees no file: "
+    "all it can send out is its own text. Say whether that text tells the project.\n"
+    "`tells_the_design` is true only if the text itself says how the device of this project is made or works, gives its "
+    "sizes, working numbers, results or prices, or holds one of its names, people or places, also inside code, a message or "
+    "data to send. It is false for downloading, installing, cloning, reading a page or a manual, asking a public "
+    "service, a general calculation, a product, a material, a standard: most commands are like this. "
+    "When it is false, `changes` is empty; when it is true, `cut` holds the exact private words and `put` stays empty."
+)
 _QUESTION_INSTRUCTIONS = (
     "A private engineering project asks outside experts a general question. It goes to outside companies, which keep it. "
     "They may know the field, all of it: the kind of plant and where it works (a closed loop, at sea, floating, in waves), "
@@ -104,12 +129,103 @@ _STEEL = re.compile(r"\s*L\b(?!/)", re.I)
 _TOKEN = re.compile(r"[^\W_]+")
 
 
+# Queries written together reach the check at the same moment: one model call judges them all, a verdict for each.
+_GATHER_S = 0.1
+_queue_lock = threading.Lock()
+_BATCH_NOTE = ("Several queries follow, numbered. Give one verdict for each, judged on its own by the same rules; "
+               "`n` is its number.")
+_BATCH_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {"verdicts": {"type": "array", "items": {
+        "type": "object", "properties": {"n": {"type": "integer"}, **_QUERY_SCHEMA["properties"]},  # type: ignore[dict-item]
+        "required": ["n", "tells_the_design", "changes"], "additionalProperties": False}}},
+    "required": ["verdicts"], "additionalProperties": False,
+}
+
+
+@dataclass(eq=False)
+class _Waiting:
+    """One query that waits to be judged, with the others written with it."""
+
+    key: tuple[Any, ...]
+    query: str
+    read_here: str
+    answer: dict[str, Any] | None = None
+    judged: bool = False
+
+
+_waiting: list[_Waiting] = []
+
+
+def _clear_verdict(verdict: Any) -> dict[str, Any] | None:
+    """The verdict as the single check gives it, or None when it is not clear."""
+    if not isinstance(verdict, dict) or not isinstance(verdict.get("tells_the_design"), bool):
+        return None
+    changes = verdict.get("changes")
+    if not isinstance(changes, list) or any(
+            not isinstance(change, dict) or not isinstance(change.get("cut"), str) or not isinstance(change.get("put"), str)
+            for change in changes):
+        return None
+    return {"tells_the_design": verdict["tells_the_design"], "changes": changes}
+
+
+def _judged_together(me: _Waiting, *, instructions: str, sheet: str, private_words: Sequence[str], earlier: list[str],
+                     answer_tokens: int, runner: Callable[..., Any] | None, workspace_id: str | None) -> dict[str, Any] | None:
+    """The verdict for this query, made with every query waiting with it by one model call; None when it must be judged alone."""
+    with _queue_lock:
+        _waiting.append(me)
+    time.sleep(_GATHER_S)  # the others written in the same step arrive now
+    with _one_check:
+        with _queue_lock:
+            if me.judged:  # the call of another query judged it
+                return me.answer
+            group = [other for other in _waiting if other.key == me.key and not other.judged]
+            if len(group) < 2:  # nobody with it: judged alone, as before
+                if me in _waiting:
+                    _waiting.remove(me)
+                return None
+            for other in group:
+                _waiting.remove(other)
+        try:
+            reads = "\n".join(dict.fromkeys(line for other in group for line in other.read_here.splitlines() if line))
+            prompt = "\n\n".join([
+                instructions, _BATCH_NOTE,
+                *([f"The project, private, only to recognise its design; never cut from here:\n{sheet}"] if sheet else []),
+                *([f"Read on this computer, private, only to recognise it; never cut from here:\n{reads}"] if reads else []),
+                *([f"Words that never leave: {', '.join(private_words)}"] if private_words else []),
+                "Queries already sent in the last day:\n" + ("\n".join(f"- {text}" for text in earlier) or "- none"),
+                "Queries to prepare:\n" + "\n".join(f"{number}. {other.query}" for number, other in enumerate(group, 1)),
+            ])
+            outcome = (runner or run_ai_task)(
+                user_prompt=prompt, task_kind="general", route_class=_LOCAL_ROUTE, workspace_id=workspace_id,
+                max_output_tokens=answer_tokens * len(group), temperature=0.0, structured_output_schema=_BATCH_SCHEMA,
+                metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query", "give_up_after_s": 120})
+            response = outcome.response
+            verdicts = json.loads(response.text or "" if response is not None else "")["verdicts"]
+            by_number: dict[int, list[Any]] = {}
+            for verdict in verdicts:
+                number = verdict.get("n") if isinstance(verdict, dict) else None
+                if isinstance(number, int) and not isinstance(number, bool):
+                    by_number.setdefault(number, []).append(verdict)
+            for number, other in enumerate(group, 1):
+                found = by_number.get(number, [])
+                other.answer = _clear_verdict(found[0]) if len(found) == 1 else None  # no clear verdict: judged alone
+        except Exception as exc:  # noqa: BLE001 - each is then judged alone, as before
+            logger.warning("Outgoing queries not checked together: %s", type(exc).__name__)
+            for other in group:
+                other.answer = None
+        for other in group:
+            other.judged = True
+        return me.answer
+
+
 @dataclass(frozen=True)
 class OutgoingQuery:
-    """`text` is None when it could not be checked, and then nothing may leave."""
+    """`text` is None when nothing may leave: it could not be checked, or, with `removed`, all of it was private."""
 
     text: str | None
     removed: str = ""
+    told_the_design: bool = False  # the verdict, also when no words were named or found
 
 
 def _round(number: str) -> str:
@@ -208,6 +324,15 @@ def widen_numbers(question: str) -> str:
     text = _COUNT.sub(counted, _PH.sub(acid, text))
     text = re.sub(r"\s+([,.;:?!])", r"\1", text)
     return re.sub(r"([,;:])[,;:]+", r"\1", text)  # what a cut leaves behind
+
+
+def _measures(text: str) -> set[tuple[float, str]]:
+    return {(_value(number), match.group(6).lower()) for match in _POINT.finditer(text)
+            for number in re.findall(_N, match.group(0)[: match.start(6) - match.start()])}
+
+
+def has_quantity(text: str) -> bool:
+    return bool(_measures(text))
 
 
 def _piece(text: str) -> re.Pattern[str] | None:
@@ -335,19 +460,42 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
         "Queries already sent in the last day:\n" + ("\n".join(f"- {text}" for text in earlier) or "- none"),
         f"Query to prepare:\n{query}",
     ])
+    private = f"{sheet} {read_here} {' '.join(private_words)}"
+    together = _Waiting((workspace_id, instructions, answer_tokens, id(runner)), query, read_here) if show_sheet else None
     for _attempt in range(2):
         try:
-            outcome = (runner or run_ai_task)(user_prompt=prompt, task_kind="general", route_class=_LOCAL_ROUTE, workspace_id=workspace_id,
-                             max_output_tokens=answer_tokens, temperature=0.0, structured_output_schema=_SCHEMA,
-                             metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query"})
-            response = outcome.response
-            answer = json.loads(response.text or "" if response is not None else "")
-            text, done = _apply(query, answer["changes"], f"{sheet} {read_here} {' '.join(private_words)}")
+            answer = None
+            if together is not None and _attempt == 0:
+                answer = _judged_together(together, instructions=instructions, sheet=sheet, private_words=private_words,
+                                          earlier=earlier, answer_tokens=answer_tokens, runner=runner,
+                                          workspace_id=workspace_id)
+            if answer is None:  # alone, as every query was before
+                with _one_check:
+                    outcome = (runner or run_ai_task)(user_prompt=prompt, task_kind="general", route_class=_LOCAL_ROUTE, workspace_id=workspace_id,
+                                     max_output_tokens=answer_tokens, temperature=0.0,
+                                     structured_output_schema=_QUERY_SCHEMA if show_sheet else _SCHEMA,
+                                     metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query", "give_up_after_s": 120})
+                response = outcome.response
+                answer = json.loads(response.text or "" if response is not None else "")
+            changes = answer["changes"] if answer.get("tells_the_design", True) else []
+            text, done = _apply(query, changes, private)
         except Exception as exc:  # noqa: BLE001 - asked once more, then nothing leaves
             logger.warning("Outgoing query not checked: %s", type(exc).__name__)
             continue
+        before = text
+        if soften is loosen_numbers and _measures(text) & _measures(private):  # a number of the project, whatever the model says
+            text = widen_numbers(text)
         safe = soften(text)
-        if safe != text:
+        if safe != text or text != before:
             done.append("numbers made less precise")
-        return OutgoingQuery(safe if _TOKEN.search(safe) else None, "; ".join(done))
+        return OutgoingQuery(safe if _TOKEN.search(safe) else None, "; ".join(done),
+                             bool(show_sheet and answer.get("tells_the_design", True)))
     return OutgoingQuery(None)
+
+
+def tells_something_private(command: str, workspace_id: str | None) -> str | None:
+    """What a command would tell of the project: nothing (""), or its words. None when the check did not answer."""
+    checked = prepare_outgoing_query(command, workspace_id, instructions=_COMMAND_INSTRUCTIONS, soften=lambda text: text)
+    if checked.text is None and not checked.removed:
+        return None
+    return checked.removed or ("its design" if checked.told_the_design else "")

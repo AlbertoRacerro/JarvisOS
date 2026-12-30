@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import AppLink, { type Navigate } from "../app/AppLink";
 import ExampleBadge from "../app/ExampleBadge";
 import { designTarget, type DesignTargetId } from "../app/designTargets";
@@ -56,6 +56,8 @@ import { comparedRuns } from "./cfdResultsCompare";
 import { motionOf, type Lens, type Motion } from "../components/space3d/space3dLogic";
 import DesignGovernance from "../components/design/DesignGovernance";
 import DesignRequirements from "../components/design/DesignRequirements";
+import { requirementMarks } from "../components/design/requirementsLogic";
+import type { RequirementCheck } from "../api/designRequirements";
 import { designViewHref, readDesignView, spaceOf, SPACES, STAGE_LABEL, STAGE_NODE, type DesignView, type Space, type Stage } from "./designView";
 import "./designProject.css";
 
@@ -190,6 +192,9 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const [homeVersions, setHomeVersions] = useState<DesignVersionSet | null>(null);
   const [components, setComponents] = useState<DesignComponent[]>([]);
   const [library, setLibrary] = useState<StudioLibraryEntry[]>([]);
+  const [requirementRows, setRequirementRows] = useState<RequirementCheck[]>([]);
+  const [requirementsOpen, setRequirementsOpen] = useState(0);
+  const flowMarks = useMemo(() => requirementMarks(requirementRows), [requirementRows]);
   // Counts the changes made on this page: what was read from Process before them is read again.
   const [changes, setChanges] = useState(0);
   const [geometryCandidates, setGeometryCandidates] = useState<BluecadCandidate[]>([]);
@@ -655,7 +660,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
       <nav className="design-project__stages" aria-label="Sezioni del progetto" {...designTarget("design.stages")}>
         <div className="design-project__spaces">{SPACES.map((item) => <button key={item.id} type="button" aria-current={space === item.id ? "page" : undefined}
           {...designTarget(SPACE_TARGET[item.id])} onClick={() => openSpace(item.id)}>{item.label}</button>)}
-          {active ? <DesignRequirements key={active.id} projectId={projectId} versionId={active.id} place={`${stage}:${selectedId ?? ""}`}
+          {active ? <DesignRequirements key={active.id} projectId={projectId} versionId={active.id} place={`${stage}:${selectedId ?? ""}`} onRows={setRequirementRows} openSignal={requirementsOpen}
             onOpen={(source, componentId) => showView(source === "process" ? { stage: "Plant", componentId: null, node: STAGE_NODE.Plant }
               : source === "costs" ? { stage: "Costi", componentId: null, node: STAGE_NODE.Costi }
                 : { stage: source === "flow" ? "CFD" : "Motion/Mechanics", componentId: componentId ?? selectedId, node: STAGE_NODE[source === "flow" ? "CFD" : "Motion/Mechanics"] })} /> : null}
@@ -672,7 +677,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
       <Studio key={`${active.data_workspace_id}:${workshop.key}`} workspaceId={active.data_workspace_id} navigate={navigate}
         engineeringProperties={engineeringProperties} requestedModelId={workshop.modelId} startWizard={!workshop.modelId} embedded contextLabel={`Design · ${active.label}`}
         onExit={() => { setWorkshop(null); void reload(); }} />
-    </section> : costsMode ? <div className="design-project__body design-project__body--plant">
+    </section> : costsMode ? <div className="design-project__body design-project__body--plant design-project__body--costs">
       {active && versions ? <DesignEconomicsPanel key={active.id} workspaceId={active.data_workspace_id} components={components}
         projectId={projectId} version={active} versions={versions.versions}
         onRoleChange={async (role) => { await perform(() => updateDesignVersion(projectId, active.id, versions.active_version_id, role)); }} /> : <p>Loading the active version…</p>}
@@ -689,7 +694,8 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
             {firstVersion ? <AppLink href="/design/process" navigate={navigate} {...designTarget("design.link.process-editor")}>Editor completo</AppLink> : null}
           </div>
           <ProcessDraftEditor key={`${active.id}:${flowDraftId ?? "unbound"}`} workspaceId={active.data_workspace_id} initialDraftId={flowDraftId} navigate={navigate} dynamicLink={false} overTime={dynamicMode}
-            onOpenUnit={(draftId, revision, unit) => void openUnit(draftId, revision, unit)} onSelectUnit={setPlantUnit} onDraft={reportFlow} unitValues={dynamicMode ? timeValues : null} />
+            onOpenUnit={(draftId, revision, unit) => void openUnit(draftId, revision, unit)} onSelectUnit={setPlantUnit} onDraft={reportFlow} unitValues={dynamicMode ? timeValues : null}
+            requirementMarks={flowMarks} onOpenRequirements={() => setRequirementsOpen((count) => count + 1)} />
           {environmentOpen ? <Suspense fallback={<p role="status">Apro i profili ambientali…</p>}><EnvironmentPanel workspaceId={active.data_workspace_id} onClose={() => setEnvironmentOpen(false)} /></Suspense> : null}
         </> : <p>Apro la versione…</p>}
       </section>

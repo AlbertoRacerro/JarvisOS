@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -153,18 +154,6 @@ def test_a_refused_tool_says_which_field_is_wrong() -> None:
     assert take_refusal("call-1") is None
 
 
-def test_calls_refused_together_are_one_mistake(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tests.test_no_progress_empty_tool_451 import _worker_without_socket
-
-    worker = _worker_without_socket(monkeypatch)
-    refused = {"status": "refused", "error_code": "invalid_arguments"}
-    for step, expected in ((1, 1), (2, 2)):
-        worker.turn_step_count = step
-        for _ in range(3):
-            worker.record_tool_outcome("jarvis_economics_act", refused)
-        assert worker.consecutive_empty_tool_calls == expected
-
-
 def test_a_miscopied_permission_is_found_again_but_never_invented() -> None:
     from datetime import UTC, datetime, timedelta
 
@@ -276,3 +265,51 @@ def test_every_declared_field_is_one_the_tool_takes() -> None:
     for form, model in ((costs["capex_item"], CapexItem), (costs["opex_item"], OpexItem),
                         (costs["assumptions"], EconomicsAssumptions), (cards["properties"]["items"], MaterialPropertyWrite)):
         assert not set(form["properties"]) - set(model.model_fields), model.__name__
+
+
+def test_the_form_of_a_call_is_no_reason_to_lose_it() -> None:
+    from app.modules.agents.hermes.supervisor import _tool_forms
+    from app.modules.agents.hermes.tool_arguments import NotUnderstood, as_declared, fitted, what_does_not_fit
+
+    forms = _tool_forms()
+    for tool, given, fit in (
+        ("jarvis_dev_read", {"op": "Recent_Work", "limit": "900", "nota": 1}, {"op": "recent_work", "limit": 500}),
+        ("jarvis_repo_read", {"OP": "read", "path": "a.py", "max-lines": 99_999, "query": None}, {"op": "read", "path": "a.py", "max_lines": 5000}),
+        ("jarvis_shell", {"command": "ls", "timeout_s": 60.0, "network": "false"}, {"command": "ls", "timeout_s": 60, "network": False}),
+    ):
+        read, told = fitted(as_declared(given, forms[tool]), forms[tool])
+        assert read == fit
+        assert len(told) == len([word for word in ("nota", "900", 99_999) if word in given or word in given.values()])
+    # What does something takes a field by its near name, or waits for the right one: without it, it would do something else.
+    shell = forms["jarvis_shell"]
+    assert fitted({"cmd": "ls", "workdir": "/x", "note": "look"}, shell, acts=True)[0] == {"command": "ls", "cwd": "/x"}
+    with pytest.raises(NotUnderstood, match="no field branch"):
+        fitted({"command": "rm -r build", "branch": "old"}, shell, acts=True)
+    # A physical value out of its range is a mistake to tell, never to move.
+    form = {"properties": {"latitude": {"type": "number", "minimum": -90, "maximum": 90}}}
+    assert fitted({"latitude": 95}, form) == ({"latitude": 95}, []) and "from -90 to 90" in what_does_not_fit({"latitude": 95}, form)
+
+
+def test_a_file_that_is_not_there_is_answered_with_the_nearest(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from app.modules.agents.hermes import repo_read_tool
+
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "509-generic-cfd-fields.md").write_text("".join(f"line {n} of the page\n" for n in range(2000)))
+    monkeypatch.setattr(repo_read_tool, "_repo_root", lambda: tmp_path)
+
+    def ask(**arguments: Any) -> dict[str, Any]:
+        call = SimpleNamespace(capability_id="jarvis.repo_read", arguments=arguments, session_ref=None)
+        answer, _ = repo_read_tool.dispatch_repo_read_tool(call, "ws", "ok", route_class="local:llamacpp")  # type: ignore[arg-type]
+        assert answer is not None
+        return answer
+
+    missing = ask(op="read", path="JarvisOS/docs/509-cfd-3d-field-display.md")
+    assert missing["found"] is False and missing["nearest"] == ["docs/509-generic-cfd-fields.md"]
+    assert ask(op="find", query="509 cfd")["files"] == ["docs/509-generic-cfd-fields.md"]
+    assert ask(op="read", path="docs")["files"] == ["docs/509-generic-cfd-fields.md"]
+    whole = ask(op="read", path=str(tmp_path / "docs/509-generic-cfd-fields.md"))
+    assert whole["content"].endswith("of the page") and whole["truncated"] is False and whole["end_line"] == 2000  # no line lost
+    assert ask(op="search", query="^line 7 of")["matches"][0]["line"] == 8
+    assert ask(op="search", query="page 1999")["matched_by"] == "every word"

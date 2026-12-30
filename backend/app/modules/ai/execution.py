@@ -1530,7 +1530,8 @@ def run_ai_task(
             continue
 
         normalized_finish = normalize_finish_reason(response.finish_reason, failed=False)
-        if status == "success" and normalized_finish == "length" and bool(response.text):
+        keeps_limit = (metadata or {}).get("keeps_limit") == "true"  # whoever asked wants no more than this
+        if status == "success" and normalized_finish == "length" and bool(response.text) and not keeps_limit:
             store_protected_segment(
                 flow_id=flow_id,
                 originating_attempt_id=ledger_id,

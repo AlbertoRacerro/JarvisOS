@@ -7,7 +7,8 @@ import { studioProposalView } from "./studioProposalPresentation";
 type Props = { actions: ActionOutcome[]; onApply(actionId: string): Promise<void>; onDismiss(actionId: string): Promise<void>; onUndo(actionId: string): Promise<void>; technicalDetails?: string | null; technicalInfo?: unknown };
 
 function ColoredDiff({ text }: Readonly<{ text: string }>) {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  // The name of the file is written above already.
+  const lines = text.replace(/\r\n/g, "\n").replace(/^--- .*\n\+\+\+ .*\n/, "").split("\n");
   return (
     <div className="jarvis-diff" role="region" aria-label="Diff colorato">
       {lines.map((line, index) => {
@@ -156,6 +157,46 @@ function CadSketchCard({
   );
 }
 
+/** "3 comandi · 2 file modificati": what was done, and whether something on the disk is different now. */
+export function doneOnComputer(actions: ActionOutcome[]): string {
+  const applied = actions.filter((action) => action.state === "applied");
+  const commands = actions.filter((action) => action.surface === "local_shell" && (action.state === "applied" || action.state === "undone")).length;
+  const changed = applied.filter((action) => action.undo_available).length;
+  const undone = actions.filter((action) => action.state === "undone").length;
+  const parts = [
+    commands ? `${commands} ${commands === 1 ? "comando" : "comandi"}` : null,
+    changed ? `${changed} ${changed === 1 ? "modifica annullabile" : "modifiche annullabili"}` : null,
+    undone ? `${undone} ${undone === 1 ? "annullata" : "annullate"}` : null
+  ].filter(Boolean);
+  return parts.length ? parts.join(" · ") : "Comandi riscritti";
+}
+
+/** The command itself; how it went is told only when it did not go well. */
+export function rowTitle(action: ActionOutcome): string {
+  const said = actionSummaryText(action);
+  const ended = /^Comando eseguito \(exit (-?\d+)\): ([\s\S]*)$/.exec(said);
+  if (!ended) return said;
+  return ended[1] === "0" ? ended[2] : `Errore ${ended[1]} · ${ended[2]}`;
+}
+
+function DoneRow({ action, busy, error, onUndo }: Readonly<{ action: ActionOutcome; busy: boolean; error: string | null; onUndo(): void }>) {
+  const state = action.state === "undone" ? " · annullato" : action.state === "applied" ? "" : " · non eseguito";
+  return <div className="jarvis-done-row">
+    <details><summary>{rowTitle(action)}{state}</summary>
+      {action.state !== "applied" && action.reason ? <p>{action.reason}</p> : null}
+      {action.changes.map((change, index) => {
+        const text = change.after ?? "";
+        const isDiff = action.surface === "local_files" || /^--- .*\n\+\+\+ /.test(text);
+        return isDiff
+          ? <div key={index} className="jarvis-file-diff"><small>{change.label}</small><ColoredDiff text={text} /></div>
+          : <pre key={index}>{text}</pre>;
+      })}
+    </details>
+    {action.state === "applied" && action.undo_available ? <button type="button" className="jarvis-link-button" disabled={busy} aria-label={`Annulla ${actionSummaryText(action)}`} onClick={onUndo}>Annulla</button> : null}
+    {error ? <p className="jarvis-action-card__reason" role="alert">{error}</p> : null}
+  </div>;
+}
+
 export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUndo, technicalDetails, technicalInfo }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
@@ -180,13 +221,18 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
     actions.length ? JSON.stringify(actions.map(({ request, request_digest, origin, result_revision }) => ({ request, request_digest, origin, result_revision })), null, 2) : null,
     technicalInfo ? JSON.stringify(technicalInfo, null, 2) : null
   ].filter(Boolean).join("\n\n");
+  // What the chat did on the computer goes in one drawer, also a call it had to write again: only the row tells.
+  const done = actions.filter((action) => (action.surface === "local_shell" || action.surface === "local_files") && action.state !== "proposed");
+  const shown = actions.filter((action) => !done.includes(action));
   return <div className="jarvis-action-list">
-    {actions.map((action) => {
+    {done.length ? <details className="jarvis-action-compact"><summary><span>{doneOnComputer(done)}</span></summary>
+      <div className="jarvis-action-compact__body">{done.map((action) => <DoneRow key={action.action_id} action={action} busy={busyId === action.action_id} error={cardErrors[action.action_id] ?? null} onUndo={() => void run(action.action_id, onUndo)} />)}</div></details> : null}
+    {shown.map((action) => {
       const presentation = actionStatePresentation(action.state);
       const cardReason = (action.state === "refused" || action.state === "stale") && action.reason
         ? action.reason
         : cardErrors[action.action_id] ?? null;
-      const assistantWritten = (action.surface === "development" || action.surface === "decisions" || action.surface === "queue" || action.surface === "memory" || action.surface === "local_files" || action.surface === "local_shell")
+      const assistantWritten = (action.surface === "development" || action.surface === "decisions" || action.surface === "queue" || action.surface === "memory")
         && action.tier === "immediate"
         && action.state !== "refused"
         && action.state !== "stale";
@@ -194,13 +240,7 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
         return <details className="jarvis-action-compact" key={action.action_id} aria-label={`${presentation.label} workspace action`}>
           <summary><span>{actionSummaryText(action)}</span></summary>
           <div className="jarvis-action-compact__body">
-            {action.surface === "local_files" && action.changes.map((change, index) => (
-              <div key={`${change.label}-${index}`} className="jarvis-file-diff"><small>{change.label}</small><ColoredDiff text={change.after ?? ""} /></div>
-            ))}
-            {action.surface === "local_shell" && action.changes.map((change, index) => (
-              <pre key={`${change.label}-${index}`}>{change.after ?? ""}</pre>
-            ))}
-            {action.surface !== "local_files" && action.surface !== "local_shell" && action.changes.length > 0 && <ul>{action.changes.map((change, index) => <li key={`${change.label}-${index}`}><strong>{change.label}</strong>: {change.before ? `${change.before} → ` : ""}{change.after ?? "—"}</li>)}</ul>}
+            {action.changes.length > 0 && <ul>{action.changes.map((change, index) => <li key={`${change.label}-${index}`}><strong>{change.label}</strong>: {change.before ? `${change.before} → ` : ""}{change.after ?? "—"}</li>)}</ul>}
             <div className="jarvis-action-compact__footer">
               {action.undo_available && <button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Annulla ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onUndo)}>Annulla</button>}
               {action.result_revision && <small>Revisione {action.result_revision.split(":", 1)[0]}</small>}

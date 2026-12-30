@@ -1,8 +1,8 @@
 """Hermes ``jarvis_freecad_fem_read`` and ``jarvis_freecad_fem_act`` tools (spec 503).
 
 The chat changes the same settings the Design section shows, through the same validation; its changes are always
-labelled ``chat`` (the source is fixed here, never read from the arguments). ``run`` only proposes an analysis: the user
-confirms it in the section.
+labelled ``chat`` (the source is fixed here, never read from the arguments). ``run`` runs the analysis; its results
+appear in the section too.
 """
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ def dispatch_freecad_fem_act_tool(
     workspace_id: str,
     error: str,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Set settings (source ``chat``, one-click Undo), undo that change, or propose a run the user must confirm."""
+    """Set settings (source ``chat``, one-click Undo), undo that change, or start an analysis."""
     denied = _check_grant(call, workspace_id)
     if denied is not None:
         return None, denied
@@ -117,7 +117,13 @@ def dispatch_freecad_fem_act_tool(
             restored = service.undo_setup(workspace_id, sha, args.get("undo_token"))
             return {**restored, "applied": True, "summary": "Previous settings restored."}, error
         proposal = service.propose_run(workspace_id, sha, args.get("object_name"), args.get("parameter_overrides"))
-        return {"state": "proposed", "applied": False, "source": CHAT_SOURCE, "proposal": proposal,
-                "summary": "Analysis proposed (NOT started). The user must confirm it in the Analisi statica (FreeCAD) section."}, error
+        try:
+            run = service.confirm_proposal(workspace_id, proposal["proposal_id"])
+        except FemExecutionError as exc:
+            if exc.code == "FREECAD_FEM_BUSY":  # nothing is left waiting for a click
+                service.dismiss_proposal(workspace_id, proposal["proposal_id"])
+            raise
+        return {"state": run["status"], "applied": True, "source": CHAT_SOURCE, "proposal": proposal, "run": run,
+                "summary": f"The analysis ran ({run['status']}); it is also in the Analisi statica (FreeCAD) section."}, error
     except FemExecutionError as exc:
         return None, _tool_error_code(exc.code)

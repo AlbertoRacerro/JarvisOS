@@ -435,5 +435,5 @@ def test_confused_process_grant_is_refused_with_a_correcting_code(api: Any) -> N
                                   {"op": "set_value", "target": "V1", "property": "outlet_pressure",
                                    "value": {"value": 2, "unit": "bar"}}]})
     result = dispatch_tool(call, live_grants={"read": read_grant})
-    assert result.status == "refused" and result.error_code == "use_process_act_grant_id"
+    assert result.status == "refused" and result.error_code == "use_process_act"
     assert service.list_for(workspace_id, thread_id="thread-1") == []

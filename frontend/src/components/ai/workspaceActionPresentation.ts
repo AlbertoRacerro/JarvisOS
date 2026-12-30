@@ -38,7 +38,7 @@ export function isToolCallShaped(text: string | null | undefined): boolean {
   const actionOps = new Set([
     "set_value", "set_unit_model", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move",
     "rename", "delete", "duplicate_part", "set_part_param", "move_part", "delete_part", "set_kpi_preferences",
-    "add_roadmap_item", "add_reminder", "record_decision", "set_decision_state", "record_value", "open_question", "close_question",
+    "add_roadmap_item", "add_reminder", "record_decision", "set_decision_state", "record_value", "open_question", "close_question", "set_requirement",
     "queue_move", "queue_set_state", "queue_add", "queue_close",
     "memory_update", "file_patch", "file_create"
   ]);

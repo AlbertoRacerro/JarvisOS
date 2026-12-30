@@ -208,3 +208,18 @@ def test_an_adviser_is_not_told_which_words_were_cut():
 @pytest.mark.parametrize("message", ["You've hit your limit · resets 3pm", "5-hour limit reached"])
 def test_every_way_of_saying_no_quota_is_understood(message):
     assert frontier._why(RuntimeError(message)).startswith("its quota is used up")
+
+
+def test_a_plain_search_never_reaches_outside_models() -> None:
+    def runner(**_request):
+        return SimpleNamespace(response=SimpleNamespace(text='{"ways": ["state_of_art", "deep_research"]}'))
+
+    def ways(message: str, previous: tuple[str, ...] = ()) -> list[str]:
+        return ways_module.recognise_ways(message, previous, runner=runner, route_class=None, workspace_id=None, session="s")
+
+    for message in ("fammi una ricerca sui modelli piccoli", "fammi una ricerca sulle pompe e confrontale", "consulta la memoria e cerca"):
+        assert ways(message) == ["state_of_art"]
+    for message in ("chiedi a Codex", "chiedi un parere a un altro modello", "consultiamoci con gli esperti"):
+        assert "deep_research" in ways(message)
+    assert ways("fammi una deep research con i frontier") == ["state_of_art", "deep_research"]
+    assert ways("ancora", ("deep_research",)) == ["state_of_art", "deep_research"]

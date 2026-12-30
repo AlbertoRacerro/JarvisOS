@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useR
 import { createPortal } from "react-dom";
 import { SolverSection } from "../components/process/SolverSection";
 import { diagnosticRows, methodLabel, stopReasonText } from "../components/process/solverSettings";
-import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import ProcessProposals from "../components/process/ProcessProposals";
 import { listenForJarvisWorking, publishProcessSurface } from "../app/workspaceActionSurface";
 import BiologyModelLibrary from "../components/process/BiologyModelLibrary";
@@ -22,6 +22,7 @@ import { cfdBindableMode, cfdRebindBlock, keepObjectsOnSameRevision } from "../c
 import { BubuPointer } from "../components/bubu/BubuPointer";
 import { DRAWING_TARGET, fieldTarget, framePace, objectTarget, playbackFrames, type PlaybackFrame } from "../app/jarvisPlayback";
 import { ownerLabel, ownerShort } from "../components/process/processOwners";
+import type { FlowMark } from "../components/design/requirementsLogic";
 import { failureTouchesUnit } from "../components/process/pbrLogic";
 import ResultProperties from "../components/process/ResultProperties";
 import { RunComparisonPanel, SettingsDiff, SolverConsole } from "../components/process/SolverConsole";
@@ -42,6 +43,7 @@ import {
   FLOWSHEET_UNIT_H,
   FLOWSHEET_UNIT_W,
   resolveOverlaps,
+  farNameSize,
   useFlowsheetViewport,
   ZOOM_MAX,
   ZOOM_MIN,
@@ -117,6 +119,13 @@ type RouteDrag = { stream: string; index: number; points: Point[]; pointer: Poin
 type Notice = { tone: "info" | "danger" | "success"; text: string } | null;
 
 const UNIT_W = FLOWSHEET_UNIT_W;
+/** Shape first, colour second: circle met, triangle little margin, square not met, dashed circle not evaluated yet. */
+const REQUIREMENT_SHAPE: Record<FlowMark["state"], string> = {
+  met: "M-6 0a6 6 0 1 0 12 0a6 6 0 1 0 -12 0", at_limit: "M0 -7L7 6L-7 6Z", violated: "M-6 -6H6V6H-6Z", pending: "M-6 0a6 6 0 1 0 12 0a6 6 0 1 0 -12 0"
+};
+const REQUIREMENT_GLYPH: Record<FlowMark["state"], string> = {
+  met: "M-3 0L-1 2.5L3 -2", at_limit: "M0 -2V1.5M0 3.5V3.6", violated: "M-3 -3L3 3M3 -3L-3 3", pending: "M-2.5 0H2.5"
+};
 const UNIT_H = FLOWSHEET_UNIT_H;
 const STREAM_R = FLOWSHEET_STREAM_R;
 
@@ -279,7 +288,7 @@ function boxesOf(item: DraftObject | null | undefined, compounds: readonly strin
     cultureForm: Object.fromEntries(Object.entries(item.spec?.culture ?? {}).map(([key, value]) => [key, { text: String(value.value), unit: value.unit }])) as FormState };
 }
 
-export default function ProcessDraftEditor({ workspaceId, initialDraftId, navigate, dynamicLink = true, overTime = false, onOpenUnit, onSelectUnit, onDraft, unitValues }: Readonly<{
+export default function ProcessDraftEditor({ workspaceId, initialDraftId, navigate, dynamicLink = true, overTime = false, onOpenUnit, onSelectUnit, onDraft, unitValues, requirementMarks, onOpenRequirements }: Readonly<{
   workspaceId: string; initialDraftId?: string; navigate?: Navigate;
   /** The line pointing to Design › Dynamic; Design's own Plant stage has the stage button instead. */
   dynamicLink?: boolean;
@@ -292,6 +301,10 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   onDraft?: (draft: DraftProjection) => void;
   /** One value per unit tag drawn under the unit: what a time simulation gives at the chosen instant. */
   unitValues?: ReadonlyMap<string, string> | null;
+  /** The state of the requirements set on a unit or stream, by tag: a node without one shows nothing. */
+  requirementMarks?: ReadonlyMap<string, FlowMark> | null;
+  /** A click on a mark takes to the requirements. */
+  onOpenRequirements?: () => void;
 }>) {
   const [biologyOpen, setBiologyOpen] = useState(false);
   const [dofOpen, setDofOpen] = useState(false);
@@ -1095,22 +1108,22 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     }
   };
 
-  // Content bounds for "Fit all"; computed before any early return because the viewport is a hook.
-  const bounds = objects.reduce(
-    (acc, item) => {
-      const point = position(item);
-      return { minX: Math.min(acc.minX, point.x - 90), minY: Math.min(acc.minY, point.y - 90), maxX: Math.max(acc.maxX, point.x + 120), maxY: Math.max(acc.maxY, point.y + 90) };
-    },
-    { minX: 0, minY: 0, maxX: 760, maxY: 360 },
-  );
-  for (const item of objects)
-    for (const point of item.route ?? []) {
-      bounds.minX = Math.min(bounds.minX, point.x - 40);
-      bounds.minY = Math.min(bounds.minY, point.y - 40);
-      bounds.maxX = Math.max(bounds.maxX, point.x + 40);
-      bounds.maxY = Math.max(bounds.maxY, point.y + 40);
+  const routes = new Map(objects.filter((item) => item.kind === "stream").map((item) => [item.id, streamRoute(item)]));
+  // "Fit all" fits what is drawn: a stream is drawn on its line, which is not where its record says; hidden ones are nowhere.
+  // Computed before any early return because the viewport is a hook.
+  const drawn = objects.filter((item) => !isHiddenInternalStream(item)).flatMap((item) => {
+    if (item.kind === "unit") return [{ ...position(item), dx: unitWidth(item) / 2 + 40, dy: UNIT_H / 2 + 50 }];
+    const route = routes.get(item.id) ?? null;
+    return [markerAt(item, route), ...(route ?? [])].map((point) => ({ ...point, dx: 40, dy: 45 }));
+  });
+  const bounds = drawn.length
+    ? {
+      minX: Math.min(...drawn.map((at) => at.x - at.dx)), minY: Math.min(...drawn.map((at) => at.y - at.dy)),
+      maxX: Math.max(...drawn.map((at) => at.x + at.dx)), maxY: Math.max(...drawn.map((at) => at.y + at.dy)),
     }
+    : { minX: 0, minY: 0, maxX: 760, maxY: 360 };
   const viewport = useFlowsheetViewport(svgRef, { x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY });
+  const farName = farNameSize(viewport.zoom);
 
   if (!registry) return <div className="draft-editor draft-editor--loading">{notice?.text ?? "Caricamento bozza di processo…"}</div>;
   // While an existing draft is still being read, the empty state (and its Create button) must not show:
@@ -1142,7 +1155,6 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   const energyUnsupported = registry.unsupported.EnergyStream;
   const streamResult = (tag: string) => solvedRun?.streams?.[tag]?.display;
 
-  const routes = new Map(objects.filter((item) => item.kind === "stream").map((item) => [item.id, streamRoute(item)]));
   const renderEdges = () =>
     objects
       .filter((item) => item.kind === "stream")
@@ -1199,8 +1211,22 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     const value = unitValues?.get(item.tag);
     if (!value) return null;
     const width = value.length * 7.4 + 14, top = point.y + UNIT_H / 2 + 5;
-    return <g className="draft-unit-value" data-testid={`value-${item.tag}`}><rect x={point.x - width / 2} y={top} width={width} height={20} rx={5} />
+    const larger = farName ? `translate(${point.x} ${top}) scale(${farName / 12}) translate(${-point.x} ${-top})` : undefined;
+    return <g className="draft-unit-value" data-testid={`value-${item.tag}`} transform={larger}><rect x={point.x - width / 2} y={top} width={width} height={20} rx={5} />
       <text x={point.x} y={top + 14} textAnchor="middle">{value}</text></g>;
+  };
+
+  const renderRequirementMark = (item: DraftObject, x: number, y: number) => {
+    const mark = requirementMarks?.get(item.tag);
+    if (!mark) return null;
+    const open = (event: { stopPropagation: () => void }) => { event.stopPropagation(); onOpenRequirements?.(); };
+    return <g className="draft-req" data-state={mark.state} data-testid={`requirement-${item.tag}`} role="button" tabIndex={0} aria-label={mark.label.replace(/\n/g, ". ")}
+      transform={`translate(${x} ${y})`} onPointerDown={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onClick={open}
+      onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(event); } else event.stopPropagation(); }}>
+      <title>{mark.label}</title>
+      <path className="draft-req__shape" d={REQUIREMENT_SHAPE[mark.state]} />
+      <path className="draft-req__glyph" d={REQUIREMENT_GLYPH[mark.state]} />
+    </g>;
   };
 
   const renderBadge = (item: DraftObject, point: Point) => {
@@ -1253,7 +1279,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           } else { setContextUnitId(item.id); setSelectedId(item.id); unitMenu.targetProps.onKeyDown(event); } }}
           onFocus={() => { setSelectedId(item.id); setContextUnitId(item.id); }}>
           <rect x={point.x - width / 2} y={point.y - UNIT_H / 2} width={width} height={UNIT_H} rx={6} />
-          <text x={point.x} y={point.y - 3} textAnchor="middle" className="draft-node__tag">{item.tag}</text>
+          <text x={point.x} y={farName ? point.y - UNIT_H / 2 - farName * 0.3 : point.y - 3} textAnchor="middle" className="draft-node__tag">{item.tag}</text>
           <text x={point.x} y={point.y + 12} textAnchor="middle" className="draft-node__type">{spec?.label ?? item.type}</text>
           <text x={point.x + width / 2 - 5} y={point.y - UNIT_H / 2 + 10} textAnchor="end" className="draft-owner-badge">
             {ownerShort(spec?.owner)}
@@ -1272,6 +1298,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             </rect>
           ))}
           {renderValue(item, point)}
+          {renderRequirementMark(item, point.x - width / 2 + 9, point.y - UNIT_H / 2 + 9)}
           {renderBadge(item, point)}
         </g>
       );
@@ -1282,13 +1309,14 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     return (
       <g key={item.id} className={classes} onPointerDown={(event) => onPointerDown(event, item)} data-testid={`node-${item.tag}`} data-jarvis-target={objectTarget(item.id)}>
         <circle cx={point.x} cy={point.y} r={STREAM_R} className={feed ? "is-feed" : ""} />
-        <text x={point.x} y={point.y + 20} textAnchor="middle" className="draft-node__tag">{item.tag}</text>
+        <text x={point.x} y={farName ? point.y + STREAM_R + farName : point.y + 20} textAnchor="middle" className="draft-node__tag">{item.tag}</text>
         {shown && (
           <text x={point.x} y={point.y + 32} textAnchor="middle" className={`draft-node__result${results.state === "stale" ? " is-stale" : ""}`}>
             <tspan x={point.x}>{[shown.temperature, shown.pressure, shown.duty].filter(Boolean).map((value) => formatQuantity(value)).join(" · ")}</tspan>
             {shown.mass_flow && <tspan x={point.x} dy={11}>{formatQuantity(shown.mass_flow)}</tspan>}
           </text>
         )}
+        {renderRequirementMark(item, point.x + STREAM_R + 8, point.y - STREAM_R)}
         {renderBadge(item, point)}
       </g>
     );
@@ -2053,7 +2081,8 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           <svg
             ref={viewport.attach}
             tabIndex={-1}
-            className="draft-canvas"
+            className={`draft-canvas${farName ? " is-far" : ""}`}
+            style={farName ? { "--far-name": `${farName}px` } as CSSProperties : undefined}
             role="img"
             aria-label="Process flowsheet draft"
             data-testid="flowsheet-canvas"

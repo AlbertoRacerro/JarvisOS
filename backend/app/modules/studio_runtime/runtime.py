@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -22,11 +23,15 @@ MAX_SOURCE_BYTES = 65_536
 MAX_REQUEST_BYTES = 131_072
 MAX_RESULT_BYTES = 65_536
 MAX_LOG_BYTES = 16_384
+PYTHON_LOG_BYTES = 8 * 1024 * 1024  # what a script of the local assistant may print: generous, said when reached
 # One table of host-selected profiles (spec 189). These are engineering defaults, not
 # architectural limits; user code and requests can never select a profile or exceed it.
 PROFILES: dict[str, dict[str, int]] = {
     "calculation": {"wall_seconds": 15, "cpu_seconds": 12, "memory_bytes": 1_073_741_824, "processes": 32,
                     "file_bytes": 131_072, "scratch_bytes": 4 * 1024 * 1024, "artifact_bytes": 0},
+    # Scripts the local assistant writes for long calculations: ten minutes; the user's Stop ends a run at once.
+    "python": {"wall_seconds": 600, "cpu_seconds": 600, "memory_bytes": 1_073_741_824, "processes": 32,
+               "file_bytes": 16 * 1024 * 1024, "scratch_bytes": 64 * 1024 * 1024, "artifact_bytes": 0},
     # CPU is four times wall time: the OCCT mesher may use several threads; wall time binds.
     "geometry": {"wall_seconds": 120, "cpu_seconds": 480, "memory_bytes": 4 * 1_073_741_824, "processes": 32,
                  "file_bytes": 64 * 1024 * 1024, "scratch_bytes": 256 * 1024 * 1024,
@@ -85,7 +90,7 @@ class RunRecord(BaseModel):
     stdout: str = ""
     stderr: str = ""
     logs_truncated: bool = False
-    profile: Literal["calculation", "geometry"] = "calculation"
+    profile: Literal["calculation", "python", "geometry"] = "calculation"
     # Which limit stopped the run and its configured value (spec 189); None when no limit was hit.
     limit: str | None = None
     limit_value: int | None = None
@@ -126,6 +131,11 @@ def _args(bwrap: str, venv: Path, worker: Path, scratch: Path, scratch_bytes: in
     for parent in reversed(venv.parents):
         if str(parent) not in ("/", "/usr", "/opt"):
             args += ["--dir", str(parent)]
+    library = Path(__file__).resolve().parents[1] / "engineering_library"
+    if library.is_dir():
+        # The engineering library is plain code and data read-only, importable as `engineering_library` (it imports nothing
+        # from `app`); the worker adds /opt/lib to sys.path.
+        args += ["--dir", "/opt/lib", "--ro-bind", str(library), "/opt/lib/engineering_library"]
     args += ["--ro-bind", str(venv), str(venv), "--ro-bind", str(worker), "/opt/worker.py",
              "--ro-bind", str(scratch / "request.json"), "/work/request.json",
              "--bind", str(scratch / "result.json"), "/work/result.json"]
@@ -142,31 +152,36 @@ def _args(bwrap: str, venv: Path, worker: Path, scratch: Path, scratch_bytes: in
     return args
 
 
-def _launch(args: list[str], scratch: Path, limits: AppliedLimits) -> tuple[int | None, bool]:
+def _launch(args: list[str], scratch: Path, limits: AppliedLimits,
+            stopped: Callable[[], bool] | None = None) -> tuple[int | None, bool]:
     with (scratch / "stdout.log").open("wb") as stdout, (scratch / "stderr.log").open("wb") as stderr:
         process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
                                    env={}, start_new_session=True)
-        try:
-            return process.wait(timeout=limits.wall_seconds), False
-        except subprocess.TimeoutExpired:
+        deadline = time.monotonic() + limits.wall_seconds
+        while True:
             try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.wait()
-            return process.returncode, True
+                return process.wait(timeout=max(0.0, min(0.25, deadline - time.monotonic()))), False
+            except subprocess.TimeoutExpired:
+                if time.monotonic() < deadline and not (stopped is not None and stopped()):
+                    continue
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+                return process.returncode, True
 
 
-def _log(path: Path) -> tuple[str, bool]:
+def _log(path: Path, limit: int = MAX_LOG_BYTES) -> tuple[str, bool]:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("not a regular file")
-        data = os.read(fd, MAX_LOG_BYTES)
+        data = os.read(fd, limit)
     finally:
         os.close(fd)
-    return data.decode("utf-8", errors="replace"), info.st_size > MAX_LOG_BYTES
+    return data.decode("utf-8", errors="replace"), info.st_size > limit
 
 
 def _result(path: Path) -> Any:
@@ -286,20 +301,22 @@ def _admit(source: Path, destination: Path, profile: dict[str, int]) -> tuple[li
             os.close(fd)
 
 
-def run(request: RunRequest, profile: Literal["calculation", "geometry"] = "calculation",
-        artifact_dir: Path | None = None) -> RunRecord:
+def run(request: RunRequest, profile: Literal["calculation", "python", "geometry"] = "calculation",
+        artifact_dir: Path | None = None, stopped: Callable[[], bool] | None = None) -> RunRecord:
     """Run user source in a fresh sandbox.
 
     The caller selects the profile. A geometry run uses the fixed geometry limits, ignores
     request limits, and copies its verified artifacts into ``artifact_dir``, which must not exist.
+    The ``python`` profile also uses its own fixed limits. ``stopped``, when given, is polled while the run is
+    going: when it returns True the sandbox is killed at once.
     """
     started = time.monotonic()
     digest = hashlib.sha256(request.source.encode("utf-8")).hexdigest()
     table = PROFILES[profile]
     limits: AppliedLimits = request.limits
-    if profile == "geometry":
-        if artifact_dir is None:
-            raise ValueError("A geometry run needs a host artifact directory.")
+    if profile == "geometry" and artifact_dir is None:
+        raise ValueError("A geometry run needs a host artifact directory.")
+    if profile != "calculation":
         limits = AppliedLimits(**{name: table[name] for name in AppliedLimits.model_fields})
     record = RunRecord(source_sha256=digest, limits=limits, mechanism=MECHANISM,
                        duration_seconds=0, classification="unavailable", profile=profile)
@@ -335,24 +352,29 @@ def run(request: RunRequest, profile: Literal["calculation", "geometry"] = "calc
                 (scratch / "artifacts" / name).touch(mode=0o600)
         try:
             code, timed_out = _launch(_args(*paths, scratch, table["scratch_bytes"], profile == "geometry"),
-                                      scratch, limits)
+                                      scratch, limits, *([stopped] if stopped is not None else []))
         except OSError:
             record.duration_seconds = time.monotonic() - started
             return record
         try:
-            record.stdout, out_cut = _log(scratch / "stdout.log")
-            record.stderr, err_cut = _log(scratch / "stderr.log")
+            read = PYTHON_LOG_BYTES if profile == "python" else MAX_LOG_BYTES
+            record.stdout, out_cut = _log(scratch / "stdout.log", read)
+            record.stderr, err_cut = _log(scratch / "stderr.log", read)
         except (OSError, ValueError):
             record.classification = "invalid_result"
             record.duration_seconds = time.monotonic() - started
             return record
         record.logs_truncated = out_cut or err_cut
         record.duration_seconds = time.monotonic() - started
+        ended_by = 0 if code is None else -code if code < 0 else code - 128  # the sandbox reports a signal as 128 + its number
         if timed_out:
             record.classification, record.limit = "timeout", "wall_seconds"
-        elif code is not None and code < 0 and -code in (signal.SIGXCPU, signal.SIGXFSZ, signal.SIGKILL):
+        elif ended_by in (signal.SIGXCPU, signal.SIGXFSZ, signal.SIGKILL):
             record.classification = "limit"
-            record.limit = {int(signal.SIGXCPU): "cpu_seconds", int(signal.SIGXFSZ): "file_bytes"}.get(-code)
+            record.limit = {int(signal.SIGXCPU): "cpu_seconds", int(signal.SIGXFSZ): "file_bytes"}.get(ended_by)
+        elif ended_by in (signal.SIGSEGV, signal.SIGBUS, signal.SIGABRT, signal.SIGFPE, signal.SIGILL):
+            record.classification = "error"
+            record.stderr += f"\nThe script crashed inside a compiled library ({signal.Signals(ended_by).name}): Python could not say where."
         elif code in _EXIT_LIMITS:
             record.classification, record.limit = "limit", _EXIT_LIMITS[code]
         elif code != 0:

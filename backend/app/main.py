@@ -179,6 +179,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await asyncio.to_thread(start_configured_model, respect_pause=True)
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             auto_resume_task = asyncio.create_task(_gpu_auto_resume_loop())
+            if os.environ.get("JARVIS_HERMES_VENV"):
+                app.state.hermes_supervisor.prepare()
         live_working_dirs = live_stranded_runner_working_dirs()
         reconcile_stranded_runner_jobs()
         if live_working_dirs:

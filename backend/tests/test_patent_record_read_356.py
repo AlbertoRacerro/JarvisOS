@@ -43,7 +43,6 @@ from app.modules.agents.hermes.supervisor import (
     HERMES_TOOL_ALLOWLIST,
     PRODUCTION_CAPABILITY_REGISTRY,
     UPSTREAM_REVISION,
-    HermesSupervisor,
     dispatch_tool,
     is_research_tool,
 )
@@ -584,59 +583,6 @@ def test_dispatch_patent_read_tool_directly() -> None:
     res, err = dispatch_patent_read_tool(bad_call, "workspace-356", "default_err")
     assert res is None
     assert err == "invalid_arguments"
-
-
-def test_patent_read_research_budget_enforcement(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Acceptance criterion 4: patent reads count against Hermes research budget."""
-    conn = _connection()
-    monkeypatch.setattr("app.modules.agents.hermes.supervisor.open_sqlite_connection", lambda: _existing_connection(conn))
-    supervisor_inst = HermesSupervisor("unused", runner=MagicMock())
-    supervisor_inst.session = SESSION
-    grant = _make_grant("jarvis.patent_read", "grant-r")
-    supervisor_inst.live_grants = {"grant-r": grant}
-    supervisor_inst.research_budget = 2
-
-    # Opener returns valid HTML for distinct patent numbers
-    routes = {
-        f"{GOOGLE_PATENTS_BASE_URL}/US1000000{i}B2/en": _FakeHTTPResponse(SYNTHETIC_US_HTML)
-        for i in range(5)
-    }
-    supervisor_inst.patent_read_opener = _FakeOpener(routes)
-
-    sent_frames: list[dict[str, Any]] = []
-    supervisor_inst._send = lambda f: sent_frames.append(f)
-
-    # Call 1 & 2 succeed within budget of 2
-    for i in range(2):
-        frame = {
-            "id": f"call-{i}",
-            "session_ref": SESSION.model_dump(mode="json"),
-            "arguments": {
-                "tool_name": "jarvis_patent_read",
-                "grant_id": "grant-r",
-                "publication_number": f"US1000000{i}B2",
-            },
-        }
-        supervisor_inst._handle_tool(frame)
-
-    assert supervisor_inst.turn_research_count == 2
-    assert sent_frames[0]["tool_result"]["status"] == "succeeded"
-    assert sent_frames[1]["tool_result"]["status"] == "succeeded"
-
-    # Call 3 exceeds research budget
-    frame_exceed = {
-        "id": "call-exceed",
-        "session_ref": SESSION.model_dump(mode="json"),
-        "arguments": {
-            "tool_name": "jarvis_patent_read",
-            "grant_id": "grant-r",
-            "publication_number": "US10000003B2",
-        },
-    }
-    supervisor_inst._handle_tool(frame_exceed)
-    res_exceed = sent_frames[-1]["tool_result"]
-    assert "Research budget used up (2 searches/reads). Do not search again" in str(res_exceed["result"])
-    assert "answer now with what you have" in str(res_exceed["result"]).lower()
 
 
 def test_is_research_tool_includes_patent_read() -> None:

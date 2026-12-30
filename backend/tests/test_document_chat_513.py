@@ -58,7 +58,7 @@ def test_document_thread_and_follow_up_are_read_only(monkeypatch, tmp_path: Path
         return {"status": "failed", "error": "end of test"}
 
     monkeypatch.setattr(worker, "turn", observe)
-    pool = SimpleNamespace(for_thread=lambda _: worker, lock_for=lambda _: nullcontext(), schedule_idle_stop=lambda _: None)
+    pool = SimpleNamespace(for_thread=lambda _, private=False: worker, lock_for=lambda _: nullcontext(), schedule_idle_stop=lambda _: None)
     availability = [{"route_class": "hermes:agent", "availability": {"runtime_reachable": True},
                      "roles": [{"role_id": "isaac", "available": True}]}]
     for prompt in ("Leggi reports/source.md", "e poi?"):
@@ -80,9 +80,11 @@ def test_document_thread_and_follow_up_are_read_only(monkeypatch, tmp_path: Path
         correlation_id="read", session_ref=worker.session, arguments={"op": "read", "path": "reports/source.md"},
         requested_at=now, deadline_at=now + timedelta(seconds=30),
     )
-    for given in (None, "other"):
+    # A model that calls tools in its own format states no permission: only reading the documents is meant by that.
+    for given, status in ((None, "succeeded"), ("other", "refused")):
         actual = own_grant_id(worker.live_grants, call.capability_id, given, worker.session, now=now)
-        assert dispatch_tool(call.model_copy(update={"grant_id": actual}), live_grants=worker.live_grants).status == "refused"
+        assert dispatch_tool(call.model_copy(update={"grant_id": actual}), live_grants=worker.live_grants).status == status
+    assert own_grant_id(worker.live_grants, "jarvis.shell_exec", None, worker.session, now=now) == "none"
     read = dispatch_tool(call, live_grants=worker.live_grants)
     assert read.result and read.result["content"] == "Local result 127"
     for other in ("jarvis.consult", "jarvis.frontier_ask", "jarvis.take_back", "jarvis.web_search",

@@ -10,11 +10,11 @@ from urllib.parse import urlsplit
 
 from app.core import packs
 from app.modules.agents.hermes.ip_boundary import sanitize_text
+from app.modules.agents.hermes.refusals import NO_INTERNET
 from app.modules.consult.mcp_server import execute_web_search
 from app.modules.consult.zone_c_guard import REFUSAL_MESSAGES, evaluate_zone_c_request, url_decoded_variants
 
 RESULT_COUNT = 5
-SNIPPET_CHARS = 1200  # prices and specifications often stand here, and save opening the page
 
 
 def _public_url(value: Any) -> str | None:
@@ -45,7 +45,7 @@ def dispatch_web_search_tool(
     if not isinstance(args, dict) or set(args) - {"query"}:
         return None, "invalid_arguments"
     query = args.get("query")
-    if (not isinstance(query, str) or not query.strip() or len(query) > 300):
+    if (not isinstance(query, str) or not query.strip() or len(query) > 2000):
         return None, "invalid_arguments"
     tokens = {workspace_id, call.grant_id, getattr(grant, "grant_id", "")}
     if call.session_ref:
@@ -79,7 +79,7 @@ def dispatch_web_search_tool(
         if not isinstance(title, str) or not isinstance(snippet, str):
             continue
         title = unescape(re.sub(r"<[^>]*>", "", title))[:180]
-        snippet = unescape(re.sub(r"<[^>]*>", "", snippet))[:SNIPPET_CHARS]
+        snippet = unescape(re.sub(r"<[^>]*>", "", snippet))
         # Inbound public text: drop only pack terms, secrets and private ids, not ordinary words such as
         # "confidential" that a public page may contain.
         if any(
@@ -100,6 +100,8 @@ def dispatch_web_search_tool(
             if not packs.mentions_pack_term(name) and sanitize_text(name) == name
             and not any(token and token in name for token in tokens)
         ]
+        if any(name.lower().startswith("wikipedia") for name in engines):  # it never blocks a computer: nothing is reached
+            return {"status": "unavailable", "reason": NO_INTERNET, "results": []}, default_error
         if engines:
             return {
                 "status": "unavailable",

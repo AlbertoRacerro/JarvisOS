@@ -14,6 +14,7 @@ from app.modules.agents.hermes.kept_results import (
     is_shortened_file,
     keep_running_turn,
     read_shortened,
+    say_how_to_open,
 )
 
 STUB = "[jarvis_frontier_ask] (29,341 chars result) — full result: ~/cache/pruned/s1_20261225T052605Z_jarvis_frontier_ask_ab12.txt"
@@ -160,3 +161,24 @@ def test_hermes_compression_tuned_to_70_percent_and_pointer_rule() -> None:
     once = _with_compression_pointer_rule(msgs)
     assert "Consulted Sources & Paths" in once[0]["content"]
     assert _with_compression_pointer_rule(once) == once
+
+
+def test_a_result_put_in_a_file_names_the_tool_that_opens_it_here(tmp_path: Path) -> None:
+    name = "655ef9c6d762404a80404795c19842c1.txt"
+
+    class Results:
+        @staticmethod
+        def _build_persisted_message(preview: str, path: str) -> str:
+            return (f"Full output saved to: {path}\nUse the read_file tool with offset and limit.\nRecovery: page with "
+                    f"read_file or execute_code.\n\nPreview (first 5 chars):\n{preview}")
+
+    results: Any = Results()
+    say_how_to_open(results)
+    say_how_to_open(results)  # once is enough
+    told = results._build_persisted_message("hello", f"/x/cache/spillover/{name}")
+    assert "jarvis_consult_read opens it" in told and "read_file" not in told and told.endswith("hello") and name in told
+
+    (tmp_path / "cache" / "spillover").mkdir(parents=True)
+    (tmp_path / "cache" / "spillover" / name).write_text("the whole page", encoding="utf-8")
+    assert read_shortened(tmp_path, "s1", f"/x/cache/spillover/{name}")["text"] == "the whole page"
+    assert read_shortened(tmp_path, "s1", "../secrets.txt")["status"] == "not_found"

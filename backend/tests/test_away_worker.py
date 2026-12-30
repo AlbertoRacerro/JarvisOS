@@ -1,4 +1,4 @@
-"""The supervisor's local model takes the card only while the user is away, and the chat's model always comes back.
+"""The supervisor's local model takes the card only while the chat is quiet, and the chat's model always comes back.
 
 The models are changed by the real code; only the host that starts and stops them is played here."""
 
@@ -30,7 +30,7 @@ class Desk:
     """A computer with one card: what the user does, and a host that starts and stops the models."""
 
     def __init__(self, tmp_path: Path) -> None:
-        self.clock, self.idle, self.chat, self.free = 1_000_000.0, 5.0, 9999.0, True
+        self.clock, self.chat, self.free = 1_000_000.0, 9999.0, True
         self.models = [entry("qwen", 1, "default"), entry("nano", 2, "qualified")]
         self.loaded: str | None = "qwen"
         self.broken: set[str] = set()
@@ -65,14 +65,12 @@ class Desk:
 
     def tick(self, seconds: float = 15) -> str:
         self.clock += seconds
-        done = away.tick(now=lambda: self.clock, no_input=lambda: self.idle, no_chat=lambda: self.chat,
-                         card_is_free=lambda: self.free)
+        done = away.tick(now=lambda: self.clock, no_chat=lambda: self.chat, card_is_free=lambda: self.free)
         self.host()
         return done
 
     def lend(self) -> None:
         ask()
-        self.idle = 9999.0
         assert self.tick() == "lent" and self.loaded == "nano"
         assert self.tick() == "lent" and away._loan["ready"]
 
@@ -98,9 +96,9 @@ def desk(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Desk:
     return it
 
 
-def ask(at: datetime | None = None) -> None:
+def ask(at: datetime | None = None, model: str = "Nano") -> None:
     stamp = (at or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    away.request_path().write_text(json.dumps({"worker": "local-nano", "model": "Nano", "at": stamp}), encoding="utf-8")
+    away.request_path().write_text(json.dumps({"worker": "local-nano", "model": model, "at": stamp}), encoding="utf-8")
 
 
 def pause() -> dict[str, Any]:
@@ -119,13 +117,12 @@ def work(tmp_path: Path) -> Any:
     return handle
 
 
-def test_the_card_is_lent_only_when_asked_and_nobody_is_there(desk: Desk) -> None:
-    desk.idle = 9999
+def test_the_card_is_lent_only_when_asked_and_the_chat_is_quiet(desk: Desk) -> None:
     assert desk.tick() == "idle"  # nobody asked
     ask(at=datetime(2026, 1, 1, tzinfo=UTC))
     assert desk.tick() == "idle"  # asked long ago
     ask()
-    for name, value in (("idle", 30.0), ("idle", None), ("chat", 30.0), ("free", False)):
+    for name, value in (("chat", 30.0), ("free", False)):
         before = getattr(desk, name)
         setattr(desk, name, value)
         assert desk.tick() == "present" and desk.loaded == "qwen"
@@ -133,11 +130,11 @@ def test_the_card_is_lent_only_when_asked_and_nobody_is_there(desk: Desk) -> Non
     assert desk.tick() == "lent" and desk.loaded == "nano"
 
 
-def test_the_user_comes_back_and_the_worker_saves_first(desk: Desk, tmp_path: Path) -> None:
+def test_a_chat_message_takes_the_model_back_and_the_worker_saves_first(desk: Desk, tmp_path: Path) -> None:
     desk.lend()
     worker = work(tmp_path)
-    desk.idle = 2
-    assert desk.tick() == "lent"  # one touch of the mouse is not a return
+    desk.chat = 2
+    assert desk.tick() == "lent"  # one look is not a return
     assert desk.tick() == "leaving"
     assert pause()["paused"] is True and pause()["reason"] == away.BACK_REASON and desk.loaded == "nano"
     worker.close()
@@ -147,7 +144,7 @@ def test_the_user_comes_back_and_the_worker_saves_first(desk: Desk, tmp_path: Pa
 def test_the_user_does_not_wait_for_a_long_step_and_the_worker_still_finds_the_pause(desk: Desk, tmp_path: Path) -> None:
     desk.lend()
     worker = work(tmp_path)
-    desk.idle = 2
+    desk.chat = 2
     for _ in range(8):
         desk.tick()
     assert desk.loaded == "qwen" and pause()["reason"] == away.BACK_REASON
@@ -173,7 +170,7 @@ def test_without_more_work_the_model_goes_home(desk: Desk) -> None:
 
 def test_a_model_that_does_not_start_goes_back_and_is_not_retried_at_once(desk: Desk) -> None:
     ask()
-    desk.idle, desk.broken = 9999, {"nano"}
+    desk.broken = {"nano"}
     assert desk.tick() == "lent" and desk.loaded is None
     assert desk.tick(away.START_S) == "failed"
     desk.until_back()
@@ -194,16 +191,31 @@ def test_one_missed_answer_does_not_stop_a_working_model(desk: Desk) -> None:
     desk.until_back()
 
 
-def test_windows_that_does_not_answer_is_not_a_return(desk: Desk) -> None:
-    desk.lend()
-    desk.idle = None
+def test_the_keyboard_is_not_asked_and_does_not_matter(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("nothing probes the keyboard"))
+    desk.lend()  # whoever is reading PDFs, the chat is quiet: the model is lent and stays lent
     assert [desk.tick() for _ in range(5)] == ["lent"] * 5
-    desk.until_back(20)
+
+
+def test_no_loan_within_ten_minutes_of_a_chat_message(desk: Desk) -> None:
+    ask()
+    desk.chat = away.AWAY_S - 1
+    assert desk.tick() == "present" and desk.loaded == "qwen"
+    desk.chat = away.AWAY_S + 1
+    assert desk.tick() == "lent" and desk.loaded == "nano"
+
+
+def test_the_model_the_chat_already_has_is_used_without_a_swap(desk: Desk) -> None:
+    ask(model="Qwen")
+    assert desk.tick() == "idle" and desk.loaded == "qwen" and not away.on_loan()
+    assert not list((desk.spool / "requests").glob("*.json")) and not pause().get("paused")
 
 
 def test_a_host_that_is_late_does_not_stop_the_chat_afterwards(desk: Desk) -> None:
     ask()
-    desk.idle, desk.host_down = 9999, True
+    desk.host_down = True
     assert desk.tick() == "failed" and desk.loaded == "qwen"
     desk.host_down = False
     desk.until_back()
@@ -223,7 +235,6 @@ def test_freeing_the_card_keeps_it_free_and_the_chat_model_starts_afterwards(des
 
 def test_the_card_freed_while_the_models_change_stays_free(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
     ask()
-    desk.idle = 9999
     change = registry.activate_model
     monkeypatch.setattr(registry, "activate_model", lambda *a, **k: (user_frees_the_card(), change(*a, **k)))
     desk.tick()
@@ -236,14 +247,14 @@ def test_a_restart_during_the_loan_takes_it_up_again(desk: Desk, tmp_path: Path,
     desk.lend()
     worker = work(tmp_path)
     if leaving:
-        desk.idle = 2
+        desk.chat = 2
         desk.tick()
         assert desk.tick() == "leaving"
     desk.restart()
     assert away.recover() is True and desk.owner.active_model_id == "nano"
     if not leaving:
         assert desk.tick() == "lent" and desk.loaded == "nano"
-        desk.idle = 2
+        desk.chat = 2
     worker.close()
     desk.until_back()
 
@@ -288,7 +299,7 @@ def test_the_card_freed_during_the_return_stays_free(desk: Desk) -> None:
     from app.modules.local_ai.runtime.routes import unload_local_model
 
     desk.lend()
-    desk.idle = 2
+    desk.chat = 2
     desk.tick()
     desk.tick()
     unload_local_model()
@@ -297,7 +308,7 @@ def test_the_card_freed_during_the_return_stays_free(desk: Desk) -> None:
 
 def test_the_spare_model_of_the_chat_is_left_alone(desk: Desk) -> None:
     desk.lend()
-    desk.idle, desk.broken = 2, {"qwen"}
+    desk.chat, desk.broken = 2, {"qwen"}
     for _ in range(4):
         desk.tick()
     desk.owner.active_model_id = desk.owner._automatic_fallback_id = "spare"
@@ -306,7 +317,7 @@ def test_the_spare_model_of_the_chat_is_left_alone(desk: Desk) -> None:
 
 def test_a_chat_model_of_the_other_engine_does_not_lend_the_card(desk: Desk) -> None:
     ask()
-    desk.idle, desk.models[0].runtime = 9999, "llama_cpp"
+    desk.models[0].runtime = "llama_cpp"
     assert desk.tick() == "idle" and desk.loaded == "qwen"
 
 
@@ -315,7 +326,7 @@ def test_a_consult_that_borrows_the_card_does_not_end_the_loan(desk: Desk) -> No
     desk.owner.active_model_id = "sage"
     assert desk.tick() == "waiting"
     desk.owner.active_model_id = "nano"
-    desk.idle = 2
+    desk.chat = 2
     desk.until_back()
 
 

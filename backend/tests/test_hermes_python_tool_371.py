@@ -17,7 +17,7 @@ import pytest
 
 from app.core.config import get_settings
 from app.core.database import initialize_database, open_sqlite_connection
-from app.modules.agents.hermes import calc_run_tool
+from app.modules.agents.hermes import broker_mcp, calc_run_tool
 from app.modules.agents.hermes.broker_mcp import _TOOLS
 from app.modules.agents.hermes.provenance import compute_number_provenance
 from app.modules.agents.hermes.supervisor import (
@@ -42,8 +42,7 @@ from app.modules.workspace_actions.models import SurfaceBrief, SurfaceRef
 from app.modules.workspaces.models import WorkspaceCreate
 from app.modules.workspaces.service import create_workspace
 
-DESCRIPTION = ("Run Python 3 (numpy, scipy, pint). Use for every calculation, unit conversion, and data fit; "
-               "always print results.")
+DESCRIPTION = broker_mcp._PYTHON_TOOL["description"]
 SUFFIX = "\n\ndef main(inputs):\n    return None\n"
 
 
@@ -106,12 +105,10 @@ def test_valid_call_uses_calculation_profile_and_returns_stdout(monkeypatch: pyt
     assert len(double.calls) == 1
     args, kwargs = double.calls[0]
     request = args[0]
-    assert kwargs == {"profile": "calculation"} and len(args) == 1
+    assert set(kwargs) == {"profile", "stopped"} and kwargs["profile"] == "python" and len(args) == 1
     assert request.source == "print(6 * 7.0)" + SUFFIX and request.source.endswith(SUFFIX)
     assert request.inputs == {}
-    maximum = runtime.PROFILES["calculation"]
-    assert request.limits.model_dump() == {name: maximum[name] for name in runtime.AppliedLimits.model_fields}
-    assert (request.limits.wall_seconds, request.limits.cpu_seconds) == (15, 12)
+    assert runtime.PROFILES["python"]["wall_seconds"] == 600 and runtime.PROFILES["calculation"]["wall_seconds"] == 15
 
 
 def test_nothing_printed_error_and_limit_text(monkeypatch: pytest.MonkeyPatch, workspace_id: str) -> None:
@@ -127,15 +124,14 @@ def test_nothing_printed_error_and_limit_text(monkeypatch: pytest.MonkeyPatch, w
 
     _install(monkeypatch, _record("timeout", limit="wall_seconds", limit_value=15, stdout="started\n"))
     text = _call(workspace_id, {"code": "while True: pass"})[0].result["text"]
-    assert text == "started\n\nerror: wall_seconds limit reached (wall 15 s)" or \
-        text == "started\nerror: wall_seconds limit reached (wall 15 s)"
+    assert text.startswith("started\n") and "stopped after 15 seconds of running" in text and "jarvis_shell" in text
     _install(monkeypatch, _record("limit", limit="cpu_seconds", limit_value=12))
-    assert _call(workspace_id, {"code": "x"})[0].result == {"text": "error: cpu_seconds limit reached (cpu 12 s)"}
+    assert "stopped after 12 seconds of computing" in _call(workspace_id, {"code": "x"})[0].result["text"]
 
 
-def test_output_is_capped_and_carries_no_host_path(monkeypatch: pytest.MonkeyPatch, workspace_id: str) -> None:
+def test_output_arrives_whole_and_carries_no_host_path(monkeypatch: pytest.MonkeyPatch, workspace_id: str) -> None:
     _install(monkeypatch, _record(stdout="9" * 20_000))
-    assert len(_call(workspace_id, {"code": "print(1)"})[0].result["text"]) == calc_run_tool.MAX_TEXT_CHARS
+    assert len(_call(workspace_id, {"code": "print(1)"})[0].result["text"]) == 20_000
     venv = str(Path(os.sys.prefix).resolve())
     leak = (f'File "{venv}/lib/python3/site-packages/x.py", line 1\n'
             'File "/home/example/private/a.py"\nFile "/usr/lib/example.py"\nBoom')
@@ -165,7 +161,7 @@ def test_scrub_applies_to_stdout_and_stderr_before_output_cap() -> None:
     record = _record("error", stdout="velocity = 2 /s\n" + "7" * 20_000 + " /tmp/private/result.py",
                      stderr="pressure 3 kg /m^3\nfile:///tmp/private/error.txt")
     text = calc_run_tool._result_text(record)
-    assert len(text) == calc_run_tool.MAX_TEXT_CHARS
+    assert len(text) > 20_000
     assert text.startswith("velocity = 2 /s\n")
     assert text.endswith("[stderr]\npressure 3 kg /m^3\n<path>")
     assert "/tmp/private" not in text and "file://" not in text
@@ -174,10 +170,10 @@ def test_scrub_applies_to_stdout_and_stderr_before_output_cap() -> None:
 def test_output_cap_preserves_error_and_limit(monkeypatch: pytest.MonkeyPatch, workspace_id: str) -> None:
     _install(monkeypatch, _record("error", stdout="x" * 20_000, stderr="final error"))
     text = _call(workspace_id, {"code": "print(1)"})[0].result["text"]
-    assert len(text) == calc_run_tool.MAX_TEXT_CHARS and text.endswith("[stderr]\nfinal error")
+    assert len(text) > 20_000 and text.endswith("[stderr]\nfinal error")
     _install(monkeypatch, _record("timeout", stdout="x" * 20_000, limit="wall_seconds", limit_value=15))
     text = _call(workspace_id, {"code": "print(1)"})[0].result["text"]
-    assert len(text) == calc_run_tool.MAX_TEXT_CHARS and text.endswith("error: wall_seconds limit reached (wall 15 s)")
+    assert len(text) > 20_000 and text.endswith("or run it with jarvis_shell, which can run longer.]")
 
 
 @pytest.mark.parametrize("classification", ["disabled", "unavailable"])
@@ -201,7 +197,7 @@ def test_real_runtime_without_flag_runs_nothing(monkeypatch: pytest.MonkeyPatch,
 
 
 @pytest.mark.parametrize("arguments", [
-    {}, {"code": 5}, {"code": None}, {"code": ["print(1)"]}, {"code": "x" * 16_385},
+    {}, {"code": 5}, {"code": None}, {"code": ["print(1)"]}, {"code": "x" * 60_001},
     {"code": "print(1)", "profile": "geometry"}, {"code": "print(1)", "artifact_dir": "/tmp/x"},
     {"code": "print('\ud800')"},
 ])
@@ -215,7 +211,7 @@ def test_invalid_arguments_run_nothing(monkeypatch: pytest.MonkeyPatch, workspac
 
 def test_code_at_the_limit_is_accepted(monkeypatch: pytest.MonkeyPatch, workspace_id: str) -> None:
     double = _install(monkeypatch, _record(stdout="ok"))
-    assert _call(workspace_id, {"code": "#" * 16_384})[0].status == "succeeded"
+    assert _call(workspace_id, {"code": "#" * 60_000})[0].status == "succeeded"
     assert len(double.calls) == 1
 
 
@@ -292,9 +288,10 @@ def test_only_the_calculation_runner_is_reachable() -> None:
         and node.module == "app.modules.studio_runtime" for alias in node.names}
     run_calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
                  and isinstance(node.func, ast.Attribute) and node.func.attr == "run"]
-    assert len(run_calls) == 1
-    assert [(kw.arg, ast.literal_eval(kw.value)) for kw in run_calls[0].keywords] == [("profile", "calculation")]
-    assert len(run_calls[0].args) == 1
+    assert len(run_calls) == 2
+    assert sorted(ast.literal_eval(kw.value) for call in run_calls for kw in call.keywords
+                  if kw.arg == "profile") == ["calculation", "python"]
+    assert all(len(call.args) == 1 for call in run_calls)
     source = inspect.getsource(calc_run_tool)
     for forbidden in ("geometry", "artifact_dir", "os.system", "Popen", "exec(", "eval("):
         assert forbidden not in source
@@ -355,7 +352,7 @@ def test_tool_is_admitted_everywhere_with_the_exact_description() -> None:
     assert tool["description"] == DESCRIPTION
     schema = tool["inputSchema"]
     assert schema["required"] == ["grant_id", "code"] and schema["additionalProperties"] is False
-    assert set(schema["properties"]) == {"grant_id", "code"} and schema["properties"]["code"]["maxLength"] == 16384
+    assert set(schema["properties"]) == {"grant_id", "code"} and schema["properties"]["code"]["maxLength"] == 60_000
     config = pinned_config("http://127.0.0.1:1", "token")
     assert "jarvis_python" in config["mcp_servers"]["jarvis"]["tools"]["include"]
     assert "do not calculate numbers mentally" in COMPACT_METHODOLOGY.lower()

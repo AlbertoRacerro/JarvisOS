@@ -136,8 +136,12 @@
   gap: 6px;
   overflow: auto;
 }
-.draft-palette button {
+.draft-palette button,
+.application-shell .draft-palette button[type="button"] {
+  flex: none;
   height: auto;
+  padding-block: 5px;
+  overflow: visible;
   min-height: 32px;
   white-space: normal;
   line-height: 1.2;
@@ -258,6 +262,10 @@
   fill: var(--color-status-warning-text);
   font-style: italic;
 }
+/* From far only the names of the units stay, at a readable size; the rest comes back closer. */
+.draft-canvas.is-far .draft-node__tag { font-size: var(--far-name); paint-order: stroke; stroke: var(--color-bg-surface); stroke-width: 0.25em; stroke-linejoin: round; }
+.draft-canvas.is-far :is(.draft-node__type, .draft-node__result, .draft-owner-badge, .draft-port-label, .draft-studio-limits-label) { display: none; }
+.draft-canvas.is-far .draft-node--stream:not(:hover, :focus, .is-selected) .draft-node__tag { display: none; }
 .draft-proposal-badge rect {
   fill: var(--color-bg-subtle);
   stroke: var(--color-status-warning-text);
@@ -783,3 +791,14 @@
 .draft-unit-value rect { fill: var(--color-bg-surface); stroke: var(--color-accent-primary); }
 .draft-unit-value text { fill: var(--color-text-primary); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .draft-unit-value rect { stroke-dasharray: none; stroke-width: 1; }
+
+/* A requirement mark on a node: small, calm, shape and glyph carry the state, colour only backs them. */
+.draft-node .draft-req { cursor: pointer; --tone: var(--color-status-success-text); }
+.draft-node .draft-req[data-state="at_limit"] { --tone: var(--color-status-warning-text); }
+.draft-node .draft-req[data-state="violated"] { --tone: var(--color-status-danger-text); }
+.draft-node .draft-req[data-state="pending"] { --tone: var(--color-text-muted); }
+.draft-node .draft-req .draft-req__shape { fill: var(--color-bg-surface-raised); stroke: var(--tone); stroke-width: 1.5; }
+.draft-node .draft-req[data-state="pending"] .draft-req__shape { stroke-dasharray: 2 2; }
+.draft-node .draft-req .draft-req__glyph { fill: none; stroke: var(--tone); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.draft-node .draft-req:hover .draft-req__shape, .draft-node .draft-req:focus-visible .draft-req__shape { fill: var(--color-bg-subtle); stroke-width: 2.2; }
+.draft-node .draft-req:focus-visible { outline: none; }

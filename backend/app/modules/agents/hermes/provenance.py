@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import math
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -20,15 +21,13 @@ MAX_RAW_LEN = 48
 MAX_SOURCE_REF_LEN = 120
 MAX_TOOL_NAME_LEN = 80
 MAX_ROUTE_HINT_LEN = 120
-MAX_LEDGER_ITEMS = 1000
 RELATIVE_ROUNDING_TOLERANCE = 0.01
 MAX_REPAIR_ITEMS = 10
-MAX_ITEM_LEN = 200
 PRE_ANSWER_REPAIR_REQUEST = (
-    "Your answer is kept as it is; check only the points below against the prompt and the tool results. Reply with "
-    "only the changes, one per line, copying the present words exactly:\n<present words> => <new words>\n"
-    "Correct a wrong number, or say in a few words that a value is an estimate or an assumption. If nothing needs to "
-    "change, reply only OK. If you need a tool first, call it."
+    "This is Jarvis's own check of the numbers, not a message of the user, and it can be wrong. Your answer is kept as it "
+    "is; look only at the points below, against the question and the tool results. Reply with only the changes, one per line, copying the present words exactly:\n<present words> => <new words>\n"
+    "Correct a wrong number, or say in a few words that a value is an estimate or an assumption. If a number is "
+    "right as it stands, leave it; if all are, reply only OK. If you need a tool first, call it."
 )
 # Values anyone can look up: stating one of these is not inventing it.
 _COMMON_KNOWLEDGE = (
@@ -67,7 +66,7 @@ _READ_TOOL_NAMES = frozenset({
     "jarvis_records_read",
     "jarvis_bench_read", "jarvis_paper_search", "paper_search", "jarvis_patent_read", "patent_read",
     "jarvis_browser_page_read", "browser_page_read", "jarvis_paper_pdf_read", "paper_pdf_read",
-    "jarvis_consult_read", "session_search",
+    "jarvis_consult_read", "jarvis_formulas", "session_search",
 })
 
 _FORBIDDEN_PATH_OR_SECRET = re.compile(
@@ -85,13 +84,22 @@ _ISO_DATE_PATTERN = re.compile(
     r"\b\d{4}[-/]\d{2}(?:[-/]\d{2})?(?:[T\s]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?\b"
 )
 
+_MONTH = (r"(?:[Gg]ennaio|[Ff]ebbraio|[Mm]arzo|[Aa]prile|[Mm]aggio|[Gg]iugno|[Ll]uglio|[Aa]gosto|[Ss]ettembre|[Oo]ttobre|"
+          r"[Nn]ovembre|[Dd]icembre|January|February|March|April|May|June|July|August|September|October|November|December)")
+
 _YEAR_CITATION_PATTERN = re.compile(
     r"(?:\((?:[A-Za-z\s.,]+)?(?:19|20)\d{2}\)|\b(?:in|year|since|dated|published)\s+(?:19|20)\d{2}\b)",
     re.IGNORECASE,
 )
 
+_DAY = r"\d{1,2}(?:st|nd|rd|th)?"
+_DAY_AND_MONTH_PATTERN = re.compile(  # "26–28 dicembre", "dal 3 al 5 maggio 2026", "December 28"
+    rf"\b{_DAY}(?:\s*(?:[-–—/,]|al|e|to|and)\s*{_DAY})*\s+(?:di\s+|of\s+)?{_MONTH}(?:\s+(?:19|20)\d{{2}})?\b"
+    rf"|\b{_MONTH}\s+{_DAY}(?:\s*[-–—]\s*{_DAY})?(?:,?\s+(?:19|20)\d{{2}})?\b(?![.,]\d)")
+
 _CODE_PATTERN = re.compile(  # a revision or a hash, and the number of a standard
     r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{8,}\b|\b(?:ISO|EN|UNI|DIN|ASTM|ASME|IEC|NFPA|API)(?:[ -]+[A-Z]{1,4})*[ -]*\d[\d.:-]*")
+_LINK_PATTERN = re.compile(r"https?://[^\s)>\]|]+|\bdoi:\s*[^\s|]+|\b10\.\d{4,9}/[^\s)>\]|]+", re.IGNORECASE)
 _FORMULA_MARKS = (  # how formulas write a number, and how prose does
     (re.compile(r"\{,\}"), ","),
     (re.compile(r"\\+[,;:!]|\\ |~|\u200a|&(?:nbsp|thinsp);"), "\u202f"),
@@ -197,7 +205,7 @@ def extract_prompt_numeric_evidence(prompt: str) -> list[NumericEvidence]:
             tool_name="prompt",
             tool_call_id="prompt",
         )
-        for value in values[:MAX_LEDGER_ITEMS]
+        for value in values
     ]
 
 
@@ -232,6 +240,22 @@ def _all_numbers(text: str) -> list[float]:
 
 def _same_in_a_unit(value: float, known: float) -> bool:
     return any(_same_number(value, known * scale) for scale in (1.0, *_UNIT_SCALES))
+
+
+class _Known:
+    """The known numbers in order of size: an answer is compared with the few near its own, not with every one."""
+
+    def __init__(self, ledger: Sequence[NumericEvidence]) -> None:
+        ordered = sorted((evidence.value, place) for place, evidence in enumerate(ledger) if math.isfinite(evidence.value))
+        self.ledger, self.values, self.places = ledger, [value for value, _ in ordered], [place for _, place in ordered]
+
+    def near(self, value: float, scales: Sequence[float] = (1.0, *_UNIT_SCALES)) -> list[NumericEvidence]:
+        """In the order of the ledger: all those that rounding, or a larger or smaller unit, may turn into this value."""
+        places: set[int] = set()
+        for scale in scales:
+            low, high = sorted((value / scale / (1 + 2 * MAX_SHOWN_ROUNDING), value / scale * (1 + 2 * MAX_SHOWN_ROUNDING)))
+            places.update(self.places[bisect_left(self.values, low):bisect_right(self.values, high)])
+        return [self.ledger[place] for place in sorted(places)]
 
 
 def _states(raw: str, value: float, known: float, *, other_units: bool = True,
@@ -290,6 +314,7 @@ def pre_answer_findings(
         return common(constant, value) or value in _FORMULA_COEFFICIENTS or any(
             _states(raw, number, value) for raw, number in stated)
 
+    known_numbers = _Known(evidence_ledger)
     for number in extract_assistant_numbers(answer_text):
         raw = number[0]
         if raw in seen or _is_exempt_own_constant(number[1]):
@@ -298,8 +323,8 @@ def pre_answer_findings(
         readings = _readings(*number)
         if number[1] > 0 and around(_SAID_LESS, raw, 30, 30):  # "2,4% in meno" shows a result of -2.4
             readings = [*readings, *((shown, -value) for shown, value in readings)]
-        matches = [evidence for evidence in evidence_ledger
-                   if any(_states(shown, value, evidence.value) for shown, value in readings)]
+        matches = [evidence for shown, value in readings for evidence in known_numbers.near(value)
+                   if _states(shown, value, evidence.value)]
         if any(common(*reading) for reading in readings):
             continue
         if any(_states(shown, value, own) for shown, value in readings for own in assumed.values()) and all(
@@ -315,9 +340,7 @@ def pre_answer_findings(
             if silent:
                 seen.update(silent)
                 findings.append({"kind": "own_constant_calculation", "raw": raw,
-                                 "own_constants": silent[:MAX_REPAIR_ITEMS]})
-        if len(findings) >= MAX_REPAIR_ITEMS:
-            return findings[:MAX_REPAIR_ITEMS]
+                                 "own_constants": silent})
 
     if _has_missing_data_phrase(answer_text):
         outcomes = [item for item in tool_outcomes if isinstance(item, dict)]
@@ -346,15 +369,13 @@ def pre_answer_findings(
                 "tool_name": normalize_tool_name(tool_name)[:MAX_TOOL_NAME_LEN],
                 "error_code": safe_error_code,
             })
-            if len(findings) >= MAX_REPAIR_ITEMS:
-                break
-    return findings[:MAX_REPAIR_ITEMS]
+    return findings
 
 
 def pre_answer_repair_items(findings: Sequence[dict[str, Any]]) -> list[str]:
     """Render bounded, value-free tool refusal details and raw flagged numbers."""
     items: list[str] = []
-    for finding in findings[:MAX_REPAIR_ITEMS]:
+    for finding in findings:
         if finding.get("kind") == "refused_read":
             tool_name = finding.get("tool_name")
             error_code = finding.get("error_code")
@@ -370,12 +391,12 @@ def pre_answer_repair_items(findings: Sequence[dict[str, Any]]) -> list[str]:
                 doubt = (f"calculated with values the answer does not mention ({', '.join(assumed)})" if assumed else
                          "your own choice; say that it is an assumption" if finding.get("kind") == "own_choice" else
                          "not in the prompt nor in a tool result")
-                items.append(f"{raw[:MAX_RAW_LEN]}: {doubt}"[:MAX_ITEM_LEN])
-    return items[:MAX_REPAIR_ITEMS]
+                items.append(f"{raw[:MAX_RAW_LEN]}: {doubt}")
+    return items
 
 
 def pre_answer_repair_message(items: Sequence[str]) -> str:
-    bounded = [item[:MAX_ITEM_LEN] for item in items[:MAX_REPAIR_ITEMS]]
+    bounded = list(items)
     return f"{PRE_ANSWER_REPAIR_REQUEST}\n" + "\n".join(f"- {item}" for item in bounded)
 
 
@@ -579,10 +600,7 @@ def extract_tool_numeric_evidence(
                         )
 
     # 2. General recursive walker for other structures
-    def walk(obj: Any, current_ref: str, current_route: str | None, depth: int = 0) -> None:
-        if len(evidence) >= MAX_LEDGER_ITEMS or depth > 8:
-            return
-
+    def walk(obj: Any, current_ref: str, current_route: str | None) -> None:
         if isinstance(obj, dict):
             # Check for item-specific identifier
             item_ref, item_route = derive_source_ref_and_route(norm_name, call_id, arguments, obj)
@@ -590,21 +608,17 @@ def extract_tool_numeric_evidence(
             effective_route = item_route or current_route
 
             for k, v in obj.items():
-                if len(evidence) >= MAX_LEDGER_ITEMS:
-                    break
                 k_lower = str(k).lower()
                 # Skip secret or forbidden keys
                 if k_lower in _METADATA_KEYS or any(
                     bad in k_lower for bad in ("password", "secret", "token", "credential", "private_key", "path")
                 ):
                     continue
-                walk(v, effective_ref, effective_route, depth + 1)
+                walk(v, effective_ref, effective_route)
 
         elif isinstance(obj, (list, tuple)):
             for item in obj:
-                if len(evidence) >= MAX_LEDGER_ITEMS:
-                    break
-                walk(item, current_ref, current_route, depth + 1)
+                walk(item, current_ref, current_route)
 
         elif isinstance(obj, (int, float)) and not isinstance(obj, bool) and math.isfinite(obj):
             evidence.append(
@@ -618,13 +632,8 @@ def extract_tool_numeric_evidence(
             )
 
         elif isinstance(obj, str):
-            # Source passages can be long; refs are checked separately. Avoid
-            # filesystem paths and secrets, while bounding the text scanned.
-            if _FORBIDDEN_PATH_OR_SECRET.search(obj):
-                return
-            for tok in _all_numbers(obj[:100_000]):
-                if len(evidence) >= MAX_LEDGER_ITEMS:
-                    break
+            # Only values are kept, never the words: a path in a long result must not hide the numbers around it.
+            for tok in _all_numbers(_FORBIDDEN_PATH_OR_SECRET.sub(" ", obj)):
                 evidence.append(
                     NumericEvidence(
                         value=tok,
@@ -636,7 +645,7 @@ def extract_tool_numeric_evidence(
                 )
 
     walk(result, default_ref, default_route)
-    return evidence[:MAX_LEDGER_ITEMS]
+    return evidence
 
 
 def extract_assistant_numbers(text: str) -> list[tuple[str, float]]:
@@ -663,11 +672,11 @@ def extract_assistant_numbers(text: str) -> list[tuple[str, float]]:
         skip_spans.append((match.start(), match.end()))
 
     # 4. Citations and standalone years in date context
-    for match in _YEAR_CITATION_PATTERN.finditer(text):
+    for match in (*_YEAR_CITATION_PATTERN.finditer(text), *_DAY_AND_MONTH_PATTERN.finditer(text)):
         skip_spans.append((match.start(), match.end()))
 
-    # 5. Codes, and the powers of a unit or of a variable
-    for match in _CODE_PATTERN.finditer(text):
+    # 5. Codes, addresses, and the powers of a unit or of a variable
+    for match in (*_CODE_PATTERN.finditer(text), *_LINK_PATTERN.finditer(text)):
         skip_spans.append((match.start(), match.end()))
     powers = [(match.start(), match.end()) for match in _EXPONENT_PATTERN.finditer(text)]
 
@@ -760,11 +769,12 @@ def compute_number_provenance(
     raw_candidates = extract_assistant_numbers(assistant_text)
     entries: list[dict[str, Any]] = []
 
+    known_numbers = _Known(evidence_ledger)
     for raw, value in raw_candidates:
-        status, ev = match_number(raw, value, evidence_ledger)
+        status, ev = match_number(raw, value, known_numbers.near(value, (1.0,)))
         if ev is None:
-            ev = next((known for known in evidence_ledger
-                       if any(_states(*reading, known.value) for reading in _readings(raw, value))), None)
+            ev = next((known for reading in _readings(raw, value) for known in known_numbers.near(reading[1])
+                       if _states(*reading, known.value)), None)
             status = "verified" if ev is not None else status
         entry: dict[str, Any] = {
             "raw": raw[:MAX_RAW_LEN],

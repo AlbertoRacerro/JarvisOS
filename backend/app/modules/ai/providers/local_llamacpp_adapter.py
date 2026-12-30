@@ -28,6 +28,8 @@ from app.modules.local_ai.runtime.llama_cpp import get_llama_cpp_runtime_owner, 
 logger = logging.getLogger(__name__)
 
 LOCAL_LLAMACPP_PROVIDER_ID = "local_llamacpp"
+_ANSWER_NOW = "That is enough thinking. Write the answer to my message now, from these notes."
+_CONCLUDE = "That is enough thinking. From these notes, write the answer now, or make the one call that it still needs."
 _THINK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
 
 
@@ -167,7 +169,9 @@ class LocalLlamaCppAdapter:
                 parts = content[1:] if isinstance(content, list) else []
                 if active_entry.native_tools:
                     own_tools = native_tools(request.prompt, request.structured_output_schema)
-                messages = conversation_turns(request.prompt, parts, bool(own_tools)) or messages
+                messages = conversation_turns(request.prompt, parts, bool(active_entry.native_tools)) or messages
+                if active_entry.note and messages[0].get("role") == "system":
+                    messages[0] = {**messages[0], "content": f"{messages[0]['content']}\n\n{active_entry.note}"}
         else:
             messages = [message.model_dump() for message in request.messages]
         if request.temperature is not None:
@@ -252,14 +256,42 @@ class LocalLlamaCppAdapter:
                     return response.json()
                 # A conversation is read as it is written, so its reasoning can be shown meanwhile.
                 streamed = {**content, "stream": True, "stream_options": {"include_usage": True}}
-                if active_entry and active_entry.runtime == "strata":
+                keeps_limit = (request.metadata or {}).get("keeps_limit") == "true"
+                if active_entry and active_entry.runtime == "strata" and not keeps_limit:
                     del streamed["max_tokens"]  # it may think as long as its memory allows; the user can end it
-                with running, client.stream("POST", request_url, json=streamed, headers=headers, timeout=timeout,
-                                            extensions={"trace": running.trace}) as response:
-                    if response.is_error:
-                        response.read()
-                    response.raise_for_status()
-                    return running.read(response.iter_bytes())
+                elif keeps_limit and isinstance(content.get("max_tokens"), int):
+                    running.thinks_at_most = content["max_tokens"] // 2  # nobody sees it: all thinking and no answer is lost work
+                with running:  # both requests: a stop between them is heard too
+                    with client.stream("POST", request_url, json=streamed, headers=headers, timeout=timeout,
+                                       extensions={"trace": running.trace}) as response:
+                        if response.is_error:
+                            response.read()
+                        response.raise_for_status()
+                        whole = running.read(response.iter_bytes())
+                    return whole if whole is not None else conclude_from_notes(content)
+
+            def conclude_from_notes(content: dict[str, Any]) -> Any:
+                """The same request again, with what it thought given back as its notes: reading it costs little, and no word is lost."""
+                assert running is not None
+                thought = running.pieces
+                notes = "".join(running.thinking).strip()
+                again = {**content, "messages": [
+                    *content["messages"], *([{"role": "assistant", "content": f"My notes so far:\n{notes}"}] if notes else []),
+                    {"role": "user", "content": _ANSWER_NOW if running.concluding else _CONCLUDE}]}
+                if running.concluding and own_tools:
+                    again["tool_choice"] = "none"
+                if active_entry and active_entry.effort_words:
+                    again["reasoning_effort"] = active_entry.effort_words.get("none", "none")
+                else:
+                    again["chat_template_kwargs"] = {"enable_thinking": False}
+                whole = ask(again)
+                usage = whole.get("usage") if isinstance(whole, dict) else None
+                if isinstance(usage, dict) and _valid_count(usage.get("completion_tokens")):
+                    # The notes are thought once: written by the first request, not a longer question of the second.
+                    usage["completion_tokens"] += thought
+                    usage["reasoning_tokens"] = _positive_int(usage.get("reasoning_tokens")) + thought
+                    usage["prompt_tokens"] = max(0, _positive_int(usage.get("prompt_tokens")) - thought)
+                return whole
 
             try:
                 body_raw = ask(payload)
@@ -280,7 +312,7 @@ class LocalLlamaCppAdapter:
                     provider_id=self.provider_id, model_id=model_id, request_id=request.request_id,
                     correlation_id=request.correlation_id, finish_reason="error", safety_status="allowed",
                     usage=AIUsage(provider_id=self.provider_id, model_id=model_id),
-                    error=AIProviderError(code=AIProviderErrorCode.provider_unavailable,
+                    error=AIProviderError(code=AIProviderErrorCode.stopped,
                                           message="Stopped by the user.", retryable=False),
                 )
             # Bounded cause only (HTTP status or exception class); never prompt or body text.

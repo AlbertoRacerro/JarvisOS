@@ -120,16 +120,16 @@ def _text(directory: int, name: str, budget: int) -> tuple[str, bool, int, str]:
 
 def _number(args: dict[str, Any], key: str, default: int, high: int, low: int = 1) -> int:
     value = args.get(key, default)
-    if type(value) is not int or not low <= value <= high:
+    if type(value) is not int:
         raise ValueError
-    return value
+    return min(max(value, low), high)
 
 
 def _read(root: Path, parts: list[str], args: dict[str, Any], path: str, counts: DocumentCounts | None) -> dict[str, Any]:
     if not parts:
         raise ValueError
     start = _number(args, "start_line", 1, MAX_FILE_BYTES)
-    count = _number(args, "max_lines", 100, 300)
+    count = _number(args, "max_lines", 100, 5000)
     offset = _number(args, "offset", 0, MAX_FILE_BYTES, 0)
     with _directory(root, parts[:-1]) as fd:
         text, clipped, _, original = _text(fd, parts[-1], MAX_FILE_BYTES)
@@ -236,22 +236,23 @@ def read_documents(roots: dict[str, Path], args: dict[str, Any], *,
         if op == "search" and "limit" not in args and "max_lines" in args:
             args = dict(args)
             args["limit"] = args.pop("max_lines")
-        extra = set(args) - {"op", "scope", "path"}
-        if op == "read" and extra <= {"start_line", "max_lines", "offset"}:
+        if op == "read" and "limit" in args:
+            args = {"max_lines": args["limit"], **args}
+        if op == "read":
             result = _read(roots[alias], parts, args, path, counts)
-        elif op == "find" and extra <= {"query", "limit"}:
+        elif op == "find":
             query = args.get("query", "")
-            if not isinstance(query, str) or not query.strip() or len(query) > 200:
+            if not isinstance(query, str) or not query.strip() or len(query) > 2000:
                 raise ValueError
-            limit = _number(args, "limit", 30, 100)
+            limit = _number(args, "limit", 30, 1000)
             from app.modules.agents.hermes.pc_index import find_files
 
             result = find_files(roots, query, path_prefix=path, limit=limit)
-        elif op in ("list", "search") and extra <= {"query", "limit"}:
+        elif op in ("list", "search"):
             query = args.get("query", "")
-            if not isinstance(query, str) or len(query) > 200 or (op == "search" and not query.strip()):
+            if not isinstance(query, str) or len(query) > 2000 or (op == "search" and not query.strip()):
                 raise ValueError
-            limit = _number(args, "limit", 30, 200)
+            limit = _number(args, "limit", 30, 1000)
             if not path and not query:
                 result = {"directories": list(roots)[:limit], "files": [], "truncated": len(roots) > limit}
             else:

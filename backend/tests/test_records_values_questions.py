@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -189,8 +188,7 @@ def test_many_values_leave_room_for_the_decisions(project):
     for number in range(110):
         create_parameter(project, ParameterCreate(name=f"Value {number}", value="1", unit="mm", source_ref="x" * 900))
     read = records_tool(project, "jarvis.records_read", "local:llamacpp", {}, dispatch_records_read_tool)
-    assert len(read["decisions"]["items"]) == 1 and read["values"]["total"] == 110 and read["values"]["truncated"]
-    assert len(json.dumps(read, separators=(",", ":"), ensure_ascii=False)) <= 56_000
+    assert len(read["decisions"]["items"]) == 1 and read["values"]["total"] == 110 and len(read["values"]["items"]) == 110
 
 
 def test_changes_sent_by_an_outside_run_are_told_apart(project):

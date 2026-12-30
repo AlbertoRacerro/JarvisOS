@@ -57,6 +57,8 @@ export type LiveStep = {
   tool_name: string;
   label: string;
   status: string;
+  /** What the step was asked, while the server that ran it is still up. */
+  detail?: string | null;
 };
 
 export type ConsultBlock = {
@@ -308,7 +310,6 @@ export async function submitThreadInteraction(
     ui_context?: ThreadUiContext; images?: string[];
     files?: { name: string; text: string }[];
     effort?: Effort | null;
-    bypassFileConfirm?: boolean;
   }
 ): Promise<ThreadInteraction> {
   const result = await requestJson<{ interaction: ThreadInteraction }>(
@@ -327,7 +328,6 @@ export async function submitThreadInteraction(
         ...(options?.files?.length ? { files: options.files } : {}),
         ...(options?.kept?.length ? { kept: options.kept } : {}),
         ...(options?.effort ? { effort: options.effort } : {}),
-        ...(options?.bypassFileConfirm ? { bypass_file_confirm: true } : {}),
         ...(options?.knowledgeContext ? {
           jarvis_context: {
             workspace_id: options.knowledgeContext.workspace_id,

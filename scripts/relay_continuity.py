@@ -67,6 +67,7 @@ from relay_continuity_notify import (  # noqa: E402
     Notifier,
     load_slack_bot,
     mention_urgent,
+    message_parts,
     poll_slack_questions,
     render,
     slack_post,
@@ -317,7 +318,7 @@ def command_cancel(args: argparse.Namespace) -> int:
         rec["cancelled_at"] = iso(now_utc())
         state["mission"] = rec
         store.save(state, now_utc())
-        store.journal({"event": "mission_cancelled", "at": iso(now_utc()), "mission": args.mission, "note": args.note[:500]})
+        store.journal({"event": "mission_cancelled", "at": iso(now_utc()), "mission": args.mission, "note": args.note})
         print(json.dumps({"cancelled": args.mission}))
         return 0
     finally:
@@ -377,7 +378,7 @@ def command_contract(args: argparse.Namespace) -> int:
         rec.setdefault("contracts", {})[str(index)] = check
         store.save(state, now_utc())
         store.journal({"event": "contract_attached", "at": iso(now_utc()), "mission": args.mission, "task": index,
-                       "check": check, "note": args.note[:500]})
+                       "check": check, "note": args.note})
         print(json.dumps({"mission": args.mission, "task": args.task, "check": check}))
         return 0
     finally:
@@ -438,7 +439,7 @@ def command_release(args: argparse.Namespace) -> int:
             # The maintainer records the current task done (e.g. after a failed check was resolved by hand).
             advanced = rec["next"]
             rec["done"].append({"task": advanced, "session": None, "agent": None, "at": iso(now_utc()), "by": "maintainer",
-                                "outcome": "maintainer_attested", "note": args.note[:500]})
+                                "outcome": "maintainer_attested", "note": args.note})
             rec["next"] += 1
         if (released or {}).get("reason") in ("task_checkpoint_limit", "task_wait_limit") and (rec := state.get("mission")):
             (rec.get("checkpoints") or {}).pop(str(rec["next"]), None)  # the maintainer allows a fresh bound
@@ -472,12 +473,12 @@ def command_release(args: argparse.Namespace) -> int:
             # The maintainer reviewed the new authority; the next run pins it.
             state["permissions_pinned"] = False
         store.save(state, now_utc())
-        store.journal({"event": "release", "at": iso(now_utc()), "hold": released, "note": args.note[:500],
+        store.journal({"event": "release", "at": iso(now_utc()), "hold": released, "note": args.note,
                        "cleared": args.clear_cooldown or [], "dropped_pending": bool(args.drop_pending),
                        "dropped": dropped, "mission": args.mission, "advanced": advanced})
         try:
             make_host(repo_root()).ledger("decision", f"relay-continuity hold released ({(released or {}).get('reason')}): "
-                                                       f"{args.note[:400]}")
+                                                       f"{args.note}")
         except Exception as exc:  # noqa: BLE001
             print(f"ledger append failed: {type(exc).__name__}", file=sys.stderr)
         print(json.dumps({"released": released, "cleared": args.clear_cooldown or [], "mission": args.mission,
@@ -590,8 +591,12 @@ def command_watch(args: argparse.Namespace) -> int:
 
                 def send_question(_qid: str, message: str, bot: Any = bot, webhook: Any = webhook) -> str | None:
                     if bot:
-                        return slack_post(bot, mention_urgent(f"question|{_qid}", message, bot))
-                    return "webhook" if webhook and webhook(message) is None else None
+                        first, *rest = message_parts(mention_urgent(f"question|{_qid}", message, bot))
+                        ts = slack_post(bot, first)
+                        for part in rest if ts else []:
+                            slack_post(bot, part, thread_ts=ts)
+                        return ts
+                    return "webhook" if webhook and all(webhook(part) is None for part in message_parts(message)) else None
 
                 observe.observe_step(obs, observe.snapshot(root, repo, now), now,
                                      send=lambda kind, text, n=notifier, t=now, b=bot:

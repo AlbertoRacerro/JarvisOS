@@ -873,13 +873,18 @@ def _execute_job(
             + ("\n".join(evidence_lines) if evidence_lines else "No sources retrieved.")
         )
 
-        runner = ai_runner or run_ai_task
+        from app.modules.agents.hermes.number_check import BEHIND_SESSION, when_free
+
+        # On this computer's model a brief gives way to the user's questions.
+        behind = bool(route_class and route_class.startswith("local:"))
+        runner = when_free(ai_runner or run_ai_task) if behind else (ai_runner or run_ai_task)
         outcome = runner(
             user_prompt=prompt,
             task_kind="research_brief",
             route_class=route_class,
             workspace_id=workspace_id,
-            metadata={"research_job_id": job_id, "thread_id": thread_id},
+            metadata={"research_job_id": job_id, "thread_id": thread_id,
+                      **({"session": BEHIND_SESSION, "reasoning_effort": "none"} if behind else {})},
         )
         ai_job_id = getattr(outcome, "ledger_id", None) or getattr(outcome, "ai_job_id", None)
         outcome_status = str(getattr(outcome, "status", "failed"))

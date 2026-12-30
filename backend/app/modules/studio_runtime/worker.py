@@ -171,6 +171,9 @@ def _geometry(result: Any, artifact_dir: str = "/work/artifacts") -> dict[str, A
 
 
 def main() -> None:
+    # Output goes to a file: without this it sits in a buffer and is lost when the run is stopped.
+    sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
+    sys.stderr.reconfigure(line_buffering=True)  # type: ignore[union-attr]
     request = json.loads(Path("/work/request.json").read_text(encoding="utf-8"))
     limits = request["limits"]
     for kind, value in (
@@ -180,6 +183,7 @@ def main() -> None:
         (resource.RLIMIT_FSIZE, limits["file_bytes"]),
     ):
         resource.setrlimit(kind, (value, value))
+    sys.path.append("/opt/lib")  # the read-only engineering library (`import engineering_library`)
     namespace: dict[str, Any] = {"__name__": "__studio_user_code__"}
     exec(compile(request["source"], "<studio-source>", "exec"), namespace)  # noqa: S102 - inside bwrap only
     result = namespace["main"](request["inputs"])

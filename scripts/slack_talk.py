@@ -90,7 +90,7 @@ def context(control: Path) -> str:
     """The coordinator's own plan and the mission brief's location; the model reads more by itself when it needs it."""
     parts = []
     try:
-        parts.append("## The coordinator's plan\n" + (control / "plan.json").read_text(encoding="utf-8")[:9000])
+        parts.append("## The coordinator's plan\n" + (control / "plan.json").read_text(encoding="utf-8"))
     except OSError:
         pass
     try:
@@ -115,12 +115,12 @@ def converse(repo: Path, control: Path, *, history: list[tuple[str, str]], quest
     ids = {q["id"] for q in questions}
     answers = out.get("answers")
     return {"reply": out["reply"], "answers": [a for a in answers if isinstance(a, str) and a in ids] if isinstance(answers, list) else [],
-            "hand_over": out.get("hand_over") is not False, "understood": str(out.get("understood") or "")[:1500]}
+            "hand_over": out.get("hand_over") is not False, "understood": str(out.get("understood") or "")}
 
 
 def digest(repo: Path, facts: str, *, ask: Callable[..., dict[str, Any] | None] = ask) -> str | None:
     """The periodic update in words the maintainer recognises, or None (the caller keeps its fixed text)."""
-    out = ask(f"{DIGEST_RULES}\n\n## Facts (data)\n{facts[:16000]}", repo, tools="")
+    out = ask(f"{DIGEST_RULES}\n\n## Facts (data)\n{facts}", repo, tools="")
     return re.sub(r"\n{3,}", "\n\n", out["reply"]) if out else None
 
 

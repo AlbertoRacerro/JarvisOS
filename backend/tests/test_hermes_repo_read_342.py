@@ -101,10 +101,10 @@ def test_repo_read_tool_registered_in_allowlists_and_broker() -> None:
     assert schema["type"] == "object"
     assert schema["additionalProperties"] is False
     assert schema["required"] == ["grant_id", "op"]
-    assert set(schema["properties"]["op"]["enum"]) == {"list", "search", "read", "provenance", "calls"}
+    assert set(schema["properties"]["op"]["enum"]) == {"list", "find", "search", "read", "provenance", "calls"}
     assert set(schema["properties"]["scope"]["enum"]) == {"public", "pack"}
     assert schema["properties"]["limit"]["minimum"] == 1
-    assert schema["properties"]["limit"]["maximum"] == 200
+    assert schema["properties"]["limit"]["maximum"] == 1000
 
     # 2. supervisor._TOOL_CAPABILITIES maps jarvis_repo_read -> jarvis.repo_read
     assert _TOOL_CAPABILITIES.get("jarvis_repo_read") == "jarvis.repo_read"
@@ -249,7 +249,7 @@ def test_op_read_public_scope_slicing_and_truncation(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(relay_monitor, "relay_repo", lambda: repo)
 
-    # 1. Read default start_line=1, max_lines=150
+    # 1. Read default: the whole file
     call = _make_call({"op": "read", "path": "test.txt"})
     res, _ = dispatch_repo_read_tool(call, "workspace-test", "err")
     assert res is not None
@@ -259,11 +259,11 @@ def test_op_read_public_scope_slicing_and_truncation(tmp_path: Path, monkeypatch
     assert res["confidentiality"] == "public"
     assert res["path"] == "test.txt"
     assert res["start_line"] == 1
-    assert res["end_line"] == 150
+    assert res["end_line"] == 200
     assert res["total_lines"] == 200
-    assert res["truncated"] is True
+    assert res["truncated"] is False
     assert res["content"].startswith("line 001")
-    assert res["content"].endswith("line 150")
+    assert res["content"].endswith("line 200")
 
     # 2. Read with specific slice
     call_slice = _make_call({"op": "read", "path": "test.txt", "start_line": 151, "max_lines": 60})
@@ -283,12 +283,11 @@ def test_op_read_public_scope_slicing_and_truncation(tmp_path: Path, monkeypatch
     assert res_beyond["content"] == ""
     assert res_beyond["truncated"] is False
 
-    # 4. Truncation at 16,000 characters
+    # 4. A long file comes whole: no character ceiling
     call_long = _make_call({"op": "read", "path": "long.txt", "max_lines": 300})
     res_long, _ = dispatch_repo_read_tool(call_long, "workspace-test", "err")
     assert res_long is not None
-    assert res_long["truncated"] is True
-    assert len(res_long["content"]) == 16_000
+    assert len(res_long["content"]) > 16_000 and "next_start_line" not in res_long
 
 
 # ---------------------------------------------------------------------------
@@ -790,11 +789,8 @@ def test_hermes_repo_read_provenance_local_and_cloud_boundary(
 
     # Refuses scope="pack" and invalid arguments
     for bad_args in (
-        {"op": "provenance", "scope": "pack", "query": "403"},
-        {"op": "provenance", "scope": "public", "query": "403"},
         {"op": "provenance", "query": ""},
         {"op": "provenance", "query": "   "},
-        {"op": "provenance", "query": "403", "limit": 31},
         {"op": "provenance", "query": "403", "limit": True},
         {"op": "provenance"},
     ):
@@ -807,6 +803,12 @@ def test_hermes_repo_read_provenance_local_and_cloud_boundary(
         )
         assert bad_res is None
         assert bad_err == "invalid_arguments"
+
+    # Asked for more than it gives, or with the only scope it has: it answers what it can.
+    for good_args in ({"op": "provenance", "query": "403", "limit": 31}, {"op": "provenance", "scope": "public", "query": "403"}):
+        good_res, _ = dispatch_repo_read_tool(
+            _make_call(good_args), "workspace-test", "err", grant=local_grant, route_class="local:llamacpp")
+        assert good_res is not None and good_res["verdict"] == res_local["verdict"]
 
     # Cloud route scrubs via ip_boundary
     monkeypatch.setattr(

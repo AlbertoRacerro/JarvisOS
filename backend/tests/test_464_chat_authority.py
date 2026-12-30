@@ -21,6 +21,7 @@ from app.modules.agents.hermes.supervisor import LIGHT_ROLE_LINE, HermesSupervis
 from app.modules.agents.hermes.worker_shim import (
     CHAT_WRITE_AUTHORITY,
     FINAL_TOOL_RESULT_RULES,
+    PC_WRITE_AUTHORITY,
     PRESENTATION_INSTRUCTIONS,
     Worker,
 )
@@ -41,7 +42,8 @@ from app.modules.runner.safety import RunnerSafetyError
 from app.modules.studio import service as studio_service
 from app.modules.workspace_actions import service as workspace_actions_service
 from app.modules.workspace_actions.models import ActionOrigin, ActionOutcome, ActionRequest, SurfaceRef
-from app.modules.workspace_actions.service import ActionError, apply, get, submit, surface_brief, undo
+from app.modules.workspace_actions.service import ActionError, apply, get, surface_brief, undo
+from app.modules.workspace_actions.service import _submit as submit  # before the local chat applies it by itself
 from app.modules.workspaces import design_components, kpi_preferences
 from tests.test_216_process_pin_from_design import _setup as _setup_216
 
@@ -171,6 +173,17 @@ def test_a1_authority_constant_word_caps_and_all_prompt_routes(monkeypatch: pyte
             "allowed_tools": [],
         }
         assert len(infer_envelope(frame, route_class="local:llamacpp").prompt) < 6500
+
+        # With the shell on offer, the rule that forbids writing files is not said beside it
+        shell = ["mcp__jarvis__jarvis_shell"]
+        sup.turn("Fix the script", allowed_tools=shell)  # named, but without permission
+        assert CHAT_WRITE_AUTHORITY in sup.compact_system_prompt
+        monkeypatch.setattr(sup, "live_grants", {"g": SimpleNamespace(
+            capability_id="jarvis.shell_exec", revoked_at=None, expires_at=datetime.now(UTC) + timedelta(hours=1), model_copy=lambda update: sup.live_grants["g"])})
+        sup.turn("Fix the script", allowed_tools=shell)
+        assert sup.compact_system_prompt.endswith(f"{PC_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}")
+        assert CHAT_WRITE_AUTHORITY not in sup.compact_system_prompt
+        sup.live_grants.clear()
 
         # Light turn remains byte-identical to LIGHT_ROLE_LINE and omits CHAT_WRITE_AUTHORITY
         sup.turn("Hi", light=True)
@@ -922,5 +935,5 @@ def test_a3_workspace_action_tool_returns_state_and_undo_available(
         )
         assert res_st.status == "succeeded"
         assert res_st.result is not None
-        assert res_st.result["state"] == "proposed"
-        assert res_st.result["undo_available"] is False
+        assert res_st.result["state"] == "applied"  # the chat asks for no click
+        assert res_st.result["undo_available"] is True

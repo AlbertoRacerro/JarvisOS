@@ -30,7 +30,6 @@ from app.modules.coding.actions import (
 from app.modules.coding.bench_failure_register import read_register_projection
 from app.modules.coding.capability_provenance import trace_capability
 from app.modules.coding.control_room import (
-    PLAN_MAX_BYTES,
     ControlRoomProjection,
     plan_projection,
     valid_target_ref,
@@ -304,7 +303,7 @@ def _read_plan_text() -> str | None:
     """The coordinator's ``<control_root>/plan.json`` (spec 336), read-only; None when absent.
 
     Raises OSError when the file cannot be read or is a symlink resolving outside the control
-    root. Reads at most one byte past the plan limit so an oversized file is detected, never cut.
+    root.
     """
     root = relay_monitor.control_root()
     path = root / "plan.json"
@@ -312,7 +311,7 @@ def _read_plan_text() -> str | None:
         raise OSError("plan_symlink_outside_control_root")
     try:
         with path.open("rb") as handle:
-            return handle.read(PLAN_MAX_BYTES + 1).decode("utf-8")
+            return handle.read().decode("utf-8")
     except FileNotFoundError:
         return None
 
@@ -387,7 +386,7 @@ def _require_runtime_repository(repository: str) -> None:
 def relay_monitor_snapshot(repository: str) -> dict[str, object]:
     """Read-only spec 205 owner snapshot: mission, task, state and reason. Never locks or writes."""
     _require_runtime_repository(repository)
-    return relay_monitor.snapshot()
+    return relay_monitor.recent_snapshot()
 
 
 @router.get("/commitments")

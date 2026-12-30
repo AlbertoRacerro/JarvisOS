@@ -138,7 +138,7 @@ def test_unknown_grant_is_denied_with_a_message_and_python_without_code_names_it
     result = dispatch_tool(call, live_grants={})
     assert (result.status, result.error_code) == ("refused", "capability_denied")
     message = refusal_message(call, "capability_denied")
-    assert message and "grant" in message and "no-such-grant" not in message
+    assert message and "not available" in message and "no-such-grant" not in message
 
     worker = _worker()
     _install_surface_grants(worker, workspace_id, "thread-374", SurfaceRef(route_id="design-none"),
@@ -148,7 +148,7 @@ def test_unknown_grant_is_denied_with_a_message_and_python_without_code_names_it
     refused = dispatch_tool(bad, live_grants=worker.live_grants)
     assert (refused.status, refused.error_code) == ("refused", "invalid_arguments")
     assert "`code` is missing" in (refusal_message(bad, "invalid_arguments") or "")
-    for arguments, text in [({"code": 5}, "must be a string"), ({"code": "x" * 20_000}, "limit")]:
+    for arguments, text in [({"code": 5}, "must be a string"), ({"code": "x" * 60_001}, "limit")]:
         assert text in (refusal_message(_call(workspace_id, grant_id, now, arguments), "invalid_arguments") or "")
         assert "xxxx" not in (refusal_message(_call(workspace_id, grant_id, now, arguments), "invalid_arguments") or "")
 
@@ -163,7 +163,7 @@ def test_refusal_message_reaches_the_worker_frame(monkeypatch: pytest.MonkeyPatc
     worker._handle_tool({"id": "c1", "session_ref": session.model_dump(mode="json"),
                          "arguments": {"tool_name": "jarvis_python", "grant_id": "gone", "code": "print(1)"}})
     frame = sent[-1]["tool_result"]
-    assert frame["error_code"] == "capability_denied" and "grant" in frame["message"] and "gone" not in frame["message"]
+    assert frame["error_code"] == "capability_denied" and "not available" in frame["message"] and "gone" not in frame["message"]
 
 
 # Criterion 4

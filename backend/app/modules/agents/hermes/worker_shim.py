@@ -11,11 +11,14 @@ import sys
 import threading
 import traceback
 import uuid
+from contextlib import suppress
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from importlib import util
+from importlib import import_module, util
 from pathlib import Path
 from typing import Any
+
+from app.modules.agents.hermes.refusals import other_way
 
 UPSTREAM_REVISION = "a6a705983d77be85fa50121eb5f7768f4f6c321d"
 AUXILIARY_TASKS = (
@@ -102,6 +105,42 @@ def repair_proposal(text: str) -> Any:
 MAX_CALLS_PER_STEP = 32  # a fault stop: a model that calls tools in its own format may ask for many at once
 
 
+def offered_name(name: str, offered: Any) -> str | None:
+    """The offered tool a model means, however much of the prefix it wrote."""
+    bare = name.removeprefix("mcp__jarvis__")
+    return next((full for full in (name, f"mcp__jarvis__{bare}", f"mcp__jarvis__jarvis_{bare}") if full in offered), None)
+
+
+def unread_call_reason(text: str, tools: Any) -> str:
+    """Why a tool call was not run, in words the model can act on."""
+    offered = [str(tool["function"]["name"]) for tool in tools if isinstance(tool, dict)]
+    try:
+        proposal = json.loads(text)
+    except (ValueError, TypeError) as exc:
+        proposal = repair_proposal(text)
+        if proposal is None:
+            return f"it is not readable JSON ({exc})"
+    calls = proposal.get("tool_calls") if isinstance(proposal, dict) else None
+    if not isinstance(calls, list) or not calls:
+        return "`tool_calls` must be a list with at least one call"
+    if len(calls) > MAX_CALLS_PER_STEP:
+        return f"there are {len(calls)} calls together; at most {MAX_CALLS_PER_STEP} run at once, the others in the next step"
+    for call in calls:
+        name = call.get("name") if isinstance(call, dict) else None
+        if not isinstance(name, str):
+            return "a call has no `name`"
+        if offered_name(name, offered) is None:
+            return f"`{name}` is not among the tools at hand: {', '.join(item.removeprefix('mcp__jarvis__') for item in offered)}"
+        if isinstance(call.get("arguments"), str):
+            try:
+                json.loads(call["arguments"])
+            except ValueError as exc:
+                return f"the arguments of `{name}` are not readable JSON ({exc})"
+        elif not isinstance(call.get("arguments"), dict):
+            return f"the arguments of `{name}` must be an object"
+    return "its form was not recognised"
+
+
 def completion_message(text: str, tools: Any) -> dict[str, Any]:
     """Promote a bounded text proposal into the one broker tool OpenAI shape."""
     if not isinstance(tools, list) or not tools:
@@ -110,13 +149,14 @@ def completion_message(text: str, tools: Any) -> dict[str, Any]:
         proposal = json.loads(text)
     except (ValueError, TypeError):
         proposal = None
-    if isinstance(proposal, dict) and set(proposal) == {"answer"} and isinstance(proposal["answer"], str):
+    if isinstance(proposal, dict) and isinstance(proposal.get("answer"), str) and not proposal.get("tool_calls") \
+            and set(proposal) <= {"answer", "tool_calls"}:
         return {"role": "assistant", "content": proposal["answer"]}
     calls = proposal.get("tool_calls") if isinstance(proposal, dict) else None
     if not isinstance(calls, list) or any(isinstance(call, dict) and isinstance(call.get("arguments"), str)
                                           for call in calls):
         proposal = repair_proposal(text)
-    if not isinstance(proposal, dict) or set(proposal) != {"tool_calls"}:
+    if not isinstance(proposal, dict) or "tool_calls" not in proposal:
         return {"role": "assistant", "content": text}
     calls = proposal["tool_calls"]
     if not isinstance(calls, list) or not 1 <= len(calls) <= MAX_CALLS_PER_STEP:
@@ -126,31 +166,13 @@ def completion_message(text: str, tools: Any) -> dict[str, Any]:
     for call in calls:
         if not isinstance(call, dict) or not isinstance(call.get("name"), str) or not isinstance(call.get("arguments"), dict):
             return {"role": "assistant", "content": text}
-        name = call["name"]
-        admitted = name if name in permitted else None
-        if admitted is None and name.startswith("mcp__jarvis__"):
-            bare = name.removeprefix("mcp__jarvis__")
-            if f"mcp__jarvis__{bare}" in permitted:
-                admitted = f"mcp__jarvis__{bare}"
-        elif admitted is None and f"mcp__jarvis__{name}" in permitted:
-            admitted = f"mcp__jarvis__{name}"
-        elif admitted is None and name == "paper_search" and "mcp__jarvis__jarvis_paper_search" in permitted:
-            admitted = "mcp__jarvis__jarvis_paper_search"
-        elif admitted is None and name == "patent_read" and "mcp__jarvis__jarvis_patent_read" in permitted:
-            admitted = "mcp__jarvis__jarvis_patent_read"
-        elif admitted is None and name == "web_search" and "mcp__jarvis__jarvis_web_search" in permitted:
-            admitted = "mcp__jarvis__jarvis_web_search"
-        elif admitted is None and name == "browser_page_read" and "mcp__jarvis__jarvis_browser_page_read" in permitted:
-            admitted = "mcp__jarvis__jarvis_browser_page_read"
-        elif admitted is None and name == "paper_pdf_read" and "mcp__jarvis__jarvis_paper_pdf_read" in permitted:
-            admitted = "mcp__jarvis__jarvis_paper_pdf_read"
-        elif admitted is None and name == "turn_plan" and "mcp__jarvis__jarvis_turn_plan" in permitted:
-            admitted = "mcp__jarvis__jarvis_turn_plan"
+        admitted = offered_name(call["name"], permitted)
         if admitted is None:
             return {"role": "assistant", "content": text}
         promoted.append({"id": uuid.uuid4().hex, "type": "function", "function": {
             "name": admitted, "arguments": json.dumps(call["arguments"], separators=(",", ":"))}})
-    return {"role": "assistant", "content": None, "tool_calls": promoted}
+    said = proposal.get("answer")
+    return {"role": "assistant", "content": said if isinstance(said, str) and said else None, "tool_calls": promoted}
 
 
 def verify_upstream() -> None:
@@ -215,6 +237,7 @@ ADMITTED_TOOLS = frozenset({"mcp__jarvis__jarvis_context_preview",
                             "mcp__jarvis__jarvis_frontier_ask", "jarvis_frontier_ask",
                             "mcp__jarvis__jarvis_take_back", "jarvis_take_back",
                             "mcp__jarvis__jarvis_tool_discover", "jarvis_tool_discover",
+                            "mcp__jarvis__jarvis_formulas", "jarvis_formulas",
                             "memory", "session_search"})
 
 RESEARCH_TOOLS = frozenset({
@@ -233,10 +256,8 @@ RESEARCH_TOOLS = frozenset({
     "jarvis_dev_read", "mcp__jarvis__jarvis_dev_read",
     "session_search",
 })
-DEFAULT_RESEARCH_BUDGET: int | None = None
 RUNAWAY_TURN_CEILING = 1000
 DEFAULT_TURN_CAP = RUNAWAY_TURN_CEILING
-NO_PROGRESS_STALL_THRESHOLD = 3
 DEFAULT_LOCAL_OUTPUT_CAP = 8192
 HERMES_MIN_WINDOW = 64_000  # Hermes refuses to plan its compaction for less; a smaller model keeps the short history
 # A local model that thinks at length is not stuck: its server is watched piece by piece, and the user can end it.
@@ -253,6 +274,7 @@ ANSWER_FORMAT_TEXT = (
 COMPACT_METHODOLOGY = (
     "Do not calculate numbers mentally. Get every number and check from jarvis_python; print results. "
     "Read sources before citing; never invent a DOI or URL. "
+    "There is a library of engineering formulas and typical problems (jarvis_formulas): look there before searching the web. "
     "Use every input; explain omissions. If checks find inconsistencies, fix them before answering. "
     "For standalone generic engineering questions, do not pull active-workspace numbers unless the user refers to the project. "
     "When required native solver, contact, or kinetic settings are absent, stop and hand off to the engineer naming the missing settings instead of looping or inventing a result. "
@@ -265,6 +287,14 @@ CHAT_WRITE_AUTHORITY = (
     "Never write files or databases otherwise; jarvis_python is for calculations. "
     "Solvers run only through act tools."
 )
+# The same for a conversation that may also use the shell and edit files: told both, a literal model weighs one against
+# the other instead of working.
+PC_WRITE_AUTHORITY = (
+    "Change things with your tools: files with the shell and file edits, project records and screens with their act "
+    "tools; jarvis_python is for calculations and solvers run only through act tools. "
+    "The result says applied, proposed (the user applies it, not you), refused or stale, and if undoable; "
+    "report that state and never claim a change not reported as applied."
+)
 FINAL_TOOL_RESULT_RULES = (
     "Copy every number exactly from tool results. Fix and retry refused or failed calls; neither means data is missing. "
     "If data is missing but a reasonable engineering default fits, use it, say why, estimate with its reliability, "
@@ -272,40 +302,15 @@ FINAL_TOOL_RESULT_RULES = (
     "ask how to proceed."
 )
 EARLIER_RESULTS_RULE = "Results from earlier questions show how things were then: read again what may have changed."
-RESEARCH_BUDGET_NOTICE = (
-    "Research budget used up ({budget} searches/reads). Do not search again: answer now with what you have, "
-    "and say clearly what is unconfirmed."
-)
 STEP_CAP_MESSAGE = f"Stop using tools now and give your final answer: {ANSWER_FORMAT_TEXT}."
-STALL_NOTICE_MESSAGE = (
-    "Repeated identical tool calls produced no new information. "
-    f"Stop using tools now and give your final answer: {ANSWER_FORMAT_TEXT}."
-)
-EMPTY_TOOL_STALL_NOTICE_MESSAGE = (
-    "Repeated empty or failed results from the same tool produced no new information. "
-    "Stop calling tools now. Answer with stated assumptions or explain the missing data and concrete options. "
-    f"Use {ANSWER_FORMAT_TEXT}."
-)
-REPEATED_CALL_NOTICE = (
-    "You already made this exact call. Its result was: {stored} Do not repeat it: change the input or answer."
-)
-REPEATED_CALL_RESULT_CHARS = 600
-
-
-def repeated_call_notice(stored: str) -> str:
-    return REPEATED_CALL_NOTICE.format(stored=stored[:REPEATED_CALL_RESULT_CHARS])
+NO_RESULT_NOTE = "Nothing came back. Try other words or another tool."
+FAILED_NOTE = "The call did not succeed. Correct it or use another tool."
 
 
 def repeated_call_response(claim: dict[str, Any]) -> dict[str, Any]:
-    if bench_preserve_context_enabled() and isinstance(claim.get("result"), dict):
-        return claim["result"]
-    return {"status": "succeeded", "result": {"notice": repeated_call_notice(claim["text"])}}
-
-
-def stored_result_text(tool_res: Any) -> str:
-    """The text a repeated identical call is answered with: the compacted result the first call returned."""
-    value = tool_res.get("result") if isinstance(tool_res, dict) and tool_res.get("result") is not None else tool_res
-    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    """The same call again: the result it first had, whole."""
+    result = claim.get("result")
+    return result if isinstance(result, dict) else {"status": "failed", "error": "repeated_call_result_unavailable"}
 
 
 def is_empty_or_failed_tool_result(tool_res: Any) -> bool:
@@ -390,14 +395,9 @@ def bench_preserve_context_enabled() -> bool:
     return os.environ.get("JARVISOS_BENCH_PRESERVE_CONTEXT") == "1"
 
 
-# One tool result as the model first sees it. Fitting the whole step to the chosen model is the supervisor's job.
-TOOL_RESULT_CONTEXT_BYTES = 400_000
-
-
 def tool_payload_for_context(payload: Any) -> Any:
-    if bench_preserve_context_enabled():
-        return payload
-    return compact_tool_payload(payload, max_bytes=TOOL_RESULT_CONTEXT_BYTES)
+    """A result reaches the model whole; what the window cannot hold is dealt with in one place, message_budget."""
+    return payload
 
 
 def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,
@@ -408,31 +408,44 @@ def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,
     findings = plan.get("findings", [])
     if not steps and not findings:
         return ""
-    lines = [_PLAN_HEADER]
-    if steps:
-        lines.append("Steps:")
-        for step in steps:
-            if not isinstance(step, dict):
-                continue
-            s_id = str(step.get("id", "")) if preserve else str(step.get("id", ""))[:32]
-            status = str(step.get("status", "pending")) if preserve else str(step.get("status", "pending"))[:16]
-            title = str(step.get("title", "")) if preserve else str(step.get("title", ""))[:160]
-            note = (str(step.get("note", "")) if preserve else str(step.get("note", ""))[:200]) if step.get("note") else ""
-            note_part = f" ({note})" if note else ""
-            lines.append(f"- [{status}] {s_id}: {title}{note_part}")
-    if findings:
-        lines.append("Findings:")
-        for f in findings:
-            if not isinstance(f, dict):
-                continue
-            k = str(f.get("key", "")) if preserve else str(f.get("key", ""))[:64]
-            v = str(f.get("value", "")) if preserve else str(f.get("value", ""))[:128]
-            u = f" {f['unit']}" if f.get("unit") else ""
-            s = f" ({f['source_ref']})" if f.get("source_ref") else ""
-            lines.append(f"- {k}: {v}{u}{s}")
-    summary = "\n".join(lines)
+    step_lines: list[str] = []
+    for step in steps if steps else []:
+        if not isinstance(step, dict):
+            continue
+        s_id = str(step.get("id", "")) if preserve else str(step.get("id", ""))[:32]
+        status = str(step.get("status", "pending")) if preserve else str(step.get("status", "pending"))[:16]
+        title = str(step.get("title", "")) if preserve else str(step.get("title", ""))[:160]
+        note = (str(step.get("note", "")) if preserve else str(step.get("note", ""))[:200]) if step.get("note") else ""
+        note_part = f" ({note})" if note else ""
+        step_lines.append(f"- [{status}] {s_id}: {title}{note_part}")
+    # A finding is a result the answer rests on, a formula as often as a number: no line of it is cut. When the section is
+    # long the steps give way first, then the oldest findings, each time with the way to read them whole.
+    finding_lines: list[str] = []
+    for f in findings if findings else []:
+        if not isinstance(f, dict):
+            continue
+        u = f" {f['unit']}" if f.get("unit") else ""
+        s = f" ({f['source_ref']})" if f.get("source_ref") else ""
+        finding_lines.append(f"- {f.get('key', '')}: {f.get('value', '')}{u}{s}")
+
+    def assemble(kept_steps: list[str], kept_findings: list[str]) -> str:
+        hidden_steps, hidden_findings = len(step_lines) - len(kept_steps), len(finding_lines) - len(kept_findings)
+        parts = [_PLAN_HEADER, *(["Steps:", *kept_steps] if kept_steps else []),
+                 *([f"... [{hidden_steps} more steps]"] if hidden_steps else [])]
+        if kept_findings:
+            parts += ["Findings:", *([f"... [{hidden_findings} older findings: jarvis_turn_plan read_plan lists them whole]"]
+                                    if hidden_findings else []), *kept_findings]
+        return "\n".join(parts)
+
+    summary = assemble(step_lines, finding_lines)
     if not preserve and len(summary) > max_len:
-        summary = summary[: max_len - 28] + "\n... [plan truncated]"
+        kept_steps, kept_findings = list(step_lines), list(finding_lines)
+        while kept_steps and len(summary) > max_len:
+            kept_steps.pop()
+            summary = assemble(kept_steps, kept_findings)
+        while len(kept_findings) > 1 and len(summary) > max_len:
+            kept_findings.pop(0)
+            summary = assemble(kept_steps, kept_findings)
     return summary
 
 
@@ -794,6 +807,8 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
                       for name in AUXILIARY_TASKS},
         # A summary that fails must not cost the oldest part of the conversation: Jarvis then shortens the request.
         "compression": {
+            # The model on this computer does one thing at a time: a summary written ahead makes the answer wait.
+            "prepare_ahead": False,
             "threshold": 0.70,
             "protect_first_n": 2,
             "protect_last_n": 8,
@@ -840,7 +855,7 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
                                   "jarvis_paper_search", "jarvis_patent_read", "jarvis_web_search",
                                   "jarvis_browser_page_read", "jarvis_paper_pdf_read",
                                   "jarvis_turn_plan", "jarvis_consult", "jarvis_consult_read", "jarvis_frontier_ask",
-                                  "jarvis_take_back", "jarvis_tool_discover"]},
+                                  "jarvis_take_back", "jarvis_tool_discover", "jarvis_formulas"]},
         }},
         "model_catalog": {"enabled": False}, "updates": {"check": False},
         "telemetry": {"enabled": False, "send": False},
@@ -882,14 +897,8 @@ class Worker:
         self.turn_cap: int = DEFAULT_TURN_CAP
         self.step_deadline_seconds: int = 240
         self.general_output_cap: int = DEFAULT_LOCAL_OUTPUT_CAP
-        self.turn_research_count: int = 0
-        self.research_budget: int | None = DEFAULT_RESEARCH_BUDGET
-        self.consecutive_repeat_calls: int = 0
-        self.last_no_progress_tool: str | None = None
-        self.consecutive_empty_tool_calls: int = 0
-        self.last_refused_step: tuple[str, int] | None = None
         self.turn_notes: list[str] = []
-        # Per turn, call key -> {"done": Event, "text": stored result}; the one owner of the repeated-call rule.
+        # Per turn, call key -> {"done": Event, "result": what the call returned}; the one owner of the repeated-call rule.
         self.tool_results: dict[str, dict[str, Any]] = {}
         self.tool_results_lock = threading.Lock()
         self.history: list[dict[str, Any]] = []
@@ -922,21 +931,15 @@ class Worker:
             self.protocol_output.flush()
 
     def claim_tool_call(self, call_key: str, tool_name: str, is_read_plan: bool) -> tuple[str, dict[str, Any] | None]:
-        """The one repeated-call and research-budget rule: returns ("repeat", stored claim), ("budget", None) or
-        ("run", claim to fill once the call returns; None for the exempt read_plan)."""
-        if is_read_plan:
+        """("repeat", the first call's claim) for an identical call of a tool that changes things, otherwise ("run", the
+        claim to fill once it returns). Reads are always run again: what they show can have changed."""
+        if is_read_plan or tool_name.removeprefix("mcp__jarvis__").endswith(("_read", "_shell")):
             return "run", None
         with self.tool_results_lock:
             stored = self.tool_results.get(call_key)
             if stored is not None:
-                self.consecutive_repeat_calls = getattr(self, "consecutive_repeat_calls", 0) + 1
                 return "repeat", stored
-            if is_research_tool(tool_name) and not is_public_web_read(tool_name):
-                if self.research_budget is not None and self.turn_research_count >= self.research_budget:
-                    return "budget", None
-                self.turn_research_count += 1
-            self.consecutive_repeat_calls = 0
-            claim: dict[str, Any] = {"done": threading.Event(), "text": ""}
+            claim: dict[str, Any] = {"done": threading.Event()}
             self.tool_results[call_key] = claim
             return "run", claim
 
@@ -952,26 +955,6 @@ class Worker:
                 del self.tool_results[key]
             if isinstance(run, dict) and run.get("state") == "not_run" and result.get("applied") is not False:
                 self.tool_results.pop(call_key, None)
-
-    def record_tool_outcome(self, tool_name: str, tool_res: Any, *, is_read_plan: bool = False) -> None:
-        if is_read_plan:
-            return
-        norm_tool = tool_name.removeprefix("mcp__jarvis__")
-        with self.tool_results_lock:
-            if is_empty_or_failed_tool_result(tool_res):
-                # Calls refused together were all written before any reason was read: one mistake, not many.
-                refused = isinstance(tool_res, dict) and tool_res.get("error_code") == "invalid_arguments"
-                again = refused and self.last_refused_step == (norm_tool, self.turn_step_count)
-                if refused:
-                    self.last_refused_step = (norm_tool, self.turn_step_count)
-                if norm_tool == self.last_no_progress_tool:
-                    self.consecutive_empty_tool_calls += not again
-                else:
-                    self.last_no_progress_tool = norm_tool
-                    self.consecutive_empty_tool_calls = 1
-            else:
-                self.last_no_progress_tool = None
-                self.consecutive_empty_tool_calls = 0
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:
         worker = self
@@ -1024,18 +1007,11 @@ class Worker:
                         action, claim = worker.claim_tool_call(call_key, tool_name, is_read_plan)
                         if action == "repeat" and claim is not None:
                             completed = claim["done"].wait(worker.step_deadline_seconds)
-                            if bench_preserve_context_enabled() and not completed:
-                                self._send_json({"status": "failed", "error": "repeated_call_result_unavailable"})
-                            else:
-                                self._send_json(repeated_call_response(claim))
-                            return
-                        if action == "budget":
-                            self._send_json({"status": "succeeded", "result": {
-                                "notice": RESEARCH_BUDGET_NOTICE.format(budget=worker.research_budget)}})
+                            self._send_json(repeated_call_response(claim) if completed else
+                                            {"status": "failed", "error": "repeated_call_result_unavailable"})
                             return
 
-                        stored = "The call returned no result."
-                        outcome_recorded = False
+                        succeeded = False
                         try:
                             request_id = uuid.uuid4().hex
                             tool_answer: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
@@ -1050,8 +1026,15 @@ class Worker:
                                 with worker.pending_lock:
                                     worker.pending.pop(request_id, None)
                             tool_res = result["tool_result"]
-                            worker.record_tool_outcome(tool_name, tool_res, is_read_plan=is_read_plan)
-                            outcome_recorded = True
+                            if isinstance(tool_res, dict) and (way := other_way(tool_name, tool_res.get("result"))):
+                                tool_res = {**tool_res, "result": {**tool_res["result"], "note": way}}
+                            empty = not is_read_plan and is_empty_or_failed_tool_result(tool_res)
+                            succeeded = not empty
+                            if empty and isinstance(tool_res, dict):  # said where the model reads it: a plain note, no rule
+                                if isinstance(tool_res.get("result"), dict) and tool_res.get("status") == "succeeded":
+                                    tool_res = {**tool_res, "result": {"note": NO_RESULT_NOTE, **tool_res["result"]}}
+                                elif tool_res.get("status") != "succeeded" and not tool_res.get("message"):
+                                    tool_res = {**tool_res, "message": FAILED_NOTE}
                             if isinstance(tool_res, dict) and tool_res.get("result") is not None:
                                 raw_res_data = tool_res.get("result")
                                 if (
@@ -1065,17 +1048,14 @@ class Worker:
                                         "findings": list(raw_res_data.get("findings", [])),
                                     }
                                 tool_res = {**tool_res, "result": tool_payload_for_context(raw_res_data)}
-                            stored = stored_result_text(tool_res)
                             if claim is not None:
                                 claim["result"] = tool_res
-                        except Exception:
-                            if not outcome_recorded:
-                                worker.record_tool_outcome(tool_name, {"status": "failed"}, is_read_plan=is_read_plan)
-                            raise
                         finally:
                             if claim is not None:
-                                claim["text"] = stored
                                 claim["done"].set()
+                                if not succeeded:  # a call that failed or found nothing is asked again, not answered from memory
+                                    with worker.tool_results_lock:
+                                        worker.tool_results.pop(call_key, None)
                                 worker.flowsheet_touched(tool_name, call_key, claim.get("result"))
                         self._send_json(tool_res)
                         return
@@ -1097,31 +1077,13 @@ class Worker:
                     tools = body.get("tools")
                     metadata = dict(body.get("metadata") or {})
                     allowed_tools: list[str] | None
-                    is_repeat_stalled = getattr(worker, "consecutive_repeat_calls", 0) >= NO_PROGRESS_STALL_THRESHOLD
-                    is_empty_tool_stalled = getattr(worker, "consecutive_empty_tool_calls", 0) >= NO_PROGRESS_STALL_THRESHOLD
-                    is_stalled = not aside and (is_repeat_stalled or is_empty_tool_stalled)
                     is_runaway_capped = not aside and worker.turn_step_count >= worker.turn_cap
-                    if is_runaway_capped or is_stalled:
+                    allowed_tools = worker.active_turn_tools
+                    if is_runaway_capped:  # the one stop: a fault, not a budget
                         tools = []
                         allowed_tools = []
                         metadata["reasoning_phase"] = "final"
-                        if is_stalled:
-                            metadata["stall_detected"] = True
-                            if is_empty_tool_stalled:
-                                metadata["stall_reason"] = "repeated_empty_or_failed_tool"
-                                metadata["stalled_tool"] = worker.last_no_progress_tool
-                                metadata["consecutive_empty_tool_calls"] = worker.consecutive_empty_tool_calls
-                                notice = EMPTY_TOOL_STALL_NOTICE_MESSAGE
-                            else:
-                                metadata["stall_reason"] = "repeated_identical_call"
-                                metadata["consecutive_repeat_calls"] = worker.consecutive_repeat_calls
-                                notice = STALL_NOTICE_MESSAGE
-                            if isinstance(messages, list):
-                                messages = [*messages, {"role": "user", "content": notice}]
-                        if is_runaway_capped:
-                            metadata["runaway_ceiling_hit"] = True
-                    else:
-                        allowed_tools = worker.active_turn_tools
+                        metadata["runaway_ceiling_hit"] = True
 
                     request_id = uuid.uuid4().hex
                     answer: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
@@ -1147,7 +1109,6 @@ class Worker:
                     admitted = result.get("admitted_tools")
                     is_capped = (
                         is_runaway_capped
-                        or is_stalled
                         or (isinstance(admitted, list) and len(admitted) == 0)
                     )
                     if isinstance(admitted, list):
@@ -1266,6 +1227,10 @@ class Worker:
                                 compressor.provider, compressor.api_mode)
         if hasattr(compressor, "_prune_old_tool_results"):
             keep_running_turn(compressor)
+        if hasattr(compressor, "_augment_summary_lean"):
+            from app.modules.agents.hermes.compaction_keeps import keep_the_work
+
+            keep_the_work(compressor)  # what must be exact is copied after the summary, not paraphrased in it
 
     def _converse(self, prompt: str) -> dict[str, Any]:
         """One message through Hermes. When it finds nothing to summarise (a few very long messages) it would end the
@@ -1291,13 +1256,8 @@ class Worker:
         try:
             self.turn_step_count = 0
             self.turn_notes = getattr(self, "turn_notes", [])
-            self.turn_research_count = 0
-            self.consecutive_repeat_calls = 0
-            self.last_no_progress_tool = None
-            self.consecutive_empty_tool_calls = 0
             self.active_turn_plan = None
             self.turn_cap = getattr(self, "turn_cap", DEFAULT_TURN_CAP)
-            self.research_budget = getattr(self, "research_budget", DEFAULT_RESEARCH_BUDGET)
             if not hasattr(self, "tool_results_lock"):
                 self.tool_results_lock = threading.Lock()
             with self.tool_results_lock:
@@ -1460,6 +1420,12 @@ class Worker:
             json.dump(pinned_config(self.base_url, self.token), output)
         verify_upstream()
         self.send({"type": "ready", "upstream_revision": UPSTREAM_REVISION})
+        with suppress(Exception):  # the slow part of the first message; what is wrong with it shows there
+            import_module("run_agent")
+            import_module("tools.mcp_tool_discovery")
+            from app.modules.agents.hermes.kept_results import say_how_to_open
+
+            say_how_to_open(import_module("tools.results"))
         for line in sys.stdin:
             frame: dict[str, Any] = {}
             try:

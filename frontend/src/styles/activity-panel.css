@@ -1,5 +1,5 @@
 :root {
-  --activity-control-reserve: 8rem;
+  --activity-control-reserve: 9.5rem;
 }
 
 .activity-control { position: fixed; top: 8px; right: 12px; z-index: 40; padding: 4px 10px; border: 1px solid var(--color-border-default); border-radius: 6px; background: var(--color-bg-surface-raised); color: var(--color-text-primary); cursor: pointer; }

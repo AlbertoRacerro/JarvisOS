@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Info, Pause, Play } from "@phosphor-icons/react";
+import { gpuLight } from "./gpuLight";
 
 import { getLiveUsage, type ActiveModel, type Effort, type LiveUsage, type Thinking, type TurnUsage } from "../../api/chatTools";
 import type { LocalModelEntry, LocalModels, LocalWorkerPauseStatus } from "../../api/llamaRuntime";
@@ -239,6 +240,7 @@ export function ChatHud({
     : shortModelLabel(model.label, model.id);
   const elapsed = displayEntry?.elapsed_seconds ?? null;
   const canSwitch = Boolean(entries.length > 0 && onSelectModel);
+  const light = gpuLight(workerPause);
 
   const primaryModels = entries.filter((entry) => !isSuperseded(entry));
   const legacyModels = entries.filter((entry) => isSuperseded(entry));
@@ -399,7 +401,7 @@ export function ChatHud({
           data-testid="jarvis-worker-pause-btn"
           aria-pressed={Boolean(workerPause?.paused)}
           disabled={Boolean(togglingWorkerPause)}
-          title={
+          title={`${light.label}. ${
             workerPause?.checkpointing
               ? `Il worker locale (${workerPause.active_worker?.worker ?? "locale"}) sta finendo il passo corrente per fare checkpoint sicuro; appena finisce scarica automaticamente la VRAM.`
               : workerPause?.paused
@@ -411,9 +413,10 @@ export function ChatHud({
                       : " Ripresa automatica dopo 5 min di GPU completamente libera."
                   } Clicca per riattivare subito.`)
                 : "1-click: mette in pausa i worker locali del supervisor al primo checkpoint sicuro e libera automaticamente la VRAM (si riattiva da solo dopo 5 min di GPU libera)."
-          }
+          }`}
           onClick={() => onToggleWorkerPause(!workerPause?.paused, !workerPause?.paused)}
         >
+          <span className="jarvis-hud__gpu-light" data-state={light.state} role="img" aria-label={light.label} data-testid="jarvis-gpu-light" />
           {workerPause?.paused ? <Play size={11} weight="fill" aria-hidden="true" /> : <Pause size={11} weight="fill" aria-hidden="true" />}
           <span>
             {workerPause?.checkpointing

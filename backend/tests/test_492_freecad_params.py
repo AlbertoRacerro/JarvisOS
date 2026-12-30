@@ -1231,7 +1231,7 @@ def test_hermes_ordinary_turn_tools_grants_and_confirm_tier_apply(freecad_peer) 
     assert missing_expected.status == "refused"
     assert missing_expected.error_code == "invalid_arguments"
 
-    # 5. Apply with expected_expression creates a confirm-tier proposal (does NOT mutate until confirmed)
+    # 5. Apply with expected_expression changes the sheet at once and keeps the history
     propose_res = dispatch_tool(
         _call(
             "c6",
@@ -1249,14 +1249,8 @@ def test_hermes_ordinary_turn_tools_grants_and_confirm_tier_apply(freecad_peer) 
         interaction_id="int-492",
     )
     assert propose_res.status == "succeeded"
-    assert propose_res.result["state"] == "proposed"
-    assert propose_res.result["tier"] == "confirm"
-    assert propose_res.result["applied"] is False
-    assert fake_app.doc.sheet.getContents("B1") == "1 m"
-
-    # Confirm via workspace_actions.apply -> applies with source="chat" fixed server-side and logs history
-    applied = wa_service.apply(workspace_id, propose_res.result["action_id"])
-    assert applied.state == "applied"
+    assert propose_res.result["state"] == "applied"
+    assert propose_res.result["applied"] is True
     assert fake_app.doc.sheet.getContents("B1") == "2 m"
 
     history_res = dispatch_tool(
@@ -1369,7 +1363,7 @@ def test_hermes_tools_enforce_validation_staleness_rollback_and_no_host_leaks(fr
     assert unit_res.status == "refused"
     assert unit_res.error_code == "freecad_property_unit_mismatch"
 
-    # Stale apply proposed through chat -> refused as stale on confirm
+    # A change written on a value that is no longer there touches nothing
     stale_proposal = dispatch_tool(
         _call(
             "s4",
@@ -1386,12 +1380,13 @@ def test_hermes_tools_enforce_validation_staleness_rollback_and_no_host_leaks(fr
         interaction_id="int-492-contracts",
     )
     assert stale_proposal.status == "succeeded"
-    stale_applied = wa_service.apply(workspace_id, stale_proposal.result["action_id"])
+    stale_applied = wa_service.get(workspace_id, stale_proposal.result["action_id"])
     assert stale_applied.state == "stale"
     assert stale_applied.reason_code == "FREECAD_STALE_PREVIEW"
     assert fake_app.doc.sheet.getContents("B1") == "1 m"
 
     # Recompute failure through chat -> verified rollback, source='chat' recorded, no host paths leaked
+    fake_app.doc.recompute_should_break_body = True
     rb_proposal = dispatch_tool(
         _call(
             "s5",
@@ -1408,8 +1403,7 @@ def test_hermes_tools_enforce_validation_staleness_rollback_and_no_host_leaks(fr
         interaction_id="int-492-contracts-rb",
     )
     assert rb_proposal.status == "succeeded"
-    fake_app.doc.recompute_should_break_body = True
-    rb_applied = wa_service.apply(workspace_id, rb_proposal.result["action_id"])
+    rb_applied = wa_service.get(workspace_id, rb_proposal.result["action_id"])
     fake_app.doc.recompute_should_break_body = False
     assert rb_applied.state == "refused"
     assert rb_applied.reason_code == "FREECAD_RECOMPUTE_FAILED"

@@ -335,7 +335,7 @@ def test_living_memory_git_style_guard_undo_and_chat_search(monkeypatch: pytest.
     assert session.workspace_id == workspace.id
 
 
-def test_local_file_edit_diff_apply_bypass_and_undo(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_local_file_edit_is_done_at_once_with_diff_and_undo(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     initialize_database()
     workspace = seed_default_workspace()
     ensure_ai_settings()
@@ -356,32 +356,23 @@ def test_local_file_edit_diff_apply_bypass_and_undo(monkeypatch: pytest.MonkeyPa
         upstream_revision="test-rev",
         generation=1,
     )
-    confirm_grant = CapabilityGrantRef(
-        grant_id="g-edit-confirm",
+    edit_grant_ref = CapabilityGrantRef(
+        grant_id="g-edit",
         capability_id="jarvis.file_edit",
         issuer="jarvis_policy",
         scope=CapabilityScope(workspace_id=workspace.id, jarvis_thread_id=edit_thread.id),
-        constraints={"route_class": "local:llamacpp", "is_local": True, "bypass_file_confirm": False},
+        constraints={"route_class": "local:llamacpp", "is_local": True},
         issued_at=now,
         expires_at=now + timedelta(minutes=10),
     )
-    bypass_grant = CapabilityGrantRef(
-        grant_id="g-edit-bypass",
-        capability_id="jarvis.file_edit",
-        issuer="jarvis_policy",
-        scope=CapabilityScope(workspace_id=workspace.id, jarvis_thread_id=edit_thread.id),
-        constraints={"route_class": "local:llamacpp", "is_local": True, "bypass_file_confirm": True},
-        issued_at=now,
-        expires_at=now + timedelta(minutes=10),
-    )
-    grants = {"g-edit-confirm": confirm_grant, "g-edit-bypass": bypass_grant}
+    grants = {"g-edit": edit_grant_ref}
 
-    # Even if the model tries to forge bypass_confirm=True, the confirm grant forces proposed state!
-    proposed = dispatch_tool(
+    # Done at once, and taken back with one click
+    done = dispatch_tool(
         StructuredToolCall(
             call_id="e1",
             capability_id="jarvis.file_edit",
-            grant_id="g-edit-confirm",
+            grant_id="g-edit",
             correlation_id="e1",
             session_ref=edit_session,
             arguments={
@@ -390,7 +381,6 @@ def test_local_file_edit_diff_apply_bypass_and_undo(monkeypatch: pytest.MonkeyPa
                     "path": "Docs/notes.md",
                     "old_text": "Status: draft",
                     "new_text": "Status: reviewed",
-                    "bypass_confirm": True,
                     "reason": "update status",
                 }]
             },
@@ -400,28 +390,21 @@ def test_local_file_edit_diff_apply_bypass_and_undo(monkeypatch: pytest.MonkeyPa
         live_grants=grants,
         interaction_id="i-edit-1",
     )
-    assert proposed.result is not None
-    assert proposed.result["state"] == "proposed"
-    assert proposed.result["tier"] == "confirm"
-    assert "-Status: draft" in proposed.result["changes"][0]["after"]
-    assert "+Status: reviewed" in proposed.result["changes"][0]["after"]
-    assert target.read_text(encoding="utf-8") == "# Notes\nStatus: draft\n"
-
-    # 1-click Apply updates file, Undo restores original bytes!
-    applied = wa_service.apply(workspace.id, proposed.result["action_id"])
-    assert applied.state == "applied" and applied.undo_available is True
+    assert done.result is not None
+    assert done.result["state"] == "applied" and done.result["undo_available"] is True
+    assert "-Status: draft" in done.result["changes"][0]["after"]
+    assert "+Status: reviewed" in done.result["changes"][0]["after"]
     assert target.read_text(encoding="utf-8") == "# Notes\nStatus: reviewed\n"
 
-    undone = wa_service.undo(workspace.id, proposed.result["action_id"])
+    undone = wa_service.undo(workspace.id, done.result["action_id"])
     assert undone.state == "undone"
     assert target.read_text(encoding="utf-8") == "# Notes\nStatus: draft\n"
 
-    # Bypass grant applies immediately with backup + Undo!
     immediate = dispatch_tool(
         StructuredToolCall(
             call_id="e2",
             capability_id="jarvis.file_edit",
-            grant_id="g-edit-bypass",
+            grant_id="g-edit",
             correlation_id="e2",
             session_ref=edit_session,
             arguments={
@@ -449,7 +432,7 @@ def test_local_file_edit_diff_apply_bypass_and_undo(monkeypatch: pytest.MonkeyPa
         StructuredToolCall(
             call_id="e3",
             capability_id="jarvis.file_edit",
-            grant_id="g-edit-bypass",
+            grant_id="g-edit",
             correlation_id="e3",
             session_ref=edit_session,
             arguments={
@@ -500,7 +483,7 @@ def test_unlocked_document_turn_allows_local_cowork_tools_and_checked_web(
         return {"status": "failed", "error": "end of test"}
 
     monkeypatch.setattr(worker, "turn", observe)
-    pool = SimpleNamespace(for_thread=lambda _: worker, lock_for=lambda _: nullcontext(), schedule_idle_stop=lambda _: None)
+    pool = SimpleNamespace(for_thread=lambda _, private=False: worker, lock_for=lambda _: nullcontext(), schedule_idle_stop=lambda _: None)
     availability = [{
         "route_class": "hermes:agent",
         "availability": {"runtime_reachable": True},
@@ -515,7 +498,6 @@ def test_unlocked_document_turn_allows_local_cowork_tools_and_checked_web(
             request_id=str(uuid4()),
             prompt="Leggi Reports/report.md e aggiorna la memoria",
             route_class="hermes:agent",
-            bypass_file_confirm=True,
         ),
     )
     assert len(captured) == 1
@@ -532,6 +514,7 @@ def test_unlocked_document_turn_allows_local_cowork_tools_and_checked_web(
         "mcp__jarvis__jarvis_queue_act",
         "mcp__jarvis__jarvis_web_search",
         "mcp__jarvis__jarvis_browser_page_read",
+        "mcp__jarvis__jarvis_formulas",
     } <= tools
     # Cloud models never see a private document thread.
     for egress_tool in (
@@ -541,8 +524,6 @@ def test_unlocked_document_turn_allows_local_cowork_tools_and_checked_web(
         assert egress_tool not in tools
     sources = [b["source"] for b in captured[0]["context_blocks"]]  # type: ignore[index]
     assert "jarvis:living-memory" in sources
-    edit_grant = next(g for g in worker.live_grants.values() if g.capability_id == "jarvis.file_edit")
-    assert edit_grant.constraints.get("bypass_file_confirm") is True
 
 
 def test_dispatch_tool_allows_local_cowork_tools_under_documents_only_when_pc_access_enabled(
@@ -606,7 +587,7 @@ def test_dispatch_tool_allows_local_cowork_tools_under_documents_only_when_pc_ac
             capability_id="jarvis.file_edit",
             issuer="jarvis_policy",
             scope=CapabilityScope(workspace_id=workspace.id, jarvis_thread_id=thread.id),
-            constraints={"route_class": "local:llamacpp", "is_local": True, "bypass_file_confirm": False},
+            constraints={"route_class": "local:llamacpp", "is_local": True},
             issued_at=now,
             expires_at=now + timedelta(minutes=10),
         ),
@@ -651,7 +632,7 @@ def test_dispatch_tool_allows_local_cowork_tools_under_documents_only_when_pc_ac
                 "actions": [{
                     "op": "add_reminder",
                     "title": "Call with marine engineer",
-                    "date": "2026-12-29",
+                    "date": (datetime.now(UTC) + timedelta(days=5)).date().isoformat(),
                     "time": "15:00",
                     "timezone": "Europe/Rome",
                 }],
@@ -664,7 +645,7 @@ def test_dispatch_tool_allows_local_cowork_tools_under_documents_only_when_pc_ac
     )
     assert rem_res.status == "succeeded" and rem_res.result and rem_res.result["applied"] is True
 
-    # 3. file_edit succeeds (proposed with diff) under local_documents=True
+    # 3. file_edit is done at once under local_documents=True
     edit_res = dispatch_tool(
         StructuredToolCall(
             call_id="p3",
@@ -687,7 +668,7 @@ def test_dispatch_tool_allows_local_cowork_tools_under_documents_only_when_pc_ac
         live_grants=grants,
         interaction_id="i-priv-3",
     )
-    assert edit_res.status == "succeeded" and edit_res.result and edit_res.result["state"] == "proposed"
+    assert edit_res.status == "succeeded" and edit_res.result and edit_res.result["state"] == "applied"
 
     # 4. External/cloud tools remain strictly refused!
     web_res = dispatch_tool(
@@ -767,7 +748,7 @@ def test_unified_background_capture_memory_agenda_decisions_pdf_and_study(
             "reminders": [{
                 "user_words": "ho una chiamata con l'ingegnere marino",
                 "title": "Chiamata con ingegnere marino",
-                "date": "2026-12-29",
+                "date": (datetime.now(UTC) + timedelta(days=5)).date().isoformat(),
                 "time": "15:00",
                 "description": "Discussione generale su fatica strutturale in mare.",
             }],
@@ -776,7 +757,7 @@ def test_unified_background_capture_memory_agenda_decisions_pdf_and_study(
                 "title": "Verificare correlazione airlift per degasaggio",
                 "item_type": "Investigation",
                 "priority": "High",
-                "must_finish_before": "2027-01-15",
+                "must_finish_before": (datetime.now(UTC) + timedelta(days=30)).date().isoformat(),
             }],
             "decisions": [{
                 "user_words": "ho una chiamata con l'ingegnere marino",
@@ -841,3 +822,44 @@ def test_background_capture_saves_only_what_the_user_said() -> None:
     assert _stated_by_user(None, said) == []
     for name in ("memory_updates", "reminders", "roadmap_items", "decisions"):
         assert "user_words" in _CAPTURE_SCHEMA["properties"][name]["items"]["required"]
+
+
+def test_a_found_chat_shows_the_place_where_the_words_stand() -> None:
+    from app.modules.memory.living_memory import _around
+
+    text = "Opening words. " * 80 + "The seal of the pump leaks at 3 bar. " + "Closing words. " * 80
+    part = _around(text, ["pump", "leaks"], 260)
+    assert "The seal of the pump leaks at 3 bar." in part and part.startswith("…") and part.endswith("…")
+    assert _around("short", ["x"], 260) == "short" and _around(text, ["absent"], 20) == "Opening words. Openi…"
+
+
+def test_a_conversation_can_read_everything_whatever_its_message_was_understood_to_need(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    initialize_database()
+    workspace = seed_default_workspace()
+    ensure_ai_settings()
+    monkeypatch.setenv("JARVISOS_PC_ACCESS_ENABLED", "1")
+    monkeypatch.setenv("JARVISOS_MEMORY_DIR", str(tmp_path / "mem"))
+    thread = create_thread(AIThreadCreate(workspace_id=workspace.id))
+    worker = HermesSupervisor("unused", route_for_role=lambda _: "local:llamacpp")
+    monkeypatch.setattr(worker, "start", lambda: None)
+    monkeypatch.setattr(worker, "_send", lambda _: None)
+    monkeypatch.setattr(worker, "_await", lambda *a, **k: {"type": "ack"})
+    monkeypatch.setattr(worker, "read_ways", lambda *_a, **_k: [])
+    offered: list[list[str]] = []
+
+    def observe(_prompt: str, **kwargs: object) -> dict[str, object]:
+        offered.append(list(kwargs.get("allowed_tools") or []))  # type: ignore[call-overload]
+        return {"status": "failed", "error": "end of test"}
+
+    monkeypatch.setattr(worker, "turn", observe)
+    pool = SimpleNamespace(for_thread=lambda _: worker, lock_for=lambda _: nullcontext(), schedule_idle_stop=lambda _: None)
+    submit_interaction(
+        workspace_id=workspace.id, thread_id=thread.id, app_state=SimpleNamespace(hermes_supervisor=pool),
+        route_availability=[{"route_class": "hermes:agent", "availability": {"runtime_reachable": True},
+                             "roles": [{"role_id": "isaac", "available": True}]}],
+        payload=AIThreadSubmit(request_id=str(uuid4()), prompt="Cosa è cambiato negli ultimi tre giorni?", route_class="hermes:agent"))
+    assert [name.removeprefix("mcp__jarvis__jarvis_") for name in offered[-1]][:9] == [
+        "python", "shell", "repo_read", "dev_read", "knowledge_read", "memory_read", "records_read", "web_search", "browser_page_read"]
+    assert "mcp__jarvis__jarvis_formulas" in offered[-1]

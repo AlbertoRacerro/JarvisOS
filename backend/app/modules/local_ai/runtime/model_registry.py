@@ -50,9 +50,13 @@ class ModelEntry:
     reasoning_effort_final: str | None = None
     # Set for a server that takes the effort as its own request field, in its own words: low/medium/high -> word (and none, if it has no such thing).
     effort_words: dict[str, str] | None = None
+    # The most that Auto may ask of a model whose higher levels cost far more than they give. The user may still ask for them.
+    auto_effort_max: str | None = None
     vision: bool | None = None
     # The server reads the request's `tools` and reports the calls the model makes in the format it was trained on.
     native_tools: bool | None = None
+    # What this model needs to hear and others do not, such as how to keep its reasoning short. Read with the rules.
+    note: str | None = None
     binary_path: str | None = None
     library_dirs: tuple[str, ...] | None = None
     pinned_build_id: str | None = None
@@ -294,6 +298,10 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
                     raise ValueError("invalid temperature")
                 temperature = float(temperature_raw)
 
+            note = row.get("note")
+            if note is not None and (not isinstance(note, str) or not note.strip() or len(note) > 1000):
+                raise ValueError("invalid note")
+
             top_p_raw = row.get("top_p")
             top_p: float | None = None
             if top_p_raw is not None:
@@ -356,6 +364,9 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
                 or not all(isinstance(word, str) and _ID.fullmatch(word) for word in effort_words.values())
             ):
                 raise ValueError("invalid effort_words")
+            auto_effort_max = row.get("auto_effort_max")
+            if auto_effort_max not in (None, "low", "medium", "high"):
+                raise ValueError("invalid auto_effort_max")
 
             vision = row.get("vision")
             if vision is not None and type(vision) is not bool:
@@ -432,8 +443,10 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
                 reasoning_effort_analysis=reasoning_effort_analysis,
                 reasoning_effort_final=reasoning_effort_final,
                 effort_words=effort_words,
+                auto_effort_max=auto_effort_max,
                 vision=vision,
                 native_tools=native_tools,
+                note=note,
                 binary_path=binary_path,
                 library_dirs=library_dirs,
                 pinned_build_id=pinned_build_id,
@@ -922,6 +935,7 @@ def _read_active_local_worker() -> dict[str, Any] | None:
     return {
         "worker": str(raw.get("worker") or ""),
         "model": str(raw.get("model") or ""),
+        "task": str(raw.get("task") or ""),
         "step": int(raw.get("step") or 0),
         "max_steps": int(raw.get("max_steps") or 0),
         "state": str(raw.get("state") or "running"),
@@ -1167,6 +1181,12 @@ def get_local_worker_pause_status() -> dict[str, Any]:
         for m in models_info.get("models", [])
         if isinstance(m, dict) and m.get("state") in ("ready", "loading")
     ]
+    from app.modules.local_ai.runtime import away_worker
+
+    try:  # for the light on the GPU button: None when the chat cannot be read
+        chat_answering: bool | None = away_worker.seconds_without_chat() == 0
+    except Exception:  # noqa: BLE001 - the status must still answer
+        chat_answering = None
     threshold_s = auto_resume_idle_seconds()
     auto_resume_in_s: int | None = None
     if paused and active is None and threshold_s > 0 and gpu_idle_since:
@@ -1180,6 +1200,8 @@ def get_local_worker_pause_status() -> dict[str, Any]:
         "reason": reason,
         "active_worker": active,
         "checkpointing": paused and active is not None,
+        "supervisor_using_model": active is not None or (away_worker.on_loan() and not paused),
+        "chat_answering": chat_answering,
         "safe_to_use_gpu": paused and active is None,
         "model_loaded": bool(loaded_ids),
         "loaded_model_ids": loaded_ids,

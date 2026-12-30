@@ -93,7 +93,7 @@ def test_unknown_view_uses_this_turn_views_and_all_refusals_end_with_retry() -> 
     assert "not-a-view" not in problem
     assert problem.endswith(_RETRY)
     assert knowledge_argument_problem(
-        {"view": "workspaces", "limit": 0}
+        {"view": "workspaces", "limit": "many"}
     ).endswith(_RETRY)
 
 
@@ -148,7 +148,7 @@ def test_closed_values_and_reference_prefixes_are_explained_without_echoing() ->
     ("arguments", "error_code"),
     [
         ({"view": "unknown"}, "unknown_view"),
-        ({"view": "workspaces", "limit": 0}, "invalid_arguments"),
+        ({"view": "workspaces", "limit": "many"}, "invalid_arguments"),
         ({"view": "table_counts", "workspace_id": "another-workspace"}, "cross_workspace_denied"),
     ],
 )
@@ -184,7 +184,7 @@ def test_fake_model_corrects_a_refused_knowledge_call(monkeypatch: pytest.Monkey
     def fake_model(prompt: str) -> dict[str, Any]:
         prompts.append(prompt)
         if len(prompts) == 1:
-            return {"view": "workspaces", "limit": 0}
+            return {"view": "workspaces", "limit": "many"}
         assert _RETRY in prompt
         return {"view": "workspaces", "limit": 1}
 

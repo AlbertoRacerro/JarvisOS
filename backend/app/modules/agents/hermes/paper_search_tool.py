@@ -22,6 +22,7 @@ from app.modules.agents.hermes.ip_boundary import (
     check_sensitivity_floor,
     sanitize_text,
 )
+from app.modules.agents.hermes.refusals import NO_INTERNET, note_kept_in
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 
 EUROPE_PMC_SEARCH_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
@@ -32,7 +33,6 @@ SEMANTIC_SCHOLAR_SEARCH_URL = "https://api.semanticscholar.org/graph/v1/paper/se
 VALID_SOURCES = frozenset({"all", "europe_pmc", "crossref", "openalex", "semantic_scholar"})
 
 MAX_RESPONSE_BYTES = 512 * 1024  # 512 KB
-MAX_ABSTRACT_CHARS = 4_000
 MAX_QUERY_CHARS = 300
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 20
@@ -82,8 +82,6 @@ def _clean_abstract_with_truncation(raw: str | None) -> tuple[str | None, bool]:
     normalized = " ".join(cleaned.split())
     if not normalized:
         return None, False
-    if len(normalized) > MAX_ABSTRACT_CHARS:
-        return normalized[:MAX_ABSTRACT_CHARS] + "...", True
     return normalized, False
 
 
@@ -523,12 +521,18 @@ def execute_paper_search(
     workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute bounded public paper search across OpenAlex, Semantic Scholar, Europe PMC and/or Crossref."""
-    from app.modules.consult.outgoing_query import NOT_CHECKED, NOT_CHECKED_MESSAGE, prepare_outgoing_query
+    from app.modules.consult.outgoing_query import (
+        NOT_CHECKED,
+        NOT_CHECKED_MESSAGE,
+        NOTHING_LEFT,
+        NOTHING_LEFT_MESSAGE,
+        prepare_outgoing_query,
+    )
 
     outgoing = prepare_outgoing_query(query, workspace_id)
     if outgoing.text is None:
-        return {"error": "egress_blocked_private_content", "reason_code": NOT_CHECKED, "message": NOT_CHECKED_MESSAGE,
-                "papers": [], "count": 0}
+        code, message = (NOTHING_LEFT, NOTHING_LEFT_MESSAGE) if outgoing.removed else (NOT_CHECKED, NOT_CHECKED_MESSAGE)
+        return {"error": "egress_blocked_private_content", "reason_code": code, "message": message, "papers": [], "count": 0}
     query = outgoing.text
     cleaned_query = query.strip()
     if not cleaned_query or len(cleaned_query) > MAX_QUERY_CHARS:
@@ -645,6 +649,8 @@ def execute_paper_search(
     if source_errors:
         result["errors"] = source_errors
         result["warnings"] = [f"Source {s} failed: {err}" for s, err in source_errors.items()]
+        if not result.get("papers") and len(source_errors) > 1 and set(source_errors.values()) == {"fetch_failed"}:
+            result.update(status="unavailable", reason=NO_INTERNET)
 
     return result
 
@@ -709,6 +715,7 @@ def dispatch_paper_search_tool(
     )
     if result.get("error"):
         if result["error"] == "egress_blocked_private_content":
+            note_kept_in(call.call_id, result)
             return None, "egress_pack_blocked"
         return None, result["error"]
 

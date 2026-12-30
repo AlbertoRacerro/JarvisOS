@@ -26,7 +26,7 @@ from app.modules.bluecad.mesh_adapter import mesh_analysis_spec
 from app.modules.bluecad.spec import SpecValidationError, canonical_json, canonicalize_geometry_spec
 from app.modules.workspace_actions.bluecad_actions import _base_spec
 from app.modules.workspace_actions.models import ActionOrigin, ActionRequest, SurfaceRef
-from app.modules.workspace_actions.service import apply, submit, surface_brief
+from app.modules.workspace_actions.service import _submit, apply, submit, surface_brief
 from tests.test_216_component_reduced_models import _project
 
 
@@ -215,7 +215,7 @@ def _chat_draft(project: str, *part_ids: str) -> str:
     request = ActionRequest.model_validate({"surface": "bluecad", "base_revision": "new", "actions": [{
         "op": "create_draft", "name": "chat_draft", "draft_note": "Chat sketch", "mode": "3d",
         "confirm_required": True, "parts": parts}]})
-    proposed = submit(project, request, ActionOrigin(kind="local", thread_id="t", interaction_id=str(uuid4())))
+    proposed = _submit(project, request, ActionOrigin(kind="local", thread_id="t", interaction_id=str(uuid4())))
     applied = apply(project, proposed.action_id)
     assert applied.state == "applied", applied.reason
     return applied.child_candidate_id

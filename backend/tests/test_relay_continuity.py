@@ -2901,8 +2901,7 @@ def test_mission_validation_rejects_unsafe_definitions() -> None:
         {**mission_def("a"), "authority": "maintainer said so"},
         {**mission_def("a"), "id": "m-1"},
         {**mission_def("a"), "tasks": []},
-        mission_def(*["t"] * (rc.MAX_TASKS + 1)),
-        mission_def("x" * (rc.MAX_TASK_CHARS + 1)),
+        mission_def(" "),
         mission_def("use token ghp_" + "a" * 36),
         mission_def("a", checks={0: {"kind": "shell", "cmd": "true"}}),
         mission_def("a", checks={0: {"kind": "path_exists", "path": "/etc/passwd"}}),
@@ -5168,31 +5167,38 @@ def test_brief_failure_modes_produce_one_line_notice_without_path(tmp_path: Path
     finally:
         unreadable.chmod(0o644)
 
-    # 4. Oversize file (> 24,000 bytes)
-    oversize = tmp_path / "oversize_brief.md"
-    oversize.write_bytes(b"A" * 24_001)
-    setting.write_text(str(oversize), encoding="utf-8")
+    # 4. A long brief is attached whole
+    long_brief = tmp_path / "long_brief.md"
+    long_brief.write_bytes(b"A" * 90_000)
+    setting.write_text(str(long_brief), encoding="utf-8")
     logs.clear()
     text, fields = rc.session_context_block(control, dev_env, None, log=logs.append)
-    assert text == "Operator mission brief not attached: larger than 24000 bytes"
-    assert str(tmp_path) not in text
-    assert fields["brief"] is None
-    assert logs == ["Operator mission brief not attached: larger than 24000 bytes"]
+    assert text.endswith("A" * 90_000) and fields["brief"] and logs == []
 
-    # Verify launch proceeds with notice
+
+def test_a_task_too_long_for_one_argument_reaches_the_agent_whole_in_a_file(tmp_path: Path) -> None:
+    control = tmp_path / "control"
+    control.mkdir(parents=True)
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    dev_env = rc.devctx.Env(repo=repo, control=control, relay_sessions=None)
+    entry = rc.devctx.record_directive(dev_env, "D " + "è" * 90_000, source=None, supersedes=None, author="maintainer")
+
     env = Env(tmp_path, [("claude", SUCCESS)])
-    env.host.session_context = lambda authority: rc.session_context_block(control, dev_env, authority)
+    env.host.session_context = lambda _authority: rc.session_context_block(control, dev_env, entry["id"])
     sup = env.supervisor()
     sup.state["permissions_digest"] = env.host.permissions_digest()
-    result = sup._launch("claude", "fresh turn with oversize brief {nonce}", previous=None)
-    assert isinstance(result, rc.TurnReport) or result in ("success", "idle", "waiting")
-    assert env.relay.launches[0]["parent"] is None
+    sup._launch("claude", "[relay-continuity attempt {nonce}]\nwork", previous=None)
     launched = env.relay.launches[0]["task"]
-    assert "Operator mission brief not attached: larger than 24000 bytes" in launched
-    assert str(tmp_path) not in launched
+    assert len(launched.encode("utf-8")) < rc.INLINE_TASK_LIMIT_BYTES
+    assert launched.startswith("[relay-continuity attempt rc-")
+    path = sup.store.journal_path.parent / "current-task.md"
+    assert str(path) in launched
+    whole = path.read_text(encoding="utf-8")
+    assert whole.startswith(launched.splitlines()[0]) and "è" * 90_000 in whole and whole.endswith("END OF TASK\n")
 
 
-def test_directives_authority_superseded_mismatch_and_cap(tmp_path: Path) -> None:
+def test_directives_authority_superseded_and_mismatch(tmp_path: Path) -> None:
     control = tmp_path / "control"
     control.mkdir(parents=True)
     repo = tmp_path / "repo"
@@ -5226,99 +5232,12 @@ def test_directives_authority_superseded_mismatch_and_cap(tmp_path: Path) -> Non
     pos_d5 = text.index(f"Directive {e5['id']} not attached")
     assert pos_d2 < pos_d4 < pos_d5
 
-    # Cap exceeded test: add a large directive D6 (23,950 bytes) so total exceeds 24,000 bytes
-    e6 = rc.devctx.record_directive(dev_env, "X" * 23_950, source=None, supersedes=None, author="maintainer")
-    text_capped, fields_capped = rc.session_context_block(control, dev_env, e2["id"])
-    # Newest (D6) fits, older (D2, D4, D5) are omitted for length
-    assert f"### Directive {e6['id']}" in text_capped
-    assert "Older standing directives omitted for length:" in text_capped
-    assert f"{e2['id']}, {e4['id']}, {e5['id']}" in text_capped
-    assert "(devctx.py show <id>)" in text_capped
-    assert fields_capped["directives"] == [e6["id"]]
-
-
-def test_directives_body_limit_24000_and_24001_bytes(tmp_path: Path) -> None:
-    control = tmp_path / "control"
-    control.mkdir(parents=True)
-    repo = tmp_path / "repo"
-    repo.mkdir(parents=True)
-    dev_env = rc.devctx.Env(repo=repo, control=control, relay_sessions=None)
-
-    # 1. Exactly 24,000 bytes directive body: MUST be attached (heading not counted against limit)
-    exact_text = "E" * 24_000
-    e_exact = rc.devctx.record_directive(dev_env, exact_text, source=None, supersedes=None, author="maintainer")
-    text_exact, fields_exact = rc.session_context_block(control, dev_env, e_exact["id"])
-    assert fields_exact["directives"] == [e_exact["id"]]
-    assert f"### Directive {e_exact['id']}\n{exact_text}" in text_exact
-    assert "Older standing directives omitted for length:" not in text_exact
-
-    # 2. 24,001 bytes directive body: exceeds limit, MUST NOT be attached and must be explicitly omitted
-    over_text = "O" * 24_001
-    e_over = rc.devctx.record_directive(dev_env, over_text, source=None, supersedes=None, author="maintainer")
-    text_over, fields_over = rc.session_context_block(control, dev_env, e_over["id"])
-    assert fields_over["directives"] == []
-    assert f"### Directive {e_over['id']}" not in text_over
-    assert "Standing directives omitted for length:" in text_over
-    assert "Older standing directives omitted for length:" not in text_over
-    assert e_over["id"] in text_over
-
-
-def test_oversize_newest_directive_preserves_earlier_authority_directive(tmp_path: Path) -> None:
-    control = tmp_path / "control"
-    control.mkdir(parents=True)
-    repo = tmp_path / "repo"
-    repo.mkdir(parents=True)
-    dev_env = rc.devctx.Env(repo=repo, control=control, relay_sessions=None)
-
-    # D1 is short mission authority directive (fits well within 24,000 bytes)
-    e1 = rc.devctx.record_directive(dev_env, "D1 authority short directive text", source=None, supersedes=None, author="maintainer")
-    # D2 is newest directive, exceeds 24,000 bytes (e.g. 24,500 bytes)
-    e2 = rc.devctx.record_directive(dev_env, "Y" * 24_500, source=None, supersedes=None, author="maintainer")
-
-    text, fields = rc.session_context_block(control, dev_env, e1["id"])
-    # Earlier short mission authority directive MUST NOT be suppressed by oversize newest directive:
-    assert fields["directives"] == [e1["id"]]
-    assert f"### Directive {e1['id']}\nD1 authority short directive text" in text
-    assert f"### Directive {e2['id']}" not in text
-
-    # Omission notice must be accurate: D2 is newer than kept directives, so not labeled as "Older":
-    assert "Newer standing directives omitted for length:" in text
-    assert e2["id"] in text
-    assert "Older standing directives omitted for length:" not in text
-
-
-def test_multiple_directives_older_and_newer_omission_notices(tmp_path: Path) -> None:
-    control = tmp_path / "control"
-    control.mkdir(parents=True)
-    repo = tmp_path / "repo"
-    repo.mkdir(parents=True)
-    dev_env = rc.devctx.Env(repo=repo, control=control, relay_sessions=None)
-
-    # D1 (authority): 50 bytes
-    e1 = rc.devctx.record_directive(dev_env, "D1 " + "1" * 47, source=None, supersedes=None, author="maintainer")
-    # D2: 100 bytes
-    e2 = rc.devctx.record_directive(dev_env, "D2 " + "2" * 97, source=None, supersedes=None, author="maintainer")
-    # D3: 23,900 bytes
-    e3 = rc.devctx.record_directive(dev_env, "D3 " + "3" * 23_897, source=None, supersedes=None, author="maintainer")
-    # D4: 25,000 bytes (oversize newest)
-    e4 = rc.devctx.record_directive(dev_env, "D4 " + "4" * 24_997, source=None, supersedes=None, author="maintainer")
-
-    text, fields = rc.session_context_block(control, dev_env, e1["id"])
-    # D4 (>24k) is oversize omitted.
-    # D3 (23,900) fits.
-    # D2 (100) fits (23,900 + 100 = 24,000 <= 24,000).
-    # D1 (50) exceeds remaining capacity (24,000 + 50 > 24,000), so older omitted.
-    assert fields["directives"] == [e2["id"], e3["id"]]
-    assert f"### Directive {e2['id']}" in text
-    assert f"### Directive {e3['id']}" in text
-    assert f"### Directive {e1['id']}" not in text
-    assert f"### Directive {e4['id']}" not in text
-
-    # Both accurate omission notices must be recorded:
-    assert "Newer standing directives omitted for length:" in text
-    assert e4["id"] in text
-    assert "Older standing directives omitted for length:" in text
-    assert e1["id"] in text
+    # A long newer directive takes nothing away from the older ones
+    e6 = rc.devctx.record_directive(dev_env, "X" * 90_000, source=None, supersedes=None, author="maintainer")
+    text_long, fields_long = rc.session_context_block(control, dev_env, e2["id"])
+    assert f"### Directive {e6['id']}\n{'X' * 90_000}" in text_long
+    assert "D2 authority directive text" in text_long and "D4 supersedes D3 directive text" in text_long
+    assert fields_long["directives"] == [e2["id"], e4["id"], e6["id"]]
 
 
 def test_directives_authority_not_found(tmp_path: Path) -> None:

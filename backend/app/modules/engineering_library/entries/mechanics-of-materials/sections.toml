@@ -1,0 +1,185 @@
+# Section properties of common shapes.
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Cross-sections: second moment of area and section modulus"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "textbook identities (integral of y^2 dA) derived by hand; worked examples are arithmetic by hand; no book page was opened"
+
+[[entry]]
+id = "section-rectangle"
+title = "Second moment of area of a rectangle about its centroidal axis, I = b h^3/12"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "I", unit = "m^4", what = "second moment of area about the axis parallel to b" }, { name = "S", unit = "m^3", what = "section modulus I/(h/2)" }, { name = "A_sec", unit = "m^2", what = "area" }]
+filters = { quantity = ["section-property"], geometry = ["beam"] }
+equation = "I = b h_sec^3/12 ; S = b h_sec^2/6"
+function = "mechanics.section_rectangle"
+inputs = [{ symbol = "b", unit = "m", def = "" }, { symbol = "h_sec", unit = "m", def = "" }]
+requires = [{ on = "b", min = 1e-09, note = "must be positive" }, { on = "h_sec", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact"
+words_en = "second moment of area moment of inertia rectangle rectangular section section modulus b h cubed over 12 beam"
+words_it = "momento di inerzia sezione rettangolare momento d'inerzia modulo di resistenza b h al cubo su 12 trave"
+pitfalls = "h_sec is the side PERPENDICULAR to the neutral axis (the bending direction): the strong axis uses the large side as h. Second moment about the CENTROIDAL axis stated in the title (check which axis your bending is about). S is I over the extreme-fibre distance."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "I = b h^3/12", opened = true, via = "textbook identity: integral of y^2 dA, derived by hand" },
+]
+examples = [
+  { inputs = { b = 0.04, h_sec = 0.08 }, expect = { I = 1.706666666666667e-06, S = 4.2666666666666676e-05, A_sec = 0.0032 }, tol = 1e-09, kind = "exact", origin = "0.04 x 0.08^3/12 by hand" },
+]
+
+[[entry]]
+id = "section-circle"
+title = "Second moment of area of a solid circular section, I = pi D^4/64 (and polar J = pi D^4/32)"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "I", unit = "m^4", what = "second moment of area about a diameter" }, { name = "S", unit = "m^3", what = "section modulus I/(D/2)" }, { name = "A_sec", unit = "m^2", what = "area" }, { name = "J", unit = "m^4", what = "polar second moment" }]
+filters = { quantity = ["section-property"], geometry = ["beam"] }
+equation = "I = pi Do^4/64 ; S = pi Do^3/32"
+function = "mechanics.section_circle"
+inputs = [{ symbol = "Do", unit = "m", def = "" }]
+requires = [{ on = "Do", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact"
+words_en = "second moment of area moment of inertia solid circular round bar shaft section modulus pi D to the fourth over 64 polar moment"
+words_it = "momento di inerzia sezione circolare piena barra tonda albero modulo di resistenza pi D alla quarta su 64 momento polare"
+pitfalls = "Second moment about the CENTROIDAL axis stated in the title (check which axis your bending is about). S is I over the extreme-fibre distance."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "I = pi D^4/64, J = pi D^4/32", opened = true, via = "textbook identity: integral of y^2 dA, derived by hand" },
+]
+examples = [
+  { inputs = { Do = 0.05 }, expect = { I = 3.067961575771283e-07, S = 1.2271846303085132e-05, A_sec = 0.001963495408493621, J = 6.135923151542566e-07 }, tol = 1e-09, kind = "exact", origin = "pi x 0.05^4/64 by hand" },
+]
+
+[[entry]]
+id = "section-hollow-circle"
+title = "Second moment of area of a hollow circular section (tube), I = pi (Do^4 - Di^4)/64"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "I", unit = "m^4", what = "second moment of area about a diameter" }, { name = "S", unit = "m^3", what = "section modulus I/(Do/2)" }, { name = "A_sec", unit = "m^2", what = "area" }, { name = "J", unit = "m^4", what = "polar second moment" }]
+filters = { quantity = ["section-property"], geometry = ["beam"] }
+equation = "I = pi (Do^4 - Dbore^4)/64 ; S = pi (Do^4 - Dbore^4)/(32 Do)"
+function = "mechanics.section_hollow_circle"
+inputs = [{ symbol = "Do", unit = "m", def = "" }, { symbol = "Dbore", unit = "m", def = "" }]
+requires = [{ on = "Do", min = 1e-09, note = "must be positive" }, { on = "Dbore", min = 0.0, note = "the bore cannot be negative" }]
+ranges = []
+accuracy = "Exact"
+words_en = "second moment of area moment of inertia hollow circular tube pipe section modulus Do Di pi over 64 polar moment annulus"
+words_it = "momento di inerzia sezione circolare cava tubo modulo di resistenza Do Di pi su 64 momento polare corona circolare"
+pitfalls = "Second moment about the CENTROIDAL axis stated in the title (check which axis your bending is about). S is I over the extreme-fibre distance. Dbore is the INSIDE diameter of the tube."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "I = pi (Do^4 - Di^4)/64", opened = true, via = "textbook identity: integral of y^2 dA, derived by hand" },
+]
+examples = [
+  { inputs = { Do = 0.05, Dbore = 0.04 }, expect = { I = 1.8113245143353656e-07, S = 7.245298057341462e-06, A_sec = 0.0007068583470577037, J = 3.622649028670731e-07 }, tol = 1e-09, kind = "exact", origin = "by hand" },
+]
+
+[[entry]]
+id = "section-hollow-rectangle"
+title = "Second moment of area of a hollow rectangular (box) section, I = (b h^3 - b_in h_in^3)/12"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "I", unit = "m^4", what = "second moment of area about the axis parallel to b" }, { name = "S", unit = "m^3", what = "section modulus I/(h/2)" }, { name = "A_sec", unit = "m^2", what = "area" }]
+filters = { quantity = ["section-property"], geometry = ["beam"] }
+equation = "I = (b h_sec^3 - b_in h_in^3)/12 ; S = (b h_sec^3 - b_in h_in^3)/(6 h_sec)"
+function = "mechanics.section_hollow_rectangle"
+inputs = [{ symbol = "b", unit = "m", def = "" }, { symbol = "h_sec", unit = "m", def = "" }, { symbol = "b_in", unit = "m", def = "" }, { symbol = "h_in", unit = "m", def = "" }]
+requires = [{ on = "b", min = 1e-09, note = "must be positive" }, { on = "h_sec", min = 1e-09, note = "must be positive" }, { on = "b_in", min = 1e-09, note = "must be positive" }, { on = "h_in", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact"
+words_en = "second moment of area moment of inertia hollow rectangle box section rectangular tube section modulus"
+words_it = "momento di inerzia sezione rettangolare cava scatolare profilo scatolare tubo rettangolare modulo di resistenza"
+pitfalls = "Second moment about the CENTROIDAL axis stated in the title (check which axis your bending is about). S is I over the extreme-fibre distance. Concentric inside rectangle."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "I = (b h^3 - b_in h_in^3)/12", opened = true, via = "textbook identity: integral of y^2 dA, derived by hand" },
+]
+examples = [
+  { inputs = { b = 0.06, h_sec = 0.1, b_in = 0.05, h_in = 0.08 }, expect = { I = 2.8666666666666675e-06, S = 5.733333333333334e-05, A_sec = 0.002 }, tol = 1e-09, kind = "exact", origin = "by hand" },
+]
+
+[[entry]]
+id = "section-triangle"
+title = "Second moment of area of a triangle about its centroidal axis parallel to the base, I = b h^3/36"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "I", unit = "m^4", what = "second moment of area about the centroidal axis parallel to the base" }, { name = "S", unit = "m^3", what = "section modulus to the farthest fibre (2h/3 from the axis)" }, { name = "A_sec", unit = "m^2", what = "area" }]
+filters = { quantity = ["section-property"], geometry = ["beam"] }
+equation = "I = b h_sec^3/36 ; S = b h_sec^2/24"
+function = "mechanics.section_triangle"
+inputs = [{ symbol = "b", unit = "m", def = "" }, { symbol = "h_sec", unit = "m", def = "" }]
+requires = [{ on = "b", min = 1e-09, note = "must be positive" }, { on = "h_sec", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact"
+words_en = "second moment of area moment of inertia triangle triangular section centroid b h cubed over 36"
+words_it = "momento di inerzia sezione triangolare baricentro b h al cubo su 36"
+pitfalls = "Second moment about the CENTROIDAL axis stated in the title (check which axis your bending is about). S is I over the extreme-fibre distance. b is the base, h_sec the height; the neutral axis is at h/3 from the base, so the farthest fibre is the apex side (2h/3)."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "I = b h^3/36", opened = true, via = "textbook identity: integral of y^2 dA, derived by hand" },
+]
+examples = [
+  { inputs = { b = 0.06, h_sec = 0.09 }, expect = { I = 1.215e-06, S = 2.0249999999999998e-05, A_sec = 0.0026999999999999997 }, tol = 1e-09, kind = "exact", origin = "by hand" },
+]
+
+[[entry]]
+id = "section-i-beam"
+title = "Second moment of area of a symmetric I-section, I = (b h^3 - (b - t_web)(h - 2 t_fl)^3)/12"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "I", unit = "m^4", what = "second moment of area about the strong (horizontal) axis" }, { name = "S", unit = "m^3", what = "section modulus I/(h/2)" }, { name = "A_sec", unit = "m^2", what = "area" }]
+filters = { quantity = ["section-property"], geometry = ["beam"] }
+equation = "I = (b h_sec^3 - (b - t_web) (h_sec - 2 t_fl)^3)/12 ; S = (b h_sec^3 - (b - t_web) (h_sec - 2 t_fl)^3)/(6 h_sec)"
+function = "mechanics.section_i_beam"
+inputs = [{ symbol = "b", unit = "m", def = "Here the flange width." }, { symbol = "h_sec", unit = "m", def = "Here the total depth of the section." }, { symbol = "t_web", unit = "m", def = "" }, { symbol = "t_fl", unit = "m", def = "" }]
+requires = [{ on = "b", min = 1e-09, note = "must be positive" }, { on = "h_sec", min = 1e-09, note = "must be positive" }, { on = "t_web", min = 1e-09, note = "must be positive" }, { on = "t_fl", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact for a sharp-cornered section (fillets of rolled profiles add a little)"
+words_en = "second moment of area moment of inertia I beam H beam section flange web section modulus steel profile IPE HEA"
+words_it = "momento di inerzia sezione a doppio T trave a I profilato IPE HEA ala anima modulo di resistenza"
+pitfalls = "Second moment about the CENTROIDAL axis stated in the title (check which axis your bending is about). S is I over the extreme-fibre distance. Strong axis; rolled profiles have fillets, use the catalogue value when available."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "I = (b h^3 - (b - t_w)(h - 2 t_f)^3)/12 (outer rectangle minus the two side voids)", opened = true, via = "textbook identity: integral of y^2 dA, derived by hand" },
+]
+examples = [
+  { inputs = { b = 0.1, h_sec = 0.2, t_web = 0.006, t_fl = 0.009 }, expect = { I = 1.9442884000000003e-05, S = 0.00019442884000000002, A_sec = 0.002892000000000002 }, tol = 1e-09, kind = "exact", origin = "by hand" },
+]
+
+[[entry]]
+id = "parallel-axis-theorem"
+title = "Parallel axis theorem for the second moment of area, I = I_c + A d^2"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "I", unit = "m^4", what = "second moment of area about the parallel axis" }]
+filters = { quantity = ["section-property"], geometry = ["beam"] }
+equation = "I = I_c + A_sec d_off^2"
+function = "mechanics.parallel_axis"
+inputs = [{ symbol = "I_c", unit = "m^4", def = "" }, { symbol = "A_sec", unit = "m^2", def = "" }, { symbol = "d_off", unit = "m", def = "" }]
+requires = [{ on = "I_c", min = 1e-09, note = "must be positive" }, { on = "A_sec", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact"
+words_en = "parallel axis theorem Steiner Huygens second moment of area transfer axis composite section"
+words_it = "teorema degli assi paralleli Huygens Steiner trasporto momento di inerzia sezione composta"
+pitfalls = "I_c MUST be about the centroidal axis; d_off is the distance between the two parallel axes."
+source = [
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "I = I_c + A d^2", opened = true, via = "textbook identity: integral of y^2 dA, derived by hand" },
+]
+examples = [
+  { inputs = { I_c = 8e-06, A_sec = 0.0032, d_off = 0.1 }, expect = { I = 4e-05 }, tol = 1e-09, kind = "exact", origin = "by hand" },
+]

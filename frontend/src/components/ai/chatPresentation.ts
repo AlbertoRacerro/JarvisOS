@@ -89,3 +89,14 @@ export function estimateTokens(text: string): number {
 export const seenInputs = (inputs: { page: string | null; files: string[]; kept: string[]; records: boolean; images: number; project?: boolean }): string =>
   [inputs.project ? "project sheet" : null, inputs.page, ...inputs.files, inputs.images ? `${inputs.images} image${inputs.images === 1 ? "" : "s"}` : null, inputs.records ? "project records" : null,
     ...inputs.kept.map((title) => `kept: ${title}`)].filter(Boolean).join(" · ");
+
+export function runningTime(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  return whole < 60 ? `${whole} s` : `${Math.floor(whole / 60)} min ${String(whole % 60).padStart(2, "0")} s`;
+}
+
+/** One step on one line: how it went, what it did and on what. */
+export function stepLine(step: Readonly<{ label: string; status: string; detail?: string | null }>): string {
+  const mark = step.status === "running" ? "▸" : step.status === "succeeded" ? "✓" : "✕";
+  return `${mark} ${step.label}${step.detail ? `: ${step.detail}` : ""}`;
+}

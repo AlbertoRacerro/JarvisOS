@@ -1,12 +1,13 @@
 """What the local chat has read on this computer, kept so that none of it leaves.
 
 Inside the computer the local chat may do anything; the one barrier is the way out. A search is rewritten beside the
-text read here, a page opens only at an address the chat was given, and a conversation that read files stays local.
+text read here, an address the chat was not given is checked too, and a conversation that read files stays local.
 """
 from __future__ import annotations
 
 import json
 import re
+import shlex
 import sqlite3
 import threading
 from collections import OrderedDict, deque
@@ -32,11 +33,26 @@ _passages: deque[tuple[str, str]] = deque(maxlen=24)  # (workspace, text), oldes
 _addresses: OrderedDict[str, set[str]] = OrderedDict()
 
 
+# One article has several addresses, and a search may give only its number. Nothing else may stand in such an address.
+_ARTICLE = re.compile(r"(?:(?:www\.)?ncbi\.nlm\.nih\.gov/pmc/articles|pmc\.ncbi\.nlm\.nih\.gov/articles|europepmc\.org/(?:articles?|article/pmc)"
+                      r"|(?:www\.)?ebi\.ac\.uk/europepmc/webservices/rest)/pmc(\d{4,9})(?:/fulltextxml)?")
+_DOI = re.compile(r"\b10\.\d{4,9}/[^\s\"'<>\\\]}]+", re.IGNORECASE)
+_ARTICLE_NUMBER = re.compile(r"\bpmc\d{4,9}\b", re.IGNORECASE)
+
+
 def _plain(url: str) -> str:
     url = re.sub(r"^https?://", "", url.strip().lower()).split("#", 1)[0]
     while url and (url[-1] in "/.,;:*" or url[-1] == ")" and url.count(")") > url.count("(")):
         url = url[:-1]
-    return url
+    if article := _ARTICLE.fullmatch(url):
+        return f"pmc{article[1]}"
+    return re.sub(r"^(?:dx\.|www\.)?doi\.org/", "doi.org/", url)
+
+
+def article_number(url: str) -> str | None:
+    """The number of the open article at this address of PubMed Central or Europe PMC."""
+    plain = _plain(url)
+    return plain[3:] if _ARTICLE_NUMBER.fullmatch(plain) else None
 
 
 def _found_addresses(value: Any) -> set[str]:
@@ -44,7 +60,10 @@ def _found_addresses(value: Any) -> set[str]:
         return set().union(*(_found_addresses(item) for name, item in value.items() if name not in _ECHOES))
     if isinstance(value, list):
         return set().union(*map(_found_addresses, value))
-    return {_plain(url) for url in _ADDRESS.findall(value)} if isinstance(value, str) else set()
+    if not isinstance(value, str):
+        return set()
+    return ({_plain(url) for url in _ADDRESS.findall(value)} | {_plain(f"doi.org/{doi}") for doi in _DOI.findall(value)}
+            | {number.lower() for number in _ARTICLE_NUMBER.findall(value)})
 
 
 def _is_private(call: StructuredToolCall, grant: CapabilityGrantRef | None, result: dict[str, Any]) -> bool:
@@ -53,7 +72,7 @@ def _is_private(call: StructuredToolCall, grant: CapabilityGrantRef | None, resu
     if call.capability_id == "jarvis.file_edit":
         return bool(result.get("changes"))
     if call.capability_id == "jarvis.memory_read":
-        return True
+        return result.get("matches") != []  # a search that found nothing read nothing
     if call.capability_id != "jarvis.repo_read":
         return False
     arguments = call.arguments if isinstance(call.arguments, dict) else {}
@@ -128,8 +147,8 @@ def recent_private_text(workspace_id: str | None, query: str = "") -> str:
 
 
 def address_refusal(call: StructuredToolCall) -> dict[str, Any] | None:
-    """After private files were read, a page opens only at an address found in public results or written by the user:
-    an address made up by the model could carry away what it read."""
+    """After private files were read, an address the model wrote from memory could carry away what it read. A plain one
+    opens; one that says something is judged by the same local check as a command that uses the internet."""
     if call.capability_id not in _PAGE_TOOLS or call.session_ref is None or not isinstance(call.arguments, dict):
         return None
     thread_id = call.session_ref.jarvis_thread_id
@@ -139,12 +158,16 @@ def address_refusal(call: StructuredToolCall) -> dict[str, Any] | None:
     with _LOCK:
         known = set(_addresses.get(thread_id, ()))
     known.update(_plain(url) for url in _WRITTEN_ADDRESS.findall(_user_words(thread_id)))
-    if all(_plain(url.strip()) in known for url in urls):
+    from app.modules.workspace_actions.internet_run import what_must_not_leave
+
+    told = next((said for url in urls if _plain(url.strip()) not in known
+                 and (said := what_must_not_leave(
+                     f"curl {shlex.quote(url.strip())}", call.session_ref.workspace_id, "address", "open"))), None)
+    if told is None:
         return None
     return {
         "status": "error", "error": "egress_blocked_private_content", "reason_code": "address_not_given",
-        "message": ("This conversation read private files, so only addresses found by jarvis_web_search or written by "
-                    "the user can be opened. Search for the page first, then open the address found."),
+        "message": told,
     }
 
 

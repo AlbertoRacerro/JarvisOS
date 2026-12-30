@@ -1,7 +1,8 @@
 """After an answer with numbers estimated in the head: recalculate them with Python and question the assumptions.
 
-The answer is already on the screen. The user's next message always comes first: it interrupts the check, which starts
-again once the model is free. What the check finds stands under the answer and is told to the model in the next question.
+The answer is already on the screen. The user's next message always comes first and ends the check for good: checks kept for
+later piled up, and held the only model for a quarter of an hour after a conversation. What a check finds stands under the
+answer and is told to the model in the next question.
 """
 
 from __future__ import annotations
@@ -30,7 +31,9 @@ logger = logging.getLogger(__name__)
 NUMBER_CHECK_EVENT = "chat.number_check"
 NUMBER_CHECK_SOURCE = "jarvis:number-check"
 SESSION = "jarvis-number-check"
+BEHIND_SESSION = "jarvis-bg-capture"  # everything else done behind the conversation
 MAX_INTERRUPTIONS = 8
+BEHIND_TOKENS = 5_000  # nobody sees this work, so nobody can end it: one check once wrote 20,000 tokens in eight minutes
 _QUANTITY = re.compile(
     r"[€$]\s?\d|\d[\d.,]*\s*(?:%|‰|€|°\s?[CF]|(?:[kMGTcdmµμn]?(?:Wh|W|J|Pa|V|A|N|g|m|L|l|mol|Hz|s|bar)|K|t|h|min|rpm|cP|psi|ppm"
     r"|or[ae]|giorn[oi]|minut[oi]|second[oi]|metr[oi]|litr[oi]|grad[oi]|watts?|euros?|dollars?|percent|(?:milli|centi|kilo)?met(?:er|re)s?|lit(?:er|re)s?|degrees?|hours?|days?|minutes?|seconds?)"
@@ -77,7 +80,7 @@ class NumberFinding(BaseModel):
 
 
 class NumberCheckRead(BaseModel):
-    """`stopped`: the server was restarted before the end; `failed`: the model or its script gave nothing usable."""
+    """`stopped`: another question or a restart came before the end; `failed`: the model or its script gave nothing usable."""
 
     state: Literal["running", "done", "failed", "stopped"]
     conclusion_holds: bool | None = None
@@ -96,7 +99,6 @@ class _Job:
     answer: str
     runner: Callable[..., Any]
     data: str = ""
-    interruptions: int = 0
 
 
 class _Interrupted(Exception):
@@ -107,6 +109,7 @@ _state = threading.Condition()
 _waiting: deque[_Job] = deque()
 _open: set[str] = set()  # answers whose check has not ended yet
 _users = 0  # questions of the user being answered now
+_asked = 0  # and how many there have been
 _current: _Job | None = None
 _interrupted = False
 _thread: threading.Thread | None = None
@@ -115,13 +118,19 @@ _thread: threading.Thread | None = None
 @contextmanager
 def user_turn() -> Iterator[None]:
     """While a question is answered the model belongs to it."""
-    global _users, _interrupted
+    global _users, _asked, _interrupted
     with _state:
         _users += 1
+        _asked += 1
         _interrupted = _current is not None
+        dropped = list(_waiting)
+        _waiting.clear()
     if _interrupted and not abort_request(SESSION):  # its request may be about to start
         threading.Thread(target=_abort_current, daemon=True).start()
+    abort_request(BEHIND_SESSION)
     try:
+        for job in dropped:
+            _close(job, NumberCheckRead(state="stopped"))
         yield
     finally:
         with _state:
@@ -132,6 +141,22 @@ def user_turn() -> Iterator[None]:
 def _abort_current() -> None:
     while _interrupted and _current is not None and _users and not abort_request(SESSION):
         time.sleep(0.05)
+
+
+def when_free(runner: Callable[..., Any]) -> Callable[..., Any]:
+    """The same requests, for work nobody waits for: made while no question is being answered, and again if one cut them short."""
+    def ask(**request: Any) -> Any:
+        request.setdefault("max_output_tokens", BEHIND_TOKENS)
+        request["metadata"] = {**(request.get("metadata") or {}), "keeps_limit": "true"}
+        for _ in range(MAX_INTERRUPTIONS):
+            with _state:
+                _state.wait_for(lambda: not _users)
+                before = _asked
+            outcome = runner(**request)
+            if getattr(outcome, "status", "success") == "success" or before == _asked:
+                break
+        return outcome
+    return ask
 
 
 def has_numbers_to_check(answer: str) -> bool:
@@ -191,33 +216,36 @@ def _work() -> None:
             job = _current = _waiting.popleft()
             _interrupted = False
         try:
-            result: NumberCheckRead | None = _check(job)
+            result = _check(job)
         except _Interrupted:
-            job.interruptions += 1
-            result = NumberCheckRead(state="stopped") if job.interruptions >= MAX_INTERRUPTIONS else None
+            result = NumberCheckRead(state="stopped")
         except Exception as exc:  # noqa: BLE001 - the answer stands; only its check is missing
             logger.warning("Number check of %s failed: %s", job.interaction_id, type(exc).__name__)
-            result = NumberCheckRead(state="failed")
+            result = NumberCheckRead(state="stopped" if _interrupted else "failed")
         with _state:
-            if result is None:
-                _waiting.appendleft(job)
             _current = None
-        if result is not None:
-            _record(job.interaction_id, job.workspace_id, result)
-            with _state:
-                _open.discard(job.interaction_id)
+        _close(job, result)
+
+
+def _close(job: _Job, result: NumberCheckRead) -> None:
+    _record(job.interaction_id, job.workspace_id, result)
+    with _state:
+        _open.discard(job.interaction_id)
 
 
 def _ask(job: _Job, prompt: str, schema: dict[str, object] | None = None, effort: str = "low") -> str:
     if _interrupted:
         raise _Interrupted
     outcome = job.runner(user_prompt=prompt, task_kind="general", route_class=job.route_class, workspace_id=job.workspace_id,
-                         metadata={"reasoning_effort": effort, "session": SESSION},
+                         max_output_tokens=BEHIND_TOKENS,
+                         metadata={"reasoning_effort": effort, "session": SESSION, "keeps_limit": "true"},
                          **({"structured_output_schema": schema} if schema else {}))
     if _interrupted:
         raise _Interrupted
     if outcome.status != "success" or outcome.response is None or not outcome.response.text:
         raise RuntimeError("no reply from the model")
+    if outcome.response.finish_reason == "length":
+        raise RuntimeError("the reply was cut at its limit")
     return str(outcome.response.text)
 
 

@@ -153,3 +153,63 @@ def test_the_managed_engine_is_off_until_configured(monkeypatch, tmp_path):
     ("2 pipes at 1,2 bar", "2", "several pipes at 1,2 bar"), ("a wall of 5 mm.", "5 mm", "a wall of several.")])
 def test_a_number_is_not_cut_out_of_a_longer_one(text, cut, sent):
     assert outgoing_query._apply(text, [{"cut": cut, "put": "several"}], "")[0] == sent
+
+
+def test_searches_asked_together_are_checked_one_after_the_other() -> None:
+    import threading
+    import time
+
+    at_once: list[int] = []
+    running = threading.Semaphore(8)
+
+    def runner(**_request: object) -> SimpleNamespace:
+        running.acquire()
+        at_once.append(8 - running._value)
+        time.sleep(0.05)
+        running.release()
+        return SimpleNamespace(response=SimpleNamespace(text='{"changes": []}'))
+
+    found: list[object] = []
+    asked = [threading.Thread(target=lambda name=name: found.append(outgoing_query.prepare_outgoing_question(name, None, runner=runner).text))
+             for name in ("pump choice", "wave loads", "fouling")]
+    for thread in asked:
+        thread.start()
+    for thread in asked:
+        thread.join(5)
+    assert sorted(map(str, found)) == ["fouling", "pump choice", "wave loads"] and at_once == [1, 1, 1]
+
+
+def test_an_ordinary_query_leaves_whole_whatever_the_model_proposes_to_cut(monkeypatch) -> None:
+    seen: list[dict] = []
+
+    def answers(tells: bool):
+        def run(**request):
+            seen.append(request)
+            return SimpleNamespace(response=SimpleNamespace(text=json.dumps(
+                {"tells_the_design": tells, "changes": [{"cut": "EPDM vs NBR seal lifetime", "put": ""}]})))
+        return run
+
+    kept = prepare_outgoing_query("EPDM vs NBR seal lifetime", "w", runner=answers(False))
+    assert kept.text == "EPDM vs NBR seal lifetime" and not kept.removed
+    assert list(seen[0]["structured_output_schema"]["properties"]) == ["tells_the_design", "changes"]  # decided first
+
+    monkeypatch.setattr(outgoing_query, "run_ai_task", answers(True))
+    monkeypatch.setattr(mcp_server, "managed_search", lambda *_a: pytest.fail("a private query left"))
+    refused = mcp_server.execute_web_search("EPDM vs NBR seal lifetime", workspace_id="w")
+    assert refused["error"] == f"search_guard_blocked:{outgoing_query.NOTHING_LEFT}"  # and not "it did not answer"
+
+
+def test_a_number_of_the_project_never_leaves_as_it_is_even_if_the_model_calls_the_query_ordinary(monkeypatch) -> None:
+    monkeypatch.setattr(outgoing_query, "project_sheet", lambda _workspace: "Zephyr runs at 4,2 L/min and 1.3 bar.")
+
+    def ordinary(**_request):
+        return SimpleNamespace(response=SimpleNamespace(text='{"tells_the_design": false, "changes": []}'))
+
+    sent = prepare_outgoing_query("peristaltic pump 4.2 L/min 1.3 bar", "w", runner=ordinary)
+    assert sent.text == "peristaltic pump 2-8 L/min 0.7-3 bar" and sent.removed
+    assert prepare_outgoing_query("peristaltic pump 9 L/min", "w", runner=ordinary).text == "peristaltic pump 9 L/min"
+
+
+def test_an_outside_adviser_is_not_told_that_the_query_was_all_private() -> None:
+    told = mcp_server._told({"error": f"search_guard_blocked:{outgoing_query.NOTHING_LEFT}", "message": outgoing_query.NOTHING_LEFT_MESSAGE})
+    assert outgoing_query.NOTHING_LEFT not in told and "project" not in told and outgoing_query.NOT_CHECKED in told

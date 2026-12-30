@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -12,14 +11,10 @@ from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCal
 from app.modules.workspace_actions import service as wa_service
 from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
 
-_ROADMAP_LIMIT = 50
-_REMINDER_LIMIT = 50
 _REMINDER_HORIZON_DAYS = 30
-_DECISION_LIMIT = 100
-_MAX_READ_PAYLOAD_CHARS = 56_000
 
 _DEVELOPMENT_OPS = frozenset({"add_roadmap_item", "add_reminder"})
-_DECISION_OPS = frozenset({"record_decision", "set_decision_state", "record_value", "open_question", "close_question"})
+_DECISION_OPS = frozenset({"record_decision", "set_decision_state", "record_value", "open_question", "close_question", "set_requirement"})
 
 
 def _outside(grant: CapabilityGrantRef | None) -> bool:
@@ -75,9 +70,8 @@ def dispatch_records_read_tool(
                      must_finish_before ASC,
                      created_at ASC,
                      id ASC
-            LIMIT ?
             """,
-            (workspace_id, _ROADMAP_LIMIT),
+            (workspace_id,),
         ).fetchall()
         roadmap_items = [_compact_record(dict(row)) for row in roadmap_rows]
 
@@ -101,7 +95,7 @@ def dispatch_records_read_tool(
                 upcoming_reminders.append((start_dt, str(row["id"]), _compact_record(item)))
         upcoming_reminders.sort(key=lambda entry: (entry[0], entry[1]))
         reminders_total = len(upcoming_reminders)
-        reminders = [entry[2] for entry in upcoming_reminders[:_REMINDER_LIMIT]]
+        reminders = [entry[2] for entry in upcoming_reminders]
 
         decisions_total_row = connection.execute(
             """
@@ -120,9 +114,8 @@ def dispatch_records_read_tool(
             FROM decisions
             WHERE workspace_id = ? AND COALESCE(basis_lifecycle_state, 'active') = 'active'
             ORDER BY updated_at DESC, id ASC
-            LIMIT ?
             """,
-            (workspace_id, _DECISION_LIMIT),
+            (workspace_id,),
         ).fetchall()
         decisions = [_compact_record(dict(row)) for row in decision_rows]
 
@@ -136,35 +129,16 @@ def dispatch_records_read_tool(
 
     # Decisions are the project's own words, like the project sheet: a route outside this computer never reads them.
     values_total, questions_total, withheld = len(values), len(questions), ""
-    values, questions = values[:_DECISION_LIMIT], questions[:_DECISION_LIMIT]
     if _outside(grant):
         withheld = (f" {decisions_total} decisions exist but are only read by a model on this computer, "
                     f"like {values_total} values and {questions_total} open questions.")
         decisions, values, questions = [], [], []
 
-    lists = {"roadmap_items": (roadmap_items, roadmap_total, _ROADMAP_LIMIT), "reminders": (reminders, reminders_total, _REMINDER_LIMIT),
-             "decisions": (decisions, decisions_total, _DECISION_LIMIT), "values": (values, values_total, _DECISION_LIMIT),
-             "open_questions": (questions, questions_total, _DECISION_LIMIT)}
-    cut = {name for name, (_items, total, limit) in lists.items() if total > limit}
-
-    def _build_payload() -> dict[str, Any]:
-        notice = (
-            "One or more lists were truncated beyond the read bound (roadmap 50, reminders 50, the others 100); "
-            "a missing item may lie beyond the bound."
-            if cut
-            else "All matching records returned within bounds."
-        )
-        return {"notice": notice + withheld, **{name: {"items": items, "total": total, "truncated": name in cut}
-                                     for name, (items, total, _limit) in lists.items()}}
-
-    payload = _build_payload()
-    while len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False)) > _MAX_READ_PAYLOAD_CHARS:
-        name = max(lists, key=lambda key: len(lists[key][0]))
-        if not lists[name][0]:
-            break
-        lists[name][0].pop()
-        cut.add(name)
-        payload = _build_payload()
+    lists = {"roadmap_items": (roadmap_items, roadmap_total), "reminders": (reminders, reminders_total),
+             "decisions": (decisions, decisions_total), "values": (values, values_total),
+             "open_questions": (questions, questions_total)}
+    payload = {"notice": "All matching records are returned." + withheld,
+               **{name: {"items": items, "total": total} for name, (items, total) in lists.items()}}
     return payload, error
 
 

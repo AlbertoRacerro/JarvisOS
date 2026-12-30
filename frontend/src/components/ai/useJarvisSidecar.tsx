@@ -43,6 +43,8 @@ import {
   type NumberProvenanceEntry,
   type ConsultBlock
 } from "../../api/threads";
+import { RunningAnswer } from "./RunningAnswer";
+import { commandOf, matchingCommands, type SlashCommand } from "./slashCommands";
 import { answerNow, sendNote, stopThread, type ActiveModel, type Effort, type Thinking } from "../../api/chatTools";
 import {
   activateLocalModel,
@@ -143,7 +145,6 @@ type PendingSubmit = Readonly<{
   extras?: BubuExtras;
   roleId?: string | null;
   sheldonMode?: boolean;
-  bypassFileConfirm?: boolean;
   effort: Effort | null;
   files: { name: string; text: string }[];
   kept: string[];
@@ -159,7 +160,6 @@ type InFlight = Readonly<{
   startedAt: number;
   roleId?: string | null;
   sheldonMode?: boolean;
-  bypassFileConfirm?: boolean;
 }>;
 
 function selectionIdentity(selection: StageSelection | null): string {
@@ -230,7 +230,7 @@ function relativeTime(iso: string): string {
 
 function outcomeNotice(interaction: ThreadInteraction): string | null {
   if (interaction.terminal_reason === "stopped_by_user") return "Hai fermato questa risposta.";
-  if (interaction.terminal_reason === "server_restarted") return "JarvisOS si è riavviato durante la risposta. Rimandala.";
+  if (interaction.terminal_reason === "server_restarted") return "JarvisOS si è riavviato durante la risposta. Scrivi «continua»: riparte da quello che aveva già letto.";
   if (interaction.flow_state === "partial_terminal") {
     return interaction.terminal_reason === "output_length_limit" || interaction.terminal_reason === "length"
       ? "La risposta si è fermata al limite di lunghezza. Puoi farla continuare."
@@ -332,22 +332,6 @@ function openedFor(id: string): string[] {
 
 const ASK_BEFORE_CHANGES_KEY = "jarvis.chat.askBeforeChanges";
 
-function readAskBeforeChanges(): boolean {
-  try {
-    return window.localStorage.getItem(ASK_BEFORE_CHANGES_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function storeAskBeforeChanges(value: boolean): void {
-  try {
-    window.localStorage.setItem(ASK_BEFORE_CHANGES_KEY, value ? "1" : "0");
-  } catch {
-    // The choice then lasts as long as the page.
-  }
-}
-
 export function useJarvisSidecar(
   workspaceId: string | null,
   routeId: string,
@@ -367,7 +351,6 @@ export function useJarvisSidecar(
   const [hermesRoles, setHermesRoles] = useState<HermesRoleOption[]>(DEFAULT_ROLES);
   const [selectedRoleId, setSelectedRoleId] = useState<string>("isaac");
   const [sheldonMode, setSheldonMode] = useState<boolean>(false);
-  const [bypassFileConfirm, setBypassFileConfirm] = useState<boolean>(() => !readAskBeforeChanges());
   const [processSurface, setProcessSurface] = useState<ProcessSurface>(() => currentProcessSurface());
   const [surfaceBrief, setSurfaceBrief] = useState<Awaited<ReturnType<typeof getSurfaceBrief>> | null>(null);
   const guidedTourActive = useGuidedTourActive();
@@ -950,11 +933,24 @@ export function useJarvisSidecar(
     try { window.localStorage.setItem(RESPONDER_STORAGE_KEY, next); } catch { /* preference only */ }
   };
 
+  const runCommand = (command: SlashCommand) => {
+    if (command.acts === "new") selectThread(null);
+    else if (command.acts === "stop") void stopAnswer();
+    else if (command.acts === "answer") void answerWithWhatYouHave();
+  };
+  const pickCommand = (command: SlashCommand) => {
+    if (command.acts === "message") { setPrompt(`${command.name} `); promptRef.current?.focus(); return; }
+    setPrompt("");
+    runCommand(command);
+  };
   const submit = async (event?: FormEvent, afterThisAnswer = false) => {
     event?.preventDefault();
     if (composerTarget === "relay") { await sendRelay(); return; }
     const text = prompt.trim();
     if (!text || attachments.busy) return;
+    const command = commandOf(text);
+    if (command && command.acts !== "message") { setPrompt(""); runCommand(command); return; }
+    if (command) afterThisAnswer = true; // a summary cannot be a note to the answer it would summarise
     // The same message while its new conversation is being created: a second press of Enter, not a second message.
     if (submitting && inFlight?.threadId === null && inFlight.requestId === null && inFlight.prompt.startsWith(text)) return;
     if ((submitting || detailRunning) && workspaceId) {
@@ -1040,7 +1036,6 @@ export function useJarvisSidecar(
       && pending.routeClass === routeClass
       && pending.roleId === (isAgent ? selectedRoleId : undefined)
       && pending.sheldonMode === (isAgent && selectedRoleId === "isaac" ? sheldonMode : false)
-      && Boolean(pending.bypassFileConfirm) === bypassFileConfirm
       && pending.attachmentKey === attachmentKey
       && JSON.stringify(pending.surfaceContext) === JSON.stringify(sharedPage)
       && pending.knowledgeContext?.context_digest === activeKnowledge?.context_digest;
@@ -1074,8 +1069,7 @@ export function useJarvisSidecar(
           kept: sentKept,
           attachmentKey,
           roleId: isAgent ? selectedRoleId : undefined,
-          sheldonMode: isAgent && selectedRoleId === "isaac" ? sheldonMode : false,
-          bypassFileConfirm
+          sheldonMode: isAgent && selectedRoleId === "isaac" ? sheldonMode : false
         };
     setPending(captured);
     setInFlight({ workspaceId, threadId, requestId: captured.requestId, prompt: text, routeClass, startedAt: Date.now(), roleId: captured.roleId, sheldonMode: captured.sheldonMode });
@@ -1099,8 +1093,7 @@ export function useJarvisSidecar(
           ui_context: captured.extras?.ui_context, images: captured.extras?.images,
           files: captured.files, effort: captured.effort, kept: captured.kept,
           roleId: captured.roleId ?? undefined,
-          sheldonMode: captured.sheldonMode ?? false,
-          bypassFileConfirm: captured.bypassFileConfirm ?? false
+          sheldonMode: captured.sheldonMode ?? false
         }
       );
       if (workspaceOwner.current !== workspaceToken) return true;
@@ -1232,7 +1225,6 @@ export function useJarvisSidecar(
       && pending.routeClass === routeClass
       && pending.roleId === (isAgent ? selectedRoleId : undefined)
       && pending.sheldonMode === (isAgent && selectedRoleId === "isaac" ? sheldonMode : false)
-      && Boolean(pending.bypassFileConfirm) === bypassFileConfirm
       && JSON.stringify(pending.surfaceContext) === (pageShared ? surfaceContextKey : "null")
       && pending.knowledgeContext?.context_digest === activeKnowledge?.context_digest
       && (!contextEnabled || pending.expectedDigest)
@@ -1591,15 +1583,9 @@ export function useJarvisSidecar(
           {running
             ? (
               <>
-                <p className="jarvis-working"><span className="jarvis-working__dots" aria-hidden="true"><i /><i /><i /></span>{(interaction.activity === "Sage sta ragionando in locale" || interaction.consult_blocks?.some(b => b.state === "approved" && b.model_id === "sage")) ? "Sage sta ragionando in locale" : (interaction.activity ?? "Sta pensando…")} · {Math.max(0, Math.floor((now - Date.parse(interaction.created_at)) / 1000))}s</p>
-                {viaAgent ? <ThinkingBox thinking={live?.interactionId === interaction.id ? live.thinking : null} effort={live?.effort} running /> : null}
-                {viaAgent ? <p className="jarvis-working__live"><LiveTokens live={live} />{live?.engine ? <button type="button" className="jarvis-link-button" title="Smetti di ragionare e rispondi con quello che hai" onClick={() => void answerWithWhatYouHave()}>Rispondi adesso</button> : null}</p> : null}
-                {hasProgress && (
-                  <div className="jarvis-live-progress" data-testid="jarvis-live-progress">
-                    {renderTurnPlan(interaction.turn_plan)}
-                    {renderLiveSteps(interaction.live_steps)}
-                  </div>
-                )}
+                <RunningAnswer activity={(interaction.activity === "Sage sta ragionando in locale" || interaction.consult_blocks?.some(b => b.state === "approved" && b.model_id === "sage")) ? "Sage sta ragionando in locale" : (interaction.activity ?? "Sta pensando…")}
+                  seconds={(now - Date.parse(interaction.created_at)) / 1000} live={live} effort={live?.effort} steps={interaction.live_steps}
+                  thinking={live?.interactionId === interaction.id ? live.thinking : null} onAnswerNow={viaAgent ? () => void answerWithWhatYouHave() : undefined} />
               </>
             )
             : <ThinkingBox thinking={reasoned.current.get(interaction.id)} running={false} />}
@@ -1612,7 +1598,7 @@ export function useJarvisSidecar(
                   () => { if (selectedThreadId) loadDetail(selectedThreadId, true); }
                 )
               : null}
-          <WorkspaceActionCards actions={interaction.actions ?? []} onApply={applyAction} onDismiss={dismissAction} onUndo={undoAction}
+          <WorkspaceActionCards actions={(interaction.actions ?? []).filter((action) => !running || action.state === "proposed")} onApply={applyAction} onDismiss={dismissAction} onUndo={undoAction}
             technicalDetails={interaction.technical_details}
             technicalInfo={unsafeAssistantText ? interaction.assistant_text : undefined} />
           {running ? null : interaction.number_check ? <NumberCheckNote check={interaction.number_check} /> : renderNumberProvenance(interaction.number_provenance)}
@@ -1736,8 +1722,7 @@ export function useJarvisSidecar(
         <li className="jarvis-turn" key="in-flight">
           <div className="jarvis-bubble jarvis-bubble--jarvis is-working">
             <div className="jarvis-bubble__meta"><span className="jarvis-bubble__author">{optimisticAuthor}</span><span>sta lavorando…</span></div>
-            <p className="jarvis-working"><span className="jarvis-working__dots" aria-hidden="true"><i /><i /><i /></span>{workingLabel(inFlight.startedAt, inFlight.routeClass)}</p>
-            <p className="jarvis-working__live"><LiveTokens live={live} /></p>
+            <RunningAnswer activity={workingLabel(inFlight.startedAt, inFlight.routeClass)} seconds={(now - inFlight.startedAt) / 1000} live={live} />
             {hermesCold ? <p className="jarvis-bubble__notice">Il primo messaggio avvia l'agente; poi risponde prima.</p> : null}
           </div>
         </li>
@@ -1770,6 +1755,8 @@ export function useJarvisSidecar(
       {composerTarget === "jarvis" && roleUnavailableReason ? <p className="jarvis-sidecar__error jarvis-role-unavailable" role="alert">{roleUnavailableReason}</p> : null}
       <div className="jarvis-sidecar__input">
         <AttachmentChips attachments={attachments} warning={attachmentWarning} />
+        {composerTarget === "jarvis" && isAgent && matchingCommands(prompt).length ? <ul className="jarvis-commands" aria-label="Comandi">{matchingCommands(prompt).map((command) =>
+          <li key={command.name}><button type="button" onClick={() => pickCommand(command)}><strong>{command.name}</strong><span>{command.help}</span></button></li>)}</ul> : null}
         <textarea id="jarvis-prompt" aria-label={composerTarget === "relay" ? "Task for the Relay agent" : "Message"} value={prompt} ref={promptRef} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); attachments.add(event.clipboardData.files); } }} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={MAX_PROMPT_CHARS} rows={Math.min(8, Math.max(2, prompt.split("\n").length))} disabled={!workspaceId} placeholder={composerTarget === "relay" ? "Task for the Relay agent…" : dictation.interim || (runningHere ? "Scrivi il prossimo messaggio…" : "Chiedi a Jarvis…")} />
         <div className="jarvis-sidecar__tools">
           {composerTarget === "jarvis" ? <AttachButton attachments={attachments} disabled={!workspaceId} /> : null}
@@ -1801,17 +1788,7 @@ export function useJarvisSidecar(
           />
           Sheldon: cerca i punti deboli
         </label> : null}
-        <label className="jarvis-sidecar__toggle jarvis-bypass-toggle" title="Spento: Jarvis modifica file e lancia comandi da solo, con Annulla per i file. Chiede sempre prima di usare internet da un comando e di cancellare senza ritorno.">
-          <input
-            type="checkbox"
-            checked={!bypassFileConfirm}
-            onChange={e => { setBypassFileConfirm(!e.target.checked); storeAskBeforeChanges(e.target.checked); }}
-            disabled={submitting}
-          />
-          Chiedi prima di modificare
-        </label>
           </div></details> : null}
-          {composerTarget === "jarvis" && isAgent && !bypassFileConfirm ? <span className="jarvis-bypass-badge" title="Le modifiche aspettano il tuo clic">Chiede prima</span> : null}
           {composerTarget === "jarvis" && isAgent && activeModel?.default_effort ? <EffortControl value={effort} onChange={(next) => { setEffort(next); storeEffort(next); }} /> : null}
           {dictation.interim || dictation.error ? <span className={`jarvis-sidecar__dictation${dictation.error ? " is-error" : ""}`} role={dictation.listening ? undefined : "status"}>{dictation.interim || dictation.error}</span> : null}
           <span className="jarvis-sidecar__tools-gap" />

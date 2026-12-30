@@ -19,6 +19,8 @@ _running: dict[str, RunningRequest] = {}
 _turns: dict[str, tuple[str, list[RunningRequest]]] = {}  # each conversation's latest turn and its steps
 _KEPT_TURNS = 8
 _efforts: dict[str, tuple[str, str]] = {}  # the level the model chose for that turn
+_steps: dict[str, str] = {}  # what the latest tools were asked, for who is watching: a private chat never stores it
+_KEPT_STEPS = 400
 _guard = threading.Lock()
 
 
@@ -38,6 +40,9 @@ class RunningRequest:
     def __init__(self, session: str) -> None:
         self.session = session
         self.aborted = False
+        self.concluding = False  # the user wants the answer from what was thought so far
+        self.thinks_at_most: int | None = None
+        self.concluded = False  # once only: what follows is the answer
         self.connection: socket.socket | None = None
         self.thinking: list[str] = []
         self.pieces = 0
@@ -45,6 +50,8 @@ class RunningRequest:
 
     def __enter__(self) -> RunningRequest:
         with _guard:
+            if self.aborted:  # stopped between its two requests: the second is not made
+                raise ConnectionAbortedError("stopped")
             before = _running.get(self.session)
             if before is not None and before is not self:
                 # A conversation asks one thing at a time: nobody is waiting for the older answer any more.
@@ -72,8 +79,11 @@ class RunningRequest:
                 if self.aborted:  # stopped while it was connecting
                     self.hang_up()
 
-    def read(self, received: Iterable[bytes]) -> dict[str, Any]:
-        """Collect a streamed answer into the shape of a whole one, keeping the reasoning readable meanwhile."""
+    def read(self, received: Iterable[bytes]) -> dict[str, Any] | None:
+        """Collect a streamed answer into the shape of a whole one, keeping the reasoning readable meanwhile.
+
+        None: it was asked to conclude while it was still thinking; what it thought is in `thinking`.
+        """
         body: dict[str, Any] = {}
         message: dict[str, Any]
         content: list[str] = []
@@ -112,6 +122,10 @@ class RunningRequest:
                     self.pieces += 1
                     self.first_piece_at = self.first_piece_at or time.monotonic()
                 finish = choice.get("finish_reason") or finish
+            if self.thinking and not (self.concluded or finish or calls or "".join(content).strip()) and (
+                    self.concluding or (self.thinks_at_most is not None and self.pieces >= self.thinks_at_most)):
+                self.concluded = True
+                return None
         raise ValueError("the model server stopped before the end of the answer")
 
     def hang_up(self) -> None:
@@ -150,6 +164,16 @@ def abort_request(session: str) -> bool:
     return True
 
 
+def conclude(session: str) -> bool:
+    """The request being written stops thinking and goes on to its answer."""
+    with _guard:
+        request = _running.get(session)
+        if request is None:
+            return False
+        request.concluding = True
+    return True
+
+
 def begin_turn(session: str, turn_id: str) -> None:
     """A new question: the reasoning of the previous one is no longer the live one."""
     with _guard:
@@ -161,6 +185,20 @@ def begin_turn(session: str, turn_id: str) -> None:
             oldest = next(iter(_turns))
             del _turns[oldest]
             _efforts.pop(oldest, None)
+
+
+def note_step(call_id: str, arguments: dict[str, Any]) -> None:
+    told = next((str(arguments[key]) for key in ("command", "path", "query", "url", "question", "code", "op")
+                 if arguments.get(key)), "")
+    with _guard:
+        _steps[call_id] = " ".join(told.split())[:200]
+        while len(_steps) > _KEPT_STEPS:
+            del _steps[next(iter(_steps))]
+
+
+def step_detail(call_id: str) -> str | None:
+    with _guard:
+        return _steps.get(call_id) or None
 
 
 def note_effort(session: str, turn_id: str, effort: str) -> None:
@@ -301,4 +339,5 @@ def engine_usage(session: str | None = None) -> EngineUsageRead | None:
 
 def answer_now(thread_id: str) -> bool:
     """End the running reply's reasoning so the model answers with what it has."""
-    return live_requests.answer_now(chat_session(thread_id))
+    session = chat_session(thread_id)
+    return live_requests.answer_now(session) or conclude(session)  # not every model server can do it by itself

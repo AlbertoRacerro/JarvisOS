@@ -36,11 +36,14 @@ from app.modules.agents.hermes.ip_boundary import (
     check_sensitivity_floor,
     sanitize_text,
 )
+from app.modules.agents.hermes.page_math import MathBuilder, mathml_text, plain_tag, tex_of_article, tex_text
+from app.modules.agents.hermes.refusals import note_kept_in
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 
-MAX_URL_LENGTH = 1024
-MAX_SEARCH_TERM_LENGTH = 160
-MAX_TEXT_CHARS = 40_000  # one reading; the page goes on from next_start
+MAX_URL_LENGTH = 4096
+MAX_SEARCH_TERM_LENGTH = 1000
+PASSAGE_CHARS = 1_000  # a page asked for something: the pieces it is looked for in, and how many come back
+MAX_PASSAGES = 10
 MAX_STDOUT_BYTES = 2 * 1024 * 1024  # 2 MB cap
 CHROMIUM_TIMEOUT_SECONDS = 20.0
 
@@ -79,8 +82,17 @@ _CHALLENGE_TEXT_PATTERNS = (
 )
 
 
+_MATH_COPY_CLASSES = frozenset({"katex-html", "mathjax_preview", "mathjax", "mathjax_display", "mathjax_svg",
+                                "mathjax_chtml", "mjx-math"})  # the drawn copy of a formula that is also given as text
+_VOID_TAGS = frozenset({"img", "br", "hr", "input", "meta", "link", "wbr", "source", "area", "col"})
+_MATH_IMAGE_HINTS = ("math", "tex", "latex", "formula", "equation")
+
+
 class _DOMTextExtractor(HTMLParser):
-    """Clean plain-text extractor that strips scripts, styles, svg, and boilerplate chrome."""
+    """Clean plain-text extractor that strips scripts, styles, svg, and boilerplate chrome.
+
+    Formulas stay readable: TeX from the page when it is there, else MathML written out in one line.
+    """
 
     def __init__(self) -> None:
         super().__init__()
@@ -93,9 +105,63 @@ class _DOMTextExtractor(HTMLParser):
         self.in_title = False
         self.title_parts: list[str] = []
         self.text_parts: list[str] = []
+        self.math: MathBuilder | None = None
+        self.skip_tag = ""
+        self.skip_depth = 0
+        self.tex_script = False
+        self.tex_parts: list[str] = []
+        self.last_formula = ""
+        self.space_after = False
+        self.drawn_at = -1  # where a formula given as MathML stands: the TeX of the same one, if it follows, takes its place
+
+    def _formula(self, text: str) -> None:
+        text = " ".join(text.split())
+        if not text:
+            return
+        if self.text_parts and not self.text_parts[-1][-1:].isspace() and self.text_parts[-1][-1:] != "(":
+            self.text_parts.append(" ")
+        self.text_parts.append(text)
+        self.last_formula = text
+        self.space_after = True
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        t = tag.lower()
+        t = plain_tag(tag)
+        values = {name.lower(): value or "" for name, value in attrs}
+        if self.math is not None:
+            self.math.start(t, values)
+            return
+        if self.skip_depth:
+            if t == self.skip_tag:
+                self.skip_depth += 1
+            return
+        if self.in_ignored == 0:
+            if t == "math":
+                self.math = MathBuilder(values)
+                return
+            if values.get("data-latex", "").strip():
+                self._formula(tex_text(values["data-latex"]))
+                if t not in _VOID_TAGS:
+                    self.skip_tag, self.skip_depth = t, 1
+                return
+            if drawn := mathml_text(values.get("data-mathml", "")):
+                self._formula(drawn)
+                self.drawn_at = len(self.text_parts)
+                self.skip_tag, self.skip_depth = t, 1
+                return
+            classes = set(values.get("class", "").lower().split())
+            if classes & _MATH_COPY_CLASSES and t not in _VOID_TAGS:
+                self.skip_tag, self.skip_depth = t, 1
+                return
+            if t == "img":
+                alt = values.get("alt", "").strip()
+                hint = (values.get("class", "") + " " + values.get("src", "")).lower()
+                if alt and (any(word in hint for word in _MATH_IMAGE_HINTS) or alt.startswith("{\\displaystyle")):
+                    if tex_text(alt) != self.last_formula or not self.space_after:
+                        self._formula(tex_text(alt))
+                return
+        if (t == "tex-math" or t == "script" and values.get("type", "").lower().startswith("math/tex")) and self.in_ignored == 0:
+            self.tex_script = True
+            self.tex_parts = []
         if t in self.ignored_tags:
             self.in_ignored += 1
         elif t == "title":
@@ -104,7 +170,23 @@ class _DOMTextExtractor(HTMLParser):
             self.text_parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
-        t = tag.lower()
+        t = plain_tag(tag)
+        if self.math is not None:
+            if self.math.end(t):
+                self._formula(self.math.result())
+                self.drawn_at = len(self.text_parts)
+                self.math = None
+            return
+        if self.skip_depth:
+            if t == self.skip_tag:
+                self.skip_depth -= 1
+            return
+        if t in ("script", "tex-math") and self.tex_script:
+            self.tex_script = False
+            tex = tex_of_article("".join(self.tex_parts))
+            if tex and self.drawn_at >= 0 and not "".join(self.text_parts[self.drawn_at:]).strip():
+                del self.text_parts[self.drawn_at - 1:]
+            self._formula(tex)
         if t in self.ignored_tags:
             self.in_ignored = max(0, self.in_ignored - 1)
         elif t == "title":
@@ -113,11 +195,23 @@ class _DOMTextExtractor(HTMLParser):
             self.text_parts.append("\n")
 
     def handle_data(self, data: str) -> None:
+        if self.math is not None:
+            self.math.data(data)
+            return
+        if self.skip_depth:
+            return
+        if self.tex_script:
+            self.tex_parts.append(data)
+            return
         if self.in_ignored > 0:
             return
         if self.in_title:
             self.title_parts.append(data)
         else:
+            if self.space_after and data.strip():
+                self.space_after = False
+                if data[:1] not in " \t\r\n.,;:)]!?%":
+                    self.text_parts.append(" ")
             self.text_parts.append(data)
 
 
@@ -637,14 +731,21 @@ def find_chromium_binary() -> str | None:
     return valid[0]
 
 
+def _passages(text: str, term: str) -> str:
+    """The stretches of a page that hold most of the words looked for, in page order; empty when none does."""
+    words = {word for word in re.findall(r"\w[\w.\-]*\w", term.lower()) if len(word) > 2}
+    pieces = [text[at:at + PASSAGE_CHARS] for at in range(0, len(text), PASSAGE_CHARS)]
+    found = [sum(word in piece.lower() for word in words) for piece in pieces]
+    best = sorted((at for at in range(len(pieces)) if found[at]), key=lambda at: (-found[at], at))[:MAX_PASSAGES]
+    return "\n\n[...]\n\n".join(pieces[at] for at in sorted(best))
+
+
 def _process_text_and_search_term(
-    text: str, search_term: str | None, max_chars: int = MAX_TEXT_CHARS
+    text: str, search_term: str | None
 ) -> tuple[str, bool]:
-    """Window plain text around search_term if provided, bounded to max_chars."""
+    """The whole text, or, when the model asked for a search_term, the passages around it."""
     if not search_term or not search_term.strip():
-        if len(text) <= max_chars:
-            return text, False
-        return text[:max_chars], True
+        return text, False
 
     term = search_term.strip()
     term_lower = term.lower()
@@ -659,11 +760,11 @@ def _process_text_and_search_term(
         matches.append(idx)
         pos = idx + len(term_lower)
 
+    passages = "" if matches else _passages(text, term)
+    if passages:
+        return passages, len(passages) < len(text)
     if not matches:
-        # Search term not present; return top of page bounded to max_chars
-        if len(text) <= max_chars:
-            return text, False
-        return text[:max_chars], True
+        return text, False  # none of its words is there: the page, whole
 
     window_margin = 500
     intervals: list[tuple[int, int]] = []
@@ -691,9 +792,6 @@ def _process_text_and_search_term(
         parts.append(f"{prefix}{part}{suffix}")
 
     excerpt = "\n\n[...]\n\n".join(parts)
-    if len(excerpt) > max_chars:
-        return excerpt[:max_chars], True
-
     is_truncated = len(excerpt) < len(text)
     return excerpt, is_truncated
 
@@ -701,7 +799,7 @@ def _process_text_and_search_term(
 def _pdf_text(url: str, folder: str, dns_resolver: Callable[[str], list[str]]) -> str | None:
     """The words of a catalogue or datasheet, page by page; None when it is not a PDF that can be read."""
     from app.modules.agents.hermes.paper_pdf_tool import download_pdf
-    from app.modules.memory.pdf_text import PdfTextError, read_pdf_pages
+    from app.modules.memory.pdf_text import SCRAMBLED_FORMULAS, PdfTextError, read_pdf_pages, scrambled_formulas
 
     target = Path(folder) / "document.pdf"
     try:
@@ -710,7 +808,48 @@ def _pdf_text(url: str, folder: str, dns_resolver: Callable[[str], list[str]]) -
         pages = read_pdf_pages(target)
     except (PdfTextError, ValueError, http.client.HTTPException):
         return None
-    return "\n\n".join(f"[page {number}]\n{text.strip()}" for number, text in enumerate(pages, 1) if text.strip()) or None
+    return "\n\n".join(
+        f"[page {number}]\n{text.strip()}" + (f"\n[{SCRAMBLED_FORMULAS}]" if scrambled_formulas(text) else "")
+        for number, text in enumerate(pages, 1) if text.strip()) or None
+
+
+def _open_article(url: str, folder: str, dns_resolver: Callable[[str], list[str]]) -> tuple[str, str] | None:
+    """Title and words of an article deposited in PubMed Central, from the service made for programs: its own pages
+    answer them with a captcha. None when the address is no such article, or it is not open there."""
+    from app.modules.agents.hermes.paper_pdf_tool import download_pdf
+    from app.modules.agents.hermes.private_reads import article_number
+
+    number = article_number(url)
+    if number is None:
+        return None
+    target = Path(folder) / "article.xml"
+    source = f"https://www.ebi.ac.uk/europepmc/webservices/rest/PMC{number}/fullTextXML"
+    # It answers in a second or hangs: asking again soon is quicker than waiting.
+    if not any(download_pdf(source, target, dns_resolver=dns_resolver, timeout=6.0,
+                            starts_with=(b"<!DOCTYPE article", b"<article", b"<?xml"))[0] for _attempt in range(3)):
+        return None
+    text = target.read_text(encoding="utf-8", errors="replace")
+    found = re.search(r"<article-title[^>]*>(.*?)</article-title>", text, re.S)
+    body = re.sub(r"<(/?)(?:title|label|caption|abstract|sec|td|th|ref)\b[^>]*>", r"<\1p>", text[found.end():] if found else text)
+    return _extract_dom_text(found[1])[1] if found else "", _extract_dom_text(body)[1]
+
+
+_ARXIV_PDF = re.compile(r"^https://(?:www\.|export\.)?arxiv\.org/pdf/([\w.\-/]+?)(?:\.pdf)?/?$", re.I)
+
+
+def _arxiv_article(url: str, folder: str, dns_resolver: Callable[[str], list[str]]) -> tuple[str, str] | None:
+    """Title and words of an arXiv paper from its web version, which keeps the formulas a PDF loses; None when it has none."""
+    from app.modules.agents.hermes.paper_pdf_tool import download_pdf
+
+    named = _ARXIV_PDF.match(url)
+    if named is None:
+        return None
+    target = Path(folder) / "article.html"
+    if not download_pdf(f"https://arxiv.org/html/{named[1]}", target, dns_resolver=dns_resolver,
+                        starts_with=(b"<!DOCTYPE html", b"<!doctype html", b"<html"))[0]:
+        return None
+    title, text = _extract_dom_text(target.read_text(encoding="utf-8", errors="replace"))
+    return (title, text) if text else None
 
 
 def execute_browser_page_read(
@@ -754,7 +893,7 @@ def execute_browser_page_read(
         return {"error": "invalid_url", "status": "error"}
 
     hostname = parsed.hostname
-    if not hostname or not hostname.strip():
+    if not hostname or not hostname.strip() or len(hostname) > 253 or any(len(part) > 63 for part in hostname.split(".")):
         return {"error": "invalid_url", "status": "error"}
 
     # 3. DNS resolution & IP safety check
@@ -796,10 +935,19 @@ def execute_browser_page_read(
         if len(clean_search_term) > MAX_SEARCH_TERM_LENGTH:
             return {"error": "invalid_arguments", "status": "error"}
 
-    from app.modules.consult.outgoing_query import prepare_outgoing_query, search_words_in
+    from app.modules.consult.outgoing_query import (
+        NOT_CHECKED,
+        NOT_CHECKED_MESSAGE,
+        prepare_outgoing_query,
+        search_words_in,
+    )
 
     asked = search_words_in(url)  # the search box of a site, reached through its address
-    if asked and prepare_outgoing_query(asked, workspace_id).text != " ".join(asked.split()):
+    checked = prepare_outgoing_query(asked, workspace_id) if asked else None
+    if checked is not None and checked.text is None and not checked.removed:
+        return {"error": "egress_blocked_private_content", "status": "error", "reason_code": NOT_CHECKED,
+                "message": NOT_CHECKED_MESSAGE}
+    if checked is not None and checked.text != " ".join(asked.split()):
         return {
             "error": "egress_blocked_private_content",
             "status": "error",
@@ -827,7 +975,8 @@ def execute_browser_page_read(
         if check_sensitivity_floor(variant) in {"S2", "S3", "S4"} or check_sensitivity_floor(norm_variant) in {"S2", "S3", "S4"}:
             return {"error": "egress_blocked_private_content", "status": "error"}
         if packs.mentions_pack_term(variant) or packs.mentions_pack_term(norm_variant):
-            return {"error": "egress_blocked_private_content", "status": "error"}
+            return {"error": "egress_blocked_private_content", "status": "error", "reason_code": "address_names_the_project",
+                    "message": "The address holds a word that belongs to the project and may not leave this computer. Take it out."}
         if blocked_tokens:
             for tok in blocked_tokens:
                 if tok and (tok in variant or tok in norm_variant):
@@ -878,16 +1027,17 @@ def execute_browser_page_read(
     temp_dir = tempfile.mkdtemp(prefix="jarvis_browser_")
     try:
         # Datasheets and catalogues are PDFs, which the browser only shows as a picture.
-        pdf = _pdf_text(clean_url, temp_dir, resolver) if parsed.path.lower().endswith(".pdf") else None
+        article = _open_article(clean_url, temp_dir, resolver) or _arxiv_article(clean_url, temp_dir, resolver)
+        pdf = article[1] if article else _pdf_text(clean_url, temp_dir, resolver) if parsed.path.lower().endswith(".pdf") else None
         if pdf is not None:
             final_text, is_truncated = _process_text_and_search_term(pdf[start:], clean_search_term)
             return {
                 "status": "succeeded",
                 "url": clean_url,
-                "title": urllib.parse.unquote(parsed.path.rsplit("/", 1)[-1]),
+                "title": article[0] if article else urllib.parse.unquote(parsed.path.rsplit("/", 1)[-1]),
                 "text": final_text,
                 "truncated": is_truncated,
-                **({"next_start": start + len(final_text)} if is_truncated and not clean_search_term else {}),
+                **({"page_chars": len(pdf[start:])} if clean_search_term else {}),
                 "observed_at": now_iso,
             }
         argv = [
@@ -910,6 +1060,7 @@ def execute_browser_page_read(
             "--proxy-bypass-list=<-loopback>",
             "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
             f"--user-data-dir={temp_dir}",
+            "--virtual-time-budget=5000",  # the page finishes drawing itself: formulas used to be there only by chance
             "--dump-dom",
             clean_url,
         ]
@@ -973,6 +1124,8 @@ def execute_browser_page_read(
                 "observed_at": now_iso,
             }
 
+        if not clean_text.strip() and (pdf := _pdf_text(clean_url, temp_dir, resolver)):  # a PDF whose address does not say so
+            clean_text = pdf
         if not clean_text.strip() and parsed.path.lower().endswith(".pdf"):
             return {
                 "status": "error",
@@ -982,14 +1135,13 @@ def execute_browser_page_read(
                 "observed_at": now_iso,
             }
         final_text, is_truncated = _process_text_and_search_term(clean_text[start:], clean_search_term)
-        read_to = start + len(final_text)
         return {
             "status": "succeeded",
             "url": clean_url,
             "title": title,
             "text": final_text,
             "truncated": is_truncated,
-            **({"next_start": read_to} if is_truncated and not clean_search_term else {}),
+            **({"page_chars": len(clean_text[start:])} if clean_search_term else {}),
             "observed_at": now_iso,
         }
     finally:
@@ -1062,6 +1214,7 @@ def dispatch_browser_page_tool(
     if result.get("error"):
         err = result["error"]
         if err == "egress_blocked_private_content":
+            note_kept_in(call.call_id, result)
             return None, "egress_pack_blocked"
         if err == "private_ip_refused":
             return None, "private_ip_refused"

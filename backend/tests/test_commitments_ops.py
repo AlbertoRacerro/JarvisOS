@@ -240,7 +240,7 @@ def test_digest_tells_why_the_order_changed(fixture):
     append(control, [{"op": "move", "id": "R-1", "lane": "B", "first": True, "reason": f"Motivo {word}", "ts": c.iso(now)}
                      for word in ("uno", "due", "tre", "quattro")])
     lines = observe.commitments_digest_lines(control, repo, now, {})
-    assert "Ordine dei lavori cambiato anche per altri 2 motivi" in lines
+    assert all(f"Ordine dei lavori cambiato: Motivo {word}" in lines for word in ("uno", "due", "tre", "quattro"))
 
 
 def test_digest_lines_are_plain_and_missing_register_is_quiet(fixture):
@@ -255,3 +255,18 @@ def test_digest_lines_are_plain_and_missing_register_is_quiet(fixture):
     digest = observe.digest_text(snap, since=None, merges=[], register_lines=lines + ["R-123 #45 /home/user/x"])
     assert "*Registro richieste:*" in digest
     assert "R-123" not in digest and "#45" not in digest and "/home/user" not in digest
+
+
+def test_rules_and_waiting_directives_reach_every_copy_named(fixture, monkeypatch):
+    control, repo = fixture
+    copies = [control.parent / "assistant" / "rules.md", control.parent / "other.md"]
+    copies[0].parent.mkdir()
+    c.add_requirement(control, kind="rule", text="Before the copies are asked for", origins=["maintainer"])
+    assert not copies[1].exists()
+    (control / "commitments/rules-copies.txt").write_text("\n".join(map(str, copies)) + "\n/nowhere/at/all.md\n", encoding="utf-8")
+    long = "Everything arrives whole. " * 400
+    added = c.add_requirement(control, kind="rule", text=long.strip(), origins=["maintainer"])
+    first = copies[0].read_text(encoding="utf-8")
+    assert first == copies[1].read_text(encoding="utf-8") and first.startswith("# Rules in force: 2")
+    assert long.strip() in first and first.index("Everything arrives") < first.index("Before the copies")
+    assert first.rstrip().endswith("read the file again in parts.") and added

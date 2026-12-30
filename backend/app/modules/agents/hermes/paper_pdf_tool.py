@@ -33,8 +33,9 @@ from app.modules.agents.hermes.ip_boundary import (
     check_sensitivity_floor,
     sanitize_text,
 )
+from app.modules.agents.hermes.refusals import note_kept_in
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
-from app.modules.memory.pdf_text import PdfTextError, read_pdf_pages
+from app.modules.memory.pdf_text import SCRAMBLED_FORMULAS, PdfTextError, read_pdf_pages, scrambled_formulas
 
 UNPAYWALL_BASE_URL = "https://api.unpaywall.org/v2"
 UNPAYWALL_EMAIL = "hermes@jarvis.local"
@@ -42,11 +43,9 @@ UNPAYWALL_EMAIL = "hermes@jarvis.local"
 MAX_RESPONSE_BYTES = 512 * 1024  # 512 KB
 MAX_PDF_BYTES = 12 * 1024 * 1024  # 12 MB
 MAX_DOWNLOAD_SECONDS = 60.0  # the whole file, however slowly it comes
-MAX_EXTRACTED_CHARS = 40_000  # nine full pages; the rest is read on from next_pages
 MAX_DOI_CHARS = 160
 MAX_SEARCH_TERM_CHARS = 200
-MAX_PAGES_COUNT = 40
-DEFAULT_PAGES = "1-9"
+DEFAULT_PAGES = None  # the whole paper unless the model asks for pages
 MAX_REDIRECTS = 3
 
 DOI_RE = re.compile(r"^10\.\d{4,9}/[^\s<>'\"{}|\\^`]+$")
@@ -302,9 +301,9 @@ def validate_doi(doi: str) -> bool:
 
 
 def parse_pages_range(pages_spec: str | None) -> tuple[int, int] | None:
-    """Parse pages string (e.g. '1-4' or '3') ensuring 1-based, start<=end, and count<=MAX_PAGES_COUNT."""
+    """Parse pages string (e.g. '1-4' or '3') ensuring 1-based, and start<=end."""
     if not pages_spec:
-        return (1, 9)
+        return (1, 100_000)
     spec = pages_spec.strip()
     if "-" in spec:
         parts = spec.split("-", 1)
@@ -313,7 +312,7 @@ def parse_pages_range(pages_spec: str | None) -> tuple[int, int] | None:
             end = int(parts[1].strip())
         except ValueError:
             return None
-        if start < 1 or end < start or (end - start + 1) > MAX_PAGES_COUNT:
+        if start < 1 or end < start:
             return None
         return (start, end)
     else:
@@ -409,6 +408,7 @@ def download_pdf(
     timeout: float = 20.0,
     ssl_context: ssl.SSLContext | None = None,
     connection_factory: Callable[..., Any] | None = None,
+    starts_with: tuple[bytes, ...] = (b"%PDF-",),
 ) -> tuple[bool, str | None, str | None]:
     """Download HTTPS PDF to target_path with safe DNS validation, IP connection pinning, max 3 redirects, magic header check, and byte cap."""
     current_url = url
@@ -501,7 +501,7 @@ def download_pdf(
 
                 with open(target_path, "wb") as out_file:
                     first_chunk = response.read(1024)
-                    if not first_chunk or not first_chunk.startswith(b"%PDF-"):
+                    if not first_chunk or not first_chunk.lstrip().startswith(starts_with):
                         target_path.unlink(missing_ok=True)
                         return False, "not_a_pdf", current_url
                     out_file.write(first_chunk)
@@ -664,7 +664,6 @@ def execute_paper_pdf_read(
             selected_pages = list(range(req_start, req_end + 1))
 
         excerpts: list[dict[str, Any]] = []
-        remaining_chars = MAX_EXTRACTED_CHARS
         next_page = req_end + 1
 
         for p in selected_pages:
@@ -685,15 +684,10 @@ def execute_paper_pdf_read(
             if not text_to_add:
                 continue
 
-            if len(text_to_add) > remaining_chars:
-                if excerpts:  # a page is given whole, in this reading or in the next one
-                    next_page = p
-                    break
-                text_to_add = text_to_add[:remaining_chars] + "..."
             excerpts.append({"page": p, "text": text_to_add})
-            remaining_chars -= len(text_to_add)
 
         ret_pages = [item["page"] for item in excerpts]
+        scrambled = [item["page"] for item in excerpts if scrambled_formulas(all_pages[item["page"] - 1])]
         return {
             "status": "succeeded",
             "doi": cleaned_doi,
@@ -701,6 +695,8 @@ def execute_paper_pdf_read(
             "page_count": total_pages,
             "returned_pages": ret_pages,
             "excerpts": excerpts,
+            **({"formulas_scrambled_on_pages": scrambled, "landing_url": landing_url,
+                "note": f"{SCRAMBLED_FORMULAS} jarvis_browser_page_read on landing_url often gives them whole."} if scrambled else {}),
             **({"next_pages": f"{next_page}-{min(total_pages, next_page + 8)}"} if next_page <= total_pages else {}),
             "observed_at": now_iso,
         }
@@ -770,6 +766,7 @@ def dispatch_paper_pdf_tool(
     )
     if result.get("error"):
         if result["error"] == "egress_blocked_private_content":
+            note_kept_in(call.call_id, result)
             return None, "egress_pack_blocked"
         if result["error"] in {"invalid_doi", "invalid_pages"}:
             return None, "invalid_arguments"

@@ -105,7 +105,6 @@ def test_screening_precedes_slice_and_search(tmp_path: Path) -> None:
 @pytest.mark.parametrize("args", [
     {"op": "list", "path": "/"}, {"op": "list", "path": "work/../"}, {"op": "list", "path": "work\\x"},
     {"op": "read", "path": "work/file.txt", "max_lines": True},
-    {"op": "read", "path": "work/file.txt", "offset": -1},
     {"op": "list", "scope": "public"}, {"op": "search", "query": ""}, {"op": "write"},
 ])
 def test_bad_calls(tmp_path: Path, args: dict[str, Any]) -> None:
