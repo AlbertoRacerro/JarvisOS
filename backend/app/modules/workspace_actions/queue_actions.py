@@ -85,14 +85,14 @@ def _find_similar_open(state: dict[str, Any], text: str) -> list[dict[str, str]]
             continue
         overlap = len(asked & other) / max(1, min(len(asked), len(other)))
         if overlap >= 0.5:
-            hits.append((overlap, {"id": req["id"], "lane": str(req.get("lane") or ""), "text": req["text"][:140]}))
+            hits.append((overlap, {"id": req["id"], "lane": str(req.get("lane") or ""), "text": req["text"]}))
     hits.sort(key=lambda pair: -pair[0])
-    return [item for _, item in hits[:3]]
+    return [item for _, item in hits]
 
 
 def _plain_move_reason(reason: str | None, fallback: str) -> str:
     cleaned = re.sub(r"[`#<>/\\]|\b(?:req-|R-\d|contra-|L20\d\d|[mj]-20\d\d)|\b(?=[a-f]*\d)[0-9a-f]{7,}\b", "", reason or "", flags=re.I)
-    cleaned = " ".join(cleaned.split())[:170].strip(" ,;:-")
+    cleaned = " ".join(cleaned.split()).strip(" ,;:-")
     return cleaned or fallback
 
 
@@ -216,7 +216,7 @@ def submit_queue(workspace_id: str, request: ActionRequest, origin: ActionOrigin
                 _outcome(
                     workspace_id, request, origin, "refused", "none",
                     "Riordino coda non applicato.",
-                    reason=str(exc)[:400],
+                    reason=str(exc),
                     reason_code="invalid_queue_action",
                 ),
                 request, origin,
@@ -249,7 +249,7 @@ def submit_queue(workspace_id: str, request: ActionRequest, origin: ActionOrigin
             changes.append(ChangeLine(
                 label=f"Nuova {'regola' if action.kind == 'rule' else 'direttiva'} (lane {action.lane}, {where})",
                 before=None,
-                after=action.text[:200],
+                after=action.text,
             ))
         elif isinstance(action, QueueCloseAction):
             req = reqs.get(action.req_id)
@@ -274,13 +274,13 @@ def submit_queue(workspace_id: str, request: ActionRequest, origin: ActionOrigin
                     request, origin,
                 )
             after_label = (
-                f"Parziale: fatto '{action.completed_text[:90]}' · resta '{action.remaining_text[:90]}'"
+                f"Parziale: fatto '{action.completed_text}' · resta '{action.remaining_text}'"
                 if action.mode == "partial_done" and action.completed_text and action.remaining_text
-                else f"{action.mode}: {action.reason[:120]}"
+                else f"{action.mode}: {action.reason}"
             )
             changes.append(ChangeLine(
                 label=f"Chiudi voce · {action.req_id}",
-                before=req["text"][:140],
+                before=req["text"],
                 after=after_label,
             ))
 
@@ -352,7 +352,7 @@ def apply_queue(workspace_id: str, outcome: ActionOutcome, request: ActionReques
                 changes.append(ChangeLine(
                     label=f"Aggiunta · {created_id}",
                     before=None,
-                    after=f"lane {action.lane}: {action.text[:180]}",
+                    after=f"lane {action.lane}: {action.text}",
                 ))
             elif isinstance(action, QueueCloseAction):
                 if action.mode in {"partial_done", "supersede"}:
@@ -386,7 +386,7 @@ def apply_queue(workspace_id: str, outcome: ActionOutcome, request: ActionReques
                     else:
                         ts = cm.iso(cm.now_utc())
                         req_id_val = action.req_id
-                        reason_val = action.reason[:240]
+                        reason_val = action.reason
                         cm._locked_mutate(
                             control,
                             lambda _st, rid=req_id_val, rsn=reason_val, stamp=ts: [{
@@ -406,7 +406,7 @@ def apply_queue(workspace_id: str, outcome: ActionOutcome, request: ActionReques
     except ValueError as exc:
         outcome.state = "refused"
         outcome.reason_code = "apply_failed"
-        outcome.reason = str(exc)[:400]
+        outcome.reason = str(exc)
         _save_outcome(outcome)
         return outcome
 
@@ -475,7 +475,7 @@ def undo_queue(workspace_id: str, outcome: ActionOutcome, row: Any) -> ActionOut
                     )
     except Exception as exc:
         _save_outcome(outcome)
-        raise ActionError("undo_failed", str(exc)[:400], 409) from exc
+        raise ActionError("undo_failed", str(exc), 409) from exc
 
     _export_live_md_if_configured(cm, control)
     outcome.state = "undone"

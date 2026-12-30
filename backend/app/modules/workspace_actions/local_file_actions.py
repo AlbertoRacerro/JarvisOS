@@ -37,6 +37,7 @@ _EDITABLE_SUFFIXES = frozenset({
     ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".css",
     ".c", ".cpp", ".cc", ".h", ".hpp", ".rs", ".go", ".java", ".cs", ".m", ".r", ".sh", ".ps1", ".sql",
 })
+# cap: prevents OOM and oversized SQLite undo snapshots when reading/patching full text files in memory
 _MAX_EDIT_BYTES = 512 * 1024
 
 
@@ -83,9 +84,7 @@ def redact_local_files_request(request: ActionRequest) -> ActionRequest:
 def _diff(alias_path: str, before_text: str, after_text: str) -> str:
     lines = list(difflib.unified_diff(before_text.splitlines(), after_text.splitlines(),
                                       fromfile=f"a/{alias_path}", tofile=f"b/{alias_path}", lineterm="", n=2))
-    text = "\n".join(lines[:120])
-    if len(lines) > 120:
-        text += f"\n... (+{len(lines) - 120} righe)"
+    text = "\n".join(lines)
     return text or "(nessuna differenza)"
 
 
