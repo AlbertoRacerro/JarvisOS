@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 
+
 # ---- conduction (or diffusion) only
 def nu_sphere_conduction() -> float:
     return 2.0

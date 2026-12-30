@@ -1091,7 +1091,8 @@ _FORMULAS_TOOL = {
     "name": "jarvis_formulas",
     "description": ("Standard engineering formulas with their valid range, already calculated for your values. "
                     "q: what you need, in words. known: values with units, e.g. {\"D\": \"10 mm\", \"Q\": \"0.5 L/min\"}. "
-                    "id opens one entry; branch browses. In jarvis_python: import engineering_library as lib. Subjects now: "
+                    "id opens one entry (a local table: known row=words or a column value; a curve: known x=value); branch browses. "
+                    "In jarvis_python: import engineering_library as lib. Subjects now: "
                     + "; ".join(_formula_subjects()) + "."),
     "inputSchema": {
         "type": "object",
