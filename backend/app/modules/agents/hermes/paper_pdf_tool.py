@@ -695,7 +695,8 @@ def execute_paper_pdf_read(
             "page_count": total_pages,
             "returned_pages": ret_pages,
             "excerpts": excerpts,
-            **({"formulas_scrambled_on_pages": scrambled, "note": SCRAMBLED_FORMULAS} if scrambled else {}),
+            **({"formulas_scrambled_on_pages": scrambled, "landing_url": landing_url,
+                "note": f"{SCRAMBLED_FORMULAS} jarvis_browser_page_read on landing_url often gives them whole."} if scrambled else {}),
             **({"next_pages": f"{next_page}-{min(total_pages, next_page + 8)}"} if next_page <= total_pages else {}),
             "observed_at": now_iso,
         }
