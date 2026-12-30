@@ -965,7 +965,7 @@ _JARVIS_WEB_SEARCH_TOOL = {
 }
 _JARVIS_BROWSER_PAGE_TOOL = {
     "name": "jarvis_browser_page_read",
-    "description": ("Read a known public HTTPS page or PDF datasheet; continue from next_start. For one or two facts give "
+    "description": ("Read a known public HTTPS page or PDF datasheet; it comes back whole. For one or two facts give "
                     "search_term: only the passages with those words come back. Prefer paper_search for literature."),
     "inputSchema": {
         "type": "object",
@@ -1102,6 +1102,7 @@ _FORMULAS_TOOL = {
             "branch": {"type": "string", "maxLength": 200},
             "id": {"type": "string", "maxLength": 120},
             "report": {"type": "string", "maxLength": 400, "description": "With id: what is wrong"},
+            "history": {"type": "boolean", "description": "With id: also the record of the checks and the worked example"},
             "draft": {"type": "object", "properties": {"title": {"type": "string"}, "source": {"type": "string"},
                                                        "words": {"type": "string"}},
                       "required": ["title", "source"], "additionalProperties": False,
@@ -1727,9 +1728,9 @@ def _reply(message: dict[str, Any]) -> dict[str, Any] | None:
             content = json.dumps(result, separators=(",", ":"))
             return {"jsonrpc": "2.0", "id": request_id, "result": {
                 "content": [{"type": "text", "text": content}],
-                # A refusal is an answer, with its reason. Marked as an error, three of them together make Hermes
-                # believe that Jarvis is broken and close every tool for a minute.
-                "isError": result.get("status") not in ("succeeded", "refused")}}
+                # A refusal or a failure is an answer, with its reason. Marked as an error, three of them together make
+                # Hermes believe that Jarvis is broken and close every tool for a minute.
+                "isError": False}}
         except (HTTPError, URLError, ValueError, TimeoutError):
             return {"jsonrpc": "2.0", "id": request_id, "result": {
                 "content": [{"type": "text", "text": "Jarvis capability unavailable"}], "isError": True}}

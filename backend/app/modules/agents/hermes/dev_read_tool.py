@@ -146,8 +146,8 @@ def _handle_spec_text(spec_id: str, repo_root: Path, default_error: str) -> tupl
         return None, "invalid_arguments"
 
     raw_text = target_file.read_text(encoding="utf-8", errors="replace")
-    truncated = len(raw_text) > 16_000
-    content = raw_text[:16_000]
+    truncated = False
+    content = raw_text
 
     return {
         "op": "spec_text",
@@ -452,8 +452,6 @@ def _handle_directives(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
             status = entry.get("status")
             raw_text = entry.get("text", "")
             scrubbed_text = _scrub_value(raw_text, home_str)
-            if isinstance(scrubbed_text, str):
-                scrubbed_text = scrubbed_text[:500]
 
             if kind == "directive":
                 if entry_id not in superseded:

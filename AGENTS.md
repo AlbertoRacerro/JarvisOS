@@ -2,7 +2,7 @@
 
 JarvisOS is a single-user AI engineering workstation: FastAPI + SQLite backend (`backend/app`), React/Vite frontend
 (`frontend/`). Models reason; deterministic code owns anything irreversible. This file holds only what the code cannot
-tell you. How work is organised (specs, PRs, roles, supervisor): `docs/PROCESS.md`.
+tell you.
 
 ## Setup and commands
 
@@ -18,12 +18,10 @@ scripts/test_backend_sharded.sh                                    # whole backe
 (cd frontend && npm ci && npm run build)                           # static .mjs tests, then tsc and vite
 ```
 
-- Run Python tests with `LANG=C.UTF-8 LC_ALL=C.UTF-8` (the sharded script sets it). Compare a failing test with the same
+- Run Python tests with `LANG=C.UTF-8 LC_ALL=C.UTF-8`. Compare a failing test with the same
   test on a clean `main` before blaming your change.
 - In a worktree, symlink `frontend/node_modules` to the main checkout's instead of `npm ci`.
-- Gates CI also runs: `scripts/check_spec_status.py`, `scripts/generate_frontend_contracts.py --check`,
-  `scripts/gen_modules.py` (then `git diff --exit-code`), `scripts/check_doc_paths.py`,
-  `scripts/check_architecture_enforcement.py`, `scripts/check_typecheck_ratchet.py` (mypy errors may only go down).
+- CI also runs `scripts/check_*.py` and checks that generated files are current.
 - Browser walks (`e2e/README.md`): build the frontend with `VITE_API_BASE_URL= npm run build`, then
   `node e2e/<walk>.mjs <evidence-dir> [<data-root-copy>]`.
 
@@ -32,30 +30,27 @@ scripts/test_backend_sharded.sh                                    # whole backe
 - **Schema** is additive SQLite in `backend/app/core/schema.py` and the per-owner `*_schema.py`; no Alembic. A new
   migration needs a new `CURRENT_SCHEMA_MIGRATION_ID` and, when tables or columns change, the digest/baseline in
   `backend/tests/test_migration_discipline.py` (rules: `docs/MIGRATIONS.md`).
-- **Frontend `.mjs` tests assert literal strings and source patterns.** Changing a label, class or markup means updating
-  its test in `frontend/tests/`; a new test file must be added to the `build` chain in `frontend/package.json`.
+- **Frontend `.mjs` tests assert literal strings and source patterns**: change a label, class or markup and its test in
+  `frontend/tests/` together; add a new test file to the `build` chain in `frontend/package.json`.
 - **Generated files are never edited by hand**: `docs/MODULES.md` (`python scripts/gen_modules.py`) and
   `frontend/src/api/generated` (`python scripts/generate_frontend_contracts.py`). CI fails on drift.
-- **Every module directory has a `module.toml`** (purpose, status, entrypoints). Keep it true; a new module gets one.
-- **Data root**: runtime data lives under `JARVISOS_DATA_ROOT` and never enters the repository; code gets paths from
-  `backend/app/core/paths.py`. Tests isolate the data root automatically. Never point a process at the maintainer's live
-  data root or start anything on port 8000 (the live app). Walks use a temporary copy of a data root and
-  `JARVISOS_PROOF_PORT`.
-- **Packs**: project-specific content (workspace names, sensitivity terms, examples) lives outside this repository and is
-  loaded through `JARVISOS_PACK_PATH` (`backend/app/core/packs.py`). The core must run, and CI runs, without a pack;
-  tests use the fake pack in `backend/tests/fixtures/packs/zephyr`.
-- **External engineering tools**: for every solver or tool Jarvis drives, users must be able to see and edit all supported
-  native settings; AI and users edit the same settings. After a run, show the exact settings, their source (default, local
-  model, chat, or user), errors, and logs, and let users change a setting and rerun. Future tool specs must list which
-  native settings are editable and which are not yet, with reasons. Any AI-selectable setting hidden from the user is a
-  defect.
+- **Every module directory has a `module.toml`**; keep it true.
+- **Data root**: runtime data lives under `JARVISOS_DATA_ROOT`, never in the repository; code gets paths from
+  `backend/app/core/paths.py` and tests isolate it automatically. Never point a process at the maintainer's live data root
+  or start anything on port 8000 (the live app).
+- **Packs**: project-specific content lives outside this repository, loaded
+  through `JARVISOS_PACK_PATH`. The core and CI run without it; tests use the fake pack in
+  `backend/tests/fixtures/packs/zephyr`.
+- **External engineering tools**: the user can see and edit every supported native setting, the same ones the AI edits. A
+  run shows its exact settings, who chose each (default, local model, chat, user), errors and logs, and can be rerun after
+  a change. A tool spec lists the settings that are not yet editable, with reasons.
 - **This repository is public.** No private project or customer names, IP, personal paths or machine names, credentials or
-  real data in code, tests, fixtures, docs or commit messages. CI has a leak guard; do not try to route around it.
-- Tests run offline with fake or mock providers. Never require a paid provider.
+  real data in code, tests, fixtures, docs or commit messages. Never route around the leak guard.
+- Tests run offline with fake or mock providers.
 - `backend/tests/**/test_*_conformance.py` are frozen evidence: change them only when the task names that exact test.
 - Windows launchers (`Start-JarvisOS*.cmd`, `scripts/*.ps1`) are not changed on Linux-only evidence; PARK the change.
-- Out-of-scope ideas go to `docs/FUTURE_IMPROVEMENTS.md` as PARK items (no authority to implement). Do not write
-  reports, handoffs or status notes into the repository.
+- Out-of-scope ideas go to `docs/FUTURE_IMPROVEMENTS.md` as PARK items. No reports, handoffs or status notes in the
+  repository.
 
 ## Never
 
@@ -67,33 +62,44 @@ scripts/test_backend_sharded.sh                                    # whole backe
 6. No secrets in logs, events, docs, fixtures, commits, model context or frontend responses.
 7. Model output is a proposal until a user or a deterministic policy promotes it.
 8. Never fabricate outputs, validators, metrics, screenshots or expected values; never skip, silence or relabel a test or
-   gate to turn it green. A green workflow is not semantic correctness.
+   gate.
 9. Never enable GitHub auto-merge, force-push `main`, or change branch protection, rulesets or required checks.
-10. Never add infrastructure, a framework or a dependency the accepted outcome does not need; prefer the smallest
-    sufficient change and delete over wrap when code is dead.
+10. Never add infrastructure, a framework or a dependency the accepted outcome does not need. Make the smallest
+    sufficient change; delete dead code rather than wrap it, but never a capability in use.
+11. The harness of the local chat never removes a tool, caps its use, cuts its results or reasoning, or orders an
+    answer (only the user's button and the runaway ceiling do).
 
 If an accepted spec seems to require violating one of these, stop that change and report the conflict.
+
+## When something fails
+
+A failure is a lead, not a light to turn green.
+
+1. Find out which is wrong: the work or the check.
+2. Find the mechanism upstream that caused it, and what else it can break.
+3. Look at how others solved it (installed libraries, GitHub, papers, Hugging Face) and reuse it; invent last.
+4. Fix that mechanism once, as simply as covers what you proved. Do not patch a list of imagined cases.
+5. Repair a check or tool that misfires; remove it only when it has no use left.
+6. Green is not proof: run the real thing and read what it produced.
 
 ## Evidence by risk
 
 - **Low** (docs, tests, copy, mechanical): the relevant tests and lint pass.
 - **Medium** (feature code with tests): the above, CI green on the exact head, and one severe review of the diff.
 - **High** (security, egress, credentials, migrations or data loss, supervisor/relay/sandbox, irreversible operations):
-  the above plus a full diff review by a second qualified session, and the mutation proven in the real environment.
-- **UI-changing PRs**: an AI browser walk from `e2e/` covering the changed surfaces must pass **before** you ask the
-  maintainer to look; attach its evidence directory. Reachability is proven from a clean browser profile at `/` using
-  visible controls only. Behaviour that depends on execution, a browser or hardware needs that execution, not a review.
+  the above, a full diff review by a second qualified session, and the mutation proven in the real environment.
+- **UI changes**: an AI browser walk from `e2e/` over the changed surfaces, from a clean profile at `/` with visible
+  controls only, passes **before** the maintainer is asked to look; attach its evidence. What depends on
+  execution or hardware needs that execution, not a review.
 
 ## Where to look
 
 | Question | File |
 | --- | --- |
 | Roles, spec lifecycle, PR/merge, supervisor, when to ask the maintainer | `docs/PROCESS.md` |
-| Which module does what, status, entrypoints (generated) | `docs/MODULES.md` |
-| Classes and functions of a file or directory, with lines (generated on demand) | `scripts/code_index.py` |
-| Architecture, authority boundaries, packs | `docs/ARCHITECTURE.md` |
+| Which module does what | `docs/MODULES.md` |
+| Classes and functions of a file or directory, with lines | `scripts/code_index.py` |
+| Architecture, authority boundaries, packs; durable decisions | `docs/ARCHITECTURE.md`, `docs/DECISIONS.md` |
 | Open specs, dependencies, implementation PRs | `docs/specs/STATUS.md` (template: `docs/specs/SPEC_TEMPLATE.md`) |
-| Durable architecture decisions | `docs/DECISIONS.md` |
-| Schema migration rules; data-root recovery | `docs/MIGRATIONS.md`, `docs/DATA_ROOT_RECOVERY.md` |
-| Which worker for a delegated task | `scripts/worker_routing.py` |
+| Data-root recovery | `docs/DATA_ROOT_RECOVERY.md` |
 | Resuming or taking over work | `python3 scripts/devctx.py recover` |

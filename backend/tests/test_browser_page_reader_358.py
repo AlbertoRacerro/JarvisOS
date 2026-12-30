@@ -288,17 +288,15 @@ def test_clean_html_text_extraction() -> None:
 
 
 def test_a_long_page_is_read_on_from_where_it_stopped() -> None:
-    """One reading is bounded; `next_start` gives the rest."""
+    """A page reaches the model whole: no length cut, no continuation."""
     long_body = "<p>" + ("Kinetics analysis data block. " * 2_000) + "</p>"
     sample_html = f"<html><head><title>Large Page</title></head><body>{long_body}</body></html>"
 
     runner = _make_html_runner(sample_html)
     res = execute_browser_page_read("https://example.com/large", runner=runner, dns_resolver=_public_dns)
     assert res["status"] == "succeeded"
-    assert len(res["text"]) == res["next_start"] == 40_000
-    rest = execute_browser_page_read("https://example.com/large", start=res["next_start"], runner=runner, dns_resolver=_public_dns)
-    assert rest["truncated"] is False and "next_start" not in rest
-    assert (res["text"] + rest["text"]).count("Kinetics analysis data block.") == 2_000
+    assert res["truncated"] is False and "next_start" not in res
+    assert res["text"].count("Kinetics analysis data block.") == 2_000
 
 
 def test_search_term_windowing() -> None:
@@ -640,29 +638,6 @@ def test_supervisor_dispatch_refuses_expired_or_mismatched_grant() -> None:
     result = supervisor.dispatch_tool(call, live_grants=live_grants)
     assert result.status == "refused"
     assert result.error_code == "grant_expired"
-
-
-def test_per_turn_research_budget_enforcement() -> None:
-    """browser_page_read calls count against research budget and budget cap is enforced."""
-    sup = supervisor.HermesSupervisor.__new__(supervisor.HermesSupervisor)
-    sup.turn_research_count = 0
-    sup.research_budget = 3
-    sup.turn_tool_hashes = set()
-
-    # is_research_tool recognizes browser_page_read and aliases
-    assert supervisor.is_research_tool("jarvis_browser_page_read")
-    assert supervisor.is_research_tool("browser_page_read")
-    assert supervisor.is_research_tool("mcp__jarvis__jarvis_browser_page_read")
-    assert worker_shim.is_research_tool("jarvis_browser_page_read")
-    assert worker_shim.is_research_tool("browser_page_read")
-
-    # Simulate supervisor checking research budget
-    for _i in range(3):
-        assert sup.turn_research_count < sup.research_budget
-        sup.turn_research_count += 1
-
-    # At budget cap, next research call is stopped with notice
-    assert sup.turn_research_count >= sup.research_budget
 
 
 def test_worker_shim_completion_message_promotes_browser_page_read() -> None:

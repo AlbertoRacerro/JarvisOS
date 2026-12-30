@@ -309,7 +309,9 @@ def test_the_tool_finds_uses_browses_records_and_refuses_bad_arguments(isolated_
     found, error = dispatch_formulas_tool(_call({"q": "gnielinski", "known": {"Re": 5e4, "Pr": 7}}))
     assert error == "" and "nu-gnielinski" in _ids(found)
     card, _ = dispatch_formulas_tool(_call({"id": "nu-gnielinski"}))
-    assert card["kind"] == "formula" and card["example"]["origin"]
+    assert card["kind"] == "formula" and "example" not in card and "lib.calc('nu-gnielinski'" in card["call"]
+    history, _ = dispatch_formulas_tool(_call({"id": "nu-gnielinski", "history": True}))
+    assert history["example"]["origin"] and history["checks"]
     tree, _ = dispatch_formulas_tool(_call({"branch": "heat-transfer"}))
     assert tree["sub_branches"]
     reported, _ = dispatch_formulas_tool(_call({"id": "nu-petukhov", "report": "check the exponent"}))

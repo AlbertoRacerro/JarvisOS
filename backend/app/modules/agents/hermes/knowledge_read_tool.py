@@ -1595,6 +1595,17 @@ def _handle_design_versions(
     return _enforce_payload_bounds(payload, "design_versions")
 
 
+def _names_this_workspace(given: str, workspace_id: str) -> bool:
+    """The current workspace written by its name: the same one, so no reason to refuse."""
+    from app.modules.workspaces.service import get_workspace
+
+    try:
+        current = get_workspace(workspace_id)
+    except Exception:  # noqa: BLE001 - what cannot be looked up is not the same workspace: the refusal stands
+        return False
+    return current is not None and given.strip().casefold() == str(current.name).strip().casefold()
+
+
 def dispatch_knowledge_read_tool(
     call: StructuredToolCall,
     workspace_id: str,
@@ -1626,9 +1637,9 @@ def dispatch_knowledge_read_tool(
     if requested_workspace is not None:
         if not isinstance(requested_workspace, str) or not requested_workspace.strip():
             return None, "invalid_arguments"
-        if view != "workspaces" and requested_workspace != workspace_id:
+        if view != "workspaces" and requested_workspace != workspace_id and not _names_this_workspace(requested_workspace, workspace_id):
             return None, "cross_workspace_denied"
-        target_workspace = requested_workspace
+        target_workspace = requested_workspace if view == "workspaces" else workspace_id
 
     # Bounds validation for limit
     if "limit" in raw_args:

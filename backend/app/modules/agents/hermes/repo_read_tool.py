@@ -398,14 +398,7 @@ def _slice_text_content(
         end_line = end_idx
         raw_slice = "\n".join(selected_lines)
         truncated = end_idx < total_lines
-        if len(raw_slice) > 16_000:  # whole lines only, so that the next part starts where this one ends
-            content = raw_slice[:16_000]
-            if "\n" in content:
-                content = content.rpartition("\n")[0]
-            end_line = start_idx + content.count("\n") + 1
-            truncated = True
-        else:
-            content = raw_slice
+        content = raw_slice
 
     return {
         "op": "read",
@@ -454,6 +447,27 @@ def dispatch_repo_read_tool(
     document_counts: DocumentCounts | None = None,
     route_class: str | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
+    """The read, and for a local model a few words on any field this operation does not take (it is left out, not refused)."""
+    result, error = _dispatch_repo_read(call, workspace_id, default_error, grant=grant, document_counts=document_counts,
+                                        route_class=route_class)
+    op = call.arguments.get("op")
+    if result is not None and _is_local_route(route_class, grant) and op in _OP_ALLOWED_KEYS:
+        unused = sorted(str(name)[:40] for name in call.arguments
+                        if name not in _OP_ALLOWED_KEYS[op] | {"tool_name", "grant_id", "limit"})
+        if unused:
+            result = {**result, "not_used": f"{op} does not take {', '.join(unused[:5])}: left out"}
+    return result, error
+
+
+def _dispatch_repo_read(
+    call: StructuredToolCall,
+    workspace_id: str,
+    default_error: str,
+    *,
+    grant: CapabilityGrantRef | None = None,
+    document_counts: DocumentCounts | None = None,
+    route_class: str | None = None,
+) -> tuple[dict[str, Any] | None, str]:
     """Execute a strictly read-only repository and private pack read operation for Hermes."""
     if call.capability_id != "jarvis.repo_read":
         return None, "capability_denied"
@@ -490,11 +504,11 @@ def dispatch_repo_read_tool(
 
     if op == "read" and "limit" in raw_args:
         raw_args.setdefault("max_lines", raw_args["limit"])
-    if set(raw_args) - _KNOWN_KEYS:
+    is_local = _is_local_route(route_class, grant)
+    unused = sorted(str(name)[:40] for name in raw_args if name not in _OP_ALLOWED_KEYS[op])
+    if unused and not is_local:  # a cloud model does not get to try fields
         return None, "invalid_arguments"
-    if "scope" not in _OP_ALLOWED_KEYS[op] and raw_args.get("scope", "public") != "public":
-        return None, "invalid_arguments"
-    # A field of another operation changes nothing here: it is no reason to refuse the reading.
+    # A field this operation does not take changes nothing here: it is no reason to refuse the reading.
     raw_args = {name: value for name, value in raw_args.items() if name in _OP_ALLOWED_KEYS[op]}
 
     scope = raw_args.get("scope", "public")
@@ -505,7 +519,6 @@ def dispatch_repo_read_tool(
     if pack_id is not None and (not isinstance(pack_id, str) or not pack_id.strip() or len(pack_id) > 64):
         return None, "invalid_arguments"
 
-    is_local = _is_local_route(route_class, grant)
     egress_mode = resolve_cloud_ip_mode() if not is_local else None
 
     if scope == "pack":
@@ -593,8 +606,9 @@ def dispatch_repo_read_tool(
 
     if op == "list":
         limit = raw_args.get("limit", 100)
-        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        if isinstance(limit, bool) or not isinstance(limit, int):
             return None, "invalid_arguments"
+        limit = max(1, limit)
         res, err = _handle_list(scope_root, target_path, clean_rel, min(limit, 1000), scope, pack_id, confidentiality)
         if res is not None and not is_local and scope == "pack":
             files = res.get("files", [])
@@ -640,8 +654,9 @@ def dispatch_repo_read_tool(
         if not isinstance(query, str) or not (1 <= len(query) <= 200) or "\x00" in query:
             return None, "invalid_arguments"
         limit = raw_args.get("limit", 20)
-        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        if isinstance(limit, bool) or not isinstance(limit, int):
             return None, "invalid_arguments"
+        limit = max(1, limit)
         res, err = _handle_search(scope_root, target_path, clean_rel, query, min(limit, 1000), scope, pack_id, confidentiality)
         if res is not None and not is_local and scope == "pack":
             matches = res.get("matches", [])
@@ -705,10 +720,10 @@ def dispatch_repo_read_tool(
         start_line = raw_args.get("start_line", 1)
         if isinstance(start_line, bool) or not isinstance(start_line, int) or start_line < 1:
             return None, "invalid_arguments"
-        max_lines = raw_args.get("max_lines", 150)
-        if isinstance(max_lines, bool) or not isinstance(max_lines, int) or max_lines < 1:
+        max_lines = raw_args.get("max_lines", 1_000_000_000)  # the whole file unless the model asks for lines
+        if isinstance(max_lines, bool) or not isinstance(max_lines, int):
             return None, "invalid_arguments"
-        max_lines = min(max_lines, 5000)
+        max_lines = max(1, max_lines)
 
         if not is_local and scope == "pack":
             if not clean_rel or not target_path.is_file():
@@ -773,12 +788,11 @@ def dispatch_repo_read_tool(
         if not isinstance(raw_query, str):
             return None, "invalid_arguments"
         limit = raw_args.get("limit", 10)
-        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        if isinstance(limit, bool) or not isinstance(limit, int):
             return None, "invalid_arguments"
+        limit = max(1, limit)
         try:
             if op == "calls":
-                if scope != "public":
-                    return None, "invalid_arguments"
                 trace = _trace_calls(scope_root, raw_query.strip().removesuffix("()"))
             else:
                 trace = trace_capability(scope_root, raw_query, limit=min(limit, 1000))

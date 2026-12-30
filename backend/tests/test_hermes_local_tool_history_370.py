@@ -17,6 +17,7 @@ from app.modules.agents.hermes.message_budget import (
     digest_older_steps,
     estimate_tokens,
 )
+from app.modules.agents.hermes.oversize import keep_whole
 from app.modules.agents.hermes.supervisor import (
     RELAY_TOOL_PROTOCOL,
     UPSTREAM_REVISION,
@@ -60,7 +61,7 @@ def _tool_contents(messages: list[dict[str, Any]]) -> dict[str, str]:
 def _trimmed_contents(messages: list[dict[str, Any]]) -> dict[str, str]:
     contents = _tool_contents(messages)
     older = list(contents)[:-4]
-    return {k: (v[:700] + " …[trimmed]" if k in older and len(v) > 700 else v) for k, v in contents.items()}
+    return {k: (keep_whole(v, 700) if k in older and len(v) > 700 else v) for k, v in contents.items()}
 
 
 def _pairs_match(messages: list[dict[str, Any]]) -> bool:

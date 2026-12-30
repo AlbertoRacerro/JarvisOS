@@ -208,7 +208,7 @@ def test_assemble_turn_prompt_preserves_methodology_rules_under_long_context() -
     assembled = _assemble_turn_prompt("Short prompt", blocks)
     assert "Never invent a DOI" in assembled
     assert "Engineering methodology rules:" in assembled
-    assert len(assembled) <= 24_000 + len("Short prompt")
+    assert assembled.count("long context text block") == 16 * 100  # no block is cut for length
 
 
 def test_assemble_turn_prompt_guarantees_rules_present_under_long_prompt_ending_with_rules() -> None:
@@ -298,50 +298,9 @@ def test_identical_tool_call_blocking_within_turn(monkeypatch: pytest.MonkeyPatc
     # Spec 372 item 4: the shim owns the repeated-call rule, so the supervisor runs whatever reaches it.
     supervisor_inst._handle_tool(frame2)
     assert len(sent_frames) == 2
-    assert sent_frames[1]["tool_result"]["result"] == sent_frames[0]["tool_result"]["result"]
-
-
-def test_research_budget_cap_enforcement(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Acceptance criterion 2: cap search/read research calls per turn (default 8) with notice."""
-    conn = _connection()
-    monkeypatch.setattr("app.modules.agents.hermes.supervisor.open_sqlite_connection", lambda: _existing_connection(conn))
-    supervisor_inst = HermesSupervisor("unused", runner=MagicMock())
-    supervisor_inst.session = SESSION
-    grant = _make_grant("jarvis.decide", "grant-r")
-    supervisor_inst.live_grants = {"grant-r": grant}
-    supervisor_inst.research_budget = 3
-
-    sent_frames: list[dict[str, Any]] = []
-    supervisor_inst._send = lambda f: sent_frames.append(f)
-
-    for i in range(3):
-        frame = {
-            "id": f"call-{i}",
-            "session_ref": SESSION.model_dump(mode="json"),
-            "arguments": {
-                "tool_name": "jarvis_retrieval_query",
-                "grant_id": "grant-r",
-                "query": f"search query {i}",
-            },
-        }
-        supervisor_inst._handle_tool(frame)
-
-    assert supervisor_inst.turn_research_count == 3
-
-    # Call 4 exceeds budget of 3
-    frame_exceed = {
-        "id": "call-exceed",
-        "session_ref": SESSION.model_dump(mode="json"),
-        "arguments": {
-            "tool_name": "jarvis_retrieval_query",
-            "grant_id": "grant-r",
-            "query": "search query beyond budget",
-        },
-    }
-    supervisor_inst._handle_tool(frame_exceed)
-    res_exceed = sent_frames[-1]["tool_result"]
-    assert "Research budget used up (3 searches/reads). Do not search again" in str(res_exceed["result"])
-    assert "answer now with what you have" in str(res_exceed["result"]).lower()
+    first, second = ({key: value for key, value in frame["tool_result"]["result"].items() if key != "latency_ms"}
+                     for frame in sent_frames)
+    assert second == first
 
 
 def test_is_research_tool_classification() -> None:

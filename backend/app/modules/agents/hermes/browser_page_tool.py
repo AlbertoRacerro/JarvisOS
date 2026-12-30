@@ -44,7 +44,6 @@ MAX_URL_LENGTH = 4096
 MAX_SEARCH_TERM_LENGTH = 1000
 PASSAGE_CHARS = 1_000  # a page asked for something: the pieces it is looked for in, and how many come back
 MAX_PASSAGES = 10
-MAX_TEXT_CHARS = 40_000  # one reading; the page goes on from next_start
 MAX_STDOUT_BYTES = 2 * 1024 * 1024  # 2 MB cap
 CHROMIUM_TIMEOUT_SECONDS = 20.0
 
@@ -732,13 +731,11 @@ def _passages(text: str, term: str) -> str:
 
 
 def _process_text_and_search_term(
-    text: str, search_term: str | None, max_chars: int = MAX_TEXT_CHARS
+    text: str, search_term: str | None
 ) -> tuple[str, bool]:
-    """Window plain text around search_term if provided, bounded to max_chars."""
+    """The whole text, or, when the model asked for a search_term, the passages around it."""
     if not search_term or not search_term.strip():
-        if len(text) <= max_chars:
-            return text, False
-        return text[:max_chars], True
+        return text, False
 
     term = search_term.strip()
     term_lower = term.lower()
@@ -755,12 +752,9 @@ def _process_text_and_search_term(
 
     passages = "" if matches else _passages(text, term)
     if passages:
-        return passages[:max_chars], len(passages) < len(text)
+        return passages, len(passages) < len(text)
     if not matches:
-        # Not one of its words is there: return the top of the page, bounded to max_chars
-        if len(text) <= max_chars:
-            return text, False
-        return text[:max_chars], True
+        return text, False  # none of its words is there: the page, whole
 
     window_margin = 500
     intervals: list[tuple[int, int]] = []
@@ -788,9 +782,6 @@ def _process_text_and_search_term(
         parts.append(f"{prefix}{part}{suffix}")
 
     excerpt = "\n\n[...]\n\n".join(parts)
-    if len(excerpt) > max_chars:
-        return excerpt[:max_chars], True
-
     is_truncated = len(excerpt) < len(text)
     return excerpt, is_truncated
 
@@ -916,10 +907,19 @@ def execute_browser_page_read(
         if len(clean_search_term) > MAX_SEARCH_TERM_LENGTH:
             return {"error": "invalid_arguments", "status": "error"}
 
-    from app.modules.consult.outgoing_query import prepare_outgoing_query, search_words_in
+    from app.modules.consult.outgoing_query import (
+        NOT_CHECKED,
+        NOT_CHECKED_MESSAGE,
+        prepare_outgoing_query,
+        search_words_in,
+    )
 
     asked = search_words_in(url)  # the search box of a site, reached through its address
-    if asked and prepare_outgoing_query(asked, workspace_id).text != " ".join(asked.split()):
+    checked = prepare_outgoing_query(asked, workspace_id) if asked else None
+    if checked is not None and checked.text is None and not checked.removed:
+        return {"error": "egress_blocked_private_content", "status": "error", "reason_code": NOT_CHECKED,
+                "message": NOT_CHECKED_MESSAGE}
+    if checked is not None and checked.text != " ".join(asked.split()):
         return {
             "error": "egress_blocked_private_content",
             "status": "error",
@@ -947,7 +947,8 @@ def execute_browser_page_read(
         if check_sensitivity_floor(variant) in {"S2", "S3", "S4"} or check_sensitivity_floor(norm_variant) in {"S2", "S3", "S4"}:
             return {"error": "egress_blocked_private_content", "status": "error"}
         if packs.mentions_pack_term(variant) or packs.mentions_pack_term(norm_variant):
-            return {"error": "egress_blocked_private_content", "status": "error"}
+            return {"error": "egress_blocked_private_content", "status": "error", "reason_code": "address_names_the_project",
+                    "message": "The address holds a word that belongs to the project and may not leave this computer. Take it out."}
         if blocked_tokens:
             for tok in blocked_tokens:
                 if tok and (tok in variant or tok in norm_variant):
@@ -1008,7 +1009,7 @@ def execute_browser_page_read(
                 "title": article[0] if article else urllib.parse.unquote(parsed.path.rsplit("/", 1)[-1]),
                 "text": final_text,
                 "truncated": is_truncated,
-                **({"next_start": start + len(final_text)} if is_truncated and not clean_search_term else {}),
+                **({"page_chars": len(pdf[start:])} if clean_search_term else {}),
                 "observed_at": now_iso,
             }
         argv = [
@@ -1103,14 +1104,13 @@ def execute_browser_page_read(
                 "observed_at": now_iso,
             }
         final_text, is_truncated = _process_text_and_search_term(clean_text[start:], clean_search_term)
-        read_to = start + len(final_text)
         return {
             "status": "succeeded",
             "url": clean_url,
             "title": title,
             "text": final_text,
             "truncated": is_truncated,
-            **({"next_start": read_to} if is_truncated and not clean_search_term else {}),
+            **({"page_chars": len(clean_text[start:])} if clean_search_term else {}),
             "observed_at": now_iso,
         }
     finally:

@@ -133,7 +133,7 @@ def test_the_data_book_formulas_give_the_printed_numbers_and_flag_the_printed_ra
 def test_the_t_junction_exponent_misprint_is_corrected_and_the_correction_is_checked_on_the_traced_curves():
     # sharp corner (r/D = 0): the page's traced curve reads 0.455 at Q2/Q3 = 0.5, i.e. 1.09 - 0.53 q - 1.48 q^2 with q = 0.5
     assert lib.calc("k-tee-converging-2-3", r_Dj=0.0, Q1_Q3=0.5) == pytest.approx(1.09 - 0.53 * 0.5 - 1.48 * 0.25, rel=1e-9)
-    assert "first power" in lib.card("k-tee-converging-2-3")["source"][0]["eq"]
+    assert "first power" in str(lib.card("k-tee-converging-2-3")["source"])
 
 
 def test_the_data_book_is_a_source_of_new_entries_and_of_entries_that_already_held_the_formula():

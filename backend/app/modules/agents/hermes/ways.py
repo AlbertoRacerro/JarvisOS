@@ -47,8 +47,7 @@ WAYS: dict[str, Way] = {
     "explain": Way(
         "Inquadriamo",
         'wants to understand how something works or which constraints are real ("spiegami", "inquadriamo")',
-        "The user wants to understand how this works, and which of its limits come from nature, from technology, from "
-        "cost or from habit."),
+        "The user wants to understand how this works."),
     "challenge": Way(
         "Smontala",
         'wants their own idea attacked ("sono ingenuo?", "dove sbaglio?", "cosa sto dimenticando?"); not a plain "cosa ne pensi?"',
@@ -124,7 +123,6 @@ CONVERSATION_ANSWER_NOW = (  # the user pressed the button: the notes are writte
     "Do not think again and do not call tools.")
 ANSWER_NOW_TOOL_NOTICE = "Not run: the user asked for the answer now."
 ANSWER_NOW_STARTED_NOTICE = "Started, result not waited for: the user asked for the answer now."
-CONVERSATION_STALLED = "The last calls returned the same thing as before. Give your answer with what you have."
 
 # What this message needs at hand. Read from its meaning, in any language: a list of words only ever knows its own.
 NEEDS: dict[str, tuple[str, tuple[str, ...]]] = {

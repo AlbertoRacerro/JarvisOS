@@ -115,10 +115,10 @@ def test_mcp_broker_invalid_method_and_missing_id() -> None:
 
 
 def test_a_refusal_is_an_answer_and_never_closes_the_tools(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hermes counts errors: three refused readings asked together closed every tool of Jarvis for a minute."""
+    """Hermes counts errors: three refused or failed readings together closed every tool of Jarvis for a minute."""
     monkeypatch.setenv("JARVIS_HERMES_BROKER_URL", "http://127.0.0.1:8000/v1/jarvis/tool")
     monkeypatch.setenv("JARVIS_HERMES_BROKER_TOKEN", "mock-token-123")
-    for status, broken in (("refused", False), ("failed", True)):
+    for status in ("refused", "failed"):
         response = MagicMock()
         response.read.return_value = json.dumps({"status": status, "message": "limit must be from 1 to 200"}).encode()
         response.__enter__.return_value = response
@@ -127,7 +127,7 @@ def test_a_refusal_is_an_answer_and_never_closes_the_tools(monkeypatch: pytest.M
         with patch("app.modules.agents.hermes.broker_mcp.build_opener", return_value=opener):
             reply = broker_mcp._reply({"method": "tools/call", "id": "c", "params": {
                 "name": "jarvis_repo_read", "arguments": {"grant_id": "g", "op": "list"}}})
-        assert reply is not None and reply["result"]["isError"] is broken
+        assert reply is not None and reply["result"]["isError"] is False
         assert "limit must be" in reply["result"]["content"][0]["text"]
 
 

@@ -5,7 +5,6 @@ import json
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
-from threading import Lock
 from types import SimpleNamespace
 
 import pytest
@@ -216,17 +215,6 @@ def test_unsafe_returned_urls_are_dropped(monkeypatch):
     call, grant = _call()
     result = supervisor.dispatch_tool(call, live_grants={grant.grant_id: grant}, web_search_opener=opener)
     assert result.result["status"] == "empty"
-
-
-def test_web_reads_survive_earlier_research_budget():
-    shim = worker_shim.Worker.__new__(worker_shim.Worker)
-    shim.tool_results_lock = Lock()
-    shim.tool_results = {}
-    shim.turn_research_count = shim.research_budget = 8
-    assert shim.claim_tool_call("search", "mcp__jarvis__jarvis_web_search", False)[0] == "run"
-    assert shim.claim_tool_call("page", "mcp__jarvis__jarvis_browser_page_read", False)[0] == "run"
-    assert shim.claim_tool_call("search", "mcp__jarvis__jarvis_web_search", False)[0] == "repeat"
-    assert shim.claim_tool_call("paper", "mcp__jarvis__jarvis_paper_search", False)[0] == "budget"
 
 
 def test_public_snippets_keep_ordinary_words_but_drop_secrets(monkeypatch):

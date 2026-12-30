@@ -11,6 +11,7 @@ from app.modules.agents.hermes.message_budget import (
     TRIMMED_MARKER,
     compact_local_messages,
 )
+from app.modules.agents.hermes.oversize import keep_whole
 from app.modules.agents.hermes.supervisor import (
     CONTINUATION_REQUEST,
     RELAY_TOOL_PROTOCOL,
@@ -22,10 +23,9 @@ from app.modules.agents.hermes.supervisor import (
 from app.modules.agents.hermes.worker_shim import (
     COMPACT_METHODOLOGY,
     DEFAULT_LOCAL_OUTPUT_CAP,
-    RESEARCH_BUDGET_NOTICE,
     STEP_CAP_MESSAGE,
     Worker,
-    repeated_call_notice,
+    repeated_call_response,
 )
 from app.modules.ai.agent_contracts import AgentSessionRef
 
@@ -96,7 +96,6 @@ def test_local_output_cap_defaults_to_8192() -> None:
 def _shim() -> Worker:
     shim = Worker.__new__(Worker)
     shim.tool_results, shim.tool_results_lock = {}, threading.Lock()
-    shim.turn_research_count, shim.research_budget = 0, 8
     return shim
 
 
@@ -104,25 +103,16 @@ def test_repeated_call_is_answered_from_the_stored_result_and_read_plan_is_exemp
     shim = _shim()
     action, claim = shim.claim_tool_call("jarvis_python:{}", "mcp__jarvis__jarvis_python", False)
     assert action == "run" and claim is not None
-    claim["text"] = "r" * 1000
+    claim["result"] = {"status": "succeeded", "result": {"text": "r" * 1000}}
     claim["done"].set()
     action, stored = shim.claim_tool_call("jarvis_python:{}", "mcp__jarvis__jarvis_python", False)
     assert action == "repeat" and stored is claim
-    notice = repeated_call_notice(stored["text"])
-    assert notice == ("You already made this exact call. Its result was: " + "r" * 600
-                      + " Do not repeat it: change the input or answer.")
+    assert repeated_call_response(stored)["result"]["text"] == "r" * 1000  # the whole result, not a cut and a warning
     for _ in range(2):
         assert shim.claim_tool_call("turn_plan:read", "jarvis_turn_plan", True) == ("run", None)
 
 
-def test_research_budget_and_step_cap_texts() -> None:
-    shim = _shim()
-    shim.research_budget = 1
-    assert shim.claim_tool_call("a", "mcp__jarvis__web_search", False)[0] == "run"
-    assert shim.claim_tool_call("b", "mcp__jarvis__web_search", False) == ("budget", None)
-    assert RESEARCH_BUDGET_NOTICE.format(budget=8) == (
-        "Research budget used up (8 searches/reads). Do not search again: answer now with what you have, "
-        "and say clearly what is unconfirmed.")
+def test_step_cap_text() -> None:
     assert STEP_CAP_MESSAGE.startswith("Stop using tools now and give your final answer")
 
 
@@ -152,7 +142,7 @@ def test_older_tool_results_are_trimmed_and_the_last_four_kept_whole() -> None:
     tools = [m for m in sent if m["role"] == "tool"]
     originals = [m["content"] for m in messages if m["role"] == "tool"]
     for m, original in zip(tools[:4], originals[:4], strict=True):
-        assert m["content"] == original[:700] + TRIMMED_MARKER
+        assert m["content"] == keep_whole(original, 700) and TRIMMED_MARKER in m["content"]
     assert [m["content"] for m in tools[4:]] == originals[4:]
     assert sent[0] == messages[0] and sent[1] == messages[1]
     assert [m.get("content") for m in sent if m["role"] == "assistant"] == [

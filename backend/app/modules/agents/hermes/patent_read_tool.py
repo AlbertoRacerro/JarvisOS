@@ -36,7 +36,6 @@ PATENT_ID_RE = re.compile(r"^[A-Z]{2}[0-9]{5,18}(?:[A-Z][0-9]?)?\Z")
 
 MAX_RESPONSE_BYTES = 512 * 1024  # 512 KB
 MAX_TITLE_CHARS = 500
-MAX_CLAIM_CHARS = 2000
 MAX_STATUS_CHARS = 100
 MAX_APPLICANTS = 20
 MAX_APPLICANT_CHARS = 200
@@ -338,7 +337,7 @@ def parse_google_patents_html(html_text: str, publication_number: str) -> dict[s
     ]
     for clm in claim_matches:
         if clm:
-            candidate = _clean_text(clm.group(1), MAX_CLAIM_CHARS)
+            candidate = _clean_text(clm.group(1), len(clm.group(1)))
             if candidate:
                 claim_1 = candidate
                 break

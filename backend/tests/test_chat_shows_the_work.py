@@ -154,18 +154,6 @@ def test_a_refused_tool_says_which_field_is_wrong() -> None:
     assert take_refusal("call-1") is None
 
 
-def test_calls_refused_together_are_one_mistake(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tests.test_no_progress_empty_tool_451 import _worker_without_socket
-
-    worker = _worker_without_socket(monkeypatch)
-    refused = {"status": "refused", "error_code": "invalid_arguments"}
-    for step, expected in ((1, 1), (2, 2)):
-        worker.turn_step_count = step
-        for _ in range(3):
-            worker.record_tool_outcome("jarvis_economics_act", refused)
-        assert worker.consecutive_empty_tool_calls == expected
-
-
 def test_a_miscopied_permission_is_found_again_but_never_invented() -> None:
     from datetime import UTC, datetime, timedelta
 
@@ -321,8 +309,7 @@ def test_a_file_that_is_not_there_is_answered_with_the_nearest(monkeypatch: pyte
     assert missing["found"] is False and missing["nearest"] == ["docs/509-generic-cfd-fields.md"]
     assert ask(op="find", query="509 cfd")["files"] == ["docs/509-generic-cfd-fields.md"]
     assert ask(op="read", path="docs")["files"] == ["docs/509-generic-cfd-fields.md"]
-    first = ask(op="read", path=str(tmp_path / "docs/509-generic-cfd-fields.md"), max_lines=5000)
-    after = ask(op="read", path="docs/509-generic-cfd-fields.md", start_line=first["next_start_line"], max_lines=5000)
-    assert first["content"].endswith("of the page") and after["content"].startswith(f"line {first['end_line']} ")  # no line lost
+    whole = ask(op="read", path=str(tmp_path / "docs/509-generic-cfd-fields.md"))
+    assert whole["content"].endswith("of the page") and whole["truncated"] is False and whole["end_line"] == 2000  # no line lost
     assert ask(op="search", query="^line 7 of")["matches"][0]["line"] == 8
     assert ask(op="search", query="page 1999")["matched_by"] == "every word"
