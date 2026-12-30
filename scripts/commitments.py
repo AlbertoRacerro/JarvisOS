@@ -505,6 +505,21 @@ def write_rules_copies(control: Path) -> None:
             print(f"warning: rules not copied to {target}: {type(exc).__name__}", file=sys.stderr)
 
 
+def refresh_rules_copies(control: Path) -> bool:
+    """Rewrite the copies when the register or the ledger is newer than one of them. The supervisor records directives from
+    a sandbox that does not see the folders outside: the observer on the host calls this at each round."""
+    targets = events_path(control).parent / "rules-copies.txt"
+    if not targets.is_file():
+        return False
+    names = [Path(line.strip()) for line in targets.read_text(encoding="utf-8").splitlines() if line.strip()]
+    written = [p.stat().st_mtime for p in (events_path(control), control / "ledger.jsonl", targets) if p.is_file()]
+    copied = [p.stat().st_mtime if p.is_file() else 0.0 for p in names]
+    if not copied or min(copied) > max(written):
+        return False
+    write_rules_copies(control)
+    return True
+
+
 def _locked_mutate(
     control: Path,
     fn: Callable[[dict[str, Any]], list[dict[str, Any]]],
