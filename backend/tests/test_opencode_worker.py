@@ -639,3 +639,14 @@ def test_opencode_is_found_under_the_nvm_node_a_service_does_not_have_on_its_pat
     monkeypatch.delenv("JARVISOS_OPENCODE_BIN", raising=False)
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     assert ow.opencode_binary() == str(binary.resolve())
+
+
+def test_gemini_goes_through_its_own_provider_package(tmp_path: Path) -> None:
+    """The openai-compatible package sends store:false, which Gemini rejects with HTTP 400."""
+    config = json.loads(ow.build_config(tmp_path, "g", "Gemini", "https://example.invalid/v1beta/openai", "m",
+                                        free_list="gemini_free").read_text())
+    entry = config["provider"]["g"]
+    assert entry["npm"] == "@ai-sdk/google"
+    assert entry["options"]["baseURL"] == "https://example.invalid/v1beta"
+    other = json.loads(ow.build_config(tmp_path / "o", "o", "P", "https://example.invalid/v1", "m").read_text())
+    assert other["provider"]["o"]["npm"] == "@ai-sdk/openai-compatible"

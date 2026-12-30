@@ -355,8 +355,14 @@ def opencode_binary() -> str:
     return str(Path(found).resolve())  # the sandbox binds the package, not the launcher symlink
 
 
+def provider_package(free_list: str) -> str:
+    """OpenCode's openai-compatible provider sends `store: false`, which Gemini's OpenAI endpoint rejects with HTTP 400
+    ("Unknown name store", measured 2026-12-30), so Gemini goes through its own provider package and native API."""
+    return "@ai-sdk/google" if free_list == "gemini_free" else "@ai-sdk/openai-compatible"
+
+
 def build_config(scratch: Path, name: str, provider: str, base_url: str | None, model: str,
-                 *, probe: bool = False) -> Path:
+                 *, probe: bool = False, free_list: str = "") -> Path:
     """OpenCode V2 config. The probe needs no tools; workers need only repository file tools."""
     config_dir = scratch / "xdg-config" / "opencode"
     config_dir.mkdir(parents=True, exist_ok=True)
@@ -385,9 +391,10 @@ def build_config(scratch: Path, name: str, provider: str, base_url: str | None, 
     if base_url is not None:
         document["provider"] = {
             re_safe(name): {
-                "npm": "@ai-sdk/openai-compatible",
+                "npm": provider_package(free_list),
                 "name": provider,
-                "options": {"baseURL": base_url, "apiKey": "{env:" + KEY_ENV + "}"},
+                "options": {"baseURL": base_url.removesuffix("/openai") if free_list == "gemini_free" else base_url,
+                            "apiKey": "{env:" + KEY_ENV + "}"},
                 "models": {model: {"name": model}},
             }
         }
@@ -614,7 +621,7 @@ def execute_run(args: argparse.Namespace,
         binary = opencode_binary()
         scratch = Path(tempfile.mkdtemp(prefix="opencode-worker-"))
         try:
-            config = build_config(scratch, args.pool, provider, base_url, model)
+            config = build_config(scratch, args.pool, provider, base_url, model, free_list=free_list)
             shutil.copyfile(config, evidence / "opencode.json")
             env = child_env(scratch, key)
             sandbox = sandbox_argv(binary, worktree, scratch)
