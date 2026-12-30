@@ -33,7 +33,6 @@ SEMANTIC_SCHOLAR_SEARCH_URL = "https://api.semanticscholar.org/graph/v1/paper/se
 VALID_SOURCES = frozenset({"all", "europe_pmc", "crossref", "openalex", "semantic_scholar"})
 
 MAX_RESPONSE_BYTES = 512 * 1024  # 512 KB
-MAX_ABSTRACT_CHARS = 4_000
 MAX_QUERY_CHARS = 300
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 20
@@ -83,8 +82,6 @@ def _clean_abstract_with_truncation(raw: str | None) -> tuple[str | None, bool]:
     normalized = " ".join(cleaned.split())
     if not normalized:
         return None, False
-    if len(normalized) > MAX_ABSTRACT_CHARS:
-        return normalized[:MAX_ABSTRACT_CHARS] + "...", True
     return normalized, False
 
 

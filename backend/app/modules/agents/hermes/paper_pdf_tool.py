@@ -43,10 +43,8 @@ UNPAYWALL_EMAIL = "hermes@jarvis.local"
 MAX_RESPONSE_BYTES = 512 * 1024  # 512 KB
 MAX_PDF_BYTES = 12 * 1024 * 1024  # 12 MB
 MAX_DOWNLOAD_SECONDS = 60.0  # the whole file, however slowly it comes
-MAX_EXTRACTED_CHARS = 40_000  # nine full pages; the rest is read on from next_pages
 MAX_DOI_CHARS = 160
 MAX_SEARCH_TERM_CHARS = 200
-MAX_PAGES_COUNT = 40
 DEFAULT_PAGES = "1-9"
 MAX_REDIRECTS = 3
 
@@ -303,7 +301,7 @@ def validate_doi(doi: str) -> bool:
 
 
 def parse_pages_range(pages_spec: str | None) -> tuple[int, int] | None:
-    """Parse pages string (e.g. '1-4' or '3') ensuring 1-based, start<=end, and count<=MAX_PAGES_COUNT."""
+    """Parse pages string (e.g. '1-4' or '3') ensuring 1-based, and start<=end."""
     if not pages_spec:
         return (1, 9)
     spec = pages_spec.strip()
@@ -314,7 +312,7 @@ def parse_pages_range(pages_spec: str | None) -> tuple[int, int] | None:
             end = int(parts[1].strip())
         except ValueError:
             return None
-        if start < 1 or end < start or (end - start + 1) > MAX_PAGES_COUNT:
+        if start < 1 or end < start:
             return None
         return (start, end)
     else:
@@ -666,7 +664,6 @@ def execute_paper_pdf_read(
             selected_pages = list(range(req_start, req_end + 1))
 
         excerpts: list[dict[str, Any]] = []
-        remaining_chars = MAX_EXTRACTED_CHARS
         next_page = req_end + 1
 
         for p in selected_pages:
@@ -687,13 +684,7 @@ def execute_paper_pdf_read(
             if not text_to_add:
                 continue
 
-            if len(text_to_add) > remaining_chars:
-                if excerpts:  # a page is given whole, in this reading or in the next one
-                    next_page = p
-                    break
-                text_to_add = text_to_add[:remaining_chars] + "..."
             excerpts.append({"page": p, "text": text_to_add})
-            remaining_chars -= len(text_to_add)
 
         ret_pages = [item["page"] for item in excerpts]
         scrambled = [item["page"] for item in excerpts if scrambled_formulas(all_pages[item["page"] - 1])]
