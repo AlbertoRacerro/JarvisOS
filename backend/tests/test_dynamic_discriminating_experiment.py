@@ -148,7 +148,7 @@ def test_route_refuses_bad_run_counts_duplicates_unknown_and_wrong_draft(api: An
     client, _, _, draft_id, base = api
     endpoint = _route(api)
     assert client.post(endpoint, json={"runs": [{"job_id": "one"}]}).status_code == 422
-    assert client.post(endpoint, json={"runs": [{"job_id": str(index)} for index in range(7)]}).status_code == 422
+    assert client.post(endpoint, json={"runs": [{"job_id": str(index)} for index in range(7)]}).status_code == 404
     assert client.post(endpoint, json={"runs": [{"job_id": "same"}, {"job_id": "same"}]}).status_code == 422
     unknown = client.post(endpoint, json={"runs": [{"job_id": "unknown-a"}, {"job_id": "unknown-b"}]})
     assert unknown.status_code == 404

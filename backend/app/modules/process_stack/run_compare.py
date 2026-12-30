@@ -8,8 +8,6 @@ from pathlib import Path
 from typing import Any
 
 SAME = 1e-5  # relative: two solutions of the same flowsheet differ by about this much
-LOOK_BACK = 20
-SHOWN = 40
 # How far the solver is from an exact answer says nothing about the plant.
 _SOLVER_NOISE = re.compile(r"residual|error|closure|imbalance", re.IGNORECASE)
 _LAYOUT = frozenset({"id", "kind", "type", "tag", "x", "y", "route", "flip_x", "flip_y", "params", "spec", "mode", "options",
@@ -80,7 +78,7 @@ def _leaves(name: str, value: Any) -> Iterator[tuple[str, str]]:
     elif isinstance(value, dict) and value:
         yield name, f"{value['value']} {value.get('unit') or ''}".strip()
     elif value not in (None, {}, [], ""):
-        yield name, str(value)[:120]
+        yield name, str(value)
 
 
 def changes(before: dict[str, Any], now: dict[str, Any]) -> list[str]:
@@ -107,8 +105,8 @@ def compare(view: dict[str, Any], document: dict[str, Any], before: dict[str, An
     moved.sort(key=lambda row: -row[0])
     warned = {(item.get("object"), item["message"]) for item in before["findings"]}
     changed = changes(before_document, document)
-    return {"run_id": before["run_id"], "changes": changed[:SHOWN], "changes_count": len(changed),
-            "moved": [text for _, text in moved[:SHOWN]], "moved_count": len(moved), "same_count": same,
+    return {"run_id": before["run_id"], "changes": changed, "changes_count": len(changed),
+            "moved": [text for _, text in moved], "moved_count": len(moved), "same_count": same,
             "new_warnings": [f"{item.get('object') or 'flowsheet'}: {item['message']}" for item in view["findings"]
                              if (item.get("object"), item["message"]) not in warned
                              and item.get("severity") in {"blocker", "error", "warning"}]}
@@ -124,7 +122,7 @@ def with_previous(directory: Path, run: dict[str, Any], view: dict[str, Any], do
     meaning = draft.content_digest({**document, "name": ""})  # another name is the same plant
     earlier = [row for row in draft.list_runs(directory) if row["started_at"] < run["started_at"]
                and row.get("action") == "run" and row["outcome"].get("results_available") == "converged"]
-    for row in earlier[:LOOK_BACK]:
+    for row in earlier:
         try:
             before_document = draft.load_revision(directory, row["draft_revision"])["document"]
         except draft.DraftError:

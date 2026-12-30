@@ -892,7 +892,7 @@ def materialize(document: dict[str, Any], *, action: str, client: DwsimMcpClient
         except DwsimMcpError as exc:
             raise MaterializationError("materialization_failed", f"DWSIM refused {step}",
                                        step=step, dwsim_code=getattr(exc, "code", None),
-                                       dwsim_message=str(exc)[:600]) from exc
+                                       dwsim_message=str(exc)) from exc
         diffs = compare(exp, actual)
         outcome.update(materialization_fingerprint=fingerprint(actual, dwsim_version=dwsim_version,
                                                                 mcp_sha256=mcp_sha256),
@@ -910,7 +910,7 @@ def materialize(document: dict[str, Any], *, action: str, client: DwsimMcpClient
             "ready": check.get("ready"),
             "findings": [{"severity": item.get("severity"), "code": item.get("code"), "object": item.get("object"),
                           "message": item.get("message"), "fix": item.get("fix"), "source": "dwsim"}
-                         for item in check.get("findings", []) if isinstance(item, dict)][:40],
+                         for item in check.get("findings", []) if isinstance(item, dict)],
         }
         flash_exception = isolated_feed_flash_check(document, action, check,
                                                      allowed=allow_isolated_feed_flash)
@@ -934,6 +934,7 @@ def materialize(document: dict[str, Any], *, action: str, client: DwsimMcpClient
         if solve.get("ok") is True:
             client.call("dwsim_scenario_snapshot", {"flowsheet_id": flow, "label": "jarvis_result"}, 60)
             catalogue = client.call("dwsim_scenario_compare", {"flowsheet_id": flow, "label_a": "jarvis_result",
+                                     # cap: dwsim_scenario_compare MCP tool requires an integer limit parameter
                                      "label_b": "jarvis_result", "only_changed": False, "limit": 20000}, 90)
             snapshot_rows = [row for row in catalogue.get("rows", []) if isinstance(row, dict)]
         solved_case = Path(tmp) / "solved.dwxmz"
@@ -970,7 +971,7 @@ def materialize(document: dict[str, Any], *, action: str, client: DwsimMcpClient
             failed = verify_kinetics(document, streams, units)
         outcome.update(
             status="completed" if solve.get("ok") is True and not errors and not failed else "failed",
-            solve={"ok": solve.get("ok"), "errors": errors[:20], "failed_objects": failed[:20]},
+            solve={"ok": solve.get("ok"), "errors": errors, "failed_objects": failed},
             streams=streams, energy_streams=energy_results, units=units, mass_balance=balance,
             solved_case_sha256=hashlib.sha256(solved_case.read_bytes()).hexdigest(),
             compile_seconds=round(time.perf_counter() - started, 3),

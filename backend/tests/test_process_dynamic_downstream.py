@@ -127,7 +127,7 @@ def test_segment_failure_is_not_reported_as_nonconvergence_and_keeps_its_cause(m
     assert result["residual"] is None and result["retry_skipped"] == {"reason": "no_retry_guess"}
     diagnostics = result["diagnostics"]
     assert diagnostics["failed_segment"] == "mixed-1-0" and diagnostics["failed_units"] == ["Mixer", "Split"]
-    assert diagnostics["solve_status"] == "segment_failed" and len(diagnostics["message"]) == 500
+    assert diagnostics["solve_status"] == "segment_failed" and len(diagnostics["message"]) == 900
 
 
 def test_successful_sampler_flags_assumed_density() -> None:

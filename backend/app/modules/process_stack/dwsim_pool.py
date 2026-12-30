@@ -24,6 +24,7 @@ from typing import Any
 from app.modules.process_stack.dwsim_mcp import DwsimMcpClient, DwsimProcessError, DwsimToolError
 
 _DEFAULT_IDLE_S = 300.0
+# cap: default pool concurrency limit for heavyweight external DWSIM subprocesses
 _DEFAULT_MAX = 4
 _STATEFUL_PREFIXES = ("dwsim_dynamics_", "dwsim_scenario_")
 # Dynamics tools that only read; `controller` and `state` read only with action "list".

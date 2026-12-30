@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from .quantity_limits import QuantityLimitInput
 
 COMPILER_VERSION = "162.1"
+# cap: flowsheet object budget enforced by draft.py, groups.py, and test_process_group_duplicate_475.py
 MAX_OBJECTS = 60
 ID_PATTERN = r"^[a-z][a-z0-9_-]{0,39}$"
 TAG_PATTERN = r"^[A-Za-z][A-Za-z0-9_-]{0,31}$"
@@ -496,13 +497,13 @@ class QuantitySource(BaseModel):
 
     kind: Literal["typed", "jarvis", "literature", "ingested", "result"]
     check_state: Literal["unchecked", "source_checked", "verified", "flagged", "stale"] | None = None
-    ref_id: str | None = Field(default=None, max_length=128)
-    label: str | None = Field(default=None, max_length=160)
+    ref_id: str | None = None
+    label: str | None = None
 
 
 class DraftQuantity(BaseModel):
     value: float = Field(allow_inf_nan=False)
-    unit: str = Field(min_length=1, max_length=16)
+    unit: str = Field(min_length=1)
     source: QuantitySource | None = None
 
 
@@ -523,7 +524,7 @@ class AddUnit(_Op):
     x: int = Field(ge=-5000, le=5000)
     y: int = Field(ge=-5000, le=5000)
     # Spec 190: the published Studio version a "StudioUnit" is placed from.
-    version_id: str | None = Field(default=None, max_length=64)
+    version_id: str | None = None
 
 
 class UpdateStudioUnit(_Op):
@@ -531,7 +532,7 @@ class UpdateStudioUnit(_Op):
 
     op: Literal["update_studio_unit"]
     unit: str = Field(pattern=ID_PATTERN)
-    version_id: str = Field(max_length=64)
+    version_id: str
 
 
 class AddStream(_Op):
@@ -592,7 +593,7 @@ class SetOrientation(_Op):
 class SetRoute(_Op):
     op: Literal["set_route"]
     stream: str = Field(pattern=ID_PATTERN)
-    points: list[RoutePoint] = Field(max_length=32)
+    points: list[RoutePoint]
 
 
 class SetStreamSpec(_Op):
@@ -623,14 +624,14 @@ class SetUnitParams(_Op):
     mode: str | None = None
     values: dict[str, DraftQuantity] = Field(default_factory=dict)
     # Bounded removal of optional params (PBR_T2_OPTIONAL_KEYS on PhotobioreactorT1 only); absent keys are a no-op.
-    unset: list[str] = Field(default_factory=list, max_length=8)
+    unset: list[str] = Field(default_factory=list)
     options: dict[str, str | float | bool | None] = Field(default_factory=dict)
     reactions: list[str] | None = None
 
 
 class UnitModelPin(BaseModel):
     model_config = {"extra": "forbid"}
-    card_id: str = Field(min_length=1, max_length=128)
+    card_id: str = Field(min_length=1)
     card_revision: str = Field(pattern=r"^r-[a-f0-9]{16}$")
     card_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
 
@@ -644,10 +645,10 @@ class SetUnitModel(_Op):
 class UnitHydraulicsPin(BaseModel):
     model_config = {"extra": "forbid"}
     kind: Literal["cfd_reduced_model"]
-    studio_version_id: str = Field(min_length=1, max_length=128)
+    studio_version_id: str = Field(min_length=1)
     source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    reduced_model_version_id: str = Field(min_length=1, max_length=128)
-    geometry_digest: str = Field(min_length=1, max_length=128)
+    reduced_model_version_id: str = Field(min_length=1)
+    geometry_digest: str = Field(min_length=1)
     out_of_range: Literal["refuse", "warn"] = "refuse"
 
 
@@ -677,13 +678,13 @@ class BindCfdRequest(BaseModel):
 
     expected_revision: str
     unit_id: str = Field(pattern=ID_PATTERN)
-    param_key: str = Field(min_length=1, max_length=40)
-    observable: str = Field(default="pressure_drop_pa", max_length=64)
-    component_id: str = Field(min_length=1, max_length=128)
+    param_key: str = Field(min_length=1)
+    observable: str = "pressure_drop_pa"
+    component_id: str = Field(min_length=1)
     run_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     # Derived server-side from the draft workspace; a client value is only checked against it.
-    project_id: str | None = Field(default=None, max_length=128)
-    version_id: str | None = Field(default=None, max_length=128)
+    project_id: str | None = None
+    version_id: str | None = None
 
 
 class SetStreamCulture(_Op):
@@ -711,6 +712,7 @@ class _RateLaw(BaseModel):
     # Absent parameters are a pre-Run finding (KINETICS_PARAMETER_MISSING), not an apply refusal.
     v_max: DraftQuantity | None = None
     k_s: DraftQuantity | None = None
+    # cap: kinetics v1 rate law model supports at most 3 inhibition terms (see kinetics.py)
     inhibitions: list[Inhibition] = Field(default_factory=list, max_length=3)
     temperature: TemperatureFactor | None = None
 
@@ -727,8 +729,8 @@ class HaldaneRateLaw(_RateLaw):
 class ReactionProvenance(BaseModel):
     model_config = {"extra": "forbid"}
     kind: Literal["literature", "measurement", "operator_estimate", "synthetic"]
-    citation: str | None = Field(default=None, max_length=300)
-    note: str | None = Field(default=None, max_length=500)
+    citation: str | None = None
+    note: str | None = None
 
 
 class ReactionValidity(BaseModel):
@@ -740,7 +742,7 @@ class ReactionValidity(BaseModel):
 
 class KineticReaction(BaseModel):
     model_config = {"extra": "forbid"}
-    name: str = Field(min_length=1, max_length=80)
+    name: str = Field(min_length=1)
     stoichiometry: dict[str, float] = Field(min_length=2)
     orders: dict[str, float] = Field(default_factory=dict)
     base_reactant: str
@@ -787,7 +789,7 @@ class KineticReaction(BaseModel):
 
 class SetReactions(_Op):
     op: Literal["set_reactions"]
-    reactions: dict[str, KineticReaction] = Field(max_length=12)
+    reactions: dict[str, KineticReaction]
 
 
 class SetReactorReaction(_Op):
@@ -799,7 +801,7 @@ class SetReactorReaction(_Op):
 
 class SetThermo(_Op):
     op: Literal["set_thermo"]
-    compounds: list[str] | None = Field(default=None, max_length=12)
+    compounds: list[str] | None = None
     property_package: str | None = None
 
 
@@ -859,7 +861,7 @@ class ScanQuantity(BaseModel):
     model_config = {"extra": "forbid"}
 
     value: float = Field(allow_inf_nan=False)
-    unit: str = Field(min_length=1, max_length=16)
+    unit: str = Field(min_length=1)
 
 
 class SetScanSettings(_Op):
@@ -888,8 +890,8 @@ class GroupUnits(_Op):
     """Group a disjoint set of units into a named node (spec 475)."""
 
     op: Literal["group_units"]
-    name: str = Field(min_length=1, max_length=60)
-    members: list[str] = Field(min_length=1, max_length=12)
+    name: str = Field(min_length=1)
+    members: list[str] = Field(min_length=1)
     entry: GroupPort
     exit: GroupPort
     collapsed: bool = False
@@ -925,7 +927,7 @@ class SetQuantityLimits(_Op):
 
     op: Literal["set_quantity_limits"]
     object_id: str = Field(pattern=ID_PATTERN)
-    limits: dict[str, QuantityLimitInput | None] = Field(min_length=1, max_length=32)
+    limits: dict[str, QuantityLimitInput | None] = Field(min_length=1)
 
 
 DraftOp = Annotated[
@@ -936,11 +938,11 @@ DraftOp = Annotated[
 
 class PatchRequest(BaseModel):
     expected_revision: str
-    ops: list[DraftOp] = Field(min_length=1, max_length=64)
+    ops: list[DraftOp] = Field(min_length=1)
 
 
 class CreateDraft(BaseModel):
-    name: str = Field(default="Process draft", min_length=1, max_length=80)
+    name: str = Field(default="Process draft", min_length=1)
 
 
 class RestoreRequest(BaseModel):
@@ -951,21 +953,21 @@ class RestoreRequest(BaseModel):
 class SolveRequest(BaseModel):
     """Start a background solve of an exact revision (spec 210); ``retry_of`` links it to a parent run."""
 
-    revision: str = Field(min_length=1, max_length=128)
+    revision: str = Field(min_length=1)
     retry_of: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 class ProposedChange(BaseModel):
-    target: str = Field(min_length=1, max_length=32)
-    property: str = Field(min_length=1, max_length=40)
+    target: str = Field(min_length=1)
+    property: str = Field(min_length=1)
     proposed: DraftQuantity | str | dict[str, float]
 
 
 class ProposalRequest(BaseModel):
     base_revision: str
-    changes: list[ProposedChange] = Field(min_length=1, max_length=12)
-    rationale: str = Field(default="", max_length=600)
-    source: str = Field(default="operator", max_length=80)
+    changes: list[ProposedChange] = Field(min_length=1)
+    rationale: str = ""
+    source: str = "operator"
 
 
 class ProposalDecision(BaseModel):

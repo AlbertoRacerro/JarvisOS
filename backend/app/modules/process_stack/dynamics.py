@@ -19,7 +19,9 @@ from typing import Any, Final, Literal
 
 from app.modules.engineering.evaluator_contracts import NumericalDiagnostics
 
+# cap: CVODE dense Jacobian memory scales as O(N^2); safety guard against runaway ODE system size
 MAX_STATES: Final = 256
+# cap: ODE output grid memory guard for returned state array
 MAX_OUTPUT_TIMES: Final = 100_000
 
 Rhs = Callable[[float, tuple[float, ...]], Sequence[float]]

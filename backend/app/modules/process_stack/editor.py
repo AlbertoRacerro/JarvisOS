@@ -59,10 +59,13 @@ from app.modules.workspaces.service import get_workspace
 _guard = threading.Lock()
 _locks: dict[str, threading.RLock] = {}
 _TOL = 1e-8
+# cap: HTTP upload size safety guard before reading .dwxmz into memory (used by editor_routes.py)
 MAX_IMPORT_BYTES = 64 * 1024 * 1024
 MAX_DYNAMIC_DURATION_S = 3600
 MAX_DYNAMIC_WALL_TIME_S = 120
+# cap: numerical step ceiling for external DWSIM dynamic simulation
 MAX_DYNAMIC_STEPS = 20000
+# cap: DWSIM dwsim_dynamics_series MCP readback bound
 MAX_DYNAMIC_POINTS = 200
 SUPPORTED = [
     "create_unit",
@@ -397,7 +400,7 @@ def _dynamic_projection(client: DwsimMcpClient, flow: str, record: dict[str, Any
         result["current_schedule"] = schedule if isinstance(schedule, str) else None
         sets = config.get("event_sets", [])
         if isinstance(sets, list):
-            for event_set in sets[:25]:
+            for event_set in sets:
                 if isinstance(event_set, str):
                     events = client.call("dwsim_dynamics_event", {
                         "flowsheet_id": flow, "action": "list", "event_set": event_set,

@@ -262,6 +262,7 @@ def _dynamic(client: DwsimMcpClient, flowsheet_id: str, request: EvaluationReque
     if not isinstance(run_id, str):
         raise DwsimEvaluationError("DWSIM_DYNAMIC_RUN_INVALID", "DWSIM did not return a dynamic run id", "result_parse_error")
     status = client.call("dwsim_dynamics_status", {"run_id": run_id, "include_summary": True}, 30)
+    # cap: dwsim_dynamics_series MCP tool query parameter
     series = client.call("dwsim_dynamics_series", {"run_id": run_id, "max_points": 400}, 30)
     points = series.get("points", series.get("series"))
     times: list[float] = []

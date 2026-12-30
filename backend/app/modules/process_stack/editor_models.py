@@ -80,7 +80,7 @@ class CommandBase(BaseModel):
 
 class EditorQuantity(BaseModel):
     value: float = Field(allow_inf_nan=False)
-    unit: str = Field(min_length=1, max_length=64)
+    unit: str = Field(min_length=1)
 
 
 class CreateUnit(CommandBase):
@@ -239,7 +239,7 @@ class DynamicsRun(CommandBase):
     method: Literal["ExplicitEuler", "RungeKutta4", "ImplicitEuler", "AdaptiveRK45"] | None = None
     max_wall_time_s: int = Field(default=120, ge=1)
     max_steps: int = Field(default=20000, ge=1)
-    variables: list[str] | None = Field(default=None, max_length=32)
+    variables: list[str] | None = None
 
 
 class StateSave(CommandBase):

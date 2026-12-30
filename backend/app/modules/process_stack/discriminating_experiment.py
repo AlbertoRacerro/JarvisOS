@@ -132,7 +132,7 @@ def _rank(runs: list[dict[str, Any]], noise: dict[str, dict[str, float]], defaul
             return _refuse("NO_CANDIDATES", "No measurement point has finite predictions and positive finite noise")
 
         best_channels.sort(key=lambda candidate: (-candidate["score"], candidate["channel"]))
-        candidates = best_channels[:10]
+        candidates = best_channels
         top = candidates[0]
         score = top["score"]
         repeats_needed = int(np.ceil((CLEAR_SCORE / score) ** 2)) if 0 < score < CLEAR_SCORE else None

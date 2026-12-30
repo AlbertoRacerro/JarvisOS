@@ -279,6 +279,7 @@ def form_table() -> dict[str, Any]:
                             {"key": "k_i", "symbol": "K_I", "label": "Substrate inhibition constant", **concentration}],
              "equation": equation_tree("haldane")},
         ],
+        # cap: kinetics v1 rate law model supports at most 3 inhibition terms
         "inhibition": {"max_terms": 3, "kinds": ["noncompetitive", "competitive"],
                        "k_i": {"symbol": "K_i", "label": "Inhibition constant", **concentration},
                        "explanation": INHIBITION_EXPLANATION},

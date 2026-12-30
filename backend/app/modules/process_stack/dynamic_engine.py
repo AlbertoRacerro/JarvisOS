@@ -30,6 +30,7 @@ from app.modules.process_stack.dynamic_state_layout import StateLayout
 from app.modules.process_stack.state_triggers import Trigger
 
 EVALUATOR_VERSION = "process_dynamic_t1/2"
+# cap: DWSIM subprocess invocation budget per dynamic run (each sample runs an external DWSIM solve)
 MAX_DWSIM_SAMPLES = 200
 FLOW_BALANCE_RTOL = 1e-9  # relative volumetric conservation residual accepted from the flow solve
 
@@ -48,8 +49,8 @@ def _unit_type(item: dict[str, Any]) -> str:
 
 class DynamicError(ValueError):
     def __init__(self, code: str, message: str, detail: dict[str, Any] | None = None) -> None:
-        super().__init__(message[:600])
-        self.code, self.message, self.detail = code, message[:600], detail or {}
+        super().__init__(message)
+        self.code, self.message, self.detail = code, message, detail or {}
 
 
 @dataclass(frozen=True)
@@ -2177,7 +2178,7 @@ def run(
     except DynamicError as exc:
         return diagnostic("failed", {"code": exc.code, "message": exc.message, "detail": exc.detail})
     except Exception as exc:
-        error = {"code": "DYNAMIC_FAILED", "message": str(exc)[:600], "detail": {}}
+        error = {"code": "DYNAMIC_FAILED", "message": str(exc), "detail": {}}
         return diagnostic("failed", error)
 
 
@@ -2373,6 +2374,7 @@ PERIODIC_RTOL = 0.01
 _EVENT_BALANCE_TEST_PERTURBATION = 0.0  # test hook: added to the post-event biomass inventory before the check
 
 
+# cap: ODE root-finding restart ceiling to prevent infinite event loops
 MAX_SEGMENT_RESTARTS = 10_000
 
 
@@ -2659,7 +2661,9 @@ def _campaign_kpis(event_log: list[dict[str, Any]], units: list[dict[str, Any]],
         if not cycles:
             continue
         regular = [cycle for cycle in cycles if not cycle["startup"]]
+        # cap: trailing K-cycle statistical window for campaign summary
         last = regular[-CAMPAIGN_LAST_K:]
+        # cap: 3-cycle sliding window required by periodicity check below
         pre_x = [cycle["x_mean_before_draw_kg_m3"] for cycle in cycles][-3:]
         changes = [abs(b - a) / a for a, b in zip(pre_x, pre_x[1:], strict=False) if a > 0]
         if len(pre_x) < 3:

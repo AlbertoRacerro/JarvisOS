@@ -59,7 +59,9 @@ RTOL: Final = 1e-11
 ATOL: Final = 1e-14  # kg m⁻³
 SAMPLES_PER_HOUR: Final = 20
 X_RESOLUTION: Final = 1e-6  # kg m⁻³
+# cap: Brent root-finder convergence evaluation ceiling for periodic steady state
 BRENT_MAX_EVALUATIONS: Final = 80
+# cap: bracket-doubling convergence ceiling for root search
 MAX_DOUBLINGS: Final = 40
 DOUBLING_START: Final = 1e-3  # kg m⁻³
 BRACKET_WIDTH_REL: Final = 1e-10
@@ -105,7 +107,7 @@ class PbrFailure(ValueError):
     """A typed PBR unit failure; 168 records ``code`` and ``detail`` with the unit tag."""
 
     def __init__(self, code: str, message: str, detail: dict[str, Any] | None = None) -> None:
-        super().__init__(message[:600])
+        super().__init__(message)
         self.code = code
         self.detail = _finite_detail(detail or {})
 
@@ -362,7 +364,7 @@ def _integrate(rhs: Callable[[float, tuple[float, ...]], list[float]], state: li
             raise PbrFailure(
                 "PBR_PERIODIC_STEADY_FAILED",
                 "The 24-hour culture integration failed inside the periodic solver (CVODE: "
-                f"{solution.message[:160]}). Check the light, temperature and model-card values for extreme "
+                f"{solution.message}). Check the light, temperature and model-card values for extreme "
                 "rates.", {"segment_h": [grid[0], grid[-1]]})
         samples.extend(solution.states[1:])
         current = solution.states[-1]
@@ -402,6 +404,7 @@ def thin_growth_rate(growth: Growth) -> float:
     for start, stop in zip(points, points[1:], strict=False):
         if stop - start <= 1e-12:
             continue
+        # cap: SciPy QUADPACK adaptive subinterval limit
         value, _ = quad(growth.thin_net_growth, start, stop, epsabs=LAMBDA_EPSABS, epsrel=LAMBDA_EPSREL, limit=200)
         total += value
     return total / 24.0
@@ -416,6 +419,7 @@ def peak_growth_rate(growth: Growth) -> float:
     for start, stop in zip(points, points[1:], strict=False):
         if stop - start <= 1e-12:
             continue
+        # cap: SciPy QUADPACK adaptive subinterval limit
         value, _ = quad(growth.peak_net_growth, start, stop, epsabs=LAMBDA_EPSABS, epsrel=LAMBDA_EPSREL, limit=200)
         total += value
     return total / 24.0
@@ -950,7 +954,7 @@ def certify(growth: Growth, x_star: float, clock: _Clock) -> _Orbit:
             f"The periodic culture state becomes negative ({', '.join(names)}), which T1 does not model "
             f"(minimum O₂ {minimum[2]:.3g} kg/m³). {hint}",
             {"minimum_kg_m3": dict(zip(("biomass", "nitrogen", "oxygen"), minimum, strict=True))})
-    final = samples[-1][:3]
+    final = (samples[-1][0], samples[-1][1], samples[-1][2])
     residuals = (final[0] - initial[0], final[1] - initial[1], final[2] - initial[2])
     z_in = growth.z_in
     tolerances = (PERIODIC_REL * max(x_star, X_RESOLUTION), PERIODIC_REL * max(z_in, X_RESOLUTION),

@@ -24,9 +24,13 @@ from typing import Any
 from app.core.paths import build_paths
 from app.modules.process_stack import draft, mixed, tear_solver, timing
 
+# cap: concurrency limit for ThreadPoolExecutor workers running external DWSIM solves
 MAX_ACTIVE_GLOBAL = 2
+# cap: event-log safety bound per solve run
 MAX_EVENTS = 2000
+# cap: event-log byte safety bound per solve run
 MAX_EVENT_BYTES = 4 * 1024 * 1024
+# cap: cursor-paginated poll page size (callers advance cursor to read all events)
 MAX_EVENTS_PER_READ = 500
 _RUN_RE = re.compile(r"[a-f0-9]{32}")
 _lock = threading.RLock()
@@ -242,7 +246,7 @@ def stop(workspace_id: str, draft_id: str, run_id: str) -> dict[str, Any]:
     return {**record, "stop": "noop"}
 
 
-def list_solves(workspace_id: str, draft_id: str, limit: int = 20) -> list[dict[str, Any]]:
+def list_solves(workspace_id: str, draft_id: str, limit: int | None = None) -> list[dict[str, Any]]:
     root = draft.runs_dir(draft.draft_dir(workspace_id, draft_id))
     rows = []
     for path in root.glob("*/solve.json") if root.exists() else []:
@@ -250,7 +254,9 @@ def list_solves(workspace_id: str, draft_id: str, limit: int = 20) -> list[dict[
             rows.append(_settled(path.parent, _read_solve(path.parent)))
         except draft.DraftError:
             continue
-    return sorted(rows, key=lambda row: row.get("started_at") or "", reverse=True)[:limit]
+    ordered = sorted(rows, key=lambda row: row.get("started_at") or "", reverse=True)
+    # cap: optional caller-supplied pagination limit; default None returns all solves
+    return ordered if limit is None else ordered[:limit]
 
 
 # ---------------------------------------------------------------- comparison

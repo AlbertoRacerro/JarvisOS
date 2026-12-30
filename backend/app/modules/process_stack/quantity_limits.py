@@ -60,10 +60,10 @@ class QuantityLimitInput(BaseModel):
     max: float | None = None
     inclusive_min: bool = True
     inclusive_max: bool = True
-    unit: str = Field(min_length=1, max_length=128)
-    source: str | None = Field(default=None, max_length=500)
+    unit: str = Field(min_length=1)
+    source: str | None = None
     basis_ref: dict[str, Any] | None = None
-    conditions: str = Field(default="", max_length=1000)
+    conditions: str = ""
 
 
 class QuantityLimit(BaseModel):

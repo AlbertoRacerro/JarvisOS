@@ -60,7 +60,7 @@ def _failure_message(detail: Any) -> str | None:
         if not isinstance(rows, list):
             continue
         parts: list[str] = []
-        for row in rows[:3]:
+        for row in rows:
             if isinstance(row, str):
                 parts.append(row)
             elif isinstance(row, dict):
@@ -264,7 +264,7 @@ def _call_evaluator(unit: dict[str, Any], inlet: dict[str, Any],
             getattr(exc, "code", "JARVIS_UNIT_FAILED"))
         detail = getattr(exc, "detail", None)
         raise SegmentFailure(unit["tag"], {"code": code, "error_type": type(exc).__name__,
-                                            "message": str(exc)[:600], "detail": detail}) from exc
+                                            "message": str(exc), "detail": detail}) from exc
     if context.remaining_s() <= 0:
         raise SegmentFailure(unit["tag"], {"code": timeout_code})
     _check_evaluation(unit, evaluation)
@@ -963,6 +963,7 @@ def _final_status(status: str, reason: str, mismatch: dict[str, Any] | None,
 def _pressure_diagnosis(history: list[dict[str, Any]]) -> str | None:
     if len(history) < 3:
         return None
+    # cap: 3-iteration convergence diagnosis window (pressure trend)
     tail = history[-3:]
     common = set.intersection(*(set(row.get("residuals", {})) for row in tail))
     for tag in sorted(common):
@@ -987,6 +988,7 @@ def _temperature_runaway_rise(history: list[dict[str, Any]]) -> float | None:
     """The latest per-pass rise when a tear's temperature residual stayed positive and did not shrink."""
     if len(history) < 3:
         return None
+    # cap: 3-iteration convergence diagnosis window (temperature runaway trend)
     tail = history[-3:]
     common = set.intersection(*(set(row.get("residuals", {})) for row in tail))
     for tag in sorted(common):
@@ -1372,7 +1374,7 @@ def _run(document: dict[str, Any], *, action: str, client: DwsimMcpClient,
             raise SegmentFailure(exc.segment, {"iteration": iteration, "detail": exc.detail}, exc.units) from exc
         except Exception as exc:  # noqa: BLE001 - preserve engine failures in the mixed run record
             raise SegmentFailure("mixed", {"iteration": iteration, "code": type(exc).__name__,
-                                           "message": str(exc)[:600]}) from exc
+                                           "message": str(exc)}) from exc
         candidates[iteration] = candidate
         for name in phase_totals:
             phase_totals[name] += candidate["elapsed_s_by_phase"][name]
@@ -1434,7 +1436,7 @@ def _run(document: dict[str, Any], *, action: str, client: DwsimMcpClient,
             document, part,
             reason="wall_budget" if "timeout" in type(exc).__name__.lower() else "full_path_failed",
             iteration=len(history), segment="mixed", units=None,
-            errors={"code": type(exc).__name__, "message": str(exc)[:600]},
+            errors={"code": type(exc).__name__, "message": str(exc)},
             history=history, phase_totals=phase_totals, settings=settings)
     for name in phase_totals:
         phase_totals[name] += final["elapsed_s_by_phase"][name]

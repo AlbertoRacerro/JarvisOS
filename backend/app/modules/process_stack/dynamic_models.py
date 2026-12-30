@@ -10,13 +10,20 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.modules.process_stack import dynamic_state_layout
 
 MAX_DURATION_S = 120 * 86400
+# cap: ODE output grid size bound to prevent unbounded memory allocation in CVODE
 MAX_OUTPUT_POINTS = 20_000
+# cap: discrete event count bound for ODE segmentation and root-finding
 MAX_EVENTS = 1_000
+# cap: ODE state/controller formulation bound for dynamic_engine.py
 MAX_CONTROLLERS = 16
+# cap: ODE participating unit count bound for dynamic_engine.py
 MAX_PARTICIPATING_UNITS = 12
+# cap: ODE participating PBR count bound for dynamic_engine.py
 MAX_PARTICIPATING_PBRS = 8
+# cap: DWSIM subprocess invocation budget per dynamic run
 MAX_DWSIM_SAMPLES = 200
 MIN_CADENCE_S = 60
+# cap: event action count bound per discrete schedule event
 MAX_ACTIONS = 16
 
 
@@ -110,7 +117,7 @@ class StateCondition(StrictModel):
     loop), and ``threshold`` is in kg/m3.
     """
 
-    observed: str = Field(min_length=3, max_length=80)
+    observed: str = Field(min_length=3)
     direction: Literal["above", "below"]
     threshold: float
     hysteresis: float = Field(default=0.0, ge=0)
@@ -209,7 +216,7 @@ class Controller(StrictModel):
 class Scenario(StrictModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
     units: list[str] = Field(min_length=1, max_length=MAX_PARTICIPATING_UNITS)
-    profiles: list[dict[str, str]] = Field(min_length=1, max_length=8)
+    profiles: list[dict[str, str]] = Field(min_length=1)
     forcing_profile_id: str | None = None
     schedule_id: str | None = None
     controllers: list[str] = Field(default_factory=list, max_length=MAX_CONTROLLERS)

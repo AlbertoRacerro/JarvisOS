@@ -19,10 +19,14 @@ import numpy as np
 from app.core.paths import build_paths
 from app.modules.process_stack import draft
 
+# cap: concurrency limit for background CVODE solver subprocesses per workspace
 MAX_ACTIVE_PER_WORKSPACE = 2
+# cap: global concurrency limit for background CVODE solver subprocesses
 MAX_ACTIVE_GLOBAL = 8
+# cap: API downsampling bound for in-memory chart JSON responses (full series stays in .npz artifact)
 MAX_SERIES_POINTS = 5000
 DEFAULT_SERIES_POINTS = 2000
+# cap: HTTP JSON response safety guard (full series stays in .npz artifact)
 MAX_SERIES_BYTES = 8 * 1024 * 1024
 _ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _lock = threading.RLock()
@@ -292,10 +296,9 @@ def status(workspace_id: str, draft_id: str, job_id: str) -> dict[str, Any]:
     return {**record, "current": _current(workspace_id, draft_id, record)}
 
 
-def list_jobs(workspace_id: str, draft_id: str, limit: int = 50) -> list[dict[str, Any]]:
-    if limit < 1:
+def list_jobs(workspace_id: str, draft_id: str, limit: int | None = None) -> list[dict[str, Any]]:
+    if limit is not None and limit < 1:
         raise DynamicJobError("INVALID_LIMIT", "limit must be positive", 422)
-    limit = min(limit, 200)
     root = _workspace_root(workspace_id)
     rows = []
     for path in root.glob("*/job.json"):
@@ -306,13 +309,17 @@ def list_jobs(workspace_id: str, draft_id: str, limit: int = 50) -> list[dict[st
         if record.get("draft_id") == draft_id and record.get("workspace_id") == workspace_id:
             rows.append(record)
     rows.sort(key=lambda item: (item.get("created_at", ""), item.get("job_id", "")), reverse=True)
-    return rows[:limit]
+    # cap: optional caller-supplied pagination limit; default None returns all jobs
+    return rows if limit is None else rows[:limit]
 
 
-def list_recent(limit: int = 50) -> list[dict[str, Any]]:
-    """Newest job records across every workspace and draft (read only); reads at most ``limit`` files."""
+def list_recent(limit: int | None = None) -> list[dict[str, Any]]:
+    """Newest job records across every workspace and draft (read only); reads at most ``limit`` files when given."""
     base = build_paths().data_root / "process_dynamic"
-    newest = sorted(base.glob("*/*/job.json"), key=lambda path: path.stat().st_mtime, reverse=True)[:limit]
+    newest = sorted(base.glob("*/*/job.json"), key=lambda path: path.stat().st_mtime, reverse=True)
+    if limit is not None:
+        # cap: optional caller-supplied pagination limit; default None returns all jobs
+        newest = newest[:limit]
     rows = []
     for path in newest:
         try:

@@ -114,6 +114,7 @@ def _wall_oxygen(
     f_ctrl = c_ctrl / c_sat
     c_ratio = c_ss / c_ctrl
     excess_ratio = k_la_ctrl / wall_kla
+    # cap: physics variable (maximum allowable oxygen production rate), not a cap
     r_max = wall_kla * (f_max - 1.0) * c_sat
     a_req = r_o2 / (k_l * (f_max - 1.0) * c_sat)
 
