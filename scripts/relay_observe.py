@@ -41,7 +41,6 @@ STATES = ("running", "queued", "checkpointed", "verified_complete", "held", "pau
           "unknown")
 REPO_URL = "https://github.com/AlbertoRacerro/JarvisOS"
 WAIT_ALERT_AFTER = timedelta(hours=6)  # a provider/CI wait becomes an incident only when prolonged
-MAX_MESSAGE = 3500
 
 REASON_IT = {
     "effects_uncertain": "un'operazione interrotta potrebbe aver avuto effetti esterni incerti",
@@ -89,9 +88,9 @@ def machine_marker(text: str) -> bool:
     return bool(_MACHINE_RE.search(text))
 
 
-def clean(text: Any, limit: int = 240) -> str | None:
+def clean(text: Any) -> str | None:
     """Agent-written text made safe for an outbound message: one line, no control characters, links, host paths
-    or Slack markup, bounded. None when it is empty or looks like it carries a secret."""
+    or Slack markup. None when it is empty or looks like it carries a secret."""
     if not isinstance(text, str):
         return None
     value = re.sub(re.escape(REPO_URL) + r"/(?:issues|pull)/(\d{1,6})\b\S*", r"#\1", _CTRL_RE.sub(" ", text))
@@ -101,7 +100,7 @@ def clean(text: Any, limit: int = 240) -> str | None:
     value = re.sub(r"\s+", " ", value).strip()
     if not value or devctx.find_secret(value):
         return None
-    return value if len(value) <= limit else value[: limit - 1].rstrip() + "…"
+    return value
 
 
 def links(text: str) -> str:
@@ -153,7 +152,7 @@ def _turn_state(repo: Path, session: str | None) -> dict[str, Any]:
            "at": data.get("captured_at") if isinstance(data.get("captured_at"), str) else None,
            "reason": clean(data.get("reason")), "next_step": clean(data.get("next_step"))}
     verification = data.get("verification") if isinstance(data.get("verification"), list) else []
-    out["verification"] = [v for v in (clean(x, 160) for x in verification[:3]) if v]
+    out["verification"] = [v for v in (clean(x) for x in verification) if v]
     return out
 
 
@@ -164,7 +163,7 @@ def live_session(repo: Path, state: dict[str, Any] | None) -> str | None:
     nonce = (state.get("pending") or {}).get("nonce")
     sessions = repo / ".agent-relay" / "sessions"
     if isinstance(nonce, str) and sessions.is_dir():
-        for session in sorted((p for p in sessions.iterdir() if p.is_dir()), reverse=True)[:20]:
+        for session in sorted((p for p in sessions.iterdir() if p.is_dir()), reverse=True):
             if session.name == state.get("head_session"):
                 break
             turn = rc.last_turn_dir(session)
@@ -184,7 +183,7 @@ def _task_label(text: Any) -> str | None:
     if isinstance(text, str) and re.match(r"Roadmap continuation cycle \d+", text):
         return ROADMAP_LABEL
     first = text.split("\n", 1)[0] if isinstance(text, str) else None
-    return clean(first, 200)
+    return clean(first)
 
 
 def _ledger(repo: Path) -> list[dict[str, Any]]:
@@ -225,11 +224,11 @@ def parse_open_questions(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             body = re.sub(r"^\((?:consigliata|recommended)\)\s*", "", body, flags=re.IGNORECASE)
             parts = re.split(r"\s+—\s+|\s+(?:--|-)\s+(?=(?:conseguenza|consequence)\s*:)", body, maxsplit=1, flags=re.IGNORECASE)
             consequence = re.sub(r"^(?:conseguenza|consequence)\s*:\s*", "", parts[1], flags=re.IGNORECASE) if len(parts) > 1 else ""
-            options.append({"index": int(match.group(1)), "label": clean(parts[0], 200),
-                            "recommended": recommended, "consequence": clean(consequence, 240)})
+            options.append({"index": int(match.group(1)), "label": clean(parts[0]),
+                            "recommended": recommended, "consequence": clean(consequence)})
         if misleading:
             options = []
-        prompt = clean(" ".join(prompt_lines), 1200) if options else clean(str(entry.get("text") or ""), 1200)
+        prompt = clean(" ".join(prompt_lines)) if options else clean(str(entry.get("text") or ""))
         result.append({"id": qid, "at": entry.get("ts"), "prompt": prompt or "",
                        "options": options})
     return result
@@ -277,7 +276,7 @@ def record_answer(root: Path, repo: Path, question_id: str, answer: str, *, sour
 def _latest(entries: list[dict[str, Any]], kinds: tuple[str, ...], since: str | None) -> str | None:
     for entry in reversed(entries):
         if entry.get("kind") in kinds and (not since or str(entry.get("ts") or "") >= since):
-            return clean(entry.get("text"), 220)
+            return clean(entry.get("text"))
     return None
 
 
@@ -526,7 +525,7 @@ def digest_text(snap: dict[str, Any], *, since: str | None, merges: list[str],
     labels = [re.sub(r"\s+", " ", _ISSUE_REF_RE.sub("", label)).strip()
               if isinstance(label, str) and not machine_marker(label) else "lavoro completato" for label in labels]
     labels = [label or "lavoro completato" for label in labels]
-    for label in list(dict.fromkeys(labels))[-4:]:
+    for label in dict.fromkeys(labels):
         lines.append(f"  • {label}")
     for line in merges:  # already plain Italian (`done_lines`)
         lines.append(f"  • {line[:1].upper() + line[1:]}")
@@ -543,14 +542,13 @@ def digest_text(snap: dict[str, Any], *, since: str | None, merges: list[str],
     if delivery_failures:
         asks.append(f"{delivery_failures} invii Slack falliti dall'ultimo aggiornamento")
     lines.append("*Serve il tuo intervento:* " + ("; ".join(asks) if asks else "no."))
-    safe_register = [value for raw in register_lines or [] if (value := clean(raw, 220))
+    safe_register = [value for raw in register_lines or [] if (value := clean(raw))
                      and not machine_marker(value) and not _ISSUE_REF_RE.search(value)
                      and not re.search(r"\b(?:R-[A-Za-z0-9-]+|req-[0-9a-f]+|contra-[0-9a-f]+)\b", value)]
     if safe_register:
         lines.append("*Registro richieste:*")
-        lines.extend(f"  • {line}" for line in safe_register[:6])
-    text = "\n".join(lines)
-    return text if len(text) <= MAX_MESSAGE else text[: MAX_MESSAGE - 1] + "…"
+        lines.extend(f"  • {line}" for line in safe_register)
+    return "\n".join(lines)
 
 
 def commitments_digest_lines(control_dir: Path, repo: Path, now: datetime, state: dict[str, Any]) -> list[str]:
@@ -580,18 +578,16 @@ def commitments_digest_lines(control_dir: Path, repo: Path, now: datetime, state
         if disagreements:
             lines.append(f"{len(disagreements)} punti della revisione richiedono ancora attenzione")
         moves = [m["reason"] for m in reg["moves"] if m["ts"] > (since or rc.iso(now - timedelta(days=1)))]
-        reasons = [text for reason in dict.fromkeys(moves) if (text := clean(reason, 180))
+        reasons = [text for reason in dict.fromkeys(moves) if (text := clean(reason))
                    and not machine_marker(text) and not _ISSUE_REF_RE.search(text)]
-        lines += [f"Ordine dei lavori cambiato: {text}" for text in reasons[-3:]]
-        if len(reasons) > 3:
-            lines.append(f"Ordine dei lavori cambiato anche per altri {len(reasons) - 3} motivi")
+        lines += [f"Ordine dei lavori cambiato: {text}" for text in reasons]
         untraced = module.trace_check(control_dir, repo, since=since or None)
         if untraced:
             lines.append(f"{len(untraced)} lavori conclusi senza collegamento a una richiesta")
         mig_summary = module.migration_summary_it(reg)
         if mig_summary.get("has_migration") or mig_summary.get("contradictions_it"):
-            for mline in module.format_migration_summary_lines_it(mig_summary, max_groups=2, max_contradictions=2):
-                cleaned = clean(mline, 220)
+            for mline in module.format_migration_summary_lines_it(mig_summary):
+                cleaned = clean(mline)
                 if cleaned and not machine_marker(cleaned) and not _ISSUE_REF_RE.search(cleaned):
                     lines.append(cleaned)
         last_stale = rc.parse_ts(state.get("last_stale_digest_at"))
@@ -600,8 +596,8 @@ def commitments_digest_lines(control_dir: Path, repo: Path, now: datetime, state
             state["last_stale_digest_at"] = rc.iso(now)
             if stale:
                 lines.append(f"{len(stale)} richieste ferme da oltre 4 settimane")
-                for item in stale[:3]:
-                    proposal = clean(item["proposal"], 180)
+                for item in stale:
+                    proposal = clean(item["proposal"])
                     if proposal and not machine_marker(proposal) and not _ISSUE_REF_RE.search(proposal):
                         lines.append(proposal)
     except (OSError, ValueError, TypeError):
@@ -628,9 +624,7 @@ SUPERVISOR_PATH_RE = re.compile(r"^(?:scripts/(?:relay_[^/]*|devctx\.py|worker_r
                                 r"|backend/tests/test_(?:relay_|devctx|worker_routing)[^/]*)$")
 _BRANCH_SPEC_RE = re.compile(r"^[a-z]+/(\d{3}[a-z]?)-")
 _SPEC_TOKEN_RE = re.compile(r"(?i)\bspec\s*\d")
-MAX_MERGES = 20
 DIGEST_ACTIVE_STATES = ("running", "checkpointed", "queued", "waiting")
-SUPERVISOR_LINE_MAX = 300
 
 
 def merges_since(repo: Path, since: str | None, run: Callable[..., tuple[int, str]] = devctx.run) -> list[Merge]:
@@ -645,11 +639,11 @@ def merges_since(repo: Path, since: str | None, run: Callable[..., tuple[int, st
         sha, _, rest = record.strip().partition("\x1f")
         subject, _, body = rest.partition("\x1f")
         if m := re.match(r"Merge pull request #(\d+) from [^/\s]+/(\S+)", subject):
-            found.append(Merge(m.group(1), m.group(2), clean(body.strip().split("\n", 1)[0], 120) or "", sha))
+            found.append(Merge(m.group(1), m.group(2), clean(body.strip().split("\n", 1)[0]) or "", sha))
         elif m := re.match(r"([a-z]+)(?:\((\d{3}[a-z]?)\))?.*\(#(\d+)\)$", subject):
             kind = "spec" if m.group(1) == "docs" else "impl"
             branch = f"{kind}/{m.group(2)}-squash" if m.group(2) else f"{kind}/squash"
-            found.append(Merge(m.group(3), branch, clean(subject, 160) or "", sha))
+            found.append(Merge(m.group(3), branch, clean(subject) or "", sha))
     return list(reversed(found))
 
 
@@ -674,7 +668,7 @@ def spec_purpose(repo: Path, spec: str, run: Callable[..., tuple[int, str]] = de
     if name not in cache:
         code, out = run(["git", "show", f"origin/master:docs/specs/{name}"], cwd=repo, timeout=10)
         paragraph = re.search(r"^Per il maintainer:[ \t]*(.+?)(?:\n[ \t]*\n|\Z)", out, re.MULTILINE | re.DOTALL) if code == 0 else None
-        sentence = clean(paragraph.group(1), 200) if paragraph else None
+        sentence = clean(paragraph.group(1)) if paragraph else None
         unsafe = sentence is None or machine_marker(sentence) or _ISSUE_REF_RE.search(sentence) \
             or _SPEC_TOKEN_RE.search(sentence)
         cache[name] = None if unsafe else sentence
@@ -688,14 +682,14 @@ OPEN_STATES = ("planned", "ready", "in_progress", "in_review", "blocked")
 def doing_lines(repo: Path, now: datetime, run: Callable[..., tuple[int, str]] = devctx.run,
                 entries: list[dict[str, Any]] | None = None) -> list[str]:
     """"Sto facendo": the purpose sentences of the open specs named by current ledger claims (devctx's rule: TTL not
-    passed, holder pid alive, not superseded), newest claim first, at most three."""
+    passed, holder pid alive, not superseded), newest claim first."""
     cache: dict[str, Any] = {}
     found: list[str] = []
     seen: set[str] = set()
     ledger = _ledger(repo) if entries is None else entries
     superseded = {ref for item in ledger for ref in item.get("supersedes") or []}  # as devctx recover
     for entry in reversed(ledger):
-        if entry.get("kind") != "claim" or entry.get("id") in superseded or len(found) >= 3:
+        if entry.get("kind") != "claim" or entry.get("id") in superseded:
             continue
         claim = entry.get("claim") or {}
         expires = rc.parse_ts(claim.get("expires") or entry.get("ts"))
@@ -716,7 +710,6 @@ def doing_lines(repo: Path, now: datetime, run: Callable[..., tuple[int, str]] =
 def done_lines(repo: Path, since: str | None, run: Callable[..., tuple[int, str]] = devctx.run) -> list[str]:
     """Plain-Italian "Fatto" lines for the PRs merged since `since`: no number, SHA, id, file name or PR title."""
     merges = merges_since(repo, since, run)
-    extra, merges = max(0, len(merges) - MAX_MERGES), merges[-MAX_MERGES:]
     cache: dict[str, Any] = {}
     lines: list[str] = []
     supervisor: list[str] = []
@@ -736,19 +729,9 @@ def done_lines(repo: Path, since: str | None, run: Callable[..., tuple[int, str]
             lines.append(f"piano pronto: {sentence}" if merge.branch.startswith("spec/") else sentence)
     lines = list(dict.fromkeys(lines))
     if supervisor:
-        kept: list[str] = []
-        for sentence in dict.fromkeys(supervisor):
-            if len("Supervisore: " + "; ".join([*kept, sentence])) > SUPERVISOR_LINE_MAX:
-                while kept and len("Supervisore: " + "; ".join([*kept, "e altro"])) > SUPERVISOR_LINE_MAX:
-                    kept.pop()
-                kept.append("e altro")
-                break
-            kept.append(sentence)
-        lines.append("Supervisore: " + "; ".join(kept))
+        lines.append("Supervisore: " + "; ".join(dict.fromkeys(supervisor)))
     if fixes:
         lines.append("una correzione" if fixes == 1 else f"{fixes} correzioni")
-    if extra:
-        lines.append(f"e altre {extra} modifiche")
     return lines
 
 
@@ -764,13 +747,13 @@ def readable_update(rewrite: Callable[[str], str | None], text: str, repo: Path 
         body = rewrite(text + "\n\nTitles of the changes delivered (English, internal):\n" + "\n".join(titles))
     except Exception:  # noqa: BLE001 - the fixed text is always there
         return None
-    lines = [clean(raw, 400) for raw in (body or "").splitlines() if raw.strip()]
+    lines = [clean(raw) for raw in (body or "").splitlines() if raw.strip()]
     if not lines or any(line is None or machine_marker(line) or _ISSUE_REF_RE.search(line) for line in lines):
         return None
     head = text.split("\n", 1)[0]
     at = text.find("*Serve il tuo intervento:*")
     tail = text[at:] if at >= 0 else ""  # what needs the maintainer and the register lines stay word for word
-    return "\n".join([head, "\n".join(lines)[: max(0, MAX_MESSAGE - len(head) - len(tail) - 2)], tail])
+    return "\n".join([head, "\n".join(lines), tail])
 
 
 def observe_step(obs: dict[str, Any], snap: dict[str, Any], now: datetime, *, send: Callable[[str, str], bool],
@@ -1188,7 +1171,7 @@ def _mission_marker(mission_id: str, state: dict[str, Any] | None) -> dict[str, 
     nxt, total = rec.get("next"), rec.get("total")
     task = f"{min(nxt + 1, total)}/{total}" if isinstance(nxt, int) and isinstance(total, int) else "?"
     agent = state.get("agent") if state.get("agent") in rc.AGENTS else "?"
-    return _marker("mission", f"{mission_id} · task {task} · {clean(state.get('phase'), 40) or '?'} · {agent}")
+    return _marker("mission", f"{mission_id} · task {task} · {clean(state.get('phase')) or '?'} · {agent}")
 
 
 def timeline_page(root: Path, repo: Path, cursor: str | None = None, *, start: str = "turn",

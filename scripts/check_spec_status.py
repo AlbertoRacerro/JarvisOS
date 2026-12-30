@@ -35,7 +35,6 @@ DECL_RE = re.compile(
 OPEN = {"planned", "ready", "in_progress", "in_review", "blocked"}
 SPEC_LINK_RE = re.compile(r"\]\(([\w.-]+\.md)\)")
 PURPOSE_RE = re.compile(r"^Per il maintainer:[ \t]*(.+?)(?:\n[ \t]*\n|\Z)", re.M | re.S)
-PURPOSE_MAX = 160
 # At least as strict as relay_observe.machine_marker, so a sentence that passes here is never dropped at digest time.
 PURPOSE_FORBIDDEN = re.compile(
     r"(?i)#\d|\bspec\s*\d|\b(?!(?:accadde|decadde)\b)[0-9a-f]{7,}\b|\b[mj]-20\d\d\w*|\bL20\d\d\w*|`"
@@ -192,8 +191,6 @@ def purpose_problems(rows, specs_dir: Path) -> list[str]:
         sentence = " ".join(match.group(1).split()) if match else ""
         if not sentence:
             problems.append(f"spec {spec_id}: missing 'Per il maintainer:' sentence")
-        elif len(sentence) > PURPOSE_MAX:
-            problems.append(f"spec {spec_id}: maintainer sentence longer than {PURPOSE_MAX} characters")
         elif PURPOSE_FORBIDDEN.search(sentence):
             problems.append(f"spec {spec_id}: maintainer sentence has a number reference, id, code or file name")
     return problems

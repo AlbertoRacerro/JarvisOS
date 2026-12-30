@@ -204,8 +204,10 @@ def worker_routing_block(repo: Path | None = None) -> str:
     return WORKER_ROUTING_BLOCK.format(summary=summary)
 
 
-BRIEF_MAX_BYTES = 24_000
-DIRECTIVES_MAX_BYTES = 24_000
+# cap: Linux refuses a single command-line argument of 131,072 bytes (MAX_ARG_STRLEN): the program would not start. The task becomes
+# one argument together with the rules the agent programs add around it (up to 2.9 KB measured), so half of that is passed inline
+# and a longer task is written whole to a file (see task_or_file).
+INLINE_TASK_LIMIT_BYTES = 131_072 // 2
 BRIEF_HEADER = (
     "This is the operator's private mission brief; read it before the recovery packet; "
     "nothing from it may be copied into the repository, PRs, commits, issues or public notes; "
@@ -222,7 +224,6 @@ def new_directives_block(ledger: list[dict[str, Any]], since: str | None) -> tup
     superseded = {ref for e in ledger for ref in e.get("supersedes", [])}
     parts: list[str] = []
     ids: list[str] = []
-    size = 0
     for e in ledger:
         d_id, info = e.get("id"), e.get("directive")
         if e.get("kind") != "directive" or not d_id or d_id in superseded or str(e.get("ts") or "") <= since:
@@ -234,14 +235,28 @@ def new_directives_block(ledger: list[dict[str, Any]], since: str | None) -> tup
                 body = raw.decode("utf-8", errors="replace").strip()
         except OSError:
             body = None
-        if body is None or size + len(body.encode()) > DIRECTIVES_MAX_BYTES:
+        if body is None:
             body = "text not attached here; read it with `python3 scripts/devctx.py recover`"
-        size += len(body.encode())
         parts.append(f"### Directive {d_id}\n{body}")
         ids.append(d_id)
     if not parts:
         return "", []
     return "Maintainer directives recorded since your last turn:\n" + "\n\n".join(parts), ids
+
+
+def task_or_file(text: str, folder: Path) -> str:
+    """The task as it is, or, when it is too long for one command-line argument, its first line (the attempt header) and the
+    name of the file that holds all of it."""
+    if len(text.encode("utf-8")) < INLINE_TASK_LIMIT_BYTES:
+        return text
+    path = folder / "current-task.md"
+    partial = folder / f".current-task.{os.getpid()}"
+    partial.write_text(f"{text}\n\nEND OF TASK\n", encoding="utf-8")
+    partial.replace(path)
+    header = text.split("\n", 1)[0]
+    return (f"{header}\nYour whole task, with the operator's private brief and directives, is in {path} "
+            f"({len(text.splitlines())} lines). Read all of it, in parts if your tool shortens output, up to the line `END OF TASK`, before "
+            "anything else. It is private: nothing from the brief may be copied into the repository, PRs, commits, issues or public notes.")
 
 
 def session_context_block(
@@ -272,16 +287,10 @@ def session_context_block(
                 reason = "missing"
             else:
                 try:
-                    if brief_file.stat().st_size > BRIEF_MAX_BYTES:
-                        reason = "larger than 24000 bytes"
-                    else:
-                        raw_bytes = brief_file.read_bytes()
-                        if len(raw_bytes) > BRIEF_MAX_BYTES:
-                            reason = "larger than 24000 bytes"
-                        else:
-                            brief_digest = hashlib.sha256(raw_bytes).hexdigest()[:12]
-                            brief_text = raw_bytes.decode(encoding="utf-8", errors="replace").strip()
-                            brief_part = f"{BRIEF_HEADER}\n{brief_text}"
+                    raw_bytes = brief_file.read_bytes()
+                    brief_digest = hashlib.sha256(raw_bytes).hexdigest()[:12]
+                    brief_text = raw_bytes.decode(encoding="utf-8", errors="replace").strip()
+                    brief_part = f"{BRIEF_HEADER}\n{brief_text}"
                 except OSError:
                     reason = "unreadable"
 
@@ -319,7 +328,6 @@ def session_context_block(
                         "id": d_id,
                         "text": missing_msg,
                         "attached": False,
-                        "body_bytes": len(missing_msg.encode("utf-8")),
                         "index": i,
                     })
                 else:
@@ -331,7 +339,6 @@ def session_context_block(
                             "id": d_id,
                             "text": missing_msg,
                             "attached": False,
-                            "body_bytes": len(missing_msg.encode("utf-8")),
                             "index": i,
                         })
                     else:
@@ -342,7 +349,6 @@ def session_context_block(
                                 "id": d_id,
                                 "text": tampered_msg,
                                 "attached": False,
-                                "body_bytes": len(tampered_msg.encode("utf-8")),
                                 "index": i,
                             })
                         else:
@@ -351,44 +357,13 @@ def session_context_block(
                                 "id": d_id,
                                 "text": f"### Directive {d_id}\n{d_text}",
                                 "attached": True,
-                                "body_bytes": len(d_text.encode("utf-8")),
                                 "index": i,
                             })
 
             if candidates:
-                total_bytes = 0
-                kept_rev: list[dict[str, Any]] = []
-                cap_reached = False
-                older_omitted_rev: list[str] = []
-                oversize_omitted_rev: list[str] = []
-                for c in reversed(candidates):
-                    # Count directive body against the limit, excluding the heading (spec 264)
-                    body_bytes = c["body_bytes"]
-                    if body_bytes > DIRECTIVES_MAX_BYTES:
-                        oversize_omitted_rev.append(c["id"])
-                    elif not cap_reached and total_bytes + body_bytes <= DIRECTIVES_MAX_BYTES:
-                        kept_rev.append(c)
-                        total_bytes += body_bytes
-                    else:
-                        cap_reached = True
-                        older_omitted_rev.append(c["id"])
-
-                kept = list(reversed(kept_rev))
-                older_omitted = list(reversed(older_omitted_rev))
-                oversize_omitted = list(reversed(oversize_omitted_rev))
-
-                lines = [DIRECTIVES_HEADER]
-                if oversize_omitted:
-                    if kept:
-                        lines.append(f"Newer standing directives omitted for length: {', '.join(oversize_omitted)} (devctx.py show <id>)")
-                    else:
-                        lines.append(f"Standing directives omitted for length: {', '.join(oversize_omitted)} (devctx.py show <id>)")
-                if older_omitted:
-                    lines.append(f"Older standing directives omitted for length: {', '.join(older_omitted)} (devctx.py show <id>)")
-                for c in kept:
-                    lines.append(c["text"])
+                lines = [DIRECTIVES_HEADER, *(c["text"] for c in candidates)]
                 directives_block = "\n\n".join(lines)
-                attached_directive_ids = [c["id"] for c in kept if c["attached"]]
+                attached_directive_ids = [c["id"] for c in candidates if c["attached"]]
 
     parts = []
     if brief_part:
@@ -1645,7 +1620,7 @@ class Supervisor:
                 self.host.log(f"probe failed for {op.label}: {type(exc).__name__}")
                 probed = None
             if probed and probed[0] in SETTLED:
-                verdicts[op.id] = {"verdict": probed[0], "evidence": str(probed[1])[:240]}
+                verdicts[op.id] = {"verdict": probed[0], "evidence": str(probed[1])}
             else:
                 uncertain.append(op)
         if uncertain or verdicts:
@@ -2414,7 +2389,7 @@ class Supervisor:
                 launch_options["coordinator_profile"] = pending["coordinator_profile"]
             if resume and relay_argon.account_models.enabled(dict(os.environ)):
                 launch_options["resume_model"] = resume_model
-            proc = self.host.relay.start(agent, parent, text, self.turns, **launch_options)
+            proc = self.host.relay.start(agent, parent, task_or_file(text, self.store.journal_path.parent), self.turns, **launch_options)
         except CatalogRefused as exc:
             # Preflight rejected this account before a turn existed. Settle the intent and
             # let the normal provider cooldown/selection path try another eligible agent.
@@ -2637,9 +2612,9 @@ class Supervisor:
             if not (problem := self._verify(index)):
                 self._record_done(index, session_id, report.agent, status)
                 return None
-            self.store.journal({"event": "task_check_failed", **event, "problem": problem[:240]})
+            self.store.journal({"event": "task_check_failed", **event, "problem": problem})
         elif status != "continue":
-            self.store.journal({"event": "task_report_unverified", **event, "reported_status": str(status)[:40]})
+            self.store.journal({"event": "task_report_unverified", **event, "reported_status": str(status)})
 
         turn = last_turn_dir(self.host.relay.sessions_dir() / session_id) if session_id else None
         reply = final_text(turn) if turn else ""

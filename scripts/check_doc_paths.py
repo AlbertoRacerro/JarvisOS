@@ -18,7 +18,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ("AGENTS.md", "CLAUDE.md", "docs/PROCESS.md", "docs/ARCHITECTURE.md", "docs/README.md")
-MAX_WORDS = {"AGENTS.md": 1050, "CLAUDE.md": 100, "docs/PROCESS.md": 2700}
 IGNORED_PARTS = {".venv", "node_modules", "dist"}
 _SPAN = re.compile(r"`([^`\n]+)`")
 _TOKEN_SPLIT = re.compile(r"[\s();,]+")
@@ -60,9 +59,6 @@ def check(root: Path = ROOT, docs: tuple[str, ...] = DOCS) -> list[str]:
             continue
         text = document.read_text(encoding="utf-8")
         lines = text.splitlines()
-        limit = MAX_WORDS.get(name)
-        if limit is not None and len(text.split()) > limit:
-            errors.append(f"{name}: {len(text.split())} words, limit is {limit}")
         if name == "CLAUDE.md" and (not lines or lines[0].strip() != "@AGENTS.md"):
             errors.append("CLAUDE.md:1: must start with @AGENTS.md")
         in_fence = False

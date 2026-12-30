@@ -11,6 +11,7 @@ Standard library only. Read-only towards the repository except an optional `git 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -18,6 +19,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -29,10 +31,9 @@ from typing import Any
 
 SCHEMA = "devctx.v1"
 KINDS = ("directive", "decision", "finding", "proof", "attempt", "blocker", "question", "claim", "note")
-MAX_TEXT = 2_000
-MAX_DIRECTIVE_BYTES = 256_000
-DEFAULT_BUDGET_CHARS = 12_000
-RECOVER_BUDGET_CHARS = 18_000  # rules, plan and open tasks are never cut: leave room for pull requests and warnings
+ALL_PRS = "100000"  # gh needs a number; this one is above any repository
+PARTS_DIR = "recovery"  # under the control root: the complete files a packet names
+PACKET_END = "END OF PACKET:"  # last line of the packet: a reader that does not see it has not read everything
 CLAIM_TTL_HOURS = 12.0
 AGENT_NAMES = ("claude", "codex", "agy", "gemini", "opencode")
 MODEL_SERVERS = ("llama-server", "ollama")
@@ -112,9 +113,9 @@ class Env:
 
 
 def real_gh(args: list[str]) -> Any:
-    code, out = run(["gh", *args], timeout=12.0)
+    code, out = run(["gh", *args], timeout=60.0)
     if code != 0:
-        raise RuntimeError(out.strip()[:300] or "gh failed")
+        raise RuntimeError(out.strip() or "gh failed")
     return json.loads(out) if out.strip() else None
 
 
@@ -153,7 +154,7 @@ def real_processes(log_root: Path | None = None) -> list[dict[str, Any]]:
                 "start": int(stat[19]), "started_at": iso(datetime.fromtimestamp(boot + int(stat[19]) / hertz, timezone.utc)),
                 "cwd": os.readlink(entry / "cwd"),
                 "logs": sorted(set(logs)),
-                "cmdline": " ".join(a.decode(errors="replace") for a in argv if a)[:4_000],
+                "cmdline": " ".join(a.decode(errors="replace") for a in argv if a),
             })
         except (OSError, ValueError, IndexError):
             continue
@@ -218,7 +219,7 @@ def append_entry(env: Env, entry: dict[str, Any]) -> dict[str, Any]:
 
 def detect_author(procs: list[dict[str, Any]] | None = None) -> str:
     if os.environ.get("DEVCTX_AUTHOR"):
-        return os.environ["DEVCTX_AUTHOR"][:120]
+        return os.environ["DEVCTX_AUTHOR"]
     pid = os.getppid()
     for _ in range(12):
         try:
@@ -253,8 +254,8 @@ def make_entry(env: Env, kind: str, text: str, *, status: str | None = None, ref
     if kind not in KINDS:
         raise ValueError(f"unknown kind {kind!r}; expected one of {', '.join(KINDS)}")
     text = text.strip()
-    if not text or len(text) > MAX_TEXT:
-        raise ValueError(f"text must be 1..{MAX_TEXT} characters")
+    if not text:
+        raise ValueError("text must not be empty")
     if hit := find_secret(text):
         raise ValueError(f"text matches a credential/secret pattern ({hit}); refusing to record it")
     if status not in (None, "accepted", "proposed"):
@@ -304,12 +305,12 @@ def record_directive(env: Env, content: str, *, source: str | None, supersedes: 
             raise ValueError(f"not an open question: {', '.join(stray)}")
         supersedes = list(dict.fromkeys([*(supersedes or []), *answers]))
     raw = content.encode("utf-8")
-    if not raw.strip() or len(raw) > MAX_DIRECTIVE_BYTES:
-        raise ValueError(f"directive must be 1..{MAX_DIRECTIVE_BYTES} bytes")
+    if not raw.strip():
+        raise ValueError("directive must not be empty")
     if hit := find_secret(content):
         raise ValueError(f"directive matches a credential/secret pattern ({hit}); refusing to record it")
     digest = hashlib.sha256(raw).hexdigest()
-    title = " / ".join([line.strip() for line in content.splitlines() if line.strip()][:2])[:200]
+    title = " / ".join([line.strip() for line in content.splitlines() if line.strip()][:2])
     env.directives.mkdir(parents=True, exist_ok=True)
     path = env.directives / f"{env.now.strftime('%Y%m%dT%H%M%S')}-{digest[:12]}.md"
     if not any(p.name.endswith(f"-{digest[:12]}.md") for p in env.directives.iterdir()):
@@ -331,7 +332,7 @@ def fetch_origin(env: Env, enabled: bool) -> dict[str, Any]:
     if not enabled:
         return {"attempted": False}
     code, out = run(["git", "fetch", "--quiet", "--prune", "origin"], cwd=env.repo, timeout=20.0)
-    return {"attempted": True, "ok": code == 0, "error": None if code == 0 else out.strip()[:300]}
+    return {"attempted": True, "ok": code == 0, "error": None if code == 0 else out.strip()}
 
 
 def master_state(env: Env) -> dict[str, Any]:
@@ -343,19 +344,19 @@ def master_state(env: Env) -> dict[str, Any]:
     fetched_at = None
     if fetch_head and (Path(fetch_head) / "FETCH_HEAD").exists():
         fetched_at = iso(datetime.fromtimestamp((Path(fetch_head) / "FETCH_HEAD").stat().st_mtime, timezone.utc))
-    return {"sha": sha, "committed_at": when, "subject": subject[:120], "fetched_at": fetched_at}
+    return {"sha": sha, "committed_at": when, "subject": subject, "fetched_at": fetched_at}
 
 
 def github_state(env: Env) -> dict[str, Any]:
     if env.gh is None:
         return {"ok": False, "error": "gh disabled", "open": [], "merged": []}
     try:
-        opened = env.gh(["pr", "list", "--state", "open", "--limit", "30", "--json",
+        opened = env.gh(["pr", "list", "--state", "open", "--limit", ALL_PRS, "--json",
                          "number,title,headRefName,headRefOid,isDraft,mergeable,statusCheckRollup,updatedAt,createdAt"]) or []
-        merged = env.gh(["pr", "list", "--state", "merged", "--limit", "500", "--json",
+        merged = env.gh(["pr", "list", "--state", "merged", "--limit", ALL_PRS, "--json",
                          "number,title,mergedAt,headRefName,headRefOid,createdAt"]) or []
     except (RuntimeError, ValueError, OSError) as exc:
-        return {"ok": False, "error": str(exc)[:300], "open": [], "merged": []}
+        return {"ok": False, "error": str(exc), "open": [], "merged": []}
     for pr in opened:
         counts: dict[str, int] = {}
         for check in pr.pop("statusCheckRollup", None) or []:
@@ -509,7 +510,7 @@ def lane_state(env: Env, procs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(lanes.values(), key=lambda item: item["last_write_at"], reverse=True)
 
 
-def relay_prompts(env: Env, since: datetime | None, limit: int = 3) -> list[dict[str, Any]]:
+def relay_prompts(env: Env, since: datetime | None) -> list[dict[str, Any]]:
     if env.relay_sessions is None:
         return []
     found: list[dict[str, Any]] = []
@@ -520,9 +521,9 @@ def relay_prompts(env: Env, since: datetime | None, limit: int = 3) -> list[dict
             continue
         text = prompt.read_text(encoding="utf-8", errors="replace")
         task = text.split("## Task", 1)[1] if "You are participating in a Relay-managed" in text and "## Task" in text else text
-        title = next((line.strip() for line in task.splitlines() if line.strip()), "")[:140]
+        title = next((line.strip() for line in task.splitlines() if line.strip()), "")
         found.append({"path": str(prompt), "at": iso(when), "bytes": stat.st_size, "title": redact(title)})
-    return sorted(found, key=lambda item: item["at"], reverse=True)[:limit]
+    return sorted(found, key=lambda item: item["at"], reverse=True)
 
 
 # ---------------------------------------------------------------------------
@@ -599,7 +600,7 @@ def _freshness(env: Env, entry: dict[str, Any], gh_state: dict[str, Any], cache:
                 "(uncommitted state recorded with the evidence is gone)"]
     if not files:
         return {"verdict": "current", "why": f"{scope} unchanged since {sha[:8]}; {how}"}
-    return {"verdict": "stale", "why": f"{len(files)} changed in {scope} since {sha[:8]}; {how}", "changed": files[:8]}
+    return {"verdict": "stale", "why": f"{len(files)} changed in {scope} since {sha[:8]}; {how}", "changed": files}
 
 
 def maintainer_prompt_text(raw_text: str) -> str | None:
@@ -685,13 +686,13 @@ def _safe_parse_ts(value: Any) -> datetime | None:
 FRESHNESS_PER_KIND = 20
 PLAN_STALE_DAYS = 2
 PLAN_STATES = ("done", "in_progress", "next", "later")
-PLAN_FORMAT = ("schema plan.v1, updated_at in ISO format, goal up to 160 characters, at most 12 steps, each with title (160), "
-               "state (done, in_progress, next or later), note (400) and specs (a list, at most 8)")
+PLAN_FORMAT = ("schema plan.v1, updated_at in ISO format, goal, steps, each with title, "
+               "state (done, in_progress, next or later), note and specs (a list)")
 
 
 def coordinator_plan(env: Env) -> tuple[dict[str, Any] | None, str | None]:
     """The coordinator's own plan (``plan.json`` in the control root, shown to the maintainer as "Il percorso") and
-    a warning when it cannot orient anybody. The limits are those of ``control_room.plan_projection``: a plan that page
+    a warning when it cannot orient anybody. The shape is that of ``control_room.plan_projection``: a plan that page
     rejects is not shown here either. A bad plan never stops the recovery."""
     try:
         raw = (env.control / "continuity" / "plan.json").read_bytes()
@@ -700,16 +701,16 @@ def coordinator_plan(env: Env) -> tuple[dict[str, Any] | None, str | None]:
     except OSError as exc:
         return None, f"plan: unreadable ({type(exc).__name__})"
 
-    def text(value: Any, limit: int) -> bool:
-        return isinstance(value, str) and bool(value.strip()) and len(value) <= limit
+    def text(value: Any) -> bool:
+        return isinstance(value, str) and bool(value.strip())
     try:
-        plan = json.loads(raw) if len(raw) <= 65_536 else None
-        valid = (isinstance(plan, dict) and plan.get("schema") == "plan.v1" and text(plan.get("goal"), 160)
-                 and text(plan.get("updated_at"), 64) and isinstance(plan.get("steps"), list) and len(plan["steps"]) <= 12
-                 and all(isinstance(s, dict) and text(s.get("title"), 160) and s.get("state") in PLAN_STATES
-                         and (s.get("note") is None or isinstance(s["note"], str) and len(s["note"]) <= 400)
-                         and isinstance(s.get("specs"), list) and len(s["specs"]) <= 8
-                         and all(text(spec, 64) for spec in s["specs"]) for s in plan["steps"]))
+        plan = json.loads(raw)
+        valid = (isinstance(plan, dict) and plan.get("schema") == "plan.v1" and text(plan.get("goal"))
+                 and text(plan.get("updated_at")) and isinstance(plan.get("steps"), list)
+                 and all(isinstance(s, dict) and text(s.get("title")) and s.get("state") in PLAN_STATES
+                         and (s.get("note") is None or isinstance(s["note"], str))
+                         and isinstance(s.get("specs"), list)
+                         and all(text(spec) for spec in s["specs"]) for s in plan["steps"]))
     except (ValueError, TypeError, RecursionError):
         valid = False
     if not valid:
@@ -749,7 +750,7 @@ def commitments_summary(env: Env, active: list[dict[str, Any]]) -> tuple[dict[st
         if open_in_lane:
             open_tasks_by_lane.append({
                 "lane": lane,
-                "tasks": open_in_lane[:3],
+                "tasks": open_in_lane,
                 "total_open": len(open_in_lane),
             })
     coord_note = next((e for e in reversed(active) if e["kind"] == "note"
@@ -786,8 +787,8 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
     active = [item for item in ledger if item["id"] not in superseded]
     relay_texts = None
     refs_fresh = bool(fetched.get("ok"))
-    # The ledger only grows and each check runs git: verify what a reader is shown (never more than 12 per kind), so the
-    # recovery stays quick. `show <id>` verifies an older entry on demand.
+    # The ledger only grows and each check runs git: verify the newest of each kind, so the
+    # recovery stays quick, and say on every other entry that it was not rechecked. `show <id>` verifies one on demand.
     recent: dict[tuple[str, bool], int] = {}
     checked = set()
     for item in reversed(active):
@@ -817,7 +818,7 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
         mtime = datetime.fromtimestamp(progress.stat().st_mtime, timezone.utc)
         if last_ledger_ts is None or mtime > last_ledger_ts + timedelta(seconds=5):
             heads = [line for line in progress.read_text(encoding="utf-8", errors="replace").splitlines() if line.startswith("## ")]
-            progress_note = {"path": str(progress), "modified_at": iso(mtime), "last_section": heads[-1][3:120] if heads else None}
+            progress_note = {"path": str(progress), "modified_at": iso(mtime), "last_section": heads[-1][3:] if heads else None}
     handoff_kinds = ("note", "decision", "proof", "claim", "blocker", "question")
     handoff = next((e for e in reversed(active) if e["kind"] in handoff_kinds
                     and not str(e.get("author", "")).startswith("relay-")), None)  # relay-* lines are automation
@@ -833,7 +834,7 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
         pending = sum(v for k, v in checks.items() if k in ("PENDING", "IN_PROGRESS", "QUEUED", "EXPECTED"))
         verb = "repair failing checks on" if bad else "wait for checks on" if pending else \
             "complete evidence / undraft" if pr.get("isDraft") else "merge decision for"
-        candidates.append(f"{verb} PR #{pr['number']} ({pr['title'][:70]})")
+        candidates.append(f"{verb} PR #{pr['number']} ({pr['title']})")
     open_numbers = {str(pr["number"]) for pr in open_prs}
     merged_numbers = {str(pr["number"]) for pr in gh_state.get("merged", [])}
     for row in in_flight:
@@ -858,7 +859,7 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
             candidates.append(f"lane {lane['lane']} is running (pids {lane['pids']}): consume its report when done")
     for item in active:
         if item["kind"] in ("blocker", "question"):
-            candidates.append(f"open {item['kind']} {item['id']}: {item['text'][:90]}")
+            candidates.append(f"open {item['kind']} {item['id']} (text above)")
     warnings = []
     if fetched.get("attempted") and not fetched.get("ok"):
         warnings.append(f"git fetch FAILED ({fetched['error']}); origin/master is last-fetched state, NOT verified current")
@@ -874,7 +875,7 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
     for left, right in conflicts:
         warnings.append(f"UNRESOLVED CONFLICT between {left} and {right}: record a decision that supersedes one")
     for item in unrecorded:
-        warnings.append(f"maintainer prompt not recorded as a directive: {item['at']} '{item['title'][:80]}' ({item['path']})")
+        warnings.append(f"maintainer prompt not recorded as a directive: {item['at']} '{item['title']}' ({item['path']})")
     for tree in trees:
         if tree.get("prunable") or tree.get("missing"):
             continue
@@ -886,7 +887,7 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
     return {
         "schema": SCHEMA, "generated_at": iso(env.now), "repo": str(env.repo), "control_dir": str(env.control),
         "authority": {"fetch": fetched, "master": master_state(env), "github_ok": gh_state["ok"]},
-        "open_prs": open_prs, "recent_merged": gh_state["merged"][:10], "status_in_flight": in_flight,
+        "open_prs": open_prs, "recent_merged": gh_state["merged"], "status_in_flight": in_flight,
         "status_ready": ready, "worktrees": trees, "lanes": lanes, "processes": procs,
         "gpu": env.gpu() if env.gpu else None, "ledger": active, "handoff": handoff,
         "commitments": commitments_data, "plan": plan, "plan_warning": plan_warning,
@@ -896,7 +897,20 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
     }
 
 
-def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
+def render(packet: dict[str, Any]) -> str:
+    """The text a session reads first."""
+    return packet_parts(packet)[0]
+
+
+def packet_parts(packet: dict[str, Any], folder: str = PARTS_DIR) -> tuple[str, dict[str, str]]:
+    """The current state, and the longer lists as named files. Nothing is shortened or dropped to fit a length: what is
+    not in the first text is complete in a file that the first text names with its number of entries."""
+    files: dict[str, str] = {}
+
+    def in_file(name: str, title: str, lines: list[str]) -> str:
+        files[name] = "\n".join([f"# {title}", "", *lines, "", f"END OF FILE: {len(lines)} entries."])
+        return f"- {len(lines)} entries, all in {folder}/{name}"
+
     now = parse_ts(packet["generated_at"])
     auth, master = packet["authority"], packet["authority"]["master"]
     verified = auth["fetch"].get("ok") and auth["github_ok"]
@@ -912,24 +926,23 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
     for pr in packet["open_prs"]:
         checks = ", ".join(f"{k.lower()} {v}" for k, v in sorted(pr.get("checks", {}).items())) or "no checks"
         out.append(f"- open PR #{pr['number']}{' draft' if pr.get('isDraft') else ''} {pr['headRefName']} "
-                   f"head {pr['headRefOid'][:8]} [{checks}] {pr['title'][:80]}")
+                   f"head {pr['headRefOid'][:8]} [{checks}] {pr['title']}")
     if not packet["open_prs"]:
         out.append("- open PRs: none" if auth["github_ok"] else "- open PRs: UNKNOWN (GitHub unavailable)")
-    merged = ", ".join(f"#{pr['number']} {pr['mergedAt'][:16]}" for pr in packet["recent_merged"][:5])
-    if merged:
-        out.append(f"- recently merged: {merged}")
+    if packet["recent_merged"]:
+        out.append("- merged PRs, latest first: " + in_file("merged-prs.md", "Merged pull requests, latest first", [
+            f"- #{pr['number']} {pr['mergedAt']} {pr.get('headRefName', '')} {pr.get('title', '')}" for pr in packet["recent_merged"]])[2:])
     for row in packet["status_in_flight"]:
         out.append(f"- STATUS {row['spec']} {row['status']} {row['name']} PRs {row['prs'] or '-'}")
     for row in packet["status_ready"]:
         deps = "deps merged" if row["deps_merged"] else f"deps NOT merged ({', '.join(row['deps'])})"
         out.append(f"- STATUS {row['spec']} ready {row['name']} ({deps})")
     ledger = packet["ledger"]
-    handoff_start = len(out)
     out += ["", "## Last cycle handoff (latest coordinator entry; a claim, not authority)"]
     if hand := packet.get("handoff"):
         hrefs = fmt_refs(hand["refs"])
         out.append(f"- [{hand['freshness']['verdict'].upper()}] {hand['id']} {hand['kind']} by {hand['author']} "
-                   f"{age(parse_ts(hand['ts']), now)} ago: {hand['text'][:600]}"
+                   f"{age(parse_ts(hand['ts']), now)} ago: {hand['text']}"
                    + (f" ({hrefs})" if hrefs else "") + f" -- {hand['freshness']['why']}")
     else:
         out.append("- none recorded")
@@ -942,7 +955,6 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
         for step in plan["steps"]:
             if step["state"] != "done":
                 out.append(f"- [{step['state']}] {step['title']}" + (f" -- {step['note']}" if step.get("note") else ""))
-    reg_end = handoff_start
     if (reg := packet.get("commitments")) is not None:
         out += ["", "## Live rules"]
         for rule in reg["live_rules"]:
@@ -952,74 +964,68 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
         if not reg["live_rules"]:
             out.append("- none")
         out += ["", "## Open tasks"]
+        task_lines: list[str] = []
         for lane_group in reg["open_tasks_by_lane"]:
+            out.append(f"- {lane_group['lane']}: {lane_group['total_open']} open")
             for task in lane_group["tasks"]:
                 origins = ",".join(task.get("origins") or [])
-                text_line = " / ".join(task["text"].splitlines())[:160]
+                text_line = " / ".join(task["text"].splitlines())
                 status_tag = " [UNVERIFIED]" if task.get("status") == "unverified" else ""
-                out.append(f"- [{lane_group['lane']} #{task['position']}] {task['id']}{status_tag} ({origins}) {text_line}")
-            if lane_group["total_open"] > 3:
-                out.append(f"- (+{lane_group['total_open'] - 3} more open in {lane_group['lane']})")
-        if not reg["open_tasks_by_lane"]:
-            out.append("- none")
+                status_tag += " [PAUSED]" if task.get("queue_state") == "paused" else ""
+                task_lines.append(f"- [{lane_group['lane']} #{task['position']}] {task['id']}{status_tag} ({origins}) {text_line}")
+        out.append(in_file("open-tasks.md", "Open tasks, in lane order", task_lines) if task_lines else "- none")
         out += ["", "## New since last cycle"]
         for req in reg["new_since_last_cycle"]:
             origins = ",".join(req.get("origins") or [])
-            text_line = " / ".join(req["text"].splitlines())[:160]
+            text_line = " / ".join(req["text"].splitlines())
             out.append(f"- {req['id']} [{req['kind']}] ({origins}) {text_line}")
         if not reg["new_since_last_cycle"]:
             out.append("- none")
         if unintaken := reg.get("unintaken_directives"):
             out += ["", "## Unintaken directives (pending intake)"]
-            for entry in reversed(unintaken[-10:]):
+            for entry in reversed(unintaken):
                 meta = entry.get("directive") or {}
                 out.append(
                     f"- [{entry.get('provenance', 'unchecked')}] {entry['id']} {entry['ts']} "
-                    f"({age(parse_ts(entry['ts']), now)} ago) \"{entry['text'][:160]}\" "
+                    f"({age(parse_ts(entry['ts']), now)} ago) \"{entry['text']}\" "
                     f"-> {meta.get('path', '?')} ({meta.get('bytes', 0)} B)"
                 )
-            if len(unintaken) > 10:
-                older = list(reversed(unintaken[:-10]))
-                out.append(f"- (+{len(older)} older pending intake; all IDs):")
-                for idx in range(0, len(older), 8):
-                    out.append("  " + ", ".join(entry["id"] for entry in older[idx:idx + 8]))
-        reg_end = len(out)
     else:
         directives = [e for e in ledger if e["kind"] == "directive"]
         out += ["", "## Maintainer directives (latest first)"]
-        for entry in reversed(directives[-4:]):
+        for entry in reversed(directives):
             meta = entry["directive"]
             out.append(f"- [{entry.get('provenance', 'unchecked')}] {entry['id']} {entry['ts']} "
-                       f"({age(parse_ts(entry['ts']), now)} ago) \"{entry['text'][:160]}\" -> {meta['path']} ({meta['bytes']} B)")
+                       f"({age(parse_ts(entry['ts']), now)} ago) \"{entry['text']}\" -> {meta['path']} ({meta['bytes']} B)")
         if not directives:
             out.append("- none recorded")
-        if len(directives) > 4:
-            out.append(f"- (+{len(directives) - 4} older: `devctx.py search` / `show`)")
     groups = [("Claims (single-writer)", ("claim",)), ("Proofs / tests", ("proof",)),
               ("Decisions", ("decision",)), ("Blockers / questions", ("blocker", "question")),
               ("Findings, failed attempts, notes", ("finding", "attempt", "note"))]
-    caps = {"claim": 8, "proof": 10, "decision": 10, "blocker": 8, "finding": 12}
     for title, kinds in groups:
         items = [e for e in ledger if e["kind"] in kinds]
         if not items:
             continue
-        out += ["", f"## {title}"]
-        cap = caps.get(kinds[0], 10)
-        for entry in reversed(items[-cap:]):
+        open_items = kinds[0] == "blocker"  # still waiting for somebody: they belong to the current state
+        lines: list[str] = []
+        held: list[str] = []  # claims another session holds now: they must be seen before starting work
+        for entry in reversed(items):
             fresh = entry["freshness"]
             status = f" {entry['status']}" if entry.get("status") else ""
             refs = fmt_refs(entry["refs"])
-            out.append(f"- [{fresh['verdict'].upper()}] {entry['id']} {entry['kind']}{status} by {entry['author']} "
-                       f"{age(parse_ts(entry['ts']), now)} ago: {entry['text'][:220]}"
+            lines.append(f"- [{fresh['verdict'].upper()}] {entry['id']} {entry['kind']}{status} by {entry['author']} "
+                       f"{age(parse_ts(entry['ts']), now)} ago: {entry['text']}"
                        + (f" ({refs})" if refs else "") + f" -- {fresh['why']}")
-        if len(items) > cap:
-            out.append(f"- (+{len(items) - cap} older {title.lower()})")
+            if entry["kind"] == "claim" and fresh["verdict"] == "current":
+                held.append(lines[-1])
+        out += ["", f"## {title}"]
+        out += lines if open_items else [*held, in_file(f"{kinds[0]}s.md", f"{title}, latest first", lines)]
     if packet["superseded_count"]:
         out.append(f"\n({packet['superseded_count']} superseded ledger entries hidden)")
     trees = [t for t in packet["worktrees"] if not t.get("missing") and not t.get("prunable")
              and (t.get("dirty") or t.get("pr") or t.get("unpushed") or not t.get("merged"))]
     out += ["", "## Worktrees with unmerged, unpushed, dirty or PR-linked state"]
-    for tree in trees[:14]:
+    for tree in trees:
         bits = [tree.get("branch") or "detached", (tree.get("head") or "")[:8]]
         if tree.get("merged"):
             bits.append("merged")
@@ -1034,17 +1040,15 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
         if tree.get("last_commit_at"):
             bits.append(f"last commit {age(parse_ts(tree['last_commit_at']), now)} ago")
         out.append(f"- {tree['path']}: {', '.join(bits)}")
-    if len(trees) > 14:
-        out.append(f"- (+{len(trees) - 14} more)")
     out.append(f"- ({len(packet['worktrees']) - len(trees)} other worktrees are clean and merged)")
     lanes = packet["lanes"]
     recent = [l for l in lanes if l["state"] != "done" or (now - parse_ts(l["last_write_at"])) < timedelta(hours=24)]
     out += ["", "## Worker lanes (running, unfinished, or finished in 24 h; reports are unreviewed claims)"]
-    for lane in recent[:14]:
+    for lane in recent:
         where = f" in {lane['worktree']}" if lane.get("worktree") else ""
         out.append(f"- {lane['lane']} {lane['state']}{where}, last write {age(parse_ts(lane['last_write_at']), now)} ago, "
                    f"report {lane['report_bytes']} B ({lane['dir']})")
-    out.append(f"- ({len(lanes) - min(len(recent), 14)} older lanes: `devctx.py lanes`)")
+    out.append(f"- ({len(lanes) - len(recent)} older lanes: `devctx.py lanes`)")
     out += ["", "## Runtime"]
     for proc in packet["processes"]:
         out.append(f"- {proc['name']} pid {proc['pid']} since {proc['started_at'][:16]} cwd {proc['cwd']}")
@@ -1054,44 +1058,35 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
     out += [f"- {c}" for c in packet["candidates"]] or ["- none derived; check the latest directive"]
     out += ["", ("Drill down: `python3 scripts/devctx.py show <id>|lanes|search <text>`. "
                  "Record: `devctx.py note <kind> ...`, `devctx.py directive --file <prompt>`.")]
-    text = "\n".join(out)
-    if len(text) > budget:
-        reg = packet.get("commitments")
-        if reg is not None:
-            def _fit_lines(block: str, limit: int) -> str:
-                if limit <= 1 or "\n" not in block[:limit - 1]:
-                    return ""
-                return block[:limit - 1].rsplit("\n", 1)[0]
+    counts = ""
+    if (reg := packet.get("commitments")) is not None:
+        counts = (f"{len(reg['live_rules'])} live rules, {sum(g['total_open'] for g in reg['open_tasks_by_lane'])} open tasks, ")
+    out += ["", f"{PACKET_END} {counts}{len(packet['open_prs'])} open PRs, {len(packet['warnings'])} warnings. The lists named above are complete in their files."]
+    return "\n".join(out), files
 
-            preamble_str = "\n".join(out[:handoff_start])
-            mandatory_str = "\n".join(out[handoff_start:reg_end])
-            tail_str = "\n".join(out[reg_end:])
-            preserved_parts = ["last cycle handoff", "all live rules preserved", "open tasks", "new since last cycle"]
-            if reg.get("unintaken_directives"):
-                preserved_parts.append("all pending directive IDs preserved")
-            preserved = ", ".join(preserved_parts)
-            notice_truncated = (
-                f"\n... (other sections truncated at {budget} chars; "
-                f"{preserved}; use --max-chars or --json)"
-            )
-            if len(preamble_str) + 1 + len(mandatory_str) + len(notice_truncated) <= budget:
-                remaining = budget - len(preamble_str) - 1 - len(mandatory_str) - len(notice_truncated)
-                kept_tail = _fit_lines(tail_str, remaining)
-                text = preamble_str + "\n" + mandatory_str + ("\n" + kept_tail if kept_tail else "") + notice_truncated
-            elif len(out[0]) + 1 + len(mandatory_str) + len(notice_truncated) <= budget:
-                auth_str = "\n".join(out[1:handoff_start])
-                remaining = budget - len(out[0]) - 1 - len(mandatory_str) - len(notice_truncated)
-                kept_auth = _fit_lines(auth_str, remaining)
-                text = out[0] + ("\n" + kept_auth if kept_auth else "") + "\n" + mandatory_str + notice_truncated
-            else:
-                notice_overflow = (
-                    f"\n... (other sections omitted, mandatory sections exceed {budget} chars; "
-                    f"{preserved}; use --max-chars or --json)"
-                )
-                text = out[0] + "\n" + mandatory_str + notice_overflow
-        else:
-            text = text[:budget - 120].rsplit("\n", 1)[0] + f"\n... (truncated at {budget} chars; use --max-chars or --json)"
-    return text
+
+def deliver(env: Env, packet: dict[str, Any]) -> str:
+    """Write the packet and its files under the control root and return the packet, opened by a line that says how long it
+    is and where it is. Every agent program shortens long command output at its own length; a reader whose tool did that
+    reads the file in parts."""
+    root = env.control / PARTS_DIR
+    folder = root / f"{env.now.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}"  # one per run: two sessions never mix their packets
+    text, files = packet_parts(packet, str(folder))
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, body in {**files, "packet.md": text}.items():
+            partial = folder / f".{name}.{os.getpid()}"
+            partial.write_text(body + "\n", encoding="utf-8")
+            partial.replace(folder / name)
+    except OSError as exc:
+        return (f"(The files could not be written: {type(exc).__name__}. Use `recover --json` for the complete data. The packet "
+                f"ends with the line `{PACKET_END}`.)\n{text}")
+    with contextlib.suppress(OSError):  # another session may be clearing the same folders
+        for old in root.iterdir():  # copies of what the ledger and the register hold
+            if old.is_dir() and re.fullmatch(r"\d{8}T\d{6}-\d+", old.name) and time.time() - old.stat().st_mtime > 2 * 86_400:
+                shutil.rmtree(old, ignore_errors=True)
+    return (f"COMPLETE PACKET: {len(text.splitlines())} lines, {len(text)} characters, same text in {folder / 'packet.md'}. If you "
+            f"do not see the last line `{PACKET_END}`, your tool shortened this output: read that file in parts up to that line.\n{text}")
 
 
 # ---------------------------------------------------------------------------
@@ -1232,7 +1227,7 @@ def command_show(env: Env, args: argparse.Namespace) -> None:
     if entry.get("directive"):
         path = Path(entry["directive"]["path"])
         body = path.read_text(encoding="utf-8", errors="replace") if path.exists() else "(directive file missing)"
-        print(f"\n--- {path} ---\n{body[:args.max_chars]}")
+        print(f"\n--- {path} ---\n{body}")
 
 
 def command_search(env: Env, args: argparse.Namespace) -> None:
@@ -1240,7 +1235,7 @@ def command_search(env: Env, args: argparse.Namespace) -> None:
     hits = []
     for item in read_ledger(env):
         if needle in json.dumps(item, ensure_ascii=False).lower():
-            hits.append(f"ledger {item['id']} {item['kind']} {item['ts']}: {item['text'][:160]}")
+            hits.append(f"ledger {item['id']} {item['kind']} {item['ts']}: {item['text']}")
     files = sorted(env.directives.glob("*.md")) if env.directives.exists() else []
     out = env.control / "out"
     files += sorted(out.glob("*.report.md")) + sorted(out.glob("*/*.report.md")) if out.exists() else []
@@ -1248,10 +1243,8 @@ def command_search(env: Env, args: argparse.Namespace) -> None:
     for path in files:
         for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if needle in line.lower():
-                hits.append(f"{path}:{number}: {redact(line.strip()[:160])}")
-    print("\n".join(hits[:args.limit]) or "no matches")
-    if len(hits) > args.limit:
-        print(f"... {len(hits) - args.limit} more")
+                hits.append(f"{path}:{number}: {redact(line.strip())}")
+    print("\n".join(hits) or "no matches")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1261,7 +1254,6 @@ def main(argv: list[str] | None = None) -> int:
     rec = sub.add_parser("recover", help="print the bounded recovery packet")
     rec.add_argument("--json", action="store_true")
     rec.add_argument("--no-fetch", action="store_true", help="do not git fetch (packet marks authority unverified)")
-    rec.add_argument("--max-chars", type=int, default=RECOVER_BUDGET_CHARS)
     note = sub.add_parser("note", help="append a typed ledger entry")
     note.add_argument("kind", choices=[k for k in KINDS if k != "directive"])
     note.add_argument("text")
@@ -1287,18 +1279,16 @@ def main(argv: list[str] | None = None) -> int:
                       help="id of an open question this directive answers; closes it (repeatable)")
     show = sub.add_parser("show", help="show one ledger entry with its current freshness")
     show.add_argument("id")
-    show.add_argument("--max-chars", type=int, default=20_000)
     lanes = sub.add_parser("lanes", help="list all worker lanes")
     lanes.add_argument("--json", action="store_true")
     search = sub.add_parser("search", help="search ledger, directives, lane reports and legacy PROGRESS")
     search.add_argument("text")
-    search.add_argument("--limit", type=int, default=30)
     args = parser.parse_args(argv)
     env = default_env(args.repo)
     try:
         if args.action == "recover":
             packet = build_packet(env, fetch=not args.no_fetch)
-            print(json.dumps(packet, indent=1, ensure_ascii=False) if args.json else render(packet, args.max_chars))
+            print(json.dumps(packet, indent=1, ensure_ascii=False) if args.json else deliver(env, packet))
         elif args.action == "note":
             command_note(env, args)
         elif args.action == "directive":
@@ -1314,7 +1304,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{len(remaining)} question(s) still open; if this directive answers one, record a decision "
                       "with --supersedes <id>:", file=sys.stderr)
                 for qid in remaining:
-                    print(f"  {qid}: {' '.join(texts[qid].split())[:120]}", file=sys.stderr)
+                    print(f"  {qid}: {' '.join(texts[qid].split())}", file=sys.stderr)
         elif args.action == "show":
             command_show(env, args)
         elif args.action == "lanes":
