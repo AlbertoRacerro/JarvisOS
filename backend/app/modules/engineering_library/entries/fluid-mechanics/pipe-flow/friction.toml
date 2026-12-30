@@ -19,7 +19,7 @@ how = "equation and validity read in the fluids 1.3.1 docstring and code of the 
 [[entry]]
 id = "darcy-laminar"
 title = "Darcy friction factor, laminar pipe flow (64/Re)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "f_D", unit = "1", what = "Darcy friction factor of fully developed laminar flow" }]
@@ -42,7 +42,7 @@ examples = [{ inputs = { Re = 128 }, expect = { f_D = 0.5 }, tol = 1e-9, kind = 
 [[entry]]
 id = "colebrook"
 title = "Darcy friction factor, turbulent, Colebrook equation (rough pipes)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "semi-empirical"
 gives = [{ name = "f_D", unit = "1", what = "Darcy friction factor, smooth to fully rough turbulent" }]
@@ -64,7 +64,7 @@ examples = [{ inputs = { Re = 1e5, eD = 1e-4 }, expect = { f_D = 0.0185138660774
 [[entry]]
 id = "haaland"
 title = "Darcy friction factor, turbulent, Haaland explicit formula"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "semi-empirical"
 gives = [{ name = "f_D", unit = "1", what = "Darcy friction factor, explicit approximation of Colebrook" }]
@@ -84,7 +84,7 @@ examples = [{ inputs = { Re = 1e5, eD = 1e-4 }, expect = { f_D = 0.0182650530147
 [[entry]]
 id = "swamee-jain"
 title = "Darcy friction factor, turbulent, Swamee-Jain explicit formula"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "semi-empirical"
 gives = [{ name = "f_D", unit = "1", what = "Darcy friction factor, explicit approximation of Colebrook" }]
@@ -104,7 +104,7 @@ examples = [{ inputs = { Re = 1e5, eD = 1e-4 }, expect = { f_D = 0.0184524244319
 [[entry]]
 id = "blasius"
 title = "Darcy friction factor, turbulent smooth pipe, Blasius"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "regression"
 gives = [{ name = "f_D", unit = "1", what = "Darcy friction factor of a smooth pipe" }]
@@ -127,7 +127,7 @@ examples = [{ inputs = { Re = 10000 }, expect = { f_D = 0.03164 }, tol = 1e-9, k
 [[entry]]
 id = "mcadams-smooth"
 title = "Darcy friction factor, turbulent smooth pipe, McAdams (higher Re)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "regression"
 gives = [{ name = "f_D", unit = "1", what = "Darcy friction factor of a smooth pipe" }]
@@ -162,14 +162,14 @@ ranges = [{ on = "Re", min = 4000, note = "turbulent smooth pipe" }]
 accuracy = "not stated"
 words_en = "friction factor smooth pipe Prandtl von Karman Nikuradse turbulent very high Reynolds implicit"
 words_it = "fattore di attrito tubo liscio Prandtl von Karman Nikuradse turbolento Reynolds molto alto implicita"
-pitfalls = "Smooth pipes only. The common form with the constant 0.8 is an approximation of the 2 log10(2.51) used here."
+pitfalls = "Second reading (2026-12-29): agrees with the textbook form 1/sqrt(f) = 2 log10(Re sqrt(f)) - 0.8 to 2e-4 (rounded constants); no page of Rennels and Hudson opened, so it stays reviewed. Smooth pipes only. The common form with the constant 0.8 is an approximation of the 2 log10(2.51) used here."
 source = [{ author = "Rennels and Hudson", year = 2012, title = "Pipe Flow: A Practical and Comprehensive Guide", ref = "Wiley (book)", eq = "as printed in fluids", opened = true, via = "as cited in the fluids 1.3.1 docstring of Prandtl_von_Karman_Nikuradse" }]
 examples = [{ inputs = { Re = 1e7 }, expect = { f_D = 0.008102669430 }, tol = 1e-8, kind = "published", origin = "fluids 1.3.1 docstring example Prandtl_von_Karman_Nikuradse(1E7)" }]
 
 [[entry]]
 id = "friction-any-regime"
 title = "Darcy friction factor, any regime (laminar 64/Re below 2040, else exact Colebrook)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "semi-empirical"
 gives = [{ name = "f_D", unit = "1", what = "Darcy friction factor; the library picks laminar or turbulent" }]
@@ -194,7 +194,7 @@ examples = [
 [[entry]]
 id = "pressure-drop-straight-pipe"
 title = "Pressure drop of a straight circular pipe (Darcy-Weisbach with automatic friction factor)"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "law"
 gives = [

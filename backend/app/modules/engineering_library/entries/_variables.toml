@@ -345,3 +345,293 @@ def = "Thickness of a thin strip fin."
 symbol = "L_fin"
 unit = "m"
 def = "Length of the fin from its base to its tip, along the heat flow."
+
+[[variable]]
+symbol = "H_head"
+unit = "m"
+def = "Total head of a pump: the rise of pressure energy across the pump expressed in metres of the pumped liquid (delta P/(rho g) plus velocity and elevation differences)."
+
+[[variable]]
+symbol = "eta"
+unit = "1"
+def = "Efficiency (0 to 1) of the machine named by the entry, as a fraction, not a percentage."
+
+[[variable]]
+symbol = "N_2"
+unit = "1/s"
+def = "New rotational speed in revolutions per SECOND, after the change, of the same pump or impeller as N."
+
+[[variable]]
+symbol = "Di_2"
+unit = "m"
+def = "New impeller diameter of the geometrically similar pump (diameter Di is the original one)."
+
+[[variable]]
+symbol = "NPSH_a"
+unit = "m"
+def = "Net positive suction head available at the pump inlet, in metres of liquid."
+
+[[variable]]
+symbol = "Re_i"
+unit = "1"
+def = "Impeller Reynolds number rho*N*Di^2/mu of a stirred vessel (N in rev/s, Di the impeller diameter)."
+
+[[variable]]
+symbol = "D_vessel"
+unit = "m"
+def = "Inside diameter of a cylindrical stirred vessel."
+
+[[variable]]
+symbol = "H_liq"
+unit = "m"
+def = "Height of the liquid in the stirred vessel."
+
+[[variable]]
+symbol = "Kp_lam"
+unit = "1"
+def = "Laminar power constant Kp of an impeller: Np = Kp/Re_i for Re_i below about 10; it depends on the impeller (typical values are in the entry)."
+
+[[variable]]
+symbol = "S_zw"
+unit = "1"
+def = "Zwietering constant S: depends on impeller type, D/T ratio, off-bottom clearance and tank bottom; taken from Zwietering's tables for the actual geometry."
+
+[[variable]]
+symbol = "nu"
+unit = "m^2/s"
+def = "Kinematic viscosity mu/rho of the liquid."
+
+[[variable]]
+symbol = "d_p"
+unit = "m"
+def = "Particle diameter of the suspended solid."
+
+[[variable]]
+symbol = "rho_s"
+unit = "kg/m^3"
+def = "Density of the solid particles."
+
+[[variable]]
+symbol = "X_solids"
+unit = "1"
+def = "Mass of solid per 100 mass of liquid (a percentage-like number: 5 means 5 g of solid in 100 g of liquid)."
+
+[[variable]]
+symbol = "Ks_MO"
+unit = "1"
+def = "Metzner-Otto constant: average shear rate of the impeller = Ks_MO * N. It depends on the impeller and the vessel (reported values span 5 to 80)."
+
+[[variable]]
+symbol = "n_flow"
+unit = "1"
+def = "Flow behaviour index n of a power-law fluid (tau = K_cons * shear_rate^n); 1 for a Newtonian fluid."
+
+[[variable]]
+symbol = "K_cons"
+unit = "Pa*s^n"
+def = "Consistency index K of a power-law fluid (tau = K_cons * shear_rate^n), in Pa*s^n."
+
+[[variable]]
+symbol = "homogeneity"
+unit = "1"
+def = "Required degree of mixing as a fraction (0.95 = 95 % homogeneity)."
+
+[[variable]]
+symbol = "sigma_x"
+unit = "Pa"
+def = "Normal stress in direction x (tension positive)."
+
+[[variable]]
+symbol = "sigma_y"
+unit = "Pa"
+def = "Normal stress in direction y (tension positive)."
+
+[[variable]]
+symbol = "tau_xy"
+unit = "Pa"
+def = "Shear stress on the x-y plane."
+
+[[variable]]
+symbol = "sigma_1"
+unit = "Pa"
+def = "First principal stress (tension positive)."
+
+[[variable]]
+symbol = "sigma_2"
+unit = "Pa"
+def = "Second principal stress (tension positive)."
+
+[[variable]]
+symbol = "sigma_3"
+unit = "Pa"
+def = "Third principal stress (tension positive)."
+
+[[variable]]
+symbol = "G"
+unit = "Pa"
+def = "Shear modulus of the material."
+
+[[variable]]
+symbol = "Tq"
+unit = "N*m"
+def = "Torque (twisting moment) on a shaft."
+
+[[variable]]
+symbol = "Dbore"
+unit = "m"
+def = "Inside (bore) diameter of a hollow round section; 0 for a solid one."
+
+[[variable]]
+symbol = "b_in"
+unit = "m"
+def = "Inside width of a hollow rectangular (box) section."
+
+[[variable]]
+symbol = "h_in"
+unit = "m"
+def = "Inside height of a hollow rectangular (box) section."
+
+[[variable]]
+symbol = "t_web"
+unit = "m"
+def = "Thickness of the web of an I-section."
+
+[[variable]]
+symbol = "t_fl"
+unit = "m"
+def = "Thickness of each flange of an I-section."
+
+[[variable]]
+symbol = "K_eff"
+unit = "1"
+def = "Effective length factor of a column: 1 pinned-pinned, 2 fixed-free, 0.699 fixed-pinned, 0.5 fixed-fixed."
+
+[[variable]]
+symbol = "lam_slender"
+unit = "1"
+def = "Slenderness ratio K*L/r of a column (r the radius of gyration of the section)."
+
+[[variable]]
+symbol = "P_int"
+unit = "Pa"
+def = "Internal GAUGE pressure of a cylinder or sphere (above the outside pressure)."
+
+[[variable]]
+symbol = "t_wall"
+unit = "m"
+def = "Wall thickness of a cylinder, tube or sphere."
+
+[[variable]]
+symbol = "r_in"
+unit = "m"
+def = "Inside radius of a cylinder wall."
+
+[[variable]]
+symbol = "r_out"
+unit = "m"
+def = "Outside radius of a cylinder wall."
+
+[[variable]]
+symbol = "r_at"
+unit = "m"
+def = "Radius at which the stress or temperature is wanted (between r_in and r_out)."
+
+[[variable]]
+symbol = "alpha_exp"
+unit = "1/K"
+def = "Linear thermal expansion coefficient of the solid."
+
+[[variable]]
+symbol = "dT_th"
+unit = "K"
+def = "Temperature change of the solid from its stress-free state (positive when heated)."
+
+[[variable]]
+symbol = "beta_exp"
+unit = "1/K"
+def = "Volumetric thermal expansion coefficient of the fluid (1/T for an ideal gas, T absolute, at the film temperature)."
+
+[[variable]]
+symbol = "dT_film"
+unit = "K"
+def = "Temperature difference between the surface and the fluid far from it (absolute value)."
+
+[[variable]]
+symbol = "L_c"
+unit = "m"
+def = "Characteristic length of the Rayleigh or Grashof number: height of a vertical plate, diameter of a horizontal cylinder."
+
+[[variable]]
+symbol = "Ra_L"
+unit = "1"
+def = "Rayleigh number g*beta*dT*L_c^3/(nu*alpha) = Gr*Pr of a natural convection flow on the outside of a body."
+
+[[variable]]
+symbol = "emissivity"
+unit = "1"
+def = "Total hemispherical emissivity of the surface (0 to 1)."
+
+[[variable]]
+symbol = "A_s"
+unit = "m^2"
+def = "Area of the surface that exchanges heat."
+
+[[variable]]
+symbol = "T_s"
+unit = "K"
+def = "Absolute temperature of the surface of the body."
+
+[[variable]]
+symbol = "T_surr"
+unit = "K"
+def = "Absolute temperature of the large surroundings (or of the fluid)."
+
+[[variable]]
+symbol = "T_1"
+unit = "K"
+def = "Temperature of the inner surface of a wall."
+
+[[variable]]
+symbol = "T_2"
+unit = "K"
+def = "Temperature of the outer surface of a wall."
+
+[[variable]]
+symbol = "L_cyl"
+unit = "m"
+def = "Length of a cylinder or pipe wall along its axis."
+
+[[variable]]
+symbol = "h_out"
+unit = "W/(m^2*K)"
+def = "Heat transfer coefficient between the outer surface and the surroundings (convection and radiation together if both act)."
+
+[[variable]]
+symbol = "I_c"
+unit = "m^4"
+def = "Second moment of area about the centroidal axis of the section."
+
+[[variable]]
+symbol = "A_sec"
+unit = "m^2"
+def = "Area of the cross-section."
+
+[[variable]]
+symbol = "d_off"
+unit = "m"
+def = "Distance between the centroidal axis and the parallel axis wanted."
+
+[[variable]]
+symbol = "r_over_D"
+unit = "1"
+def = "Bend radius (to the centreline) divided by the inside diameter."
+
+[[variable]]
+symbol = "RePr"
+unit = "1"
+def = "Product Re Pr of the same flow."
+
+[[variable]]
+symbol = "H_over_T"
+unit = "1"
+def = "Liquid height divided by the vessel diameter."

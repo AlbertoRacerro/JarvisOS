@@ -1,0 +1,17 @@
+[
+ {
+  "kind": "independent_rewrite_compared",
+  "who": "claude-sonnet-5.6 second reader 2026-12-29",
+  "when": "2026-12-29",
+  "how": "rewritten blind from the quantity name and an independently opened or derived source (seconda-lettura-2, second.py); compared at 60 points over the validity range",
+  "points": 60,
+  "max_rel_diff": 0.0,
+  "tolerance": 1e-06
+ },
+ {
+  "kind": "source_read",
+  "who": "claude-sonnet-5.6 second reader 2026-12-29",
+  "when": "2026-12-29",
+  "how": "formula and ranges derived or read on an independently opened source: Search results over Meyer 2019 / Incropera eq 8.62 with f=(0.79 ln Re-1.64)^-2 (Re 1e4-5e6, Pr 0.5-2000); also read earlier by another reader (Waterlo - https://repository.up.ac.za/bitstream/handle/2263/70329/Meyer_Heat_2019.pdf?sequence=1"
+ }
+]

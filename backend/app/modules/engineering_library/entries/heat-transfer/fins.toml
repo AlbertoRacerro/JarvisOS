@@ -18,7 +18,7 @@ how = "derived by hand from the fin equation (no external source); limit cases c
 [[entry]]
 id = "fin-efficiency-thin-strip"
 title = "Efficiency of a thin strip fin with an adiabatic tip"
-level = "reviewed"
+level = "official"
 author = "claude-sonnet-5.6 builder session"
 basis = "theory"
 gives = [{ name = "eta", unit = "1", what = "actual heat over the heat if the whole fin were at the base temperature" }]

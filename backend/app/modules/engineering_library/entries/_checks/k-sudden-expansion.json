@@ -1,0 +1,17 @@
+[
+ {
+  "kind": "independent_rewrite_compared",
+  "who": "claude-sonnet-5.6 second reader 2026-12-29",
+  "when": "2026-12-29",
+  "how": "rewritten blind from the quantity name and an independently derived source (seconda-lettura-2, second.py); compared at 60 points over the validity range (pairs the function refuses, such as D_large below D_small, are skipped)",
+  "points": 60,
+  "max_rel_diff": 0.0,
+  "tolerance": 1e-06
+ },
+ {
+  "kind": "source_read",
+  "who": "claude-sonnet-5.6 second reader 2026-12-29",
+  "when": "2026-12-29",
+  "how": "formula derived independently (derived (sympy/by hand), script derive_check.py)"
+ }
+]

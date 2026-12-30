@@ -1,0 +1,66 @@
+# Radial conduction.
+# Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Conduction in cylinder walls and critical insulation radius"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "worked example run by backend/tests/test_engineering_library.py"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-29"
+how = "equations derived by hand (series resistance of a cylindrical wall and its minimum), resistance form checked against the ht 1.2.0 docstring of R_cylinder; worked examples are arithmetic by hand"
+
+[[entry]]
+id = "conduction-cylinder-wall"
+title = "Steady conduction through a cylinder (pipe) wall, q = 2 pi k L (T1 - T2)/ln(r_out/r_in)"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "q_cyl", unit = "W", what = "heat flow from the inner to the outer surface" }, { name = "R_cyl", unit = "K/W", what = "thermal resistance of the wall" }]
+filters = { quantity = ["heat-duty", "conduction"], geometry = ["circular-tube"] }
+equation = "q_cyl = 2 pi k_s L_cyl (T_1 - T_2)/log(r_out/r_in)"
+function = "external.conduction_cylinder"
+inputs = [{ symbol = "k_s", unit = "W/(m*K)", def = "" }, { symbol = "L_cyl", unit = "m", def = "" }, { symbol = "r_in", unit = "m", def = "" }, { symbol = "r_out", unit = "m", def = "" }, { symbol = "T_1", unit = "K", def = "" }, { symbol = "T_2", unit = "K", def = "" }]
+requires = [{ on = "k_s", min = 1e-09, note = "must be positive" }, { on = "L_cyl", min = 1e-09, note = "must be positive" }, { on = "r_in", min = 1e-09, note = "must be positive" }, { on = "T_1", min = 1e-09, note = "must be positive" }, { on = "r_out", min = 1e-09, note = "must be positive (larger than the inner radius)" }]
+ranges = []
+accuracy = "Exact for one-dimensional radial steady conduction with constant k"
+words_en = "conduction cylinder wall pipe wall insulation thermal resistance radial steady heat flow ln r2 r1 lagging"
+words_it = "conduzione parete cilindrica parete del tubo isolante resistenza termica flusso radiale stazionario ln r2 r1 coibentazione"
+pitfalls = "T_1 is the inner surface and T_2 the outer surface temperature; k is that of the wall or insulation (at its mean temperature); for layers add the resistances in series."
+source = [
+  { author = "Bergman, Lavine, Incropera and DeWitt", year = 2011, title = "Introduction to Heat Transfer, 6th ed.", ref = "Wiley (book), as cited in the ht 1.2.0 docstring", eq = "R = ln(r2/r1)/(2 pi L k)", opened = true, via = "resistance formula and its derivation as printed in the ht 1.2.0 docstring of R_cylinder (the equation number was not read); derived by hand" },
+]
+examples = [
+  { inputs = { k_s = 0.04, L_cyl = 10.0, r_in = 0.025, r_out = 0.03, T_1 = 423.15, T_2 = 313.15 }, expect = { q_cyl = 1516.3327824604698, R_cyl = 0.07254344248991902 }, tol = 1e-09, kind = "by-hand", origin = "ln(0.03/0.025)/(2 pi x 0.04 x 10) and the heat flow by hand" },
+]
+
+[[entry]]
+id = "critical-insulation-radius-cylinder"
+title = "Critical radius of insulation of a pipe, r_cr = k/h (and of a sphere, 2k/h)"
+level = "official"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "r_cr", unit = "m", what = "critical outer radius of insulation on a cylinder" }, { name = "r_cr_sphere", unit = "m", what = "critical outer radius on a sphere" }]
+filters = { quantity = ["critical-radius", "conduction", "heat-duty"], geometry = ["circular-tube"] }
+equation = "r_cr = k_s/h_out ; r_cr_sphere = 2 k_s/h_out"
+function = "external.critical_radius"
+inputs = [{ symbol = "k_s", unit = "W/(m*K)", def = "Here the thermal conductivity of the insulation." }, { symbol = "h_out", unit = "W/(m^2*K)", def = "" }]
+requires = [{ on = "k_s", min = 1e-09, note = "must be positive" }, { on = "h_out", min = 1e-09, note = "must be positive" }]
+ranges = []
+accuracy = "Exact for steady radial conduction with a constant outside coefficient"
+words_en = "critical radius of insulation pipe lagging cylinder k over h heat loss increases thin insulation maximum heat loss"
+words_it = "raggio critico di isolamento tubo coibentazione cilindro k su h perdita di calore aumenta isolante sottile massimo"
+pitfalls = "Insulating a pipe whose outer radius is BELOW r_cr increases the heat loss until the radius reaches r_cr (small pipes, wires, low k/h ratios); above r_cr more insulation always helps."
+source = [
+  { author = "Bergman, Lavine, Incropera and DeWitt", year = 2011, title = "Introduction to Heat Transfer, 6th ed.", ref = "Wiley (book), as cited in the ht 1.2.0 docstring", eq = "r_cr = k/h (cylinder), 2k/h (sphere)", opened = true, via = "result of d(R_total)/dr = 0 on the series resistance, derived by hand (the equation number was not read)" },
+  { author = "Derivation in this library", year = 2026, title = "Derived and checked here (no external page)", ref = "backend/app/modules/engineering_library", eq = "minimum of the total series resistance ln(r/r_i)/(2 pi k L) + 1/(2 pi r L h) gives r = k/h", opened = true, via = "textbook identity, derived by hand" },
+]
+examples = [
+  { inputs = { k_s = 0.04, h_out = 10.0 }, expect = { r_cr = 0.004, r_cr_sphere = 0.008 }, tol = 1e-09, kind = "exact", origin = "0.04/10 = 4 mm and 8 mm by hand" },
+]
