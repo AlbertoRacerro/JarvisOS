@@ -10,6 +10,7 @@ lowered silently. ``run_limits`` turns an admission into the registry's ``RunLim
 from __future__ import annotations
 
 import math
+import os
 import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -81,9 +82,14 @@ def read_host(data_root: Path, meminfo: Path = Path("/proc/meminfo")) -> HostRea
             available = int(line.split()[1]) * 1024
     if available is None:
         raise MeshLimitError("HOST_READING_UNAVAILABLE", "memory_bytes", f"MemAvailable missing from {meminfo}")
-    usage = shutil.disk_usage(data_root)
-    return HostReadings(available, usage.free, usage.total, datetime.now(UTC).isoformat(),
-                        f"{meminfo} MemAvailable", "disk usage of the data-root filesystem")
+    # A virtual disk (WSL) says it is free while the drive that holds it is full: the scarcer of the two counts.
+    disks = {"disk usage of the data-root filesystem": data_root}
+    if host := os.environ.get("JARVISOS_HOST_DISK_PATH"):
+        disks[f"disk usage of {host}, which holds the data-root filesystem"] = Path(host)
+    usages = {source: shutil.disk_usage(path) for source, path in disks.items()}
+    source = min(usages, key=lambda name: usages[name].free - usages[name].total // 10)
+    return HostReadings(available, usages[source].free, usages[source].total, datetime.now(UTC).isoformat(),
+                        f"{meminfo} MemAvailable", source)
 
 
 def host_ceilings(readings: HostReadings, admitted_memory_bytes: int = 0) -> dict[str, Any]:
