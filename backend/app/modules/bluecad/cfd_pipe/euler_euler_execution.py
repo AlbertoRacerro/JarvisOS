@@ -30,7 +30,7 @@ from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
 from app.modules.bluecad.cfd_pipe.mesh_reading import cell_geometry, face_geometry
 from app.modules.bluecad.cfd_pipe.residuals import IterationResiduals
 from app.modules.bluecad.cfd_pipe.snappy_execution import POLYMESH_FILES
-from app.modules.bluecad.cfd_pipe.solver_execution import PARALLEL_TOOLS, drop_processor_copies, mpi_solver_args
+from app.modules.bluecad.cfd_pipe.solver_execution import PARALLEL_TOOLS, mpi_solver_args
 from app.modules.bluecad.registry import ToolRegistryError, resolve_tool, run_tool
 
 
@@ -1566,90 +1566,6 @@ def execute_euler_euler(
         if alpha_min is not None and (alpha_min < ALPHA_MIN or alpha_max is not None and alpha_max > ALPHA_MAX):
             return refused("alpha.air exceeded physical bounds", **{**common, "tool_runs": tuple(tool_runs),
                            "iterations": rows})
-        def _safe_within(path: Path) -> bool:
-            if not path.is_relative_to(case_dir):
-                return False
-            parts = path.relative_to(case_dir).parts
-            return not any(case_dir.joinpath(*parts[:index]).is_symlink() for index in range(1, len(parts) + 1))
-
-        def _is_processor_path(relative: str) -> bool:
-            parts = Path(relative).parts
-            return bool(parts) and bool(re.fullmatch(r"processor[0-9]+", parts[0]))
-
-        def _has_reconstructed_file(src: Path, dst: Path) -> bool:
-            candidates = [dst]
-            if dst.name.endswith(".gz"):
-                uncompressed = dst.name.removesuffix(".gz")
-                if uncompressed:
-                    candidates.append(dst.with_name(uncompressed))
-            else:
-                candidates.append(dst.with_name(f"{dst.name}.gz"))
-            try:
-                src_size = src.lstat().st_size
-            except OSError:
-                return False
-            for candidate in candidates:
-                if candidate.is_symlink():
-                    return False
-                if not _safe_within(candidate) or not candidate.is_file():
-                    continue
-                try:
-                    dst_size = candidate.lstat().st_size
-                except OSError:
-                    return False
-                if src_size == 0 or dst_size > 0:
-                    return True
-            return False
-
-        def _processor_copies_verified() -> bool:
-            parts = sorted(case_dir.glob("processor[0-9]*"))
-            if not parts:
-                return False
-            expected = {f"processor{rank}" for rank in range(processors)}
-            if {part.name for part in parts} != expected:
-                return False
-            for part in parts:
-                if not _safe_within(part) or not part.is_dir():
-                    return False
-                try:
-                    entries = list(part.iterdir())
-                except OSError:
-                    return False
-                if not entries:
-                    return False
-                for entry in entries:
-                    if not _safe_within(entry) or not entry.is_dir():
-                        return False
-                    is_constant = entry.name == "constant"
-                    if not is_constant and _numeric_dir(entry) is None:
-                        return False
-                    target_root = case_dir / entry.name
-                    if not _safe_within(target_root) or not target_root.is_dir():
-                        return False
-                    stack = [entry]
-                    while stack:
-                        current = stack.pop()
-                        try:
-                            children = list(current.iterdir())
-                        except OSError:
-                            return False
-                        for child in children:
-                            if child.is_symlink():
-                                return False
-                            rel = child.relative_to(entry)
-                            if is_constant and rel == Path("polyMesh"):
-                                if not child.is_dir():
-                                    return False
-                                continue
-                            if child.is_dir():
-                                stack.append(child)
-                                continue
-                            if not child.is_file():
-                                return False
-                            if not _has_reconstructed_file(child, target_root / rel):
-                                return False
-            return True
-
         if processors > 1:
             res, _ = run_step("openfoam_reconstructpar", ["-case", str(case_dir)], "reconstructPar.log")
             if reason := failure(res, "openfoam_reconstructpar"):
@@ -1672,11 +1588,8 @@ def execute_euler_euler(
     if errors:
         return refused(*errors, **{**common, "tool_runs": tuple(tool_runs), "iterations": rows,
                                    "observables": obs, "observable_errors": errors})
-    if processors > 1 and not (cancel is not None and cancel.is_set()) and _processor_copies_verified():
-        drop_processor_copies(case_dir)
-        for relative in [key for key in files if _is_processor_path(key)
-                         and not (_safe_within(case_dir / key) and (case_dir / key).is_file())]:
-            del files[relative]
+    # Retain processor* directories until verified archival proves every rank file
+    # (including auxiliary and compressed fields) is faithfully reconstructed.
     return GenericFlowExecution(status="finished", **identity, patches=patches,
                                 tool_versions=versions, tool_runs=tuple(tool_runs), files=files,
                                 iterations=rows, final_time=final_label, observables=obs,

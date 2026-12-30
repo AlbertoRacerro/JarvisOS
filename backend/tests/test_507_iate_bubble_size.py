@@ -1343,7 +1343,6 @@ def _run_parallel_fallback_case(
     write_reconstructed: callable | None = None,
     postprocess_result: ToolRunResult | None = None,
     parse_result: tuple[str | None, dict, tuple[str, ...]] = ("10", {}, ()),
-    drop_hook: callable | None = None,
 ):
     mesh_record, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
     monkeypatch.setattr(euler_euler_execution, "resolve_tool", lambda _tool, _registry=None: {"version_pin": "v2412"})
@@ -1407,8 +1406,6 @@ def _run_parallel_fallback_case(
 
     monkeypatch.setattr(euler_euler_execution, "run_tool", fake_run)
     monkeypatch.setattr(euler_euler_execution, "parse_euler_observables", fake_parse)
-    if drop_hook is not None:
-        monkeypatch.setattr(euler_euler_execution, "drop_processor_copies", drop_hook)
     case = tmp_path / "case"
     result = execute_generic_flow(
         _admit_iate(gravity_m_s2=[-9.81, 0, 0], processors=2,
@@ -1421,7 +1418,7 @@ def _run_parallel_fallback_case(
     return case, result, attempts, seen_ranks, parsed_flags
 
 
-def test_parallel_empty_sources_fallback_success_cleans_ranks_and_reconciles_manifest(
+def test_parallel_empty_sources_fallback_success_retains_ranks_and_matches_manifest(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     case, result, attempts, seen_ranks, parsed_flags = _run_parallel_fallback_case(monkeypatch, tmp_path)
@@ -1431,61 +1428,57 @@ def test_parallel_empty_sources_fallback_success_cleans_ranks_and_reconciles_man
     assert all("Cwe 0;" in text and "Crc 0;" in text and "Cti 0;" in text for text in attempts[1])
     assert parsed_flags == [True]
     assert seen_ranks == {"postprocess": True, "parse": True}
-    assert not (case / "processor0").exists()
-    assert not (case / "processor1").exists()
-    assert "processor0/constant/phaseProperties" not in result.files
-    assert "processor1/constant/phaseProperties" not in result.files
+    for rank in range(2):
+        relative = f"processor{rank}/constant/phaseProperties"
+        assert (case / f"processor{rank}/10/alpha.air").is_file()
+        assert (case / f"processor{rank}/10/d.air").is_file()
+        assert (case / relative).is_file()
+        assert result.files[relative] == hashlib.sha256((case / relative).read_bytes()).hexdigest()
     assert result.files["constant/phaseProperties"] == hashlib.sha256(
         (case / "constant/phaseProperties").read_bytes()).hexdigest()
     assert all((case / rel).is_file() for rel in result.files)
 
 
-def test_parallel_empty_sources_fallback_partial_cleanup_reconciles_retained_paths(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
-    def drop_only_rank0(case_dir: Path) -> None:
-        import shutil
-        shutil.rmtree(case_dir / "processor0")
-
-    case, result, _attempts, _seen_ranks, _parsed_flags = _run_parallel_fallback_case(
-        monkeypatch, tmp_path, drop_hook=drop_only_rank0,
-    )
-    assert result.status == "finished", result.reasons
-    assert not (case / "processor0").exists()
-    assert (case / "processor1/constant/phaseProperties").is_file()
-    assert "processor0/constant/phaseProperties" not in result.files
-    assert result.files["processor1/constant/phaseProperties"] == hashlib.sha256(
-        (case / "processor1/constant/phaseProperties").read_bytes()).hexdigest()
-
-
 @pytest.mark.parametrize(
-    ("rank_name", "reconstructed_name"),
+    ("rank_name", "reconstructed_name", "reconstructed_bytes"),
     [
-        ("alpha.air", "alpha.air.gz"),
-        ("alpha.air.gz", "alpha.air"),
-        ("alpha.air.gz", "alpha.air.gz"),
+        ("k.water", "k.water.gz", b"x"),
+        ("k.water", "k.water.gz", b"\x1f\x8b\x08\x00trunc"),
+        ("k.water", "k.water", b"FoamFile\n{ object k.water;"),
+        ("alpha.air", "alpha.air.gz", b"reconstructed"),
+        ("alpha.air.gz", "alpha.air", b"reconstructed"),
+        ("alpha.air.gz", "alpha.air.gz", b"reconstructed"),
     ],
 )
-def test_parallel_cleanup_accepts_compressed_reconstructed_fields(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rank_name: str, reconstructed_name: str,
+def test_parallel_retains_ranks_for_unverified_auxiliary_truncated_or_gzip_outputs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    rank_name: str,
+    reconstructed_name: str,
+    reconstructed_bytes: bytes,
 ) -> None:
     def write_rank_times(cwd: Path) -> None:
         for rank in range(2):
             tdir = cwd / f"processor{rank}/10"
             tdir.mkdir(parents=True)
-            (tdir / rank_name).write_bytes(b"compressed-or-plain")
+            (tdir / rank_name).write_bytes(b"original-rank-field-data\n")
 
     def write_reconstructed(cwd: Path) -> None:
         tdir = cwd / "10"
         tdir.mkdir(parents=True)
-        (tdir / reconstructed_name).write_bytes(b"reconstructed")
+        (tdir / reconstructed_name).write_bytes(reconstructed_bytes)
 
-    case, result, _attempts, _seen_ranks, _parsed_flags = _run_parallel_fallback_case(
+    case, result, _attempts, seen_ranks, _parsed_flags = _run_parallel_fallback_case(
         monkeypatch, tmp_path, write_rank_times=write_rank_times, write_reconstructed=write_reconstructed,
     )
     assert result.status == "finished", result.reasons
-    assert not (case / "processor0").exists() and not (case / "processor1").exists()
-    assert not any(key.startswith("processor") for key in result.files)
+    assert seen_ranks == {"postprocess": True, "parse": True}
+    for rank in range(2):
+        assert (case / f"processor{rank}/10/{rank_name}").read_bytes() == b"original-rank-field-data\n"
+        relative = f"processor{rank}/constant/phaseProperties"
+        assert (case / relative).is_file()
+        assert result.files[relative] == hashlib.sha256((case / relative).read_bytes()).hexdigest()
+    assert all((case / rel).is_file() for rel in result.files)
 
 
 @pytest.mark.parametrize(
@@ -1572,3 +1565,4 @@ def test_parallel_preserves_ranks_on_missing_field_postprocess_or_parse_failure(
             assert relative not in result.files
     if scenario == "extra_processor_dir":
         assert (case / "processor2/10/alpha.air").is_file()
+    assert all((case / rel).is_file() for rel in result.files)
