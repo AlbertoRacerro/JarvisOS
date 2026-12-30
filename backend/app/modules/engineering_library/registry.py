@@ -74,8 +74,8 @@ def entry_problems(entry: dict[str, Any]) -> list[str]:
         if not {"symbol", "unit", "def"} <= set(item):
             found.append(f"input {item.get('symbol')} needs symbol, unit, def")
     for item in entry.get("requires", []):
-        if "on" not in item or "note" not in item or not ({"min", "max"} & set(item)):
-            found.append("requires items need on, min or max, note")
+        if "on" not in item or "note" not in item or not ({"min", "max", "above"} & set(item)):
+            found.append("requires items need on, min, max or above, note")
     for item in entry.get("source", []):
         if not {"author", "year", "title", "ref", "opened"} <= set(item):
             found.append("source items need author, year, title, ref, opened")

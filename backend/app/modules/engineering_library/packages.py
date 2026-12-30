@@ -4,7 +4,7 @@ Nothing is listed by hand. Every public function whose docstring is in numpy sty
 brackets) becomes an entry: inputs, outputs and units are what the docstring says, the range and the reference are quoted
 from it, and the function itself stays the single source (``lib.source`` prints it, ``lib.calc`` calls it). A unit the
 docstring does not give is never guessed. The index is built on first use (it imports the packages once) and cached on
-disk, keyed by the package versions and by this file.
+disk, keyed by the package versions, by this file and by the curated functions.
 
 Left out by a general rule: private names, functions that need an object, array, callable or string without a default,
 functions with no numeric result, functions that read from the internet, functions whose docstring gives no physical unit anywhere (numerical helpers), and
@@ -36,8 +36,18 @@ SECTION = re.compile(r"^(Parameters|Returns|Notes|Examples|References|Other Para
 NETWORK = re.compile(r"\b(urlopen|urllib|requests|geopy|geocoder|socket)\b")
 NUMERIC_TYPES = ("float", "floats", "int", "integer", "number")
 GUESSES_NAME = re.compile(r"\b(fuzzy_match|nearest_material\w*)\(")
+# Units the docstring prints wrong. Left as printed, a right input would be refused and a wrong unit repeated as fact.
+UNIT_FIXES = {
+    ("h_nucleic", "Tsat"): "K", ("Stephan_Abdelsalam", "Tsat"): "K",  # a temperature, printed [Pa]
+    ("fin_efficiency_Kern_Kraus", "h"): "W/m^2/K",  # m = sqrt(2h/(k t)) is 1/m only with this unit, printed [W/K]
+    ("h_nucleic", "gives h"): "W/m^2/K",  # returns what its correlations return, a coefficient, printed [W/m^2]
+    ("SA_from_h", "gives SA"): "m^2",  # a surface area, printed [m^3]
+    ("Cp_material", "gives Cp"): "J/kg/K", ("refractory_VDI_Cp", "gives Cp"): "J/kg/K",  # heat capacities, printed [W/m/K]
+    ("bend_miter_Miller", "Re"): "1", ("bend_rounded_Miller", "Re"): "1",  # a Reynolds number, printed [m]
+    ("contraction_conical", "Re"): "1", ("diffuser_conical", "Re"): "1",
+}
 CALLABLE = re.compile(r"\b(function|callable)\b", re.I)
-FLAG_TYPES = ("bool", "str", "string")
+TEXT_TYPES = ("str", "string")
 
 
 def _sections(doc: str) -> dict[str, str]:
@@ -53,9 +63,9 @@ def _items(block: str) -> list[tuple[list[str], str, str]]:
     """``name : type`` lines with their indented description: (names, type text, description)."""
     items: list[tuple[list[str], str, list[str]]] = []
     for line in block.splitlines():
-        head = re.match(r"^(\w+(?:\s*,\s*\w+)*)\s*:\s*(.*)$", line) if line and not line[0].isspace() else None
+        head = re.match(r"^(\w+(?:\s*,?\s+or\s+\w+|\s*,\s*(?!or\b)\w+)*)\s*:\s*(.*)$", line) if line and not line[0].isspace() else None
         if head:
-            items.append(([n.strip() for n in head.group(1).split(",")], head.group(2).strip(), []))
+            items.append(([n for n in re.split(r"\s*,\s*or\s+|\s+or\s+|\s*,\s*", head.group(1)) if n], head.group(2).strip(), []))
         elif items and line.strip():
             items[-1][2].append(line.strip())
         elif line and not line[0].isspace() and line.strip():
@@ -77,13 +87,13 @@ def _kind(type_text: str) -> str | None:
     base = re.split(r"[,\s(]", type_text.lower().rstrip(":"), maxsplit=1)[0]
     if base in NUMERIC_TYPES:
         return "number"
-    return "text" if base in FLAG_TYPES else None
+    return "flag" if base in ("bool", "boolean") else "text" if base in TEXT_TYPES else None
 
 
 def _plain(text: str) -> str:
     """The docstring text without its reStructuredText markup (roles, reference marks, backticks)."""
     text = re.sub(r":\w+:`([^`]*)`", r"\1", text)
-    text = re.sub(r"\[\d+\]_", "", text)
+    text = re.sub(r"\[(\d+)\]_", r"ref. \1", text)
     return re.sub(r"\s+", " ", text.replace("`", "")).strip()
 
 
@@ -154,22 +164,31 @@ def _entry(package: str, module: Any, name: str, function: Any, version: str) ->
             return None
         optional = param.default is not inspect.Parameter.empty
         kind_text, text = documented.get(param.name, ("", ""))
-        kind = "text" if isinstance(param.default, (str, bool)) else _kind(kind_text)  # the default says what the function takes
+        kind = "flag" if isinstance(param.default, bool) else "text" if isinstance(param.default, str) else _kind(kind_text)  # the default says what the function takes
         if kind is None:
             if optional:
                 continue  # the function's own default applies; the user is not offered what the docstring does not type
             return None
-        unit = _unit(text)
+        unit = UNIT_FIXES.get((name, param.name)) or _unit(text)
         any_unit = any_unit or unit is not None
-        inputs.append({"symbol": param.name, "unit": unit or "not stated", "kind": kind, "optional": optional, "integer": kind_text.lower().startswith("int"),
+        default = {"default": param.default} if isinstance(param.default, (int, float, str)) else {}
+        inputs.append({"symbol": param.name, "unit": unit or "not stated", "kind": kind, "optional": optional, **default, "integer": kind_text.lower().startswith("int"),
                        "def": _plain(_no_unit(text)) + ("" if unit else " (unit not given in the docstring)")})
-    gives = []
+    gives, solves_for = [], []
     for names, kind_text, text in _items(parts.get("Returns", "")):
         if _kind(kind_text) != "number":
             return None
-        unit = _unit(text)
+        if len(names) > 1:  # "Q, P1, P2, D, or L : float": the function returns the one that was left out
+            solves_for = names
+            by_symbol = {i["symbol"]: i for i in inputs}
+            if not set(names) <= set(by_symbol):
+                return None
+            gives += [{"name": n, "unit": by_symbol[n]["unit"], "what": by_symbol[n]["def"] + " (when it is the one left out)"} for n in names]
+            continue
+        label = (names or ["result"])[0]
+        unit = UNIT_FIXES.get((name, f"gives {label}")) or _unit(text)
         any_unit = any_unit or unit is not None
-        gives.append({"name": (names or ["result"])[0], "unit": unit or "not stated", "what": _plain(_no_unit(text))})
+        gives.append({"name": label, "unit": unit or "not stated", "what": _plain(_no_unit(text))})
     if not gives or not any_unit or not parts["summary"].strip():
         return None
     first_paragraph = _plain(re.split(r"\n\s*\n", parts["summary"].strip())[0])
@@ -177,18 +196,21 @@ def _entry(package: str, module: Any, name: str, function: Any, version: str) ->
     sentences = _sentences(parts["summary"] + " " + parts.get("Notes", ""))
     refs = _references(parts.get("References", ""))
     year = re.search(r"\b(1[89]\d\d|20[0-2]\d)\b", refs[0]) if refs else None
-    source = [{"author": _plain(refs[0]) if refs else "not stated in the docstring", "year": year.group(1) if year else "n/d",
-               "title": _plain(refs[0]) if refs else "the docstring gives no reference",
-               "ref": f"docstring of {package}.{module.__name__.split('.')[-1]}.{name}, {package} {version}", "opened": False}]
+    source = [{"author": _plain(ref) if refs else "not stated in the docstring", "year": year.group(1) if year else "n/d",
+               "title": _plain(ref),
+               "ref": f"docstring of {package}.{module.__name__.split('.')[-1]}.{name}, {package} {version}", "opened": False}
+              for ref in refs or ["the docstring gives no reference"]]
     example = _example(name, parts.get("Examples", ""), list(signature.parameters))
     if example and not set(example["inputs"]) <= {i["symbol"] for i in inputs}:
         example = {}  # the doctest uses an argument that is not offered here: its printed value would not be ours
     if GUESSES_NAME.search(inspect.getsource(function)):
         sentences.insert(0, "A name that is not in the table is replaced, without a warning, by the one spelled most like it, which can be "
                             "another material: check that the exact name is in the table (lib.source shows where it is).")
+    result = next((n for n in solves_for if n not in example.get("inputs", {})), gives[0]["name"])
     short = module.__name__.split(".")[-1]
     return {
         "id": f"{package}.{short}.{name}", "title": summary, "level": "package", "author": f"{package} {version}",
+        **({"solves_for": solves_for} if solves_for else {}),
         "basis": "not classified (published package function)", "gives": gives, "filters": {},
         "equation": _equation(doc) or "see the function: lib.source(id)", "equation_check": "reader",
         "equation_check_note": "the package's own docstring; not parsed here",
@@ -197,7 +219,7 @@ def _entry(package: str, module: Any, name: str, function: Any, version: str) ->
         "accuracy": "; ".join(s for s in sentences if ACCURACY_WORDS.search(s)) or "not stated in the docstring",
         "source": source, "words_en": " ".join(f"{g['name']} {g['what']}" for g in gives), "words_it": "",
         "pitfalls": " ".join(sentences) or "the docstring has no notes",
-        "examples": [{"inputs": example.get("inputs", {}), "expect": {gives[0]["name"]: example["expect"]} if example.get("expect") is not None else {},
+        "examples": [{"inputs": example.get("inputs", {}), "expect": {result: example["expect"]} if example.get("expect") is not None else {},
                       "tol": 1e-9, "kind": "published",
                       "origin": "doctest of the package: the value is printed by the package itself, not an independent check"}],
         "checks": [{"kind": "tested_in_package", "who": f"{package} maintainers", "when": version,
@@ -207,9 +229,10 @@ def _entry(package: str, module: Any, name: str, function: Any, version: str) ->
     }
 
 
-def _build() -> list[dict[str, Any]]:
+def _build() -> tuple[list[dict[str, Any]], bool]:
+    """The entries, and whether every module could be read (a partial index is used, never cached)."""
     skip = _curated_calls()
-    rows = []
+    rows, whole = [], True
     for package_name in PACKAGES:
         try:
             package = importlib.import_module(package_name)
@@ -222,6 +245,7 @@ def _build() -> list[dict[str, Any]]:
             try:
                 module = importlib.import_module(f"{package_name}.{info.name}")
             except Exception:
+                whole = False
                 continue
             for name, function in inspect.getmembers(module, inspect.isfunction):
                 if name.startswith("_") or function.__module__ != module.__name__ or not function.__doc__ or name in skip:
@@ -234,7 +258,7 @@ def _build() -> list[dict[str, Any]]:
                     entry = None
                 if entry:
                     rows.append(entry)
-    return rows
+    return rows, whole
 
 
 def _versions() -> str:
@@ -250,7 +274,9 @@ def _versions() -> str:
 def _cache_file() -> Path:
     root = os.environ.get("JARVISOS_DATA_ROOT")
     folder = Path(root) / "engineering_library" if root else Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "jarvisos"
-    key = hashlib.sha1((_versions() + Path(__file__).read_text(encoding="utf-8")).encode()).hexdigest()[:12]
+    here = Path(__file__)
+    read = [here, *sorted((here.parent / "fns").glob("*.py"))]  # the functions a curated entry already calls are left out
+    key = hashlib.sha1((_versions() + "".join(p.read_text(encoding="utf-8") for p in read)).encode()).hexdigest()[:12]
     return folder / f"package_index_{key}.json"
 
 
@@ -264,7 +290,9 @@ def entries() -> tuple[dict[str, Any], ...]:
         return tuple(json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         pass
-    rows = _build()
+    rows, whole = _build()
+    if not whole:
+        return tuple(rows)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(rows), encoding="utf-8")

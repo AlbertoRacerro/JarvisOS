@@ -27,7 +27,7 @@ def _known(value: Any) -> dict[str, Any] | None:
         return {}
     if not isinstance(value, dict):
         return None
-    if not all(isinstance(k, str) and isinstance(v, (str, int, float)) and not isinstance(v, bool) for k, v in value.items()):
+    if not all(isinstance(k, str) and isinstance(v, (str, int, float, bool)) for k, v in value.items()):
         return None
     return dict(value)
 

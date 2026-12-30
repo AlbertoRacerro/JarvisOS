@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from .derive import resolve
+from .evaluate import package_input
 
 CHECKED = ("Already checked against its source: call it as printed with your values; do not work the formula out by hand "
            "(lib.source shows the code, history=true the record of the checks).")
@@ -24,6 +25,8 @@ def _number(value: float) -> float:
 
 
 def _source_line(entry: dict[str, Any]) -> str:
+    if entry["level"] == "package":  # every reference of the docstring, numbered as its text numbers them
+        return "; ".join(f"ref. {n}: {s['title']}" for n, s in enumerate(entry["source"], 1)) + f" ({entry['source'][0]['ref']})"
     first = entry["source"][0]
     return f"{first['author']} {first['year']}, {first['title']}, {first['ref']}"
 
@@ -33,15 +36,19 @@ def ready_call(entry: dict[str, Any], known: dict[str, Any] | None = None) -> st
     given = resolve(known) if known else None
     example = entry["examples"][0]["inputs"]
     lines, optional, needed = [], [], []
+    solves = entry.get("solves_for", [])
     for item in entry["inputs"]:
         symbol = item["symbol"]
-        if given is not None and symbol in given.values:
+        own = package_input(item, given) if given is not None and entry["level"] == "package" else None
+        if own is not None:
+            value, mark = own, ""
+        elif given is not None and entry["level"] != "package" and symbol in given.values:
             value, mark = _number(given.values[symbol]), ""
-        elif given is not None and symbol in given.raw:
+        elif given is not None and entry["level"] != "package" and symbol in given.raw:
             value, mark = given.raw[symbol], ""
-        elif symbol in example:
+        elif symbol in example and not (given is not None and symbol in solves):
             value, mark = example[symbol], "  # example value"
-        elif "default" in item:
+        elif item.get("default") is not None:
             value, mark = item["default"], "  # default"
         else:
             (needed if item.get("optional") is False else optional).append(f"{symbol} [{item['unit']}]")
@@ -50,7 +57,10 @@ def ready_call(entry: dict[str, Any], known: dict[str, Any] | None = None) -> st
     if needed:
         lines.append(f"    # still needed: {', '.join(needed)}")
     if optional:
-        lines.append(f"    # optional, give together: {', '.join(optional)}")
+        words = "optional" if entry["level"] == "package" else "optional, give together"
+        lines.append(f"    # {words}: {', '.join(optional)}")
+    if solves:
+        lines.append(f"    # give all but one of {', '.join(solves)}: the one left out is the result")
     return f"import engineering_library as lib\nlib.calc({entry['id']!r},\n" + "\n".join(lines) + "\n)"
 
 

@@ -27,7 +27,7 @@ filters = { quantity = ["geometry"] }
 equation = "A_outer = pi D_g (D_g/2 + H_g) ; A_curved = pi H_g D_g ; V = pi H_g D_g^2/4"
 function = "basics.cylinder"
 inputs = [{ symbol = "D_g", unit = "m", def = "" }, { symbol = "H_g", unit = "m", def = "" }]
-requires = [{ on = "D_g", min = 1e-09, note = "must be positive" }, { on = "H_g", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D_g", above = 0.0, note = "must be positive" }, { on = "H_g", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "cylinder surface area volume geometry data book Rohde Delft"
@@ -51,7 +51,7 @@ filters = { quantity = ["geometry"] }
 equation = "V = pi H_g (D_g^2 - d_g^2)/4"
 function = "basics.tube_volume"
 inputs = [{ symbol = "D_g", unit = "m", def = "Here the OUTER diameter." }, { symbol = "d_g", unit = "m", def = "" }, { symbol = "H_g", unit = "m", def = "" }]
-requires = [{ on = "D_g", min = 1e-09, note = "must be positive" }, { on = "d_g", min = 1e-09, note = "must be positive" }, { on = "H_g", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D_g", above = 0.0, note = "must be positive" }, { on = "d_g", above = 0.0, note = "must be positive" }, { on = "H_g", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "tube volume wall hollow cylinder geometry data book Rohde Delft"
@@ -75,7 +75,7 @@ filters = { quantity = ["geometry"] }
 equation = "A = pi D_g^2/4 ; C = pi D_g"
 function = "basics.circle"
 inputs = [{ symbol = "D_g", unit = "m", def = "" }]
-requires = [{ on = "D_g", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D_g", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "circle area circumference geometry data book Rohde Delft"
@@ -99,7 +99,7 @@ filters = { quantity = ["geometry"] }
 equation = "A = pi D_g^2 ; V = pi D_g^3/6"
 function = "basics.sphere"
 inputs = [{ symbol = "D_g", unit = "m", def = "" }]
-requires = [{ on = "D_g", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D_g", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "sphere surface area volume geometry data book Rohde Delft"
@@ -123,7 +123,7 @@ filters = { quantity = ["geometry"] }
 equation = "D_h = 2 W_duct B_duct/(W_duct + B_duct)"
 function = "basics.hydraulic_diameter_rectangle"
 inputs = [{ symbol = "W_duct", unit = "m", def = "" }, { symbol = "B_duct", unit = "m", def = "" }]
-requires = [{ on = "W_duct", min = 1e-09, note = "must be positive" }, { on = "B_duct", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "W_duct", above = 0.0, note = "must be positive" }, { on = "B_duct", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "hydraulic diameter rectangular duct wetted perimeter data book Rohde Delft"
@@ -147,7 +147,7 @@ filters = { quantity = ["geometry"] }
 equation = "D_h = D_2 - D_1"
 function = "basics.hydraulic_diameter_annulus"
 inputs = [{ symbol = "D_1", unit = "m", def = "" }, { symbol = "D_2", unit = "m", def = "" }]
-requires = [{ on = "D_1", min = 1e-09, note = "must be positive" }, { on = "D_2", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D_1", above = 0.0, note = "must be positive" }, { on = "D_2", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "hydraulic diameter annulus concentric pipes data book Rohde Delft"
@@ -166,17 +166,17 @@ title = "Hydraulic diameter, flow area and wetted perimeter of a partially fille
 level = "reviewed"
 author = "claude-sonnet-5.6 builder session"
 basis = "definition"
-gives = [{ name = "D_h", unit = "m", what = "hydraulic diameter 4A/S" }, { name = "A_wet", unit = "m^2", what = "wetted (flow) area" }, { name = "S_wet", unit = "m", what = "wetted perimeter" }]
+gives = [{ name = "D_h", unit = "m", what = "hydraulic diameter 4A/S, with the free surface counted in S" }, { name = "A_wet", unit = "m^2", what = "wetted (flow) area" }, { name = "S_wet", unit = "m", what = "perimeter of the filled part: wetted wall plus the free surface" }]
 filters = { quantity = ["geometry"] }
 equation = "D_h = D_g (theta - sin(theta))/(theta + 2 sin(theta/2)) ; theta = 2 acos(1 - 2 H_fill/D_g)"
 function = "basics.hydraulic_diameter_partial_round"
 inputs = [{ symbol = "D_g", unit = "m", def = "Here the inside diameter of the pipe." }, { symbol = "H_fill", unit = "m", def = "" }]
-requires = [{ on = "D_g", min = 1e-09, note = "must be positive" }, { on = "H_fill", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D_g", above = 0.0, note = "must be positive" }, { on = "H_fill", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "hydraulic diameter partially filled round pipe liquid depth wetted perimeter data book Rohde Delft"
 words_it = "diametro idraulico tubo parzialmente pieno altezza liquido perimetro bagnato"
-pitfalls = "Exactly as printed in the data book: read the title for the quantity, the length and the conditions it is written for."
+pitfalls = "The printed S counts the free surface. For a liquid flowing with a free surface (open channel, sewer) the usual perimeter is the wetted wall only: S = S_wet - 2 sqrt(H_fill (D_g - H_fill)), and D_h = 4 A_wet/S; half full it gives D_h = D_g, the printed one 0.61 D_g. Exactly as printed in the data book: read the title for the quantity, the length and the conditions it is written for."
 source = [
   { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 23 (printed 18)", eq = "D_h = D*(theta - sin(theta))/(theta + 2*sin(theta/2)) ; theta = 2*acos(1 - 2*H/D) ; A = (1/8)*D**2*(theta - sin(theta)) ; S = (D/2)*theta + D*sin(theta/2)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
 ]

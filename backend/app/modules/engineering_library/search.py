@@ -100,6 +100,8 @@ SAME_AS = {
     "sedimentazione": "settling", "fluidizzato": "fluidized", "filtro": "filter", "sicurezza": "relief safety",
     "rugosita": "roughness", "diametro": "diameter", "lunghezza": "length", "spessore": "thickness",
     "resistenza": "drag resistance", "trascinamento": "drag", "gas": "gas", "liquido": "liquid", "solido": "solid",
+    "controcorrente": "countercurrent counterflow", "equicorrente": "cocurrent parallel", "nucleata": "nucleate", "goccia": "droplet",
+    "gocce": "droplet", "compressione": "compression", "metanodotto": "pipeline gas", "gasdotto": "pipeline gas",
 }
 
 
@@ -151,11 +153,18 @@ class Index:
         self.pkg_bags: dict[str, set[str]] = {}  # entries read from package docstrings (their weights use the curated document frequencies)
         self.pkg_titles: dict[str, set[str]] = {}
         self.pkg_regimes: dict[str, set[str]] = {}
+        self.pkg_names: dict[str, set[str]] = {}  # the words of the function's own name
+        self.pkg_notes: dict[str, set[str]] = {}  # the words of its whole docstring
+        self.note_words: set[str] = set()  # right words that only a docstring uses: not typing mistakes
         for item_id, item in catalog.entries.items():
             if item["level"] == "package":
                 bag = set(tokens(entry_text(item)))
                 self.pkg_bags[item_id] = bag
                 self.pkg_titles[item_id] = set(tokens(item["title"]))
+                name = set(normalize(item_id.rsplit(".", 1)[-1].replace("_", " ")).split())
+                self.pkg_names[item_id] = name if any(len(w) > 2 for w in name) and not name & STOPWORDS else set()
+                self.pkg_notes[item_id] = bag | set(tokens(item["pitfalls"]))
+                self.note_words.update(normalize(" ".join([item["pitfalls"], *(ref["title"] for ref in item["source"])])).split())
                 self.pkg_regimes[item_id] = set(read_filters(normalize(item["title"])).get("regime", []))
         for item_id, item in {**catalog.entries, **catalog.problems}.items():
             if item_id in self.pkg_bags:
@@ -188,12 +197,13 @@ def index() -> Index:
 
 
 def correct_typos(text: str, idx: Index) -> tuple[str, list[str]]:
-    """Replace a word that is not in the vocabulary by its nearest word (ratio >= 0.8), only for words of 5+ letters."""
+    """Replace a word that is not in the vocabulary by its nearest word, only for words of 5+ letters. Ratio above
+    0.8: one letter changed in a word of five (0.8) is as often another word ("drift" and "draft") as a mistake."""
     fixed, changes = [], []
-    known = set(idx.raw_vocabulary)
+    known = set(idx.raw_vocabulary) | idx.note_words
     for word in normalize(text).split():
         if len(word) >= 5 and word not in known and word not in STOPWORDS and not word.isdigit():
-            near = difflib.get_close_matches(word, idx.raw_vocabulary, n=1, cutoff=0.8)
+            near = difflib.get_close_matches(word, idx.raw_vocabulary, n=1, cutoff=0.81)
             if near:
                 changes.append(f"{word}->{near[0]}")
                 word = near[0]
@@ -275,34 +285,64 @@ def lexical(idx: Index, item_id: str, query_tokens: list[str]) -> float:
     return sum(idx.idf(t) * (1.5 if t in title else 1.0) for t in set(query_tokens) if t in bag)
 
 
+def _phrase(pattern: str, text: str) -> list[str]:
+    """The whole words of the request that the pattern read ("mass transfer coeff" reads "coefficient" too)."""
+    found = re.search(pattern, text)
+    if not found or not found.group(0):
+        return []
+    return tokens(" ".join(w.group(0) for w in re.finditer(r"\S+", text) if w.start() < found.end() and w.end() > found.start()))
+
+
 def package_scores(idx: Index, text: str, wanted: dict[str, list[str]]) -> tuple[dict[str, float], list[str]]:
     """Package entries that answer the words of the request. They carry no facets, so words alone decide. The request is
     cut into word groups: each word of the request, with what SAME_AS says the docstrings call it, and each word of a
-    quantity the filters understood in either language (the filter's own phrase is not counted twice). An entry needs 60 %
-    of the groups, at least two when there are two or more, and a regime the request names must not contradict the
-    entry's. They are listed after the curated entries, never among them. The second value names, best first, the others that
-    share a word with the request: nothing the words touch is hidden."""
+    quantity the filters understood in either language, which the request's own phrase for it covers as well ("nucleate
+    boiling" is covered by boiling, whatever the filter calls it). An entry needs 60 % of the groups, at least two when there
+    are two or more, and a regime the request names must not contradict the entry's; a function whose own name is in the
+    request always answers. They are listed after the curated entries, never among them. The second value names, best first,
+    the others that share a word with the request or whose notes hold its words: nothing the words touch is hidden."""
     if not idx.pkg_bags:
         return {}, []
     explained: set[str] = set()
-    facet_words: list[str] = []
+    facets: list[tuple[list[str], list[set[str]]]] = []
     for facet, values in wanted.items():
         for value in values:
-            phrase = re.search(FACET_PATTERNS[facet][value], text)
-            explained.update(tokens(phrase.group(0)) if phrase else [])
-            facet_words.extend(tokens(value.replace("-", " ")))
+            phrase = _phrase(FACET_PATTERNS[facet][value], text)
+            explained.update(phrase)
+            facets.append((tokens(value.replace("-", " ")), [{t, *tokens(SAME_AS.get(t, ""))} for t in phrase]))
     groups = [{t, *tokens(SAME_AS.get(t, ""))} for t in dict.fromkeys(tokens(text)) if t not in explained]
-    groups += [{t} for t in dict.fromkeys(facet_words)]
-    need = max(min(2, len(groups)), math.ceil(0.6 * len(groups)))
+    named: set[str] = set().union(*groups)
+    facets = [([t for t in dict.fromkeys(words) if t not in named], phrase) for words, phrase in facets]
+    weights = [min(len(words), len(phrase)) if phrase else len(words) for words, phrase in facets]
+    size = len(groups) + sum(weights)
+    need = max(min(2, size), math.ceil(0.6 * size))
+    said = {w for w in normalize(text).split() if stem(w) not in explained}  # "boiling" read as a quantity is not the function Boiling
+
+    def covered(bag: set[str]) -> list[set[str]]:
+        hit = [g & bag for g in groups if g & bag]
+        for (words, phrase), weight in zip(facets, weights, strict=True):
+            there = [{t} for t in words if t in bag]
+            if phrase and all(g & bag for g in phrase):
+                hit += [set().union(*(g & bag for g in phrase))] * weight
+            elif there:
+                hit += there[: weight * len(there) // len(words)]  # "pressure" alone is not a vapour pressure
+        return hit
+
     found: dict[str, float] = {}
     weaker: dict[str, float] = {}
     for item_id, bag in idx.pkg_bags.items():
-        covered = [g & bag for g in groups if g & bag]
-        if not covered:
+        hit = covered(bag)
+        by_name = bool(idx.pkg_names[item_id]) and idx.pkg_names[item_id] <= said
+        in_notes = covered(idx.pkg_notes[item_id])
+        if not hit and not by_name and len(in_notes) < max(need, 1):
             continue
         regimes, title = idx.pkg_regimes[item_id], idx.pkg_titles[item_id]
-        away = len(covered) < need or (wanted.get("regime") and regimes and not regimes & set(wanted["regime"]))
-        (weaker if away else found)[item_id] = sum(max(idx.idf(t) * (1.5 if t in title else 1.0) for t in g) for g in covered)  # the curated scale
+        away = len(hit) < need or (wanted.get("regime") and regimes and not regimes & set(wanted["regime"]))
+        score = sum(max(idx.idf(t) * (1.5 if t in title else 1.0) for t in g) for g in hit or in_notes)  # the curated scale
+        if by_name:
+            found[item_id] = score + 10.0  # the user said which one
+        else:
+            (weaker if away else found)[item_id] = score + (0.0 if hit else -10.0)
     return found, sorted(weaker, key=lambda k: (-weaker[k], k))
 
 

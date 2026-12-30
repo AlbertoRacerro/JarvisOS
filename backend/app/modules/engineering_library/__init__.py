@@ -21,6 +21,7 @@ from .evaluate import evaluate as _evaluate
 
 __all__ = ["calc", "card", "find", "browse", "suggest", "use", "fn", "source", "Value"]
 NOT_IN_LIBRARY = "The library does not have this (search words recorded in the local missing list)."
+NOTHING_WHOLE = "No entry covers the whole request; the ones under weaker_matches share part of its words: open those that fit with id=<name>."
 PROBLEM_NOTE = registry.PROBLEM_NOTE
 
 
@@ -54,6 +55,8 @@ def _line(entry: dict[str, Any], level: str, result: dict[str, Any] | None) -> d
             row["outside_range"] = [f"{o['on']}={_sig(o['value'])} outside {o['min']}..{o['max']}" for o in result["outside_range"]]
         if result["assumed"]:
             row["assumed"] = result["assumed"]
+        if not result["range_checked"]:
+            row["range_checked"] = False
     elif status == "missing":
         row["needs"] = [f"{m['symbol']} [{m['unit']}]" for m in result["missing"]]
     elif status == "impossible":
@@ -73,7 +76,7 @@ def _differences(lines: list[dict[str, Any]]) -> list[str]:
 def _spread(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
     groups: dict[str, list[tuple[str, float]]] = {}
     for line in lines:
-        if "value" in line and "outside_range" not in line:
+        if "value" in line and "outside_range" not in line and line.get("range_checked", True):
             for name, value in line["value"].items():
                 groups.setdefault(name, []).append((line["id"], value))
     out = []
@@ -121,11 +124,11 @@ def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = N
     listed = rows if len(rows) <= search.BROAD else (curated if len(curated) <= search.BROAD else [])
     lines = [_line(entry, level, _evaluate(entry, resolution) if resolution else None) for entry, level in listed]
     out["found"], out["shown"] = len(rows), len(lines)
-    if not listed:
+    if rows and not listed:
         out["too_broad"] = (f"{len(rows)} entries apply; none listed one by one. Go down with branch=<name> "
                             "or add what is wanted (geometry, regime, quantity).")
         out["branches"] = search.branch_counts([entry["id"] for entry, _ in rows], name_them=True)
-    else:
+    elif rows:
         lines.sort(key=lambda row: ("outside_range" in row or "needs" in row or "impossible" in row or "error" in row, ))
         differ = _differences(lines)
         for line in lines:  # only what differs is kept on each line; the full record is one call away
@@ -143,7 +146,7 @@ def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = N
                                         "branches": search.branch_counts([e["id"] for e, level in rows if level == "package"], name_them=True)}
     if found["weaker"]:  # nothing the words touch is hidden: counted here, named when asked for
         out["weaker_matches"] = {"found": len(found["weaker"]), "note": "they share only part of the words", **(
-            {"branches": search.branch_counts(found["weaker"], name_them=True)} if weaker
+            {"branches": search.branch_counts(found["weaker"], name_them=True)} if weaker or not rows  # with no better answer they are the answer
             else {"list_them": "the same search with weaker=true"})}
     if found["ambiguous"]:
         words = " and ".join(f"'{w}'" for w in found["ambiguous"])
@@ -168,8 +171,8 @@ def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = N
         out["book"] = _book_answer(book_hits)
     if local_dir and book.load(local_dir)[1]:
         out["book_problems"] = book.load(local_dir)[1]
-    if not rows and not out.get("branches") and not book_hits:
-        out["answer"] = NOT_IN_LIBRARY
+    if not rows and not book_hits:
+        out["answer"] = NOTHING_WHOLE if found["weaker"] else NOT_IN_LIBRARY
         out["missing_recorded"] = True
         if local_dir:
             local.record_missing(local_dir, q)
@@ -220,6 +223,8 @@ def use(entry_id: str, known: dict[str, Any] | None = None, local_dir: Path | No
         result = _evaluate(entry, resolve(known)) if known else None
         if result is not None:
             out["result"] = _line(entry, out["level"], result)
+            if result.get("unused"):
+                out["result"]["not_used"] = result["unused"]
             gives = {g["name"] for g in entry["gives"]}  # what the entry works out itself is not shown a second way
             out["derived"] = [note for note in resolve(known).notes if note.split(" ", 1)[0] not in gives]
     return out
@@ -284,5 +289,8 @@ def calc(entry_id: str, **known: Any) -> Any:
     if result["status"] != "ok":
         raise ValueError(result.get("error", "calculation failed"))
     warnings = [f"{o['on']}={o['value']:.4g} is outside the valid range {o['min']}..{o['max']}" for o in result["outside_range"]]
+    warnings += result["assumed"] + [f"{name} was given but this function does not use it" for name in result["unused"]]
+    if not result["range_checked"]:
+        warnings.append(f"range not checked: {_valid_text(entry)}")
     values = {v["name"]: Value(v["value"], entry_id, v["unit"], warnings) for v in result["values"]}
     return next(iter(values.values())) if len(values) == 1 else values

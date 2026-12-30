@@ -27,7 +27,7 @@ filters = { quantity = ["loss-coefficient", "pressure-drop"], geometry = ["circu
 equation = "dP = K rho u^2/2 ; h_loss = K u^2/(2 g)"
 function = "losses.minor_loss"
 inputs = [{ symbol = "K", unit = "1", def = "" }, { symbol = "rho", unit = "kg/m^3", def = "" }, { symbol = "u", unit = "m/s", def = "" }]
-requires = [{ on = "rho", min = 1e-09, note = "must be positive" }, { on = "K", min = 0.0, note = "a loss coefficient cannot be negative" }]
+requires = [{ on = "rho", above = 0.0, note = "must be positive" }, { on = "K", min = 0.0, note = "a loss coefficient cannot be negative" }]
 ranges = []
 accuracy = "Exact by definition of K; the uncertainty is that of K"
 words_en = "minor loss local loss fitting valve bend elbow K factor resistance coefficient pressure drop head loss velocity head"
@@ -52,7 +52,7 @@ filters = { quantity = ["loss-coefficient", "pressure-drop"], geometry = ["circu
 equation = "L_eq = K D / f_D"
 function = "losses.equivalent_length"
 inputs = [{ symbol = "K", unit = "1", def = "" }, { symbol = "D", unit = "m", def = "" }, { symbol = "f_D", unit = "1", def = "Friction factor of the straight pipe in the same flow." }]
-requires = [{ on = "K", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "f_D", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "K", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "f_D", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact by definition; only as good as the friction factor chosen"
 words_en = "equivalent length fitting L/D straight pipe equal loss K D over f"
@@ -124,7 +124,7 @@ filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
 equation = "K = 0.0696 (1 - 0.569 r_round/D) lam^2 + (lam - 1)^2 ; lam = 1 + 0.622 (1 - 0.30 sqrt(r_round/D) - 0.70 r_round/D)^4"
 function = "losses.k_entrance_rounded"
 inputs = [{ symbol = "D", unit = "m", def = "" }, { symbol = "r_round", unit = "m", def = "" }]
-requires = [{ on = "D", min = 1e-09, note = "must be positive" }, { on = "r_round", min = 0.0, note = "the radius cannot be negative" }]
+requires = [{ on = "D", above = 0.0, note = "must be positive" }, { on = "r_round", min = 0.0, note = "the radius cannot be negative" }]
 ranges = []
 accuracy = "Rennels' fit to data; other methods in the same docstring (Swamee, Idelchik, Miller, Crane, Harris) differ by 0.02-0.07"
 words_en = "entrance rounded bell mouth radius pipe inlet loss coefficient K Rennels smooth inlet"
@@ -148,7 +148,7 @@ filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
 equation = "K = (1 - (D_small/D_large)^2)^2"
 function = "losses.k_sudden_expansion"
 inputs = [{ symbol = "D_small", unit = "m", def = "" }, { symbol = "D_large", unit = "m", def = "" }]
-requires = [{ on = "D_small", min = 1e-09, note = "must be positive" }, { on = "D_large", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D_small", above = 0.0, note = "must be positive" }, { on = "D_large", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Highly accurate for turbulent flow (fluids note); laminar flow loses more (Hooper form)"
 words_en = "sudden expansion abrupt enlargement area increase Borda Carnot loss coefficient K pipe diameter change"
@@ -174,7 +174,7 @@ filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
 equation = "K = 0.0696 (1 - beta^5) lam^2 + (lam - 1)^2 ; lam = 1 + 0.622 (1 - 0.215 beta^2 - 0.785 beta^5) ; beta = D_small/D_large"
 function = "losses.k_sudden_contraction"
 inputs = [{ symbol = "D_small", unit = "m", def = "" }, { symbol = "D_large", unit = "m", def = "" }]
-requires = [{ on = "D_small", min = 1e-09, note = "must be positive" }, { on = "D_large", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D_small", above = 0.0, note = "must be positive" }, { on = "D_large", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Turbulent fit; a value of 0.5 is often used in practice (fluids note); laminar flow loses more (Hooper form)"
 words_en = "sudden contraction abrupt reduction area decrease reducer pipe diameter change loss coefficient K Rennels vena contracta"

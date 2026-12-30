@@ -26,7 +26,7 @@ filters = { quantity = ["dimensionless"], geometry = ["helical-coil"] }
 equation = "De = Re sqrt(D/Dc)"
 function = "convection.dean"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "Dc", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "Dc", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "Dc", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "not stated in the source read"
 words_en = "Dean number curved pipe helical coil secondary flow curvature Reynolds"
@@ -50,7 +50,7 @@ filters = { quantity = ["transition"], geometry = ["helical-coil"] }
 equation = "Re_crit = 2300 (1 + 8.6 (D/Dc)^0.45)"
 function = "convection.helical_re_crit_schmidt"
 inputs = [{ symbol = "D", unit = "1", def = "" }, { symbol = "Dc", unit = "1", def = "" }]
-requires = [{ on = "D", min = 1e-09, note = "must be positive" }, { on = "Dc", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D", above = 0.0, note = "must be positive" }, { on = "Dc", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Di_Dc", max = 0.14, note = "fluids docstring" }]
 accuracy = "not stated in the source read"
 words_en = "critical Reynolds transition laminar turbulent helical coil curved pipe coiled tube Schmidt"
@@ -75,7 +75,7 @@ filters = { quantity = ["transition"], geometry = ["helical-coil"] }
 equation = "Re_crit = 20000 (D/Dc)^0.32"
 function = "convection.helical_re_crit_ito"
 inputs = [{ symbol = "D", unit = "1", def = "" }, { symbol = "Dc", unit = "1", def = "" }]
-requires = [{ on = "D", min = 1e-09, note = "must be positive" }, { on = "Dc", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D", above = 0.0, note = "must be positive" }, { on = "Dc", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Di_Dc", min = 0.00116, max = 0.067, note = "fluids docstring" }]
 accuracy = "not stated in the source read"
 words_en = "critical Reynolds transition laminar turbulent helical coil curved pipe coiled tube Ito"
@@ -100,7 +100,7 @@ filters = { quantity = ["friction-factor", "pressure-drop"], geometry = ["helica
 equation = "f_D = (64/Re) (1 + 0.14 (D/Dc)^0.97 Re^(1 - 0.644 (D/Dc)^0.312))"
 function = "convection.helical_fd_laminar_schmidt"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "Dc", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "Dc", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "Dc", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Re", min = 100, note = "fluids: 100 < Re < Re_critical" }]
 accuracy = "not stated in the source read"
 words_en = "friction factor helical coil coiled tube serpentine pressure drop curved pipe laminar"
@@ -125,7 +125,7 @@ filters = { quantity = ["friction-factor", "pressure-drop"], geometry = ["helica
 equation = "f_D = (64/Re) 0.108 sqrt(De) / (1 - 3.253/sqrt(De)) ; De = Re sqrt(D/Dc)   (value frozen at De = 42.33 below that)"
 function = "convection.helical_fd_laminar_mori_nakayama"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "Dc", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "Dc", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "Dc", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "De", min = 100, max = 2000, note = "fluids docstring" }]
 accuracy = "not stated in the source read"
 words_en = "friction factor helical coil coiled tube serpentine pressure drop curved pipe laminar"
@@ -152,7 +152,7 @@ equation_check = "reader"
 equation_check_note = "piecewise and uses the friction factor of another entry"
 function = "convection.helical_fd_turbulent_schmidt"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "Dc", unit = "1", def = "" }, { symbol = "eps", unit = "1", def = "", default = 0.0 }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "Dc", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "Dc", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Re", max = 150000.0, note = "fluids docstring" }]
 accuracy = "not stated in the source read"
 words_en = "friction factor helical coil coiled tube serpentine pressure drop curved pipe turbulent"
@@ -177,7 +177,7 @@ filters = { quantity = ["friction-factor", "pressure-drop"], geometry = ["helica
 equation = "f_D = 0.3 sqrt(D/Dc) t (1 + 0.112 t) ; t = (Re (D/Dc)^2)^(-0.2)"
 function = "convection.helical_fd_turbulent_mori_nakayama"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "Dc", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "Dc", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "Dc", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "not stated in the source read"
 words_en = "friction factor helical coil coiled tube serpentine pressure drop curved pipe turbulent"

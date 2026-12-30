@@ -27,7 +27,7 @@ filters = { quantity = ["stress", "pressure-vessel"], geometry = ["pressure-vess
 equation = "sigma_hoop = P_int D/(2 t_wall) ; sigma_axial = P_int D/(4 t_wall)"
 function = "mechanics.thin_cylinder"
 inputs = [{ symbol = "P_int", unit = "Pa", def = "" }, { symbol = "D", unit = "m", def = "Here the inside diameter of the cylinder." }, { symbol = "t_wall", unit = "m", def = "" }]
-requires = [{ on = "P_int", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "t_wall", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "P_int", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "t_wall", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Good for t/D below about 0.1 (thin wall); the exact (Lame) inside stress is higher by about t/D"
 words_en = "thin wall cylinder pressure vessel pipe hoop stress circumferential axial stress internal pressure barlow boiler formula"
@@ -51,7 +51,7 @@ filters = { quantity = ["stress", "pressure-vessel"], geometry = ["pressure-vess
 equation = "sigma_sphere = P_int D/(4 t_wall)"
 function = "mechanics.thin_sphere"
 inputs = [{ symbol = "P_int", unit = "Pa", def = "" }, { symbol = "D", unit = "m", def = "Here the inside diameter of the sphere." }, { symbol = "t_wall", unit = "m", def = "" }]
-requires = [{ on = "P_int", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "t_wall", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "P_int", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "t_wall", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Good for t/D below about 0.1"
 words_en = "thin wall sphere spherical pressure vessel membrane stress internal pressure tank"
@@ -75,7 +75,7 @@ filters = { quantity = ["stress", "pressure-vessel"], geometry = ["pressure-vess
 equation = "sigma_hoop = P_int r_in^2 (1 + r_out^2/r_at^2)/(r_out^2 - r_in^2)"
 function = "mechanics.thick_cylinder"
 inputs = [{ symbol = "P_int", unit = "Pa", def = "" }, { symbol = "r_in", unit = "m", def = "" }, { symbol = "r_out", unit = "m", def = "" }, { symbol = "r_at", unit = "m", def = "" }]
-requires = [{ on = "P_int", min = 1e-09, note = "must be positive" }, { on = "r_in", min = 1e-09, note = "must be positive" }, { on = "r_out", min = 1e-09, note = "must be positive" }, { on = "r_at", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "P_int", above = 0.0, note = "must be positive" }, { on = "r_in", above = 0.0, note = "must be positive" }, { on = "r_out", above = 0.0, note = "must be positive" }, { on = "r_at", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact in the elastic range for a long cylinder, away from the ends"
 words_en = "thick wall cylinder Lame equations internal pressure hoop radial axial stress pressure vessel thick tube autofrettage"

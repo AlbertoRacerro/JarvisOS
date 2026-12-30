@@ -27,7 +27,7 @@ filters = { quantity = ["dimensionless"], regime = ["any"] }
 equation = "F = m_dot (v_2 - v_1)"
 function = "basics.momentum_force"
 inputs = [{ symbol = "m_dot", unit = "kg/s", def = "" }, { symbol = "v_1", unit = "m/s", def = "" }, { symbol = "v_2", unit = "m/s", def = "" }]
-requires = [{ on = "m_dot", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "m_dot", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "momentum balance stationary control volume force mass flow velocity change data book Rohde Delft"
@@ -51,7 +51,7 @@ filters = { quantity = ["dimensionless"], regime = ["any"] }
 equation = "P_A = Q (conc_2 - conc_1)"
 function = "basics.species_production"
 inputs = [{ symbol = "Q", unit = "m^3/s", def = "" }, { symbol = "conc_1", unit = "mol/m^3", def = "" }, { symbol = "conc_2", unit = "mol/m^3", def = "" }]
-requires = [{ on = "Q", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Q", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "species balance stationary control volume production rate reaction concentration flow data book Rohde Delft"
@@ -75,7 +75,7 @@ filters = { quantity = ["dimensionless"], regime = ["any"] }
 equation = "phi_qW = m_dot (e_2 - e_1 + p_2/rho_2 - p_1/rho_1)"
 function = "basics.energy_added"
 inputs = [{ symbol = "m_dot", unit = "kg/s", def = "" }, { symbol = "e_1", unit = "J/kg", def = "" }, { symbol = "e_2", unit = "J/kg", def = "" }, { symbol = "p_1", unit = "Pa", def = "" }, { symbol = "p_2", unit = "Pa", def = "" }, { symbol = "rho_1", unit = "kg/m^3", def = "" }, { symbol = "rho_2", unit = "kg/m^3", def = "" }]
-requires = [{ on = "m_dot", min = 1e-09, note = "must be positive" }, { on = "rho_1", min = 1e-09, note = "must be positive" }, { on = "rho_2", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "m_dot", above = 0.0, note = "must be positive" }, { on = "rho_1", above = 0.0, note = "must be positive" }, { on = "rho_2", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "total energy balance stationary control volume heat work enthalpy open system data book Rohde Delft"

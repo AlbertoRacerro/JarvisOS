@@ -27,7 +27,7 @@ filters = { quantity = ["stress", "torsion"], geometry = ["shaft"] }
 equation = "tau_max = 16 Tq Do/(pi (Do^4 - Dbore^4))"
 function = "mechanics.torsion_stress"
 inputs = [{ symbol = "Tq", unit = "N*m", def = "" }, { symbol = "Do", unit = "m", def = "" }, { symbol = "Dbore", unit = "m", def = "0 (assumed) for a solid shaft.", default = 0.0 }]
-requires = [{ on = "Tq", min = 1e-09, note = "must be positive" }, { on = "Do", min = 1e-09, note = "must be positive" }, { on = "Dbore", min = 0.0, note = "the bore cannot be negative" }]
+requires = [{ on = "Tq", above = 0.0, note = "must be positive" }, { on = "Do", above = 0.0, note = "must be positive" }, { on = "Dbore", min = 0.0, note = "the bore cannot be negative" }]
 ranges = []
 accuracy = "Exact for a circular section in the elastic range, away from keyways, steps and the ends"
 words_en = "torsion round shaft shear stress torque polar moment hollow solid circular tau T r over J"
@@ -51,7 +51,7 @@ filters = { quantity = ["torsion"], geometry = ["shaft"] }
 equation = "phi = 32 Tq Lb/(pi G (Do^4 - Dbore^4))"
 function = "mechanics.twist_angle"
 inputs = [{ symbol = "Tq", unit = "N*m", def = "" }, { symbol = "Lb", unit = "m", def = "Here the length of the shaft under the torque." }, { symbol = "G", unit = "Pa", def = "" }, { symbol = "Do", unit = "m", def = "" }, { symbol = "Dbore", unit = "m", def = "0 (assumed) for a solid shaft.", default = 0.0 }]
-requires = [{ on = "Tq", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "G", min = 1e-09, note = "must be positive" }, { on = "Do", min = 1e-09, note = "must be positive" }, { on = "Dbore", min = 0.0, note = "the bore cannot be negative" }]
+requires = [{ on = "Tq", above = 0.0, note = "must be positive" }, { on = "Lb", above = 0.0, note = "must be positive" }, { on = "G", above = 0.0, note = "must be positive" }, { on = "Do", above = 0.0, note = "must be positive" }, { on = "Dbore", min = 0.0, note = "the bore cannot be negative" }]
 ranges = []
 accuracy = "Exact for a uniform circular shaft in the elastic range"
 words_en = "angle of twist round shaft torsion stiffness torque length shear modulus G polar moment"
@@ -75,7 +75,7 @@ filters = { quantity = ["torsion", "power"], geometry = ["shaft"] }
 equation = "Tq = Pw/(2 pi N)"
 function = "mechanics.shaft_torque"
 inputs = [{ symbol = "Pw", unit = "W", def = "" }, { symbol = "N", unit = "1/s", def = "" }]
-requires = [{ on = "Pw", min = 1e-09, note = "must be positive" }, { on = "N", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Pw", above = 0.0, note = "must be positive" }, { on = "N", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact"
 words_en = "shaft torque from power and rotational speed motor kW rpm"

@@ -411,7 +411,7 @@ filters = { quantity = ["dimensionless"] }
 equation = "Fo = a_th t_time/l_char^2"
 function = "analogy.fourier_heat"
 inputs = [{ symbol = "a_th", unit = "m^2/s", def = "" }, { symbol = "t_time", unit = "s", def = "" }, { symbol = "l_char", unit = "m", def = "Here the object dimension D = 2R (R the half thickness or the radius)." }]
-requires = [{ on = "a_th", min = 1e-09, note = "must be positive" }, { on = "t_time", min = 1e-09, note = "must be positive" }, { on = "l_char", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "a_th", above = 0.0, note = "must be positive" }, { on = "t_time", above = 0.0, note = "must be positive" }, { on = "l_char", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "Fourier number unsteady transient conduction dimensionless time data book Rohde Delft"

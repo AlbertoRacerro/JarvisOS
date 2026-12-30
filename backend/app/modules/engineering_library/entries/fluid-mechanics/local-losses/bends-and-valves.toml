@@ -29,7 +29,7 @@ equation_check = "reader"
 equation_check_note = "uses the friction factor of the pipe computed from Re inside the function (Colebrook, smooth)"
 function = "losses.k_bend_rennels"
 inputs = [{ symbol = "D", unit = "m", def = "" }, { symbol = "r_bend", unit = "m", def = "" }, { symbol = "bend_angle", unit = "deg", def = "" }, { symbol = "Re", unit = "1", def = "" }]
-requires = [{ on = "D", min = 1e-09, note = "must be positive" }, { on = "r_bend", min = 1e-09, note = "must be positive" }, { on = "Re", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D", above = 0.0, note = "must be positive" }, { on = "r_bend", above = 0.0, note = "must be positive" }, { on = "Re", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "bend_angle", min = 0, max = 180, note = "Rennels developed it for 0-180 degrees" }, { on = "r_over_D", min = 0.5, note = "r/D of 0.5 and above (smooth wall); below it the formula is outside its fit" }]
 accuracy = "Fit to data, smooth pipe; Rennels is the basis of the fluids default, other methods (Ito, Miller, Crane) differ by tens of percent"
 words_en = "bend elbow rounded pipe 90 degrees angle radius of curvature loss coefficient K Rennels curve gomito"
@@ -55,7 +55,7 @@ equation_check = "reader"
 equation_check_note = "tabulated data interpolated inside the function; no closed formula"
 function = "losses.k_bend_crane"
 inputs = [{ symbol = "D", unit = "m", def = "" }, { symbol = "r_bend", unit = "m", def = "" }, { symbol = "bend_angle", unit = "deg", def = "" }]
-requires = [{ on = "D", min = 1e-09, note = "must be positive" }, { on = "r_bend", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D", above = 0.0, note = "must be positive" }, { on = "r_bend", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "bend_angle", min = 30, max = 180, note = "the Crane rule is for bends of 30 degrees and more" }, { on = "r_over_D", min = 1, max = 20, note = "the Crane table covers r/D from 1 to 20" }]
 accuracy = "Interpolation of tabulated values; the fluids note says it may or may not match other methods"
 words_en = "bend elbow rounded Crane TP 410 loss coefficient K radius of curvature angle 45 90 180 curva gomito"
@@ -81,7 +81,7 @@ equation_check = "reader"
 equation_check_note = "a fit of tabulated values (fluids ft_Crane), no closed formula"
 function = "losses.ft_crane"
 inputs = [{ symbol = "D", unit = "m", def = "" }]
-requires = [{ on = "D", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "D", min = 0.0127, max = 0.61, note = "0.5 to 24 in, the sizes of the Crane table" }]
 accuracy = "A smooth FIT of the digitised Crane table, not the table: up to 5.7 % from the printed values (e.g. 0.0162 against 0.017 at 4 in, 0.0114 against 0.012 at 24 in). Diameter range of the table 0.5 to 24 in = 0.0127 to 0.61 m"
 words_en = "Crane f_T fully turbulent friction factor nominal size valve fitting K equals N times f_T"
@@ -105,7 +105,7 @@ filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
 equation = "K = 8 f_D"
 function = "losses.k_gate_open"
 inputs = [{ symbol = "D", unit = "m", def = "" }, { symbol = "f_D", unit = "1", def = "Fully turbulent friction factor f_T of the nominal size; if not given the Crane table value of D is used.", optional = true }]
-requires = [{ on = "D", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "D", min = 0.0127, max = 0.61, note = "0.5 to 24 in, the sizes of the Crane f_T table" }]
 accuracy = "Crane's N x f_T rule; typical scatter between manufacturers is large (tens of percent); f_T itself is a fit up to 5.7 % from the printed Crane table"
 words_en = "gate valve fully open full bore loss coefficient K Crane 8 fT wedge disc resistance"
@@ -129,7 +129,7 @@ filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
 equation = "K = 340 f_D"
 function = "losses.k_globe_open"
 inputs = [{ symbol = "D", unit = "m", def = "" }, { symbol = "f_D", unit = "1", def = "Fully turbulent friction factor f_T of the nominal size; if not given the Crane table value of D is used.", optional = true }]
-requires = [{ on = "D", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "D", min = 0.0127, max = 0.61, note = "0.5 to 24 in, the sizes of the Crane f_T table" }]
 accuracy = "Crane's N x f_T rule; typical scatter between manufacturers is large (tens of percent); f_T itself is a fit up to 5.7 % from the printed Crane table"
 words_en = "globe valve fully open loss coefficient K Crane 340 fT stop valve resistance"
@@ -153,7 +153,7 @@ filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
 equation = "K = 3 f_D"
 function = "losses.k_ball_open"
 inputs = [{ symbol = "D", unit = "m", def = "" }, { symbol = "f_D", unit = "1", def = "Fully turbulent friction factor f_T of the nominal size; if not given the Crane table value of D is used.", optional = true }]
-requires = [{ on = "D", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "D", min = 0.0127, max = 0.61, note = "0.5 to 24 in, the sizes of the Crane f_T table" }]
 accuracy = "Crane's N x f_T rule; typical scatter between manufacturers is large (tens of percent); f_T itself is a fit up to 5.7 % from the printed Crane table"
 words_en = "ball valve fully open full bore loss coefficient K Crane 3 fT resistance"
@@ -177,7 +177,7 @@ filters = { quantity = ["loss-coefficient"], geometry = ["circular-tube"] }
 equation = "K = 50 f_D ; K_angled = 100 f_D"
 function = "losses.k_swing_check"
 inputs = [{ symbol = "D", unit = "m", def = "" }, { symbol = "f_D", unit = "1", def = "Fully turbulent friction factor f_T of the nominal size; if not given the Crane table value of D is used.", optional = true }]
-requires = [{ on = "D", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "D", min = 0.0127, max = 0.61, note = "0.5 to 24 in, the sizes of the Crane f_T table" }]
 accuracy = "Crane's N x f_T rule; scatter between designs is large"
 words_en = "swing check valve non return valve loss coefficient K Crane 50 fT 100 fT clack valvola di ritegno"

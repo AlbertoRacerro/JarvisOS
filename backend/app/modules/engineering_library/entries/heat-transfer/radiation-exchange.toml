@@ -27,7 +27,7 @@ filters = { quantity = ["radiation", "heat-duty"] }
 equation = "phi_net = A_1 e_eff 5.670374419e-8 (T_1^4 - T_2^4)"
 function = "basics.radiation_net"
 inputs = [{ symbol = "A_1", unit = "m^2", def = "" }, { symbol = "e_eff", unit = "1", def = "" }, { symbol = "T_1", unit = "K", def = "Here the absolute temperature of surface 1 (not the wall-conduction meaning of the registry note)." }, { symbol = "T_2", unit = "K", def = "Here the absolute temperature of surface 2." }]
-requires = [{ on = "A_1", min = 1e-09, note = "must be positive" }, { on = "e_eff", min = 0.0, max = 1.0, note = "outside the range of the equation" }]
+requires = [{ on = "A_1", above = 0.0, note = "must be positive" }, { on = "e_eff", min = 0.0, max = 1.0, note = "outside the range of the equation" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "radiation net heat exchange two bodies surfaces effective emission coefficient Stefan Boltzmann data book Rohde Delft"
@@ -51,7 +51,7 @@ filters = { quantity = ["radiation"] }
 equation = "e_eff = 1/((1 - emissivity_1)/emissivity_1 + (A_1/A_2) (1 - emissivity_2)/emissivity_2 + 1/F_12)"
 function = "basics.effective_emission"
 inputs = [{ symbol = "emissivity_1", unit = "1", def = "" }, { symbol = "emissivity_2", unit = "1", def = "" }, { symbol = "A_1", unit = "m^2", def = "" }, { symbol = "A_2", unit = "m^2", def = "" }, { symbol = "F_12", unit = "1", def = "" }]
-requires = [{ on = "emissivity_1", min = 1e-09, max = 1.0, note = "must be positive" }, { on = "emissivity_2", min = 1e-09, max = 1.0, note = "must be positive" }, { on = "A_1", min = 1e-09, note = "must be positive" }, { on = "A_2", min = 1e-09, note = "must be positive" }, { on = "F_12", min = 1e-09, max = 1.0, note = "must be positive" }]
+requires = [{ on = "emissivity_1", above = 0.0, max = 1.0, note = "must be positive" }, { on = "emissivity_2", above = 0.0, max = 1.0, note = "must be positive" }, { on = "A_1", above = 0.0, note = "must be positive" }, { on = "A_2", above = 0.0, note = "must be positive" }, { on = "F_12", above = 0.0, max = 1.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "effective emission coefficient two grey surfaces form factor radiation exchange data book Rohde Delft"
@@ -75,7 +75,7 @@ filters = { quantity = ["radiation"] }
 equation = "F_21 = F_12 A_1/A_2"
 function = "basics.form_factor_reciprocal"
 inputs = [{ symbol = "F_12", unit = "1", def = "" }, { symbol = "A_1", unit = "m^2", def = "" }, { symbol = "A_2", unit = "m^2", def = "" }]
-requires = [{ on = "F_12", min = 0.0, max = 1.0, note = "outside the range of the equation" }, { on = "A_1", min = 1e-09, note = "must be positive" }, { on = "A_2", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "F_12", min = 0.0, max = 1.0, note = "outside the range of the equation" }, { on = "A_1", above = 0.0, note = "must be positive" }, { on = "A_2", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "view factor form factor reciprocity radiation two surfaces areas data book Rohde Delft"

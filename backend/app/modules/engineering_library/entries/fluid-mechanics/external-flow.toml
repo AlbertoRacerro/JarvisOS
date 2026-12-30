@@ -27,7 +27,7 @@ filters = { quantity = ["drag"], regime = ["any"] }
 equation = "F_D = C_D A_perp rho v_inf^2/2"
 function = "basics.drag_force"
 inputs = [{ symbol = "C_D", unit = "1", def = "" }, { symbol = "A_perp", unit = "m^2", def = "" }, { symbol = "rho", unit = "kg/m^3", def = "" }, { symbol = "v_inf", unit = "m/s", def = "" }]
-requires = [{ on = "A_perp", min = 1e-09, note = "must be positive" }, { on = "rho", min = 1e-09, note = "must be positive" }, { on = "C_D", min = 0.0, note = "outside the range of the equation" }]
+requires = [{ on = "A_perp", above = 0.0, note = "must be positive" }, { on = "rho", above = 0.0, note = "must be positive" }, { on = "C_D", min = 0.0, note = "outside the range of the equation" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "drag force drag coefficient body cross sectional area free stream velocity data book Rohde Delft"

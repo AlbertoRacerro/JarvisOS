@@ -25,7 +25,7 @@ filters = { quantity = ["heat-duty"], geometry = ["circular-tube"], regime = ["a
 equation = "T_out = T_wall - (T_wall - T_in) exp(-h pi D L / (m_dot cp))"
 function = "tube.outlet_temperature_isothermal"
 inputs = [{ symbol = "h", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "L", unit = "1", def = "" }, { symbol = "m_dot", unit = "1", def = "" }, { symbol = "cp", unit = "1", def = "" }, { symbol = "T_in", unit = "1", def = "" }, { symbol = "T_wall", unit = "1", def = "" }]
-requires = [{ on = "m_dot", min = 1e-12, note = "mass flow must be positive" }, { on = "cp", min = 1e-9, note = "must be positive" }, { on = "h", min = 1e-9, note = "must be positive" }]
+requires = [{ on = "m_dot", above = 0.0, note = "mass flow must be positive" }, { on = "cp", above = 0.0, note = "must be positive" }, { on = "h", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact for the stated assumptions; with a strong change of properties along the tube split it in sections and use the outlet of one as the inlet of the next"
 words_en = "outlet temperature tube isothermal wall heat duty energy balance heated stream exit temperature length NTU"
@@ -45,7 +45,7 @@ filters = { quantity = ["fouling"], geometry = ["circular-tube"], regime = ["any
 equation = "U = 1 / (1/h + Rf)"
 function = "tube.fouled_coefficient"
 inputs = [{ symbol = "h", unit = "1", def = "" }, { symbol = "Rf", unit = "1", def = "" }]
-requires = [{ on = "h", min = 1e-9, note = "must be positive" }]
+requires = [{ on = "h", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Resistances in series; wall conduction and the outside film are not included"
 words_en = "fouling resistance overall heat transfer coefficient deposit scale dirty clean tube series resistances"

@@ -1092,13 +1092,15 @@ _FORMULAS_TOOL = {
     "description": ("Standard engineering formulas with their valid range, already calculated for your values. "
                     "q: what you need, in words. known: values with units, e.g. {\"D\": \"10 mm\", \"Q\": \"0.5 L/min\"}. "
                     "id opens one entry (a local table: known row=words or a column value; a curve: known x=value); branch browses. "
-                    "In jarvis_python: import engineering_library as lib. Subjects now: "
+                    "In jarvis_python: import engineering_library as lib. Besides the subjects below, the search covers every engineering "
+                    "function of the open-source packages fluids and ht (flow, fittings, valves, packed beds, two-phase, boiling, exchangers). "
+                    "Subjects now: "
                     + "; ".join(_formula_subjects()) + "."),
     "inputSchema": {
         "type": "object",
         "properties": {
             "q": {"type": "string", "maxLength": 600},
-            "known": {"type": "object", "additionalProperties": {"type": ["string", "number"]}},
+            "known": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean"]}},
             "branch": {"type": "string", "maxLength": 200},
             "id": {"type": "string", "maxLength": 120},
             "report": {"type": "string", "maxLength": 400, "description": "With id: what is wrong"},

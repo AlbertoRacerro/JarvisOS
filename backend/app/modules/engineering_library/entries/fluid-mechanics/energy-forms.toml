@@ -27,7 +27,7 @@ filters = { quantity = ["pressure-drop"], geometry = ["circular-tube"], regime =
 equation = "e_fr = 4 f_F (L/D_h) u^2/2 + K u^2/2"
 function = "fittings.energy_dissipation"
 inputs = [{ symbol = "f_F", unit = "1", def = "" }, { symbol = "L", unit = "m", def = "" }, { symbol = "D_h", unit = "m", def = "" }, { symbol = "u", unit = "m/s", def = "" }, { symbol = "K", unit = "1", def = "" }]
-requires = [{ on = "D_h", min = 1e-09, note = "must be positive" }, { on = "f_F", min = 0.0, note = "outside the range of the equation" }, { on = "K", min = 0.0, note = "outside the range of the equation" }]
+requires = [{ on = "D_h", above = 0.0, note = "must be positive" }, { on = "f_F", min = 0.0, note = "outside the range of the equation" }, { on = "K", min = 0.0, note = "outside the range of the equation" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "energy dissipation friction loss duct restriction mechanical energy balance data book Rohde Delft"
@@ -51,7 +51,7 @@ filters = { quantity = ["pressure-drop"], regime = ["any"] }
 equation = "E_b = P/rho + g z_h + u^2/2"
 function = "basics.bernoulli_energy"
 inputs = [{ symbol = "P", unit = "Pa", def = "" }, { symbol = "rho", unit = "kg/m^3", def = "" }, { symbol = "z_h", unit = "m", def = "" }, { symbol = "u", unit = "m/s", def = "" }]
-requires = [{ on = "rho", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "rho", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "Bernoulli equation energy per kg streamline pressure height velocity data book Rohde Delft"

@@ -435,7 +435,7 @@ filters = { quantity = ["sherwood"], regime = ["turbulent"] }
 equation = "k_m = h/(rho cp) Le^(-2/3)"
 function = "analogy.chilton_colburn"
 inputs = [{ symbol = "h", unit = "W/(m^2*K)", def = "" }, { symbol = "rho", unit = "kg/m^3", def = "" }, { symbol = "cp", unit = "J/(kg*K)", def = "" }, { symbol = "Le", unit = "1", def = "" }]
-requires = [{ on = "h", min = 1e-09, note = "must be positive" }, { on = "rho", min = 1e-09, note = "must be positive" }, { on = "cp", min = 1e-09, note = "must be positive" }, { on = "Le", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "h", above = 0.0, note = "must be positive" }, { on = "rho", above = 0.0, note = "must be positive" }, { on = "cp", above = 0.0, note = "must be positive" }, { on = "Le", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "Chilton Colburn analogy heat mass transfer coefficient Lewis turbulent data book Rohde Delft"
@@ -459,7 +459,7 @@ filters = { quantity = ["dimensionless"] }
 equation = "Sc = nu/D_diff"
 function = "analogy.schmidt"
 inputs = [{ symbol = "nu", unit = "m^2/s", def = "" }, { symbol = "D_diff", unit = "m^2/s", def = "" }]
-requires = [{ on = "nu", min = 1e-09, note = "must be positive" }, { on = "D_diff", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "nu", above = 0.0, note = "must be positive" }, { on = "D_diff", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "Schmidt number kinematic viscosity diffusion coefficient dimensionless data book Rohde Delft"
@@ -483,7 +483,7 @@ filters = { quantity = ["dimensionless"] }
 equation = "Le = a_th/D_diff"
 function = "analogy.lewis"
 inputs = [{ symbol = "a_th", unit = "m^2/s", def = "" }, { symbol = "D_diff", unit = "m^2/s", def = "" }]
-requires = [{ on = "a_th", min = 1e-09, note = "must be positive" }, { on = "D_diff", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "a_th", above = 0.0, note = "must be positive" }, { on = "D_diff", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "Lewis number thermal diffusivity diffusion coefficient dimensionless data book Rohde Delft"
@@ -507,7 +507,7 @@ filters = { quantity = ["sherwood", "dimensionless"] }
 equation = "Sh = k_m l_char/D_diff"
 function = "analogy.sherwood_from_k"
 inputs = [{ symbol = "k_m", unit = "m/s", def = "" }, { symbol = "l_char", unit = "m", def = "" }, { symbol = "D_diff", unit = "m^2/s", def = "" }]
-requires = [{ on = "k_m", min = 1e-09, note = "must be positive" }, { on = "l_char", min = 1e-09, note = "must be positive" }, { on = "D_diff", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "k_m", above = 0.0, note = "must be positive" }, { on = "l_char", above = 0.0, note = "must be positive" }, { on = "D_diff", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "Sherwood number mass transfer coefficient dimensionless data book Rohde Delft"
@@ -531,7 +531,7 @@ filters = { quantity = ["dimensionless"] }
 equation = "Fo = D_diff t_time/l_char^2"
 function = "analogy.fourier_species"
 inputs = [{ symbol = "D_diff", unit = "m^2/s", def = "" }, { symbol = "t_time", unit = "s", def = "" }, { symbol = "l_char", unit = "m", def = "Here the object dimension D = 2R (R the half thickness or the radius)." }]
-requires = [{ on = "D_diff", min = 1e-09, note = "must be positive" }, { on = "t_time", min = 1e-09, note = "must be positive" }, { on = "l_char", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D_diff", above = 0.0, note = "must be positive" }, { on = "t_time", above = 0.0, note = "must be positive" }, { on = "l_char", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "Fourier number unsteady transient diffusion dimensionless time data book Rohde Delft"
@@ -555,7 +555,7 @@ filters = { quantity = ["dimensionless"] }
 equation = "H_s = p_i/x_i"
 function = "analogy.henry_law"
 inputs = [{ symbol = "p_i", unit = "Pa", def = "" }, { symbol = "x_i", unit = "1", def = "" }]
-requires = [{ on = "p_i", min = 1e-09, note = "must be positive" }, { on = "x_i", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "p_i", above = 0.0, note = "must be positive" }, { on = "x_i", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "As printed in the source; the book gives no accuracy for it"
 words_en = "Henry law constant solubility gas water partial pressure mole fraction data book Rohde Delft"
