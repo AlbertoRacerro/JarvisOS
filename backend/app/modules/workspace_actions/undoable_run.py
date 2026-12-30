@@ -574,10 +574,17 @@ def forget_old(days: int = KEPT_DAYS) -> None:
 
 def tell_changes(steps: list[dict[str, Any]]) -> tuple[list[str], list[tuple[str, str]]]:
     """One line for each file touched, and the difference for those that can be read."""
+    from app.modules.workspace_actions.local_shell_actions import protect_diff, redact_sensitive_text
+
     home = str(Path.home())
     signs = {"created": "+", "changed": "~", "removed": "−", "mode": "~", "moved": "→"}
-    lines = [f"{signs[step['kind']]} {str(step['path']).replace(home, '~', 1)}"
-             + (f" (era {str(step['aside']).replace(home, '~', 1)})" if step["kind"] == "moved" else "") for step in steps]
+    lines = [
+        redact_sensitive_text(
+            f"{signs[step['kind']]} {str(step['path']).replace(home, '~', 1)}"
+            + (f" (era {str(step['aside']).replace(home, '~', 1)})" if step["kind"] == "moved" else "")
+        )
+        for step in steps
+    ]
     differences = []
     for step in steps:
         name = str(step["path"]).replace(home, "~", 1)
@@ -585,8 +592,9 @@ def tell_changes(steps: list[dict[str, Any]]) -> tuple[list[str], list[tuple[str
         after = "" if step["kind"] == "removed" else _text(Path(step["path"]))
         if step["kind"] in {"mode", "moved"} or before is None or after is None or before == after:
             continue
-        differences.append((name, "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), f"{name} (prima)",
-                                                                 f"{name} (dopo)", lineterm=""))))
+        raw_diff = "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), f"{name} (prima)",
+                                                  f"{name} (dopo)", lineterm=""))
+        differences.append((redact_sensitive_text(name), protect_diff(raw_diff, before, after)))
     return lines, differences
 
 
