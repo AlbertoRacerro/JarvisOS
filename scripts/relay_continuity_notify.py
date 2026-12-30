@@ -497,7 +497,7 @@ class Notifier:
             notify["dropped"] = notify.get("dropped", 0) + 1
             self.log(f"notify: rate-limited {event}")
             return False
-        error = self._deliver(text)
+        error = self._deliver(text, key)
         if error:
             notify["failures"] = notify.get("failures", 0) + 1
             notify["retry"] = retry if notify.get("retry") is None else notify["retry"]
@@ -522,15 +522,24 @@ class Notifier:
             self.log(f"notify: rate-limited retry of {pending['event']}")
             return
         text = render(pending["event"], pending["fields"])
-        if text and not self._deliver(text):
+        if text and not self._deliver(text, pending["key"]):
             notify["sent"][pending["key"]] = iso(now)
             notify["window"] = window + [iso(now)]
 
-    def _deliver(self, text: str) -> str | None:
+    def _deliver(self, text: str, key: str) -> str | None:
+        """Send every part; after a failure the next attempt starts from the part that failed."""
+        partly = self.state["notify"].setdefault("partly_sent", {})
         try:
             if not self.sender:
                 return "no_sender"
-            return next((error for part in message_parts(text) if (error := self.sender(part))), None)
+            for index, part in enumerate(message_parts(text)):
+                if index < partly.get(key, 0):
+                    continue
+                if error := self.sender(part):
+                    return error
+                partly[key] = index + 1
+            partly.pop(key, None)
+            return None
         except Exception as exc:  # noqa: BLE001
             return type(exc).__name__
 

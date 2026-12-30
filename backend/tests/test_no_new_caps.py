@@ -17,8 +17,8 @@ BASELINE = Path(__file__).with_name("no_new_caps_baseline.json")
 LIMIT_WORD = re.compile(r"(?i)(?:^|_)(?:max|limit|cap|budget|ceiling|top_?[kn]|keep)(?:_|$)")
 SIZE_KEYWORD = re.compile(r"(?i)^(?:limit|top_?[kn])$|(?:^|_)(?:max|limit|cap|budget|ceiling)_|_(?:max|limit|cap|budget|ceiling)$")
 # Not a size: physical and numerical bounds, how many threads work together, and the seconds after which a dead connection is given up.
-OTHER_BOUND = re.compile(r"(?i)timeout|seconds|_s$|_ms$|temp|press|veloc|flow|stress|strain|courant|_co$|_pa$|_k$|_m$|_mm$|ratio|frac|factor|error"
-                         r"|toler|residual|worker|thread|iter")
+OTHER_BOUND = frozenset("""timeout seconds s ms temp temperature press pressure veloc velocity flow stress strain courant co pa k m mm ratio frac fraction
+ factor error err tol tolerance residual residuals workers threads iter iters iterations""".split())
 # Codes and dates that people read in short form.
 SHORT_FORM = frozenset("sha digest hash hexdigest uuid hex oid headrefoid nonce iso isoformat date id stamp timestamp ts at mergedat version".split())
 SQL_LIMIT = re.compile(r"\bLIMIT\s+\d+", re.IGNORECASE)
@@ -47,12 +47,31 @@ def _name(node: ast.AST | None) -> str:
 
 def _is_limit(name: str | None, value: ast.AST | None, words: re.Pattern[str] = LIMIT_WORD) -> bool:
     literal = value is not None and not isinstance(value, ast.Name)
-    return bool(name and literal and words.search(name) and not OTHER_BOUND.search(name) and (_number(value) or 0) > 1)
+    return bool(name and literal and words.search(name) and not _other_bound(name) and (_number(value) or 0) > 1)
+
+
+def _other_bound(name: str) -> bool:
+    return not re.fullmatch(r"(?i)top_?k", name) and any(part in OTHER_BOUND for part in name.lower().split("_"))
+
+
+def _last_name(node: ast.AST) -> str:
+    """What is being cut: `entry["head_sha"]`, `str(pr.head_sha)` and `text.head_sha.strip()` all say head_sha."""
+    if isinstance(node, ast.Subscript):
+        return node.slice.value if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str) else _last_name(node.value)
+    if isinstance(node, ast.BoolOp):
+        return _last_name(node.values[0])
+    if isinstance(node, ast.Call):
+        name, first = _name(node.func), node.args[0] if node.args else None
+        if name in ("str", "repr") and first is not None:
+            return _last_name(first)
+        if name == "get" and isinstance(first, ast.Constant):
+            return str(first.value)
+        return _last_name(node.func.value) if name in ("strip", "lower", "upper", "replace") and isinstance(node.func, ast.Attribute) else name
+    return _name(node)
 
 
 def _short_form(node: ast.AST) -> bool:
-    words = [w for part in re.findall(r"[A-Za-z_]+", ast.unparse(node)) for w in part.lower().split("_")]
-    return any(w in SHORT_FORM for w in words)
+    return _last_name(node).lower().rsplit("_", 1)[-1] in SHORT_FORM
 
 
 def python_caps(source: str) -> list[int]:
@@ -73,7 +92,7 @@ def python_caps(source: str) -> list[int]:
         elif isinstance(node, ast.Call):
             found += [k.value.lineno for k in node.keywords if _is_limit(k.arg, k.value, SIZE_KEYWORD)]
             option = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str) else ""
-            if _name(node.func) == "add_argument" and LIMIT_WORD.search(option.lstrip("-").replace("-", "_")) and not OTHER_BOUND.search(option.replace("-", "_")):
+            if _name(node.func) == "add_argument" and LIMIT_WORD.search(option.lstrip("-").replace("-", "_")) and not _other_bound(option.lstrip("-").replace("-", "_")):
                 found += [k.value.lineno for k in node.keywords if k.arg == "default" and (_number(k.value) or 0) > 1]
             if (_name(node.func) in ("islice", "shorten") and len(node.args) > 1 and _number(node.args[-1])) or (
                     _name(node.func) == "shorten" and any(k.arg == "width" for k in node.keywords)):
@@ -125,7 +144,10 @@ def scan() -> dict[str, list[int]]:
 
 
 def write_baseline() -> int:
+    before = Counter(json.loads(BASELINE.read_text(encoding="utf-8")))
     counts = {name: len(lines) for name, lines in scan().items()}
+    for name in sorted(name for name, count in counts.items() if count > before[name]):
+        print(f"MORE CAPS THAN BEFORE, look at them before committing: {name}: {before[name]} -> {counts[name]}")
     BASELINE.write_text(json.dumps(counts, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     return sum(counts.values())
 
@@ -147,7 +169,8 @@ def test_the_check_sees_caps_and_nothing_else(tmp_path: Path) -> None:
     caps = ["MAX_TEXT_CHARS = 400", "def f(rows, limit=30): pass", "a = rows[0][:160]", "a = rows[-4:]", "a = update_text[:300]",
             "a = shared_rows[0:300]", "a = text[3:120]", "a = rows[:KEEP]", "a = text[:limit - 1]", "a = len(text) > 400",
             'p.add_argument("--limit", default=10)', 'a = {"limit": 30}', "a = islice(rows, 20)", "a = textwrap.shorten(text, width=80)",
-            'a = "SELECT x FROM t LIMIT 50"', "self.max_chars = 500", "f(max_length=80)"]
+            'a = "SELECT x FROM t LIMIT 50"', "self.max_chars = 500", "f(max_length=80)", "MAX_THREAD_MESSAGES = 20",
+            "MAX_LITERATURE_BYTES = 500", "a = version.version_label[:500]", "top_k = 5"]
     fine = ["short = head_sha[:8]", "a = stamp[:16]", "MAX_VELOCITY_RATIO = 3", "TIMEOUT_SECONDS = 30", "a = rows[1:]", "a = len(parts) > 3",
             "ThreadPoolExecutor(max_workers=4)", "f(max_iter=50)", "np.clip(v, max=5)", 'a = "SELECT x FROM t LIMIT 1"',
             "# cap: the operating system refuses more", "ARGUMENT_LIMIT_BYTES = 131_072"]

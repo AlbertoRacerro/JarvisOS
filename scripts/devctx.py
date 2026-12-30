@@ -11,6 +11,7 @@ Standard library only. Read-only towards the repository except an optional `git 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -1073,9 +1074,6 @@ def deliver(env: Env, packet: dict[str, Any]) -> str:
     text, files = packet_parts(packet, str(folder))
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        for old in root.iterdir():  # copies of what the ledger and the register hold
-            if old.is_dir() and re.fullmatch(r"\d{8}T\d{6}-\d+", old.name) and time.time() - old.stat().st_mtime > 2 * 86_400:
-                shutil.rmtree(old, ignore_errors=True)
         for name, body in {**files, "packet.md": text}.items():
             partial = folder / f".{name}.{os.getpid()}"
             partial.write_text(body + "\n", encoding="utf-8")
@@ -1083,6 +1081,10 @@ def deliver(env: Env, packet: dict[str, Any]) -> str:
     except OSError as exc:
         return (f"(The files could not be written: {type(exc).__name__}. Use `recover --json` for the complete data. The packet "
                 f"ends with the line `{PACKET_END}`.)\n{text}")
+    with contextlib.suppress(OSError):  # another session may be clearing the same folders
+        for old in root.iterdir():  # copies of what the ledger and the register hold
+            if old.is_dir() and re.fullmatch(r"\d{8}T\d{6}-\d+", old.name) and time.time() - old.stat().st_mtime > 2 * 86_400:
+                shutil.rmtree(old, ignore_errors=True)
     return (f"COMPLETE PACKET: {len(text.splitlines())} lines, {len(text)} characters, same text in {folder / 'packet.md'}. If you "
             f"do not see the last line `{PACKET_END}`, your tool shortened this output: read that file in parts up to that line.\n{text}")
 
