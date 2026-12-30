@@ -158,7 +158,8 @@ def _entry(package: str, module: Any, name: str, function: Any, version: str) ->
     except (TypeError, ValueError):
         return None
     documented = {n: (kind, text) for names, kind, text in _items(parts.get("Parameters", "")) for n in names}
-    inputs, any_unit = [], False
+    inputs: list[dict[str, Any]] = []
+    any_unit = False
     for param in signature.parameters.values():
         if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
             return None
@@ -171,7 +172,7 @@ def _entry(package: str, module: Any, name: str, function: Any, version: str) ->
             return None
         unit = UNIT_FIXES.get((name, param.name)) or _unit(text)
         any_unit = any_unit or unit is not None
-        default = {"default": param.default} if isinstance(param.default, (int, float, str)) else {}
+        default: dict[str, Any] = {"default": param.default} if isinstance(param.default, (int, float, str)) else {}
         inputs.append({"symbol": param.name, "unit": unit or "not stated", "kind": kind, "optional": optional, **default, "integer": kind_text.lower().startswith("int"),
                        "def": _plain(_no_unit(text)) + ("" if unit else " (unit not given in the docstring)")})
     gives, solves_for = [], []

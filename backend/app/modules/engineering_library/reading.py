@@ -35,7 +35,9 @@ def ready_call(entry: dict[str, Any], known: dict[str, Any] | None = None) -> st
     """A call with every input by name: the user's values where there are any, the entry's worked example otherwise."""
     given = resolve(known) if known else None
     example = entry["examples"][0]["inputs"]
-    lines, optional, needed = [], [], []
+    lines: list[str] = []
+    optional: list[str] = []
+    needed: list[str] = []
     solves = entry.get("solves_for", [])
     for item in entry["inputs"]:
         symbol = item["symbol"]
