@@ -907,10 +907,19 @@ def execute_browser_page_read(
         if len(clean_search_term) > MAX_SEARCH_TERM_LENGTH:
             return {"error": "invalid_arguments", "status": "error"}
 
-    from app.modules.consult.outgoing_query import prepare_outgoing_query, search_words_in
+    from app.modules.consult.outgoing_query import (
+        NOT_CHECKED,
+        NOT_CHECKED_MESSAGE,
+        prepare_outgoing_query,
+        search_words_in,
+    )
 
     asked = search_words_in(url)  # the search box of a site, reached through its address
-    if asked and prepare_outgoing_query(asked, workspace_id).text != " ".join(asked.split()):
+    checked = prepare_outgoing_query(asked, workspace_id) if asked else None
+    if checked is not None and checked.text is None and not checked.removed:
+        return {"error": "egress_blocked_private_content", "status": "error", "reason_code": NOT_CHECKED,
+                "message": NOT_CHECKED_MESSAGE}
+    if checked is not None and checked.text != " ".join(asked.split()):
         return {
             "error": "egress_blocked_private_content",
             "status": "error",

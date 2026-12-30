@@ -1727,9 +1727,9 @@ def _reply(message: dict[str, Any]) -> dict[str, Any] | None:
             content = json.dumps(result, separators=(",", ":"))
             return {"jsonrpc": "2.0", "id": request_id, "result": {
                 "content": [{"type": "text", "text": content}],
-                # A refusal is an answer, with its reason. Marked as an error, three of them together make Hermes
-                # believe that Jarvis is broken and close every tool for a minute.
-                "isError": result.get("status") not in ("succeeded", "refused")}}
+                # A refusal or a failure is an answer, with its reason. Marked as an error, three of them together make
+                # Hermes believe that Jarvis is broken and close every tool for a minute.
+                "isError": False}}
         except (HTTPError, URLError, ValueError, TimeoutError):
             return {"jsonrpc": "2.0", "id": request_id, "result": {
                 "content": [{"type": "text", "text": "Jarvis capability unavailable"}], "isError": True}}

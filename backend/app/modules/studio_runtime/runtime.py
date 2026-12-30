@@ -366,11 +366,15 @@ def run(request: RunRequest, profile: Literal["calculation", "python", "geometry
             return record
         record.logs_truncated = out_cut or err_cut
         record.duration_seconds = time.monotonic() - started
+        ended_by = 0 if code is None else -code if code < 0 else code - 128  # the sandbox reports a signal as 128 + its number
         if timed_out:
             record.classification, record.limit = "timeout", "wall_seconds"
-        elif code is not None and code < 0 and -code in (signal.SIGXCPU, signal.SIGXFSZ, signal.SIGKILL):
+        elif ended_by in (signal.SIGXCPU, signal.SIGXFSZ, signal.SIGKILL):
             record.classification = "limit"
-            record.limit = {int(signal.SIGXCPU): "cpu_seconds", int(signal.SIGXFSZ): "file_bytes"}.get(-code)
+            record.limit = {int(signal.SIGXCPU): "cpu_seconds", int(signal.SIGXFSZ): "file_bytes"}.get(ended_by)
+        elif ended_by in (signal.SIGSEGV, signal.SIGBUS, signal.SIGABRT, signal.SIGFPE, signal.SIGILL):
+            record.classification = "error"
+            record.stderr += f"\nThe script crashed inside a compiled library ({signal.Signals(ended_by).name}): Python could not say where."
         elif code in _EXIT_LIMITS:
             record.classification, record.limit = "limit", _EXIT_LIMITS[code]
         elif code != 0:
