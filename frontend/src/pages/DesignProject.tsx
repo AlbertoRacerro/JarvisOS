@@ -766,7 +766,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
                 {flat ? <CfdRunPicker runs={cfdRuns} chosen={compareIds} onChoose={setCompareIds} />
                   : active ? <FluidSetup key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} runs={Array.isArray(cfdRuns) ? cfdRuns : cfdRuns === "unavailable" ? [] : null}
                     shown={partRuns[0]} compared={partRuns[1]} onChoose={setCompareIds} onSaved={reload} onStarted={fluidRuns.refresh} onOpenNode={selectNode}
-                    genericRuns={genericCfdRuns} editGenericRun={editGenericRun} onEditGenericRunConsumed={onEditGenericRunConsumed}
+                    genericRuns={genericCfdRuns} selectedGenericRunId={view.compareIds?.[0] ?? null} editGenericRun={editGenericRun} onEditGenericRunConsumed={onEditGenericRunConsumed}
                     onGenericRunsChange={onGenericRunsChange} onCompareGeneric={onCompareGeneric} /> : null}
                 {firstVersion ? <AppLink href="/design/studies" navigate={navigate} {...designTarget("design.link.studies")}>Apri gli studi</AppLink> : null}</>
               : null}

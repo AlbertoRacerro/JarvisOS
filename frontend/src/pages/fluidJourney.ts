@@ -111,22 +111,11 @@ export function eligibleResampleRuns(runs: readonly GenericCfdRun[]): GenericCfd
 }
 
 export function formatResampleRunLabel(run: GenericCfdRun): string {
-  const parts = [run.run_id.slice(0, 8), run.solver_mode];
+  const parts = [run.run_id, run.solver_mode];
   if (run.final_time) parts.push(`t=${run.final_time}`);
   if (run.user_stopped_kept) parts.push("fermata (ultimo stato)");
   if (run.stale) parts.push("obsoleta");
   return parts.join(" · ");
-}
-
-/** Read the primary inspected generic run ID from Results URL search params (`compare=primary,secondary`). */
-export function readInspectedGenericRunIdFromSearch(search: string): string | null {
-  const params = new URLSearchParams(search);
-  const node = params.get("node");
-  if (node && node !== "results" && node !== "studies") return null;
-  const compareRaw = params.get("compare");
-  if (!compareRaw) return null;
-  const first = compareRaw.split(",").map((part) => part.trim()).find((id) => id.length > 0 && id.length <= 200);
-  return first ?? null;
 }
 
 export type ResampleTargetState = Readonly<{
@@ -149,54 +138,20 @@ export function resolveResampleTarget(args: {
 }): ResampleTargetState {
   const eligibleRuns = eligibleResampleRuns(args.runs);
   const byId = new Map(args.runs.map((r) => [r.run_id, r]));
-
   const checkId = (id: string, source: "explicit" | "origin" | "selected"): ResampleTargetState => {
     const run = byId.get(id) ?? null;
     const reason = resampleIneligibilityReason(run);
-    if (reason) {
-      return {
-        eligibleRuns,
-        inspectedRunId: id,
-        targetRun: null,
-        ineligibleReason: reason,
-        source,
-      };
-    }
-    return {
-      eligibleRuns,
-      inspectedRunId: id,
-      targetRun: run,
-      ineligibleReason: null,
-      source,
-    };
+    return { eligibleRuns, inspectedRunId: id, targetRun: reason ? null : run, ineligibleReason: reason, source };
   };
 
   if (args.explicitTargetId === "") {
-    return {
-      eligibleRuns,
-      inspectedRunId: null,
-      targetRun: null,
-      ineligibleReason: null,
-      source: "none",
-    };
+    return { eligibleRuns, inspectedRunId: null, targetRun: null, ineligibleReason: null, source: "none" };
   }
-  if (typeof args.explicitTargetId === "string" && args.explicitTargetId.length > 0) {
-    return checkId(args.explicitTargetId, "explicit");
-  }
-  if (args.sourceRunId) {
-    return checkId(args.sourceRunId, "origin");
-  }
-  if (args.selectedRunId) {
-    return checkId(args.selectedRunId, "selected");
-  }
+  if (args.explicitTargetId) return checkId(args.explicitTargetId, "explicit");
+  if (args.sourceRunId) return checkId(args.sourceRunId, "origin");
+  if (args.selectedRunId) return checkId(args.selectedRunId, "selected");
   if (eligibleRuns.length === 1) {
-    return {
-      eligibleRuns,
-      inspectedRunId: null,
-      targetRun: eligibleRuns[0]!,
-      ineligibleReason: null,
-      source: "default_single",
-    };
+    return { eligibleRuns, inspectedRunId: null, targetRun: eligibleRuns[0]!, ineligibleReason: null, source: "default_single" };
   }
   return {
     eligibleRuns,

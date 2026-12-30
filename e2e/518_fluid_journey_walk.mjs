@@ -701,16 +701,22 @@ try {
     assert((fieldsBefore.exported_fields ?? []).length > 0, "expected non-empty exported_fields before resample");
 
     await journey.locator("summary", { hasText: "Post-processo 3D (superfici e piani di taglio)" }).click();
+    await compareGrid.waitFor({ timeout: 10_000 });
 
-    // Verify explicit resample target follows the selected primary run (no silent fallback to latestFinishedId).
+    // Verify explicit resample target follows the selected primary run (stale relaunch source must not override it).
     const resampleSelect = journey.getByLabel("Prova da ricampionare", { exact: true });
     await resampleSelect.waitFor({ timeout: 10_000 });
+    await journey.getByRole("button", { name: `Riesegui post-processo 3D su ${secondRunId}`, exact: true }).waitFor({ timeout: 10_000 });
     assert((await resampleSelect.inputValue()) === secondRunId, `expected resample target ${secondRunId}, got ${await resampleSelect.inputValue()}`);
     await page.locator("#generic-results-run").selectOption(firstRunId);
+    await journey.getByRole("button", { name: `Riesegui post-processo 3D su ${firstRunId}`, exact: true }).waitFor({ timeout: 10_000 });
     assert((await resampleSelect.inputValue()) === firstRunId, `expected resample target to follow older run ${firstRunId}, got ${await resampleSelect.inputValue()}`);
-    await journey.getByRole("button", { name: `Riesegui post-processo 3D su ${firstRunId.slice(0, 8)}`, exact: true }).waitFor({ timeout: 10_000 });
     await page.locator("#generic-results-run").selectOption(secondRunId);
+    await journey.getByRole("button", { name: `Riesegui post-processo 3D su ${secondRunId}`, exact: true }).waitFor({ timeout: 10_000 });
     assert((await resampleSelect.inputValue()) === secondRunId, `expected resample target back on ${secondRunId}`);
+    // Selecting firstRunId (which was the secondary run) collapsed the pair into single-run mode; restore comparison.
+    await page.locator("#generic-results-compare").selectOption(firstRunId);
+    await compareGrid.waitFor({ timeout: 30_000 });
 
     // Add a cutting plane through the midpoint of the duct (mm -> m) via visible inputs.
     assert(enclosurePlanes.length === 2, "missing enclosure end faces for cutting plane midpoint");
@@ -740,34 +746,36 @@ try {
       (res) => res.request().method() === "POST" && res.url().endsWith(`/generic-cfd-runs/${encodeURIComponent(secondRunId)}/postprocess`),
       { timeout: RUN_TIMEOUT_MS },
     );
-    await journey.getByRole("button", { name: `Riesegui post-processo 3D su ${secondRunId.slice(0, 8)}`, exact: true }).click();
+    await journey.getByRole("button", { name: `Riesegui post-processo 3D su ${secondRunId}`, exact: true }).click();
     const resampleResp = await resampleRespPromise;
     assert(resampleResp.ok(), `expected postprocess 2xx for ${secondRunId}, got ${resampleResp.status()}`);
-    await journey.getByText(new RegExp(`Post-processo 3D rieseguito sulla prova ${secondRunId.slice(0, 8)}`)).waitFor({ timeout: 30_000 });
+    await journey.getByText(`Post-processo 3D rieseguito sulla prova ${secondRunId}.`, { exact: true }).waitFor({ timeout: 30_000 });
 
-    // Confirm exported field evidence updated on disk/API for secondRunId only.
+    // Confirm exported field evidence updated on disk/API for secondRunId only (OpenFOAM prefixes cutting planes with plane_).
     const fieldsAfter = await get(`${compPath()}/generic-cfd-runs/${encodeURIComponent(secondRunId)}/fields-3d`);
     assert(fieldsAfter && fieldsAfter.status === "available", `expected available fields-3d after resample: ${JSON.stringify(fieldsAfter?.status)}`);
     assert(fieldsAfter.postprocess_setup_digest === afterSetup.postprocess_setup_digest, "resampled fields digest does not match saved post-process digest");
-    const midPlane = (fieldsAfter.surfaces ?? []).find((s) => s.name === "mid_x");
-    assert(midPlane && midPlane.point_count > 0 && midPlane.cell_count > 0, `expected non-empty resampled mid_x plane, got: ${JSON.stringify(fieldsAfter.surfaces?.map((s) => s.name))}`);
+    const midPlane = (fieldsAfter.surfaces ?? []).find((s) => s.name === "plane_mid_x");
+    assert(midPlane && midPlane.point_count > 0 && midPlane.cell_count > 0, `expected non-empty resampled plane_mid_x, got: ${JSON.stringify(fieldsAfter.surfaces?.map((s) => s.name))}`);
     const firstFieldsAfter = await get(`${compPath()}/generic-cfd-runs/${encodeURIComponent(firstRunId)}/fields-3d`);
-    assert(!(firstFieldsAfter.surfaces ?? []).some((s) => s.name === "mid_x"), "older run must not be resampled when secondRunId was targeted");
+    assert(!(firstFieldsAfter.surfaces ?? []).some((s) => s.name === "plane_mid_x"), "older run must not be resampled when secondRunId was targeted");
 
-    // Verify visible exported field evidence through SpaceCanvas & DesignPartView controls.
+    // Verify visible exported field evidence through SpaceCanvas & DesignPartView controls (coexisting with journey).
+    await compareGrid.waitFor({ timeout: 30_000 });
     const paneA = compareGrid.getByLabel(`Prova A: ${secondRunId.slice(0, 8)}`, { exact: true });
     const paneB = compareGrid.getByLabel(`Prova B: ${firstRunId.slice(0, 8)}`, { exact: true });
-    await paneA.getByRole("group", { name: "Superfici e piani di taglio" }).getByRole("button", { name: "mid_x", exact: true }).waitFor({ timeout: 30_000 });
+    await paneA.getByRole("group", { name: "Superfici e piani di taglio" }).getByRole("button", { name: "piano mid_x", exact: true }).waitFor({ timeout: 30_000 });
     assert(
-      (await paneB.getByRole("group", { name: "Superfici e piani di taglio" }).getByRole("button", { name: "mid_x", exact: true }).count()) === 0,
-      "Pane B (firstRunId) must not show resampled mid_x plane",
+      (await paneB.getByRole("group", { name: "Superfici e piani di taglio" }).getByRole("button", { name: "piano mid_x", exact: true }).count()) === 0,
+      "Pane B (firstRunId) must not show resampled piano mid_x",
     );
     const fieldGroup = paneA.getByRole("group", { name: "Campo mostrato" });
     await fieldGroup.waitFor({ timeout: 15_000 });
     const fieldButtons = await fieldGroup.getByRole("button").allInnerTexts();
     assert(fieldButtons.length >= 2, `expected at least 2 exported field buttons, got ${JSON.stringify(fieldButtons)}`);
-    if (await fieldGroup.getByRole("button", { name: /p/i }).count()) {
-      await fieldGroup.getByRole("button", { name: /p/i }).first().click();
+    const pressureBtn = fieldGroup.getByRole("button", { name: "Pressione p", exact: true });
+    if (await pressureBtn.count()) {
+      await pressureBtn.click();
     }
     const scaleAfter = await page.getByLabel("Scala comune e compatibilità").innerText();
     assert(/non confrontabile|post-processo 3D diversa/i.test(scaleAfter), `expected post-process mismatch reported honestly: ${scaleAfter}`);
@@ -775,9 +783,12 @@ try {
 
     // Check single-run exported source_files and updated digest through visible compare selector, then restore pair.
     await page.locator("#generic-results-compare").selectOption("");
-    const dockNote = await page.getByLabel("Risultati CFD 3D").innerText();
+    await compareGrid.waitFor({ state: "hidden", timeout: 15_000 });
+    const dock = page.getByLabel("Risultati CFD 3D");
+    await dock.getByText(/file:/i).waitFor({ timeout: 15_000 });
+    const dockNote = await dock.innerText();
     assert(
-      dockNote.includes(afterSetup.postprocess_setup_digest.replace(/^sha256:/, "").slice(0, 8)) && /file:/i.test(dockNote),
+      dockNote.includes(afterSetup.postprocess_setup_digest.replace(/^sha256:/, "").slice(0, 8)),
       `expected single-run field digest and source_files evidence in visible dock: ${dockNote}`,
     );
     await page.locator("#generic-results-compare").selectOption(firstRunId);
