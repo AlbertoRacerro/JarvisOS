@@ -1,6 +1,6 @@
 # 521 — Automatic verified archival for completed CFD runs
 
-Status: planned
+Status: ready
 Depends on: none
 Per il maintainer: Ogni calcolo fluidodinamico completato viene compresso e salvato automaticamente su un archivio esterno configurato, verificato integralmente prima di liberare spazio sul disco locale, lasciando un collegamento leggibile e ripristinabile.
 
