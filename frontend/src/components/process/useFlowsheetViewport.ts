@@ -9,6 +9,12 @@ export const ZOOM_MIN = 0.25;
 export const ZOOM_MAX = 4;
 const clampZoom = (zoom: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
 
+/** Seen from this far the text inside a block is too small to read: only the names stay, at a size that can be read. */
+const FAR_ZOOM = 0.75;
+const NAME_PX = 11;
+/** Height, in drawing units, that shows a name at a readable size from far; null when the block's own text can be read. */
+export const farNameSize = (zoom: number): number | null => (zoom < FAR_ZOOM ? NAME_PX / zoom : null);
+
 export const FLOWSHEET_UNIT_W = 76;
 export const FLOWSHEET_UNIT_H = 44;
 export const FLOWSHEET_STREAM_R = 7;
