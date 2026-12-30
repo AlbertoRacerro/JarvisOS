@@ -249,12 +249,15 @@ def test_suggest_is_a_cheap_pointer_that_never_returns_a_body():
     assert lib.suggest("") == {}
 
 
-def test_library_level_functions_are_listed_after_the_curated_entries():
+def test_package_functions_are_listed_after_the_curated_entries_and_are_callable():
     answer = lib.find("friction factor turbulent")
-    assert answer["entries"] and answer["library"]
-    assert all(row["level"] == "library" and row["source"] for row in answer["library"])
-    assert all(row["name"].startswith(("fluids.", "ht.")) for row in answer["library"])
-    assert "value" not in answer["library"][0]
+    levels = [row["level"] for row in answer["entries"]]
+    assert "package" in levels and levels == sorted(levels, key=lambda level: level == "package")  # packages come last
+    package = next(row for row in answer["entries"] if row["level"] == "package")
+    assert package["id"].startswith(("fluids.", "ht.")) and "value" not in package
+    assert registry.load().entries[package["id"]]["source"]
+    value = lib.calc("fluids.friction.friction_factor_curved", Re=1e5, Di=0.01, Dc=0.2)
+    assert value > 0
 
 
 def test_drafts_are_only_reported_as_already_found(tmp_path: Path):
@@ -274,7 +277,7 @@ def test_a_reported_problem_takes_the_entry_off_the_formula_list(tmp_path: Path)
 def test_browse_names_sub_branches_and_the_planned_empty_ones():
     root = lib.browse("")
     assert {row["name"] for row in root["sub_branches"]} >= {"fluid-mechanics", "heat-transfer"}
-    assert "mass-transfer" in root["planned_empty_branches"]
+    assert root["planned_empty_branches"] == list(registry.PLANNED_BRANCHES)  # a branch with entries is no longer planned
     leaf = lib.browse("heat-transfer/internal-convection/laminar")
     assert {e["id"] for e in leaf["entries"]} >= {"nu-hausen-laminar-entry"}
 
