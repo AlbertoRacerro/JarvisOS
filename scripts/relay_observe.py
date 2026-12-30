@@ -590,7 +590,7 @@ def commitments_digest_lines(control_dir: Path, repo: Path, now: datetime, state
             lines.append(f"{len(untraced)} lavori conclusi senza collegamento a una richiesta")
         mig_summary = module.migration_summary_it(reg)
         if mig_summary.get("has_migration") or mig_summary.get("contradictions_it"):
-            for mline in module.format_migration_summary_lines_it(mig_summary, max_groups=2, max_contradictions=2):
+            for mline in module.format_migration_summary_lines_it(mig_summary):
                 cleaned = clean(mline, 220)
                 if cleaned and not machine_marker(cleaned) and not _ISSUE_REF_RE.search(cleaned):
                     lines.append(cleaned)

@@ -4,6 +4,13 @@ JarvisOS is a single-user AI engineering workstation: FastAPI + SQLite backend (
 (`frontend/`). Models reason; deterministic code owns anything irreversible. This file holds only what the code cannot
 tell you.
 
+## First rule: no caps
+
+Remove every cap you meet and never add one: limits on length, number of items, steps, time or reasoning, and anything that
+shortens, drops or hides content to make it fit. What does not fit is delivered another way (a complete file, reading in
+parts), so that all of it arrives. The only exception is a cap that is extremely necessary, with the evidence in a `cap:` comment
+beside it. `backend/tests/test_no_new_caps.py` refuses new ones.
+
 ## Setup and commands
 
 Work on Linux (WSL2 Ubuntu on the maintainer's machine, Ubuntu in CI), in your own git worktree.
@@ -66,8 +73,8 @@ scripts/test_backend_sharded.sh                                    # whole backe
 9. Never enable GitHub auto-merge, force-push `main`, or change branch protection, rulesets or required checks.
 10. Never add infrastructure, a framework or a dependency the accepted outcome does not need. Make the smallest
     sufficient change; delete dead code rather than wrap it, but never a capability in use.
-11. The harness of the local chat never removes a tool, caps its use, cuts its results or reasoning, or orders an
-    answer (only the user's button and the runaway ceiling do).
+11. The harness of the local chat never removes a tool or orders an answer (only the user's button and the runaway
+    ceiling do).
 
 If an accepted spec seems to require violating one of these, stop that change and report the conflict.
 

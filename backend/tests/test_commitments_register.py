@@ -517,7 +517,7 @@ def test_a_plan_that_is_not_even_json_only_warns(reg_env) -> None:
     env, control = reg_env["env"], reg_env["control"]
     path = control / "continuity" / "plan.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    for raw in (b"\xff", b"[" * 5000, b"null", b" " * 70_000):
+    for raw in (b"\xff", b"[" * 5000, b"null", b""):
         path.write_bytes(raw)
         assert "plan.json is not valid" in devctx.render(devctx.build_packet(env, fetch=True))
 
@@ -532,13 +532,13 @@ def test_ac6_devctx_recover_register_and_fallback(reg_env) -> None:
         d_ids.append(d["id"])
         env.now = env.now + timedelta(minutes=1)
 
-    # Without register file: current directive block unchanged (latest 4 shown, older hidden)
+    # Without register file: every directive is shown
     packet_no_reg = devctx.build_packet(env, fetch=True)
     assert packet_no_reg["commitments"] is None
     rendered_no_reg = devctx.render(packet_no_reg)
     assert "## Maintainer directives (latest first)" in rendered_no_reg
     assert "Synthetic directive number 5" in rendered_no_reg
-    assert "Synthetic directive number 0" not in rendered_no_reg
+    assert "Synthetic directive number 0" in rendered_no_reg
 
     # Create a coordinator note, then add requirements before and after it
     commitments.add_requirement(
@@ -559,15 +559,14 @@ def test_ac6_devctx_recover_register_and_fallback(reg_env) -> None:
 
     packet_reg = devctx.build_packet(env, fetch=True)
     assert packet_reg["commitments"] is not None
-    rendered_reg = devctx.render(packet_reg)
+    rendered_reg, files_reg = devctx.packet_parts(packet_reg)
     assert "## Maintainer directives (latest first)" not in rendered_reg
     assert "## Live rules" in rendered_reg
     assert "Standing rule from oldest directive" in rendered_reg
     assert "## Open tasks" in rendered_reg
-    assert "Backend task 1 from old directive" in rendered_reg
-    assert "Backend task 3 from old directive" in rendered_reg
-    assert "Backend task 4 from old directive" not in rendered_reg
-    assert "(+1 more open in backend)" in rendered_reg
+    assert "- backend: 4 open" in rendered_reg and "- 5 entries, all in recovery/open-tasks.md" in rendered_reg
+    for n in range(1, 5):
+        assert f"Backend task {n} from old directive" in files_reg["open-tasks.md"]
     assert "## New since last cycle" in rendered_reg
     assert "Fresh task added after coordinator note" in rendered_reg
     # Unintaken directives remain visible until intaken
@@ -926,11 +925,11 @@ def test_regression_p2_unverified_tasks_and_all_live_rules_never_truncated(reg_e
     assert task_ev["id"] in next_ids
 
     packet_unverified = devctx.build_packet(env, fetch=True)
-    rendered_unverified = devctx.render(packet_unverified)
+    rendered_unverified = devctx.packet_parts(packet_unverified)[1]["open-tasks.md"]
     assert "[UNVERIFIED]" in rendered_unverified
     assert task_ev["id"] in rendered_unverified
 
-    # Add 60 live rules (> 12,000 chars total) + many findings so default packet exceeds DEFAULT_BUDGET_CHARS
+    # Add 60 live rules and many findings: every rule stays in the packet
     for i in range(60):
         commitments.add_requirement(
             control,
@@ -942,10 +941,10 @@ def test_regression_p2_unverified_tasks_and_all_live_rules_never_truncated(reg_e
         devctx.append_entry(env, devctx.make_entry(env, "finding", f"Finding {i} " + "detail " * 30, author="test"))
 
     packet = devctx.build_packet(env, fetch=True)
-    rendered = devctx.render(packet)  # default 12,000 budget
+    rendered = devctx.render(packet)
     for i in range(60):
-        assert f"Standing rule {i:02d}:" in rendered
-    assert "all live rules preserved" in rendered
+        assert f"Standing rule {i:02d}: " + ("preserve deterministic invariants " * 6).strip() in rendered
+    assert "60 live rules" in rendered.splitlines()[-1]
 
 
 def test_repair_1_all_pending_directive_ids_across_100_lanes_and_rules_over_budget(reg_env) -> None:
@@ -960,7 +959,7 @@ def test_repair_1_all_pending_directive_ids_across_100_lanes_and_rules_over_budg
         pending_ids.append(d["id"])
         env.now = env.now + timedelta(seconds=10)
 
-    # Create 100 distinct lanes with open tasks so Open tasks far exceeds DEFAULT_BUDGET_CHARS
+    # Create 100 distinct lanes with open tasks
     for lane_idx in range(100):
         commitments.add_requirement(
             control,
@@ -992,7 +991,7 @@ def test_repair_1_all_pending_directive_ids_across_100_lanes_and_rules_over_budg
         assert f"Rule {i:02d}:" in rendered_with_rules
     for did in pending_ids:
         assert did in rendered_with_rules
-    assert "all live rules preserved" in rendered_with_rules
+    assert "60 live rules, 100 open tasks" in rendered_with_rules.splitlines()[-1]
 
 
 def test_repair_2_intake_d1_d11_and_reject_trivially_unrelated_links(reg_env) -> None:
@@ -1337,9 +1336,9 @@ def test_regression_req_7ed542cb_overflow_preserves_mandatory_sections_in_order(
         )
 
     packet = devctx.build_packet(env, fetch=True)
-    rendered = devctx.render(packet)  # default 12,000 budget
+    rendered, files = devctx.packet_parts(packet)
 
-    # All 5 mandatory sections preserved, in original order, without duplication
+    # All 5 main sections preserved, in original order, without duplication
     headings = [
         "## Last cycle handoff (latest coordinator entry; a claim, not authority)",
         "## Live rules",
@@ -1361,43 +1360,30 @@ def test_regression_req_7ed542cb_overflow_preserves_mandatory_sections_in_order(
         assert f"Overflow rule {i:02d}:" in rendered
         assert rendered.count(rid) == 1
 
-    # First 3 open tasks per lane preserved (with [UNVERIFIED] and overflow count), 4th/5th omitted
-    for tid in alpha_ids[:3]:
-        assert tid in rendered
-    assert f"{alpha_ids[1]} [UNVERIFIED]" in rendered
-    assert alpha_ids[3] not in rendered
-    assert alpha_ids[4] not in rendered
-    assert "(+2 more open in alpha)" in rendered
-    for tid in beta_ids:
-        assert tid in rendered
+    # Every open task is in its file, in lane order, with [UNVERIFIED]
+    tasks = files["open-tasks.md"]
+    for tid in [*alpha_ids, *beta_ids]:
+        assert tid in tasks
+    assert f"{alpha_ids[1]} [UNVERIFIED]" in tasks
 
-    # New since last cycle preserved
+    # New since last cycle
     assert "Fresh post-handoff synthetic task" in rendered
-    assert rendered.count(new_req_ev["id"]) == 2  # once in Open tasks (beta #3) and once in New since last cycle
+    assert new_req_ev["id"] in rendered and new_req_ev["id"] in tasks
 
     # All pending directive IDs preserved
     for did in pending_ids:
         assert did in rendered
 
-    # Non-mandatory sections omitted when mandatory sections exceed budget, honest notice
-    assert "## Authority" not in rendered
-    assert "## Findings, failed attempts, notes" not in rendered
-    assert "other sections omitted, mandatory sections exceed 12000 chars" in rendered
-    assert "all live rules preserved" in rendered
-    assert "all pending directive IDs preserved" in rendered
-    assert "non-rule sections truncated" not in rendered
-
-    # Untruncated behavior unchanged when budget is large enough
-    untruncated = devctx.render(packet, budget=1_000_000)
-    assert "## Authority" in untruncated
-    assert "## Findings, failed attempts, notes" in untruncated
-    assert "use --max-chars or --json" not in untruncated
+    # No other section gives way to them
+    assert "## Authority" in rendered and "## Warnings" in rendered
+    assert "## Findings, failed attempts, notes" in rendered
+    for i in range(20):
+        assert f"Noisy finding {i:02d} " + ("detail " * 25).strip() in files["findings.md"]
+    assert rendered.splitlines()[-1].startswith(devctx.PACKET_END) and "Nothing was left out" in rendered
 
 
 def test_regression_req_7ed542cb_zero_rules_open_tasks_overflow_and_bounded_tail(reg_env) -> None:
-    """With 0 rules and 0 pending directives, overflowing Open tasks preserves all mandatory sections
-    and gives an honest notice without falsely claiming pending directive IDs; smaller registers
-    keep other sections bounded within budget."""
+    """Many findings and 111 lanes: every section stays, in order, and every entry is in the packet or in its file."""
     env, control = reg_env["env"], reg_env["control"]
 
     d1 = devctx.record_directive(env, "1. Queue across many lanes.", source="test", supersedes=None, author="test")
@@ -1410,37 +1396,17 @@ def test_regression_req_7ed542cb_zero_rules_open_tasks_overflow_and_bounded_tail
     devctx.append_entry(env, devctx.make_entry(env, "note", "Zero-rule handoff note", author="coordinator"))
     env.now = env.now + timedelta(minutes=1)
 
-    # First check bounded tail when mandatory sections fit within budget
     for i in range(40):
         devctx.append_entry(
             env, devctx.make_entry(env, "finding", f"Tail finding {i:02d} " + "payload " * 25, author="test"),
         )
     small_packet = devctx.build_packet(env, fetch=True)
-    bounded = devctx.render(small_packet, budget=3_500)
-    assert len(bounded) <= 3_500
-    assert "## Authority" in bounded
-    assert "## Last cycle handoff" in bounded
-    assert "## Live rules" in bounded
-    assert "## Open tasks" in bounded
-    assert "## New since last cycle" in bounded
-    assert "other sections truncated at 3500 chars" in bounded
-    assert "all pending directive IDs preserved" not in bounded
+    small, small_files = devctx.packet_parts(small_packet)
+    for heading in ("## Authority", "## Last cycle handoff", "## Live rules", "## Open tasks", "## New since last cycle", "## Warnings"):
+        assert heading in small
+    assert all(f"Tail finding {i:02d} " + ("payload " * 25).strip() in small_files["findings.md"] for i in range(40))
 
-    # Bounded Authority when Authority + mandatory exceeds budget, but out[0] + mandatory fits
-    big_auth_packet = dict(small_packet)
-    big_auth_packet["status_ready"] = [
-        {"spec": f"9{i:02d}", "name": f"SYNTH-{i:02d}", "deps_merged": True, "deps": []}
-        for i in range(80)
-    ]
-    bounded_auth = devctx.render(big_auth_packet, budget=3_500)
-    assert len(bounded_auth) <= 3_500
-    assert bounded_auth.index("## Last cycle handoff") < bounded_auth.index("## Live rules")
-    assert bounded_auth.index("## Live rules") < bounded_auth.index("## Open tasks")
-    assert bounded_auth.index("## Open tasks") < bounded_auth.index("## New since last cycle")
-    assert "Zero-rule handoff note" in bounded_auth
-    assert "other sections truncated at 3500 chars" in bounded_auth
-
-    # Now add 110 lanes so Open tasks alone exceeds DEFAULT_BUDGET_CHARS with 0 rules & 0 pending directives
+    # Now add 110 lanes
     for idx in range(1, 111):
         commitments.add_requirement(
             control,
@@ -1460,15 +1426,12 @@ def test_regression_req_7ed542cb_zero_rules_open_tasks_overflow_and_bounded_tail
     )
 
     overflow_packet = devctx.build_packet(env, fetch=True)
-    overflow_rendered = devctx.render(overflow_packet)
+    overflow_rendered, overflow_files = devctx.packet_parts(overflow_packet)
     assert overflow_rendered.index("## Last cycle handoff") < overflow_rendered.index("## Live rules")
     assert overflow_rendered.index("## Live rules") < overflow_rendered.index("## Open tasks")
     assert overflow_rendered.index("## Open tasks") < overflow_rendered.index("## New since last cycle")
     assert "## Unintaken directives (pending intake)" not in overflow_rendered
     assert "Zero-rule handoff note" in overflow_rendered
-    assert "lane-001 #1" in overflow_rendered
-    assert "lane-110 #1" in overflow_rendered
+    assert all(f"lane-{idx:03d} #1" in overflow_files["open-tasks.md"] for idx in range(1, 111))
     assert new_after["id"] in overflow_rendered
-    assert "other sections omitted, mandatory sections exceed 12000 chars" in overflow_rendered
-    assert "all live rules preserved" in overflow_rendered
-    assert "all pending directive IDs preserved" not in overflow_rendered
+    assert "0 live rules, 112 open tasks" in overflow_rendered.splitlines()[-1]

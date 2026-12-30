@@ -110,8 +110,8 @@ def test_open_specs_carry_a_plain_maintainer_sentence(tmp_path: Path) -> None:
         "| 107 | planned | — | NOFILE | — | no spec file yet |",
     ))
     problems = css.purpose_problems(rows, tmp_path)
-    assert [p.split(":")[0] for p in problems] == ["spec 101", "spec 102", "spec 103", "spec 104", "spec 106"]
-    assert "missing" in problems[0] and "longer than 160" in problems[3]
+    assert [p.split(":")[0] for p in problems] == ["spec 101", "spec 102", "spec 103", "spec 106"]  # 104: a long sentence is fine
+    assert "missing" in problems[0]
 
 
 def test_every_open_spec_on_this_branch_has_its_sentence() -> None:

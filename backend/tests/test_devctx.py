@@ -437,14 +437,20 @@ def test_squash_merged_worktree_is_recognised(world) -> None:
     assert trees["wt"]["merged"] and trees["wt"]["merged_pr"] == 5
 
 
-def test_packet_is_bounded_and_json_serialisable(world) -> None:
+def test_packet_leaves_nothing_out_and_is_json_serialisable(world) -> None:
     env = world["env"]
     for index in range(80):
         note(env, "finding", f"finding {index} " + "detail " * 40)
     packet = devctx.build_packet(env, fetch=True)
     json.dumps(packet)
-    rendered = devctx.render(packet, budget=4_000)
-    assert len(rendered) <= 4_000 and "older findings" in devctx.render(packet)
+    text, files = devctx.packet_parts(packet)
+    assert "- 80 entries, all in recovery/findings.md" in text
+    assert all(f"finding {index} " + ("detail " * 40).strip() in files["findings.md"] for index in range(80))
+    printed = devctx.deliver(env, packet)
+    assert printed.startswith("COMPLETE PACKET:") and printed.splitlines()[-1].startswith(devctx.PACKET_END)
+    folder = env.control / devctx.PARTS_DIR
+    assert (folder / "packet.md").read_text(encoding="utf-8") == text + "\n"
+    assert (folder / "findings.md").read_text(encoding="utf-8").rstrip().endswith("END OF FILE: 80 entries.")
 
 
 def test_unrefreshed_remote_refs_never_yield_a_definitive_verdict(world) -> None:

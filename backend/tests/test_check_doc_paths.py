@@ -67,10 +67,8 @@ def test_words_inside_a_backticked_command_are_checked(tmp_path: Path) -> None:
     assert cdp.check(tmp_path, DOCS) == ["AGENTS.md:1: `scripts/gone.py` does not exist"]
 
 
-def test_agents_md_word_budget(tmp_path: Path) -> None:
-    make_repo(tmp_path, **{"AGENTS.md": "word " * 1051})
-    assert cdp.check(tmp_path, DOCS) == ["AGENTS.md: 1051 words, limit is 1050"]
-    make_repo(tmp_path, **{"AGENTS.md": "word " * 1050})
+def test_a_long_document_is_not_an_error(tmp_path: Path) -> None:
+    make_repo(tmp_path, **{"AGENTS.md": "word " * 50_000})
     assert cdp.check(tmp_path, DOCS) == []
 
 
