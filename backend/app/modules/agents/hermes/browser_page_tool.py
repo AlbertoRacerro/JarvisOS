@@ -937,8 +937,10 @@ def execute_browser_page_read(
             return {"error": "egress_blocked_private_content", "status": "error"}
         if check_sensitivity_floor(variant) in {"S2", "S3", "S4"} or check_sensitivity_floor(norm_variant) in {"S2", "S3", "S4"}:
             return {"error": "egress_blocked_private_content", "status": "error"}
-        if packs.mentions_pack_term(variant) or packs.mentions_pack_term(norm_variant):
-            return {"error": "egress_blocked_private_content", "status": "error"}
+        if named := packs.pack_terms_in(variant) or packs.pack_terms_in(norm_variant):
+            return {"error": "egress_blocked_private_content", "status": "error", "reason_code": "address_names_the_project",
+                    "message": f"The address holds {', '.join(repr(word) for word in named[:3])}, which belong to the project "
+                               "and may not leave this computer. Take them out of the address."}
         if blocked_tokens:
             for tok in blocked_tokens:
                 if tok and (tok in variant or tok in norm_variant):

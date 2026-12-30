@@ -1548,8 +1548,8 @@ def dispatch_tool(
     if grant is not None and grant.capability_id != call.capability_id and {
             grant.capability_id, call.capability_id} <= process_tools:
         # Tell the agent which grant it confused so it can retry; the grant still authorizes nothing else.
-        error = "use_process_act_grant_id" if call.capability_id == "jarvis.process_act" \
-            else "use_process_read_grant_id"
+        error = "use_process_act" if call.capability_id == "jarvis.process_act" \
+            else "use_process_read"
     if (grant is not None and grant.capability_id == call.capability_id and error == "capability_denied"
             and grant.revoked_at is None and now >= grant.expires_at):
         error = "grant_expired"

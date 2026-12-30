@@ -288,17 +288,15 @@ def test_clean_html_text_extraction() -> None:
 
 
 def test_a_long_page_is_read_on_from_where_it_stopped() -> None:
-    """One reading is bounded; `next_start` gives the rest."""
+    """A page reaches the model whole: no length cut, no continuation."""
     long_body = "<p>" + ("Kinetics analysis data block. " * 2_000) + "</p>"
     sample_html = f"<html><head><title>Large Page</title></head><body>{long_body}</body></html>"
 
     runner = _make_html_runner(sample_html)
     res = execute_browser_page_read("https://example.com/large", runner=runner, dns_resolver=_public_dns)
     assert res["status"] == "succeeded"
-    assert len(res["text"]) == res["next_start"] == 40_000
-    rest = execute_browser_page_read("https://example.com/large", start=res["next_start"], runner=runner, dns_resolver=_public_dns)
-    assert rest["truncated"] is False and "next_start" not in rest
-    assert (res["text"] + rest["text"]).count("Kinetics analysis data block.") == 2_000
+    assert res["truncated"] is False and "next_start" not in res
+    assert res["text"].count("Kinetics analysis data block.") == 2_000
 
 
 def test_search_term_windowing() -> None:

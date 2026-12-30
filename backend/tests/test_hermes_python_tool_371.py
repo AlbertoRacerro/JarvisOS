@@ -129,9 +129,9 @@ def test_nothing_printed_error_and_limit_text(monkeypatch: pytest.MonkeyPatch, w
     assert "stopped after 12 seconds of computing" in _call(workspace_id, {"code": "x"})[0].result["text"]
 
 
-def test_output_is_capped_and_carries_no_host_path(monkeypatch: pytest.MonkeyPatch, workspace_id: str) -> None:
+def test_output_arrives_whole_and_carries_no_host_path(monkeypatch: pytest.MonkeyPatch, workspace_id: str) -> None:
     _install(monkeypatch, _record(stdout="9" * 20_000))
-    assert len(_call(workspace_id, {"code": "print(1)"})[0].result["text"]) == calc_run_tool.MAX_TEXT_CHARS
+    assert len(_call(workspace_id, {"code": "print(1)"})[0].result["text"]) == 20_000
     venv = str(Path(os.sys.prefix).resolve())
     leak = (f'File "{venv}/lib/python3/site-packages/x.py", line 1\n'
             'File "/home/example/private/a.py"\nFile "/usr/lib/example.py"\nBoom')
@@ -161,7 +161,7 @@ def test_scrub_applies_to_stdout_and_stderr_before_output_cap() -> None:
     record = _record("error", stdout="velocity = 2 /s\n" + "7" * 20_000 + " /tmp/private/result.py",
                      stderr="pressure 3 kg /m^3\nfile:///tmp/private/error.txt")
     text = calc_run_tool._result_text(record)
-    assert len(text) == calc_run_tool.MAX_TEXT_CHARS
+    assert len(text) > 20_000
     assert text.startswith("velocity = 2 /s\n")
     assert text.endswith("[stderr]\npressure 3 kg /m^3\n<path>")
     assert "/tmp/private" not in text and "file://" not in text
@@ -170,10 +170,10 @@ def test_scrub_applies_to_stdout_and_stderr_before_output_cap() -> None:
 def test_output_cap_preserves_error_and_limit(monkeypatch: pytest.MonkeyPatch, workspace_id: str) -> None:
     _install(monkeypatch, _record("error", stdout="x" * 20_000, stderr="final error"))
     text = _call(workspace_id, {"code": "print(1)"})[0].result["text"]
-    assert len(text) == calc_run_tool.MAX_TEXT_CHARS and text.endswith("[stderr]\nfinal error")
+    assert len(text) > 20_000 and text.endswith("[stderr]\nfinal error")
     _install(monkeypatch, _record("timeout", stdout="x" * 20_000, limit="wall_seconds", limit_value=15))
     text = _call(workspace_id, {"code": "print(1)"})[0].result["text"]
-    assert len(text) == calc_run_tool.MAX_TEXT_CHARS and text.endswith("or run it with jarvis_shell, which can run longer.]")
+    assert len(text) > 20_000 and text.endswith("or run it with jarvis_shell, which can run longer.]")
 
 
 @pytest.mark.parametrize("classification", ["disabled", "unavailable"])

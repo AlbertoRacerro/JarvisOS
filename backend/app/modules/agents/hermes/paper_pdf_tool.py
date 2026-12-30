@@ -45,7 +45,7 @@ MAX_PDF_BYTES = 12 * 1024 * 1024  # 12 MB
 MAX_DOWNLOAD_SECONDS = 60.0  # the whole file, however slowly it comes
 MAX_DOI_CHARS = 160
 MAX_SEARCH_TERM_CHARS = 200
-DEFAULT_PAGES = "1-9"
+DEFAULT_PAGES = None  # the whole paper unless the model asks for pages
 MAX_REDIRECTS = 3
 
 DOI_RE = re.compile(r"^10\.\d{4,9}/[^\s<>'\"{}|\\^`]+$")
@@ -303,7 +303,7 @@ def validate_doi(doi: str) -> bool:
 def parse_pages_range(pages_spec: str | None) -> tuple[int, int] | None:
     """Parse pages string (e.g. '1-4' or '3') ensuring 1-based, and start<=end."""
     if not pages_spec:
-        return (1, 9)
+        return (1, 100_000)
     spec = pages_spec.strip()
     if "-" in spec:
         parts = spec.split("-", 1)

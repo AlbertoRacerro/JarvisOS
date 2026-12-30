@@ -926,23 +926,17 @@ def test_ac8_records_read_bounds_and_ordering(workspace_id: str) -> None:
     )
     assert res.status == "succeeded"
     body = res.result
-    assert "truncated" in body["notice"].lower()
-    assert body["roadmap_items"]["total"] == 55
-    assert body["roadmap_items"]["truncated"] is True
-    assert len(body["roadmap_items"]["items"]) == 50
+    assert "all matching records" in body["notice"].lower()
+    assert body["roadmap_items"]["total"] == 55 and len(body["roadmap_items"]["items"]) == 55
     assert all(item["status"] not in {"Done", "Cancelled"} for item in body["roadmap_items"]["items"])
     # Earliest must_finish_before comes first
-    dates = [item["must_finish_before"] for item in body["roadmap_items"]["items"] if item["must_finish_before"]]
+    dates = [item["must_finish_before"] for item in body["roadmap_items"]["items"] if item.get("must_finish_before")]
     assert dates == sorted(dates)
 
-    assert body["reminders"]["total"] == 55
-    assert body["reminders"]["truncated"] is True
-    assert len(body["reminders"]["items"]) == 50
+    assert body["reminders"]["total"] == 55 and len(body["reminders"]["items"]) == 55
     assert all(r["id"] not in {"rem-past", "rem-far"} for r in body["reminders"]["items"])
 
-    assert body["decisions"]["total"] == 105
-    assert body["decisions"]["truncated"] is True
-    assert len(body["decisions"]["items"]) == 100
+    assert body["decisions"]["total"] == 105 and len(body["decisions"]["items"]) == 105
     assert all(d["id"] != "dec-retired" for d in body["decisions"]["items"])
     assert body["decisions"]["items"][0]["id"] == "dec-104"
 

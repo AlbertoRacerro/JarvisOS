@@ -126,12 +126,8 @@ def test_auto_mode_returns_untrusted_preview_and_read_tool_respects_workspace(
     assert sent.status == "succeeded" and sent.result is not None
     assert sent.result["status"] == "answered"
     answer = sent.result["answer"]
-    assert answer["untrusted_data"] is True and answer["truncated"] is True and len(answer["text"]) == 6000
+    assert answer["untrusted_data"] is True and "truncated" not in answer and answer["text"] == long_answer
     cid = sent.result["consult_id"]
-
-    chunk = dispatch_tool(_call("jarvis.consult_read", {"id": cid, "offset": 6000}), live_grants={})
-    assert chunk.status == "succeeded" and chunk.result is not None
-    assert chunk.result["status"] == "ok" and chunk.result["text"] == "A" * 500 and chunk.result["next_offset"] is None
 
     other_ws = dispatch_tool(_call("jarvis.consult_read", {"id": cid, "offset": 0}, workspace_id="ws-other"),
                              live_grants={})

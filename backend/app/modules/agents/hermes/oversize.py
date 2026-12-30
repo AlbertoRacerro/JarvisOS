@@ -27,8 +27,12 @@ def keep_whole(text: str, limit: int, *, middle: bool = False) -> str:
         where = f"Whole text, {len(text)} characters: {path} (search it with jarvis_shell grep, or open it in parts with jarvis_consult_read, id = {name})."
     except OSError:
         where = "The whole text could not be saved to a file."
-    shown = text[:limit * 2 // 3] if middle else text[:limit]
-    tail = text[-(limit // 3):] if middle and limit >= 3 else ""
-    missing = len(text) - len(shown) - len(tail)
-    notice = f"{TRIMMED_MARKER} {missing} of {len(text)} characters are not shown: they do not fit the model's window. {where}"
-    return f"{shown}{notice}\n{tail}" if tail else f"{shown}{notice}"
+    def build(keep: int) -> str:
+        head = text[:keep * 2 // 3] if middle else text[:keep]
+        tail = text[-(keep // 3):] if middle and keep >= 3 else ""
+        note = (f"{TRIMMED_MARKER} {len(text) - len(head) - len(tail)} of {len(text)} characters are not shown: "
+                f"they do not fit the model's window. {where}")
+        return f"{head}{note}\n{tail}" if tail else f"{head}{note}"
+
+    result = build(limit)
+    return build(max(0, limit - (len(result) - limit))) if len(result) > limit else result
