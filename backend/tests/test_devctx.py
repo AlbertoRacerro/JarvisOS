@@ -536,3 +536,12 @@ def test_a_claim_held_now_is_in_the_packet_itself(world) -> None:
     note(env, "note", "a later handoff")
     text, files = devctx.packet_parts(devctx.build_packet(env, fetch=True))
     assert "[CURRENT]" in text and "Working on the pump screen" in text and "Working on the pump screen" in files["claims.md"]
+
+
+def test_a_new_directive_reaches_the_rules_copies_before_anyone_turns_it_into_rules(world) -> None:
+    env, copy = world["env"], world["env"].control / "copy.md"
+    (env.control / "commitments").mkdir(exist_ok=True)
+    (env.control / "commitments/rules-copies.txt").write_text(f"{copy}\n", encoding="utf-8")
+    entry = devctx.record_directive(env, "From now on the pump screen shows the head.", source="chat", supersedes=None)
+    text = copy.read_text(encoding="utf-8")
+    assert "not yet turned into rules or tasks: 1" in text and entry["id"] in text and "From now on the pump screen" in text
