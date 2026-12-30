@@ -31,6 +31,8 @@ FLUID_NAMES = {"water": "Water", "acqua": "Water", "air": "Air", "aria": "Air", 
                "azoto": "Nitrogen", "oxygen": "Oxygen", "ossigeno": "Oxygen", "co2": "CO2", "toluene": "Toluene",
                "propane": "Propane", "helium": "Helium", "hydrogen": "Hydrogen", "acetone": "Acetone"}
 STANDARD_PRESSURE = 101325.0
+DEFINITIONS = {"Re": "rho u D/mu", "Pr": "cp mu/k", "Gz": "(D/L) Re Pr", "L_D": "L/D", "mu_ratio": "mu/mu_w",
+               "De": "Re sqrt(D/Dc)"}
 
 
 @dataclass
@@ -131,6 +133,6 @@ def resolve(known: dict[str, Any] | None) -> Resolution:  # noqa: C901 - one lin
         if "Re" in v and "Di_Dc" in v:
             v.setdefault("De", v["Re"] * math.sqrt(v["Di_Dc"]))
     for symbol in ("Re", "Pr", "Gz", "L_D", "mu_ratio", "De"):
-        if symbol in v and symbol not in (known or {}) and f"{symbol} worked out" not in out.notes:
-            out.notes.append(f"{symbol} worked out = {v[symbol]:.4g}")
+        if symbol in v and symbol not in (known or {}) and not any(note.startswith(f"{symbol} worked out") for note in out.notes):
+            out.notes.append(f"{symbol} worked out = {v[symbol]:.4g} ({DEFINITIONS[symbol]})")
     return out

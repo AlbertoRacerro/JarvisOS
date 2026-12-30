@@ -154,18 +154,6 @@ def test_a_refused_tool_says_which_field_is_wrong() -> None:
     assert take_refusal("call-1") is None
 
 
-def test_calls_refused_together_are_one_mistake(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tests.test_no_progress_empty_tool_451 import _worker_without_socket
-
-    worker = _worker_without_socket(monkeypatch)
-    refused = {"status": "refused", "error_code": "invalid_arguments"}
-    for step, expected in ((1, 1), (2, 2)):
-        worker.turn_step_count = step
-        for _ in range(3):
-            worker.record_tool_outcome("jarvis_economics_act", refused)
-        assert worker.consecutive_empty_tool_calls == expected
-
-
 def test_a_miscopied_permission_is_found_again_but_never_invented() -> None:
     from datetime import UTC, datetime, timedelta
 

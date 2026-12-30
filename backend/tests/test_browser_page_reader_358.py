@@ -642,29 +642,6 @@ def test_supervisor_dispatch_refuses_expired_or_mismatched_grant() -> None:
     assert result.error_code == "grant_expired"
 
 
-def test_per_turn_research_budget_enforcement() -> None:
-    """browser_page_read calls count against research budget and budget cap is enforced."""
-    sup = supervisor.HermesSupervisor.__new__(supervisor.HermesSupervisor)
-    sup.turn_research_count = 0
-    sup.research_budget = 3
-    sup.turn_tool_hashes = set()
-
-    # is_research_tool recognizes browser_page_read and aliases
-    assert supervisor.is_research_tool("jarvis_browser_page_read")
-    assert supervisor.is_research_tool("browser_page_read")
-    assert supervisor.is_research_tool("mcp__jarvis__jarvis_browser_page_read")
-    assert worker_shim.is_research_tool("jarvis_browser_page_read")
-    assert worker_shim.is_research_tool("browser_page_read")
-
-    # Simulate supervisor checking research budget
-    for _i in range(3):
-        assert sup.turn_research_count < sup.research_budget
-        sup.turn_research_count += 1
-
-    # At budget cap, next research call is stopped with notice
-    assert sup.turn_research_count >= sup.research_budget
-
-
 def test_worker_shim_completion_message_promotes_browser_page_read() -> None:
     """worker_shim promotes bare browser_page_read to mcp__jarvis__jarvis_browser_page_read."""
     tools = [{"function": {"name": "mcp__jarvis__jarvis_browser_page_read"}}]

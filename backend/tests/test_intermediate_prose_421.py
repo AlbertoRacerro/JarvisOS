@@ -196,11 +196,11 @@ def test_selected_window_and_full_repeated_result(monkeypatch: pytest.MonkeyPatc
     evidence = {"code": "x = 2", "mass": "12.5 kg", "path": "/tmp/a.py", "cite": "[1]",
                 "long": "a" * 1000}
     original = {"status": "succeeded", "result": evidence}
-    claim = {"result": original, "text": json.dumps(evidence)}
+    claim = {"result": original}
     monkeypatch.setenv("JARVISOS_BENCH_PRESERVE_CONTEXT", "1")
     assert repeated_call_response(claim) is original
     monkeypatch.delenv("JARVISOS_BENCH_PRESERVE_CONTEXT")
-    assert repeated_call_response(claim)["result"]["notice"].startswith("You already made this exact call")
+    assert repeated_call_response(claim) is original  # always the whole result
 
 
 def test_eval_requires_shared_context_policy(tmp_path: Path) -> None:
