@@ -2194,7 +2194,7 @@ def test_temporary_pool_liveness_follows_the_free_list(monkeypatch: pytest.Monke
     assert [e["name"] for e in entries] == ["a"] and "expires_at" not in entries[0]  # no hand-written expiry
     _fresh_lists(tmp_path, ["other:free"], now)
     assert wr.temp_pool_read(entries[0], now, opener=_refuse).reason == "not_listed"
-    _fresh_lists(tmp_path, ["a:free"], now - timedelta(hours=2))
+    _fresh_lists(tmp_path, ["a:free"], now - timedelta(days=2))  # list and proof both stale (a proof lasts 24 h)
     assert wr.temp_pool_read(entries[0], now, opener=_refuse).reason == "list_unreadable"
     seen: list[tuple[str, dict[str, str]]] = []
 

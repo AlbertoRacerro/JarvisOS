@@ -69,8 +69,24 @@ def test_refresh_scores_matches_unique_suffix_and_rejects_ambiguous() -> None:
 
     assert monitor.refresh_scores(pool, models, NOW, fetch) is True
     assert urls == [monitor.AA_LEADERBOARD]
-    assert pool["scores"]["luna"] == 24
+    assert pool["reference_score"] == 24
+    assert "luna" in pool["scores_source"]["unlisted_workers"]  # the page has no Luna at the effort the worker runs
     assert pool["catalog_scores"] == {"opencode/hy4-flash:free": 34}
+
+
+def test_workers_are_scored_at_the_effort_they_run_and_unlisted_ones_are_reported() -> None:
+    def variant(slug: str, label: str, value: str) -> str:
+        return _record(slug, deprecated=False, value=value).replace('\\"name\\":\\"Model\\",\\"shortName', f'\\"name\\":\\"M ({label})\\",\\"shortName')
+
+    page = _page(variant("gpt-6-luna", "Max", "24.38"), variant("gpt-6-luna", "Medium", "16.27"),
+                 variant("gemini-helium", "Low", "25.1"), variant("gemini-helium", "High", "50.07"),
+                 variant("gemini-helium", "Xhigh", "55.31"), variant("claude-sonnet-5-6", "High, Default Fallback", "54.2"))
+    pool: dict[str, Any] = {"reference": "luna", "reference_aa": "gpt-6-luna", "scores": {"haiku": 34}}
+    assert monitor.refresh_scores(pool, set(), NOW, lambda _url: page) is True
+    assert pool["reference_score"] == 24
+    assert pool["scores"]["luna"] == 16 and pool["scores"]["helium-low"] == 25 and pool["scores"]["helium-high"] == 50
+    assert pool["scores"]["sonnet"] == 54 and "helium-medium" in pool["scores_source"]["unlisted_workers"]
+    assert "haiku" not in pool["scores"] and "haiku" in pool["scores_source"]["unlisted_workers"]  # stays out, reported
 
 
 def test_refresh_scores_leaves_pool_untouched_when_fetch_fails() -> None:

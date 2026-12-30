@@ -182,7 +182,7 @@ def test_scores_come_from_the_leaderboard_read_now_and_unscored_models_are_not_a
 
     monitor.check(control_dir=control, now=NOW, opener=opener, aa_fetch=lambda _url: AA_PAGE)
     after = read(target)
-    assert after["scores"]["luna"] == 24
+    assert after["reference_score"] == 24  # the bar is the reference at its highest variant
     assert after["catalog_scores"] == {"muse-ember-1.1-free": 37}
     assert after["scores_source"]["read_at"] == "2026-11-24T12:00:00Z"
     auto = [p for p in after["pools"] if p.get("auto_managed")]
@@ -303,3 +303,53 @@ def test_configured_source_must_use_free_suffix(tmp_path: Path) -> None:
 
     monitor.check(control_dir=control, now=NOW, opener=lists)
     assert not any("example.invalid" in url for url in urls)
+
+
+def test_delisted_free_model_alerts_once_and_leaves_routing(tmp_path: Path) -> None:
+    """The alert for a model that disappears is sent once, and the auto pool goes with it."""
+    control, target = fixture(tmp_path)
+    document = read(target)
+    document["pools"].append({"name": "gone", "model": "strong:free", "source_id": "openrouter_public",
+                              "auto_managed": True, "index_score": 42})
+    target.write_text(json.dumps(document), encoding="utf-8")
+    (tmp_path / "free-model-monitor-state.json").write_text(
+        json.dumps({"alert_hits": {"openrouter_public": ["strong:free"]}}), encoding="utf-8")
+    alerts: list[str] = []
+
+    def nothing_listed(url: str, *_: Any) -> dict[str, Any]:
+        return {"data": []}
+
+    for day in range(3):
+        monitor.check(control_dir=control, now=NOW + timedelta(days=day), opener=nothing_listed,
+                      notify_fn=lambda _kind, message: alerts.append(message))
+    assert alerts == ["Il modello gratuito strong:free su OpenRouter non è più disponibile."]
+    assert not any(p.get("auto_managed") for p in read(target)["pools"])
+
+
+def test_a_new_strong_openrouter_free_model_enters_by_itself(tmp_path: Path) -> None:
+    """Nothing on OpenRouter clears the bar at first; the day a strong :free model is listed, a pool appears with no edit."""
+    control, target = fixture(tmp_path)
+    document = read(target)
+    document.update({"reference": "luna", "reference_aa": "gpt-6-luna", "scores": {}, "catalog_scores": {}})
+    target.write_text(json.dumps(document), encoding="utf-8")
+    strong = (AA_PAGE.rstrip() + ',{\\"id\\":\\"s\\",\\"release\\":{\\"slug\\":\\"newco-strong-x\\",\\"name\\":\\"S\\"},'
+              '\\"name\\":\\"Strong X (High)\\",\\"shortName\\":\\"x\\",\\"suffix\\":\\"High\\",\\"deprecated\\":false,'
+              '\\"intelligenceIndex\\":52.0,\\"scores\\":{}}')
+    weak = (AA_PAGE.rstrip() + ',{\\"id\\":\\"w\\",\\"release\\":{\\"slug\\":\\"newco-weak-y\\",\\"name\\":\\"W\\"},'
+            '\\"name\\":\\"Weak Y (High)\\",\\"shortName\\":\\"x\\",\\"suffix\\":\\"High\\",\\"deprecated\\":false,'
+            '\\"intelligenceIndex\\":9.0,\\"scores\\":{}}')
+
+    def listing(*ids: str) -> Any:
+        def opener(url: str, *_: Any) -> dict[str, Any]:
+            if url == monitor.OPENROUTER:
+                return {"data": [{"id": i, "pricing": {"prompt": "0", "completion": "0"}} for i in ids]}
+            return {"data": []}
+        return opener
+
+    monitor.check(control_dir=control, now=NOW, opener=listing("newco/weak-y:free"), aa_fetch=lambda _u: weak)
+    assert not any(p.get("auto_managed") for p in read(target)["pools"])
+    monitor.check(control_dir=control, now=NOW + timedelta(days=1),
+                  opener=listing("newco/weak-y:free", "newco/strong-x:free"), aa_fetch=lambda _u: strong)
+    auto = [p for p in read(target)["pools"] if p.get("auto_managed")]
+    assert [p["model"] for p in auto] == ["newco/strong-x:free"] and auto[0]["index_score"] == 52
+    assert auto[0]["free_list"] == "openrouter_public"

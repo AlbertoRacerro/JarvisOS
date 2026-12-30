@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
-import urllib.request
 import json
 import os
 import re
 import sys
 import tempfile
+import urllib.request
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -19,6 +19,10 @@ from typing import Any
 OPENROUTER = "https://openrouter.ai/api/v1/models"
 ZEN = "https://opencode.ai/zen/v1/models"
 AA_LEADERBOARD = "https://artificialanalysis.ai/leaderboards/models"  # public page, robots.txt allows all agents
+# Idle time on the socket, not total time: urllib applies it to every blocking read, so a transfer that keeps moving may
+# take as long as it needs, while a server that accepts the connection and goes silent is dropped after this long. The
+# monitor runs inline in the supervisor's owner loop, which must not freeze on a dead connection.
+AA_IDLE_SECONDS = 60
 DEFAULT_WATCHLIST = ("glm-5.4", "glm5.4")
 SAFE_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,150}\Z")
 SAFE_PROVIDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,80}\Z")
@@ -163,25 +167,34 @@ def _sources(config: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 _AA_RECORD = re.compile(
-    r'"release":\{"slug":"([^"]+)","name":"[^"]*"\},"name":"[^"]*","shortName":"[^"]*","suffix":(?:"[^"]*"|null),'
+    r'"release":\{"slug":"([^"]+)","name":"[^"]*"\},"name":"([^"]*)","shortName":"[^"]*","suffix":(?:"[^"]*"|null),'
     r'"deprecated":(true|false)[^{}]*?"intelligenceIndex":([0-9.]+|null)')
 
 
-def _http_get_text(url: str, headers: dict[str, str], timeout: float | None) -> str:
+def _http_get_text(url: str, headers: dict[str, str], timeout: float) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "jarvisos-worker-routing/1", **headers})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(request, timeout=timeout) as response:
         return response.read().decode("utf-8", errors="replace")
 
 
-def parse_aa_leaderboard(page: str) -> dict[str, float]:
-    """release slug -> its highest Intelligence Index among current variants; releases with no index are absent."""
-    best: dict[str, float] = {}
-    for slug, deprecated, value in _AA_RECORD.findall(page.replace('\\"', '"')):
+def parse_aa_variants(page: str) -> dict[str, dict[str, float]]:
+    """release slug -> {variant (lower case, first word group before a comma): Intelligence Index} for current variants
+    that have a number."""
+    found: dict[str, dict[str, float]] = {}
+    for match in _AA_RECORD.finditer(page.replace('\\"', '"')):
+        slug, name, deprecated, value = match.group(1), match.group(2), match.group(3), match.group(4)
         if deprecated == "true" or value == "null":
             continue
-        best[slug] = max(best.get(slug, 0.0), float(value))
-    return best
+        label = re.search(r"\(([^)]*)\)\s*$", name)
+        variant = label.group(1).split(",")[0].strip().lower() if label else ""
+        found.setdefault(slug, {})[variant] = max(found.get(slug, {}).get(variant, 0.0), float(value))
+    return found
+
+
+def parse_aa_leaderboard(page: str) -> dict[str, float]:
+    """release slug -> its highest Intelligence Index among current variants; releases with no index are absent."""
+    return {slug: max(variants.values()) for slug, variants in parse_aa_variants(page).items()}
 
 
 def aa_slug(model: str) -> str:
@@ -195,19 +208,32 @@ def aa_slug(model: str) -> str:
 
 def refresh_scores(pool: dict[str, Any], models: set[str], moment: datetime,
                    fetch: Callable[[str], str] | None = None) -> bool:
-    """Read the leaderboard now and rewrite the reference score and every listed model's score from it, so both are
-    read at the same time. A model the leaderboard does not score carries no score and is never admitted.
+    """Read the leaderboard now and rewrite, from that one reading: the admission bar (`reference_score`, the reference's
+    highest variant), the index of every worker in WORKER_INDEX the page scores (`scores`, at the effort the worker runs),
+    and every listed free model's score (`catalog_scores`). A model or worker the page does not score carries no score
+    and is never admitted; workers left out are named in `scores_source.unlisted_workers`.
     False (nothing touched) when the page cannot be read."""
     reference_slug, reference = pool.get("reference_aa"), pool.get("reference")
     if not isinstance(reference_slug, str) or not isinstance(reference, str):
         return False  # nothing to compare against: no reading is made
     try:
-        scores = parse_aa_leaderboard((fetch or (lambda url: _http_get_text(url, {}, None)))(AA_LEADERBOARD))
+        variants = parse_aa_variants((fetch or (lambda url: _http_get_text(url, {}, AA_IDLE_SECONDS)))(AA_LEADERBOARD))
     except Exception:  # noqa: BLE001 - an unreadable page keeps the last reading
         return False
+    scores = {slug: max(values.values()) for slug, values in variants.items()}
     if not scores or reference_slug not in scores:
         return False
-    pool.setdefault("scores", {})[reference] = round(scores[reference_slug])
+    pool["reference_score"] = round(scores[reference_slug])
+    worker_index = getattr(_routing(), "WORKER_INDEX", {})
+    worker_scores: dict[str, int] = {}
+    unlisted: list[str] = []
+    for key, (slug, variant) in worker_index.items():
+        value = variants.get(slug, {}).get(variant)
+        if value is None:
+            unlisted.append(key)
+        else:
+            worker_scores[key] = round(value)
+    pool["scores"] = {**{k: v for k, v in (pool.get("scores") or {}).items() if k not in worker_index}, **worker_scores}
     catalog: dict[str, int] = {}
     for model in sorted(models):
         slug = aa_slug(model)
@@ -217,8 +243,10 @@ def refresh_scores(pool: dict[str, Any], models: set[str], moment: datetime,
             catalog[model] = round(scores[found[0]])
     pool["catalog_scores"] = catalog
     pool["scores_source"] = {"read_at": moment.strftime("%Y-%m-%dT%H:%M:%SZ"), "url": AA_LEADERBOARD,
-                             "intelligence": "Artificial Analysis Intelligence Index, highest current variant of "
-                                             "each release; reference " + reference_slug}
+                             "intelligence": "Artificial Analysis Intelligence Index; free models at their highest "
+                                             "current variant, workers at the effort they run (WORKER_INDEX); "
+                                             "reference " + reference_slug,
+                             "unlisted_workers": unlisted}
     return True
 
 
@@ -261,6 +289,9 @@ def _routable(entry: dict[str, Any]) -> bool:
 
 
 def _reference(pool: dict[str, Any]) -> int | None:
+    bar = pool.get("reference_score")
+    if isinstance(bar, int) and not isinstance(bar, bool):
+        return bar
     scores, name = pool.get("scores"), pool.get("reference")
     value = scores.get(name) if isinstance(scores, dict) and isinstance(name, str) else None
     return value if isinstance(value, int) and not isinstance(value, bool) else None
