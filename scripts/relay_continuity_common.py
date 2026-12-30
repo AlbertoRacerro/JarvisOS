@@ -35,7 +35,8 @@ AGENTS = ("claude", "neon", "argon", "agy_opus", "codex", "hydrogen")
 PREFERRED_AGENTS = ("claude", "neon", "argon", "agy_opus")
 NATIVE_AGENTS = ("neon", "argon", "agy_opus", "hydrogen")
 PREFERRED = "claude"
-SPECIALIST_PREFERRED_AGENTS = ("codex", *PREFERRED_AGENTS)  # spec 486: roadmap missions start on Codex/Astra
+# Spec 486: roadmap missions start on Codex. Claude comes last: its quota is shared with the maintainer (rule of 2026-12-28).
+SPECIALIST_PREFERRED_AGENTS = ("codex", *(a for a in PREFERRED_AGENTS if a != "claude"), "claude")
 CATALOG_DETAIL = "catalog:"  # spec 486: a launch refused by the account catalog, before any turn
 OUTCOMES = ("success", "quota", "spend_limit", "transient", "auth", "model_invalid", "crash", "unknown")
 FAILURES = tuple(o for o in OUTCOMES if o != "success")
