@@ -56,7 +56,12 @@ from app.modules.bluecad.cfd_pipe.residuals import (
 )
 from app.modules.bluecad.cfd_pipe.snappy_execution import FINAL_TIME, POLYMESH_FILES
 from app.modules.bluecad.cfd_pipe.snappy_settings import ENCLOSURE_ONLY_ROLES, PATCH_ROLES
-from app.modules.bluecad.cfd_pipe.solver_execution import PARALLEL_TOOLS, STOP_WINDOW, mpi_solver_args
+from app.modules.bluecad.cfd_pipe.solver_execution import (
+    PARALLEL_TOOLS,
+    STOP_WINDOW,
+    drop_processor_copies,
+    mpi_solver_args,
+)
 from app.modules.bluecad.cfd_pipe.streamline_case import VelocityError, velocity_record
 from app.modules.bluecad.registry import ToolRegistryError, resolve_tool, run_tool
 
@@ -1900,6 +1905,7 @@ def execute_generic_flow(
                 patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
                 files=files, iterations=rows, coverage=coverage,
             )
+        drop_processor_copies(case_dir)
 
         if resolved_postprocess.values["surfaces_enabled"] and _latest_time_dir(case_dir, allow_zero=False) is not None:
             sim_type_str = str(v.get("simulationType", "RAS"))

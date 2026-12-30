@@ -28,7 +28,7 @@ from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
 from app.modules.bluecad.cfd_pipe.mesh_reading import cell_geometry, face_geometry
 from app.modules.bluecad.cfd_pipe.residuals import IterationResiduals
 from app.modules.bluecad.cfd_pipe.snappy_execution import POLYMESH_FILES
-from app.modules.bluecad.cfd_pipe.solver_execution import PARALLEL_TOOLS, mpi_solver_args
+from app.modules.bluecad.cfd_pipe.solver_execution import PARALLEL_TOOLS, drop_processor_copies, mpi_solver_args
 from app.modules.bluecad.registry import ToolRegistryError, resolve_tool, run_tool
 
 
@@ -947,6 +947,7 @@ def execute_euler_euler(
             if reason := failure(res, "openfoam_reconstructpar"):
                 return refused(reason, **{**common, "tool_runs": tuple(tool_runs), "limit": res.limit,
                                           "iterations": rows})
+            drop_processor_copies(case_dir)
         res, _ = run_step("openfoam_postprocess", ["-case", str(case_dir), "-dict", "system/postProcessDict",
             "-fields", "(alpha.air alpha.water U.water p_rgh phi.air phi.water)"], "postProcess.log")
         if reason := failure(res, "openfoam_postprocess"):
