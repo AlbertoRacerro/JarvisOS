@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import {
   autoLayoutFlowsheet,
   boxesOverlap,
+  farNameSize,
   findNonOverlappingSpot,
   FLOWSHEET_MARGIN_X,
   FLOWSHEET_MARGIN_Y,
@@ -156,3 +157,8 @@ const discPos = autoLayoutFlowsheet(disconnected, []);
 assert.ok(new Set(Object.values(discPos).map((p) => p.x)).size >= 3, "disconnected units span multiple columns");
 
 console.log("182 process layout: ok");
+
+// The whole flowsheet is shown on opening: from far the names stay readable, closer the blocks carry their own text.
+for (const zoom of [0.25, 0.4, 0.7]) assert.ok(Math.abs(farNameSize(zoom) * zoom - 11) < 1e-9, `names are 11 px at ${zoom}`);
+assert.equal(farNameSize(1), null);
+assert.match(editorCss, /\.is-far \.draft-node__tag \{ font-size: var\(--far-name\)/);
