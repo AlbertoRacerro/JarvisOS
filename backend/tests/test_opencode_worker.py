@@ -185,7 +185,8 @@ def test_v2_permissions_allow_only_worker_file_tools(tmp_path: Path) -> None:
         {"action": "edit", "resource": path, "effect": "deny"}
         for path in ("opencode.json", "opencode.jsonc", ".opencode/*")
     )]
-    assert probe["agents"]["jarvis_probe"]["permissions"] == []
+    # read is required: with every action denied the free gateway refuses the request (measured 2026-12-30)
+    assert probe["agents"]["jarvis_probe"]["permissions"] == [{"action": "read", "resource": "*", "effect": "allow"}]
 
 
 @pytest.mark.parametrize("name", ["opencode.json", "opencode.jsonc", ".opencode"])
@@ -544,18 +545,34 @@ def test_execute_run_exhausts_retries_or_timeout_budget_as_throttled(
     task = tmp_path / "task.md"
     task.write_text("Always 429.", encoding="utf-8")
 
-    # 1. Exhaust MAX_THROTTLE_RETRIES (with retry_after clamped to MAX_RETRY_AFTER_SECONDS = 120.0)
+    # 1. No retry cap and no clamp: the provider's own Retry-After is waited as given, every time it is given.
+    def sleep_then_recover(seconds: float) -> None:
+        nonlocal stderr_payload
+        slept.append(seconds)
+        if len(slept) == 2:
+            stderr_payload = "HTTP 500 upstream failure\n"
+
+    monkeypatch.setattr(ow.time, "sleep", sleep_then_recover)
     evidence_exhausted = tmp_path / "evidence-exhausted"
     args_exhausted = ow.argparse.Namespace(pool="testpool", task_file=str(task), worktree=str(linked_worktree),
-                                           timeout=600, evidence_dir=str(evidence_exhausted))
+                                           timeout=6000, evidence_dir=str(evidence_exhausted))
     _, res_exhausted = ow.execute_run(args_exhausted)
-    assert res_exhausted["status"] == "throttled"
-    assert res_exhausted["reason"] == "rate_limited_429"
-    assert res_exhausted["throttle_retries"] == ow.MAX_THROTTLE_RETRIES
-    assert res_exhausted["retry_after_seconds"] == ow.MAX_RETRY_AFTER_SECONDS
-    assert popen_calls == ow.MAX_THROTTLE_RETRIES + 1
-    assert slept == [ow.MAX_RETRY_AFTER_SECONDS] * ow.MAX_THROTTLE_RETRIES
-    assert ow.cmd_run(args_exhausted) == 2
+    assert slept == [500.0, 500.0]
+    assert res_exhausted["throttle_retries"] == 2 and res_exhausted["retry_after_seconds"] == 500.0
+    assert popen_calls == 3
+    assert res_exhausted["status"] == "failed"
+
+    # 1b. A spent allowance is not a rate limit: no waiting, the pool is reported exhausted.
+    slept.clear()
+    popen_calls = 0
+    stderr_payload = ('{"type":"error","error":{"type":"provider.quota","message":"Free usage limit reached",'
+                      '"status":429}}\n')
+    res_quota = ow.execute_run(ow.argparse.Namespace(pool="testpool", task_file=str(task),
+                                                    worktree=str(linked_worktree), timeout=None,
+                                                    evidence_dir=str(tmp_path / "evidence-quota")))[1]
+    assert res_quota["status"] == "throttled" and res_quota["reason"] == "quota_exhausted"
+    assert slept == [] and popen_calls == 1
+    monkeypatch.setattr(ow.time, "sleep", lambda seconds: slept.append(seconds))
 
     # 2. Insufficient remaining timeout budget (timeout=20 <= delay(15) + 10)
     slept.clear()
@@ -609,3 +626,16 @@ def test_execute_smoke_does_not_penalize_bridge_or_model_on_throttled(
     assert all(item["throttled"] is True and item["run_status"] == "throttled" for item in smoke_doc["outcomes"])
 
 
+
+
+def test_opencode_is_found_under_the_nvm_node_a_service_does_not_have_on_its_path(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The cause of `unavailable (error)`: the supervisor's PATH has no nvm, so the probe never found OpenCode."""
+    binary = tmp_path / ".nvm" / "versions" / "node" / "v24.0.0" / "bin" / "opencode"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    binary.chmod(0o755)
+    monkeypatch.setattr(ow.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("JARVISOS_OPENCODE_BIN", raising=False)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    assert ow.opencode_binary() == str(binary.resolve())

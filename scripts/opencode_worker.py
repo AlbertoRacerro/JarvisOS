@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import email.utils
+import glob
 import json
 import os
 import re
@@ -20,16 +21,11 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA = "opencode-worker.v1"
-DEFAULT_TIMEOUT = 1800
-MAX_TIMEOUT = 6 * 3600
-KILL_MARGIN = 60
-MAX_TASK_BYTES = 200 * 1024
+KILL_MARGIN = 60  # grace after a timeout the caller chose; there is no default timeout and no ceiling
 KEY_ENV = "TEMP_POOL_API_KEY"
 ZEN = "opencode_zen"
 ZEN_PROVIDER = "opencode"  # OpenCode's built-in Zen provider id
-MAX_THROTTLE_RETRIES = 3
-DEFAULT_RETRY_AFTER_SECONDS = 15.0
-MAX_RETRY_AFTER_SECONDS = 120.0
+DEFAULT_RETRY_AFTER_SECONDS = 15.0  # used only when the provider gives no Retry-After; the provider's own value is never clamped
 
 _PAYMENT_402_RE = re.compile(
     r"(?:\b(?:http(?:/\d(?:\.\d)?)?|status(?:_?code)?|code|error)\s*[\"']?\s*[:=]?\s*[\"']?402\b"
@@ -90,6 +86,15 @@ def _extract_retry_after(text: str) -> float | None:
         except (TypeError, ValueError):
             pass
     return None
+
+
+_QUOTA_EXHAUSTED_RE = re.compile(r"provider\.quota|free usage limit reached|quota (?:exceeded|exhausted)|daily limit",
+                                 re.IGNORECASE)
+
+
+def quota_exhausted(stdout: str, stderr: str) -> bool:
+    """A spent allowance (not a per-minute limit): waiting does not help, the pool is done until its window resets."""
+    return bool(_QUOTA_EXHAUSTED_RE.search(f"{stderr or ''}\n{stdout or ''}"))
 
 
 def detect_rate_limit(stdout: str, stderr: str) -> tuple[bool, float | None]:
@@ -171,7 +176,7 @@ def validate_pool(entry: dict[str, Any]) -> tuple[Path | None, str | None, str, 
         if datetime.now(UTC) >= expires:
             raise Refused("pool_expired")
     free_list = entry.get("free_list")
-    if free_list not in ("openai_models", "openrouter_public", "opencode_zen"):
+    if free_list not in ("openai_models", "openrouter_public", "opencode_zen", "gemini_free"):
         raise Refused("invalid_free_list")
     model = entry.get("model")
     provider = entry.get("provider")
@@ -240,8 +245,6 @@ def read_task(path: Path) -> str:
         raw = path.read_bytes()
     except OSError as error:
         raise Refused("task_unreadable", str(error)) from error
-    if len(raw) > MAX_TASK_BYTES:
-        raise Refused("task_too_large")
     text = raw.decode("utf-8", errors="replace")
     if not text.strip():
         raise Refused("task_empty")
@@ -335,9 +338,18 @@ def _is_opencode_package(package: Path) -> bool:
     return isinstance(name, str) and name.startswith("@opencode/")
 
 
+def host_which(command: str) -> str | None:
+    """Resolve a CLI as the Relay gateway does: a service does not inherit the login PATH, and OpenCode is installed
+    under the user's nvm node, which only a login shell puts on PATH."""
+    entries = [str(Path.home() / ".local" / "bin")]
+    entries += sorted(glob.glob(str(Path.home() / ".nvm" / "versions" / "node" / "*" / "bin")), reverse=True)
+    entries.append(os.environ.get("PATH", "/usr/bin:/bin"))
+    return shutil.which(command, path=os.pathsep.join(entries))
+
+
 def opencode_binary() -> str:
     configured = os.environ.get("JARVISOS_OPENCODE_BIN")
-    found = shutil.which(configured) if configured else shutil.which("opencode")
+    found = shutil.which(configured) if configured else host_which("opencode")
     if not found:
         raise Refused("opencode_missing")
     return str(Path(found).resolve())  # the sandbox binds the package, not the launcher symlink
@@ -349,7 +361,10 @@ def build_config(scratch: Path, name: str, provider: str, base_url: str | None, 
     config_dir = scratch / "xdg-config" / "opencode"
     config_dir.mkdir(parents=True, exist_ok=True)
     agent = "jarvis_probe" if probe else "jarvis_worker"
-    permissions = [] if probe else [
+    # OpenCode answers through the free gateway only when `read` is allowed: with every action denied the request
+    # is refused as "Free usage limit reached" (measured 2026-12-30: deny-all plus allow read passes, plus allow any
+    # other action fails). The probe runs in an empty scratch directory inside the sandbox, so read exposes nothing.
+    permissions = [{"action": "read", "resource": "*", "effect": "allow"}] if probe else [
         *(
             {"action": action, "resource": "*", "effect": "allow"}
             for action in ("read", "grep", "glob", "edit")
@@ -594,7 +609,7 @@ def execute_run(args: argparse.Namespace,
                 raise Refused("key_missing")
         task = read_task(Path(args.task_file))
         start_head, _ = check_worktree(worktree)
-        if not 0 < args.timeout <= MAX_TIMEOUT:
+        if args.timeout is not None and args.timeout <= 0:
             raise Refused("timeout_out_of_range")
         binary = opencode_binary()
         scratch = Path(tempfile.mkdtemp(prefix="opencode-worker-"))
@@ -628,20 +643,24 @@ def execute_run(args: argparse.Namespace,
                 spawned = True
                 try:
                     elapsed = (datetime.now(UTC) - proc_started).total_seconds()
-                    comm_timeout = max(1.0, args.timeout - elapsed) + KILL_MARGIN
+                    comm_timeout = None if args.timeout is None else max(1.0, args.timeout - elapsed) + KILL_MARGIN
                     stdout, stderr = proc.communicate(timeout=comm_timeout)
                     result["exit_code"] = proc.returncode
                     if proc.returncode == 0:
                         result["status"] = "succeeded"
                         result["reason"] = None
                         break
+                    if quota_exhausted(stdout or "", stderr or ""):
+                        result.update(status="throttled", reason="quota_exhausted")
+                        break
                     is_rate_limited, parsed_retry = detect_rate_limit(stdout or "", stderr or "")
                     if is_rate_limited:
                         raw_delay = parsed_retry if parsed_retry is not None else DEFAULT_RETRY_AFTER_SECONDS
-                        delay = min(MAX_RETRY_AFTER_SECONDS, max(1.0, float(raw_delay)))
+                        delay = max(1.0, float(raw_delay))
                         result["retry_after_seconds"] = delay
-                        remaining = args.timeout - (datetime.now(UTC) - proc_started).total_seconds()
-                        if attempt < MAX_THROTTLE_RETRIES and remaining > delay + 10:
+                        remaining = (float("inf") if args.timeout is None
+                                     else args.timeout - (datetime.now(UTC) - proc_started).total_seconds())
+                        if remaining > delay + 10:
                             attempt += 1
                             result["throttle_retries"] = attempt
                             sleep_fn(delay)
@@ -695,12 +714,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--pool", required=True)
     run.add_argument("--task-file", required=True)
     run.add_argument("--worktree", required=True)
-    run.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
+    run.add_argument("--timeout", type=int, default=None)
     run.add_argument("--evidence-dir")
     run.set_defaults(func=cmd_run)
     smoke = sub.add_parser("smoke")
     smoke.add_argument("--pool", required=True)
-    smoke.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
+    smoke.add_argument("--timeout", type=int, default=None)
     smoke.set_defaults(func=execute_smoke)
     return parser
 
