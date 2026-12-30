@@ -104,7 +104,9 @@ from app.modules.agents.hermes.worker_shim import (
     bench_preserve_context_enabled,
     completion_message,
     inject_saved_plan,
+    offered_name,
     repair_proposal,
+    unread_call_reason,
 )
 from app.modules.agents.hermes.worker_shim import (
     compact_tool_payload as compact_tool_payload,
@@ -735,6 +737,7 @@ _CONSULT_NAMES = frozenset({"jarvis_consult", "mcp__jarvis__jarvis_consult",
 DEFAULT_RESEARCH_BUDGET: int | None = None
 RUNAWAY_TURN_CEILING = 1000  # a fault stop, not a budget: repeated calls are caught on their own
 DEFAULT_TURN_CAP = RUNAWAY_TURN_CEILING
+UNREAD_CALLS_IN_A_ROW = 10  # a fault stop: a model that cannot write a call after so many tries answers in words
 DEAD_TURN_NUDGE = (
     "No tool call or final answer was received. Please continue with your next tool call "
     "or conclude with your final answer."
@@ -919,19 +922,7 @@ _BARE_TOOL_CALL = re.compile(r"^\s*(?:call:)?([A-Za-z0-9_\-]+)\s*(?:\(|\{).*(?:\
 
 
 def _tool_name_is_admitted(name: Any, admitted: set[str]) -> bool:
-    if not isinstance(name, str):
-        return False
-    if name in admitted or f"mcp__jarvis__{name}" in admitted:
-        return True
-    aliases = {
-        "paper_search": "mcp__jarvis__jarvis_paper_search",
-        "patent_read": "mcp__jarvis__jarvis_patent_read",
-        "web_search": "mcp__jarvis__jarvis_web_search",
-        "browser_page_read": "mcp__jarvis__jarvis_browser_page_read",
-        "paper_pdf_read": "mcp__jarvis__jarvis_paper_pdf_read",
-        "turn_plan": "mcp__jarvis__jarvis_turn_plan",
-    }
-    return aliases.get(name) in admitted
+    return isinstance(name, str) and offered_name(name, admitted) is not None
 
 
 def _tool_call_syntax(text: str, *, admitted: set[str]) -> bool:
@@ -956,16 +947,18 @@ def _tool_call_syntax(text: str, *, admitted: set[str]) -> bool:
     return bool(bare_call and _tool_name_is_admitted(bare_call.group(1), admitted))
 
 
+def _tools_of(schema: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The tools a step offers, as its reply schema names them."""
+    try:
+        branches = schema["oneOf"][1]["properties"]["tool_calls"]["items"]["anyOf"] if schema else []
+        return [{"function": {"name": branch["properties"]["name"]["const"]}} for branch in branches]
+    except (KeyError, IndexError, TypeError):
+        return []
+
+
 def _tool_calls_can_be_promoted(text: str, schema: dict[str, Any] | None) -> bool:
     """True when the worker shim's own `completion_message` would turn the text into admitted tool calls."""
-    if schema is None:
-        return False
-    try:
-        branches = schema["oneOf"][1]["properties"]["tool_calls"]["items"]["anyOf"]
-        tools = [{"function": {"name": branch["properties"]["name"]["const"]}} for branch in branches]
-    except (KeyError, IndexError, TypeError):
-        return False
-    return "tool_calls" in completion_message(text, tools)
+    return "tool_calls" in completion_message(text, _tools_of(schema))
 
 
 def compact_tool_schemas(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1285,6 +1278,7 @@ def run_governed_inference(
     current = envelope
     nudges = 0
     length_retries = 0
+    unread_calls = 0
     finalization_pass = False
     finalization_used = False
     pre_answer_repair_requested = False
@@ -1366,6 +1360,17 @@ def run_governed_inference(
                 response_text, admitted=active_tool_names) and not _tool_calls_can_be_promoted(
             response_text, structured_output_schema
         ):
+            if (at_hand := _tools_of(structured_output_schema)) and unread_calls < UNREAD_CALLS_IN_A_ROW:
+                # A call written badly is a call to write again, with every tool still there.
+                unread_calls += 1
+                reason = unread_call_reason(response_text, at_hand)
+                logger.warning("Hermes tool call not readable: %s", reason[:200])
+                if on_guard:
+                    on_guard("call_again", None)
+                current = envelope.model_copy(update=going_on(
+                    f"Jarvis could not run your last tool call: {reason}. You wrote:\n{response_text}\n\n"
+                    "Write the call again, or answer if you no longer need it."))
+                continue
             if not allow_tool_call_finalization:
                 if on_guard:
                     on_guard("finalization_failed", False)
