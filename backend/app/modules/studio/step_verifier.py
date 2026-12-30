@@ -7,18 +7,32 @@ user-authored source and never imports ``app.*``.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
 import os
+import resource
 import stat
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
+# Exit codes matching studio_runtime/worker.py and fluid_measurements._VERIFIER_EXIT_LIMITS.
+EXIT_MEMORY, EXIT_FILE, EXIT_SCRATCH = 3, 4, 5
+
+# cap: OS/IPC safety limit on STEP file size streamed into isolated OCCT verifier
 MAX_STEP_BYTES = 64 * 1024 * 1024
+# cap: OS/IPC safety limit on JSON request payload read by isolated STEP verifier
 MAX_REQUEST_BYTES = 1024 * 1024
+# cap: OS/IPC safety limit on JSON response emitted by isolated STEP verifier (refuses rather than truncates)
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+# cap: OS RLIMIT_AS memory ceiling applied before importing OCP to prevent host OOM
+MAX_MEMORY_BYTES = 4 * 1024 * 1024 * 1024
+MAX_CPU_SECONDS = 120
+# cap: OS RLIMIT_FSIZE file ceiling for isolated STEP verifier subprocess (matches MAX_STEP_BYTES + 1 MiB)
+MAX_FILE_BYTES = MAX_STEP_BYTES + 1024 * 1024
 DEFAULT_LINEAR_REL_TOL = 1e-6
 DEFAULT_AREA_REL_TOL = 1e-5
 DEFAULT_VOLUME_REL_TOL = 1e-5
@@ -64,12 +78,34 @@ def _canonical_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def _apply_resource_limits() -> None:
+    """Apply fixed resource ceilings before importing OCP, without raising tighter inherited limits."""
+    # RLIMIT_NPROC is per-UID on Linux outside a user namespace, so it is intentionally not set here.
+    for kind, desired in (
+        (resource.RLIMIT_AS, MAX_MEMORY_BYTES),
+        (resource.RLIMIT_CPU, MAX_CPU_SECONDS),
+        (resource.RLIMIT_FSIZE, MAX_FILE_BYTES),
+    ):
+        soft, hard = resource.getrlimit(kind)
+        target = desired
+        if hard != resource.RLIM_INFINITY:
+            target = min(target, hard)
+        if soft != resource.RLIM_INFINITY:
+            target = min(target, soft)
+        resource.setrlimit(kind, (target, target))
+
+
 def _finite(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (OverflowError, ValueError):
+        return False
 
 
 def _norm_vec(v: tuple[float, float, float]) -> float:
-    return math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    return math.hypot(float(v[0]), float(v[1]), float(v[2]))
 
 
 def _dot(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
@@ -138,10 +174,13 @@ def _open_regular_file_nofollow(step_path: str, *, root_dir: str | None = None) 
     return file_fd
 
 
-def _read_pinned_step(step_path: str, expected_sha256: str, *, root_dir: str | None = None) -> bytes:
+def _copy_pinned_step(step_path: str, expected_sha256: str, dst_path: Path, *, root_dir: str | None = None) -> None:
+    """Stream hash-pinned STEP bytes into an isolated regular file without full in-memory buffering."""
     if not isinstance(expected_sha256, str) or len(expected_sha256) != 64:
         raise VerificationError("step_hash_mismatch", "Expected STEP SHA-256 digest is invalid.")
+    header_magic = b"ISO-10303-21;"
     fd = _open_regular_file_nofollow(step_path, root_dir=root_dir)
+    dst_fd: int | None = None
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
@@ -150,29 +189,43 @@ def _read_pinned_step(step_path: str, expected_sha256: str, *, root_dir: str | N
             raise VerificationError("step_file_invalid", "STEP file is empty.")
         if info.st_size > MAX_STEP_BYTES:
             raise VerificationError("step_file_invalid", f"STEP file exceeds {MAX_STEP_BYTES} byte limit.")
-        chunks: list[bytes] = []
+        dst_fd = os.open(dst_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        digest = hashlib.sha256()
+        header = b""
+        header_checked = False
         total = 0
         while True:
             chunk = os.read(fd, min(1 << 20, MAX_STEP_BYTES + 1 - total))
             if not chunk:
                 break
-            chunks.append(chunk)
             total += len(chunk)
             if total > MAX_STEP_BYTES:
                 raise VerificationError("step_file_invalid", f"STEP file exceeds {MAX_STEP_BYTES} byte limit.")
+            if not header_checked:
+                header += chunk[: max(0, len(header_magic) - len(header))]
+                if len(header) >= len(header_magic):
+                    if not header.startswith(header_magic):
+                        raise VerificationError("step_parse_failed", "STEP file does not start with ISO-10303-21 header.")
+                    header_checked = True
+            digest.update(chunk)
+            view = memoryview(chunk)
+            while view:
+                view = view[os.write(dst_fd, view):]
     finally:
+        if dst_fd is not None:
+            os.close(dst_fd)
         os.close(fd)
-    data = b"".join(chunks)
-    if not data.startswith(b"ISO-10303-21;"):
+    if total == 0:
+        raise VerificationError("step_file_invalid", "STEP file is empty.")
+    if not header_checked:
         raise VerificationError("step_parse_failed", "STEP file does not start with ISO-10303-21 header.")
-    actual = hashlib.sha256(data).hexdigest()
+    actual = digest.hexdigest()
     if actual != expected_sha256:
         raise VerificationError(
             "step_hash_mismatch",
             "STEP bytes do not match the pinned SHA-256 digest.",
             detail={"expected_sha256": expected_sha256, "actual_sha256": actual},
         )
-    return data
 
 
 def _si_prefix_table() -> dict[Any, tuple[str, float, str]]:
@@ -954,11 +1007,9 @@ def _handle_request(request: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(domain_id, str) or not domain_id:
         raise VerificationError("invalid_request", "Missing domain_id.")
 
-    step_bytes = _read_pinned_step(step_path, expected_sha256, root_dir=root_dir)
-
     with tempfile.TemporaryDirectory(prefix="jarvis-step-verify-") as temp_dir:
         pinned_copy = Path(temp_dir) / "pinned.step"
-        pinned_copy.write_bytes(step_bytes)
+        _copy_pinned_step(step_path, expected_sha256, pinned_copy, root_dir=root_dir)
         reader = STEPControl_Reader()
         if hasattr(reader, "SetSystemLengthUnit"):
             reader.SetSystemLengthUnit(1.0)
@@ -1043,6 +1094,7 @@ def _handle_request(request: dict[str, Any]) -> dict[str, Any]:
 
 def main() -> int:
     try:
+        _apply_resource_limits()
         raw = sys.stdin.buffer.read(MAX_REQUEST_BYTES + 1)
         if len(raw) > MAX_REQUEST_BYTES:
             raise VerificationError("invalid_request", "Verifier request exceeds size limit.")
@@ -1060,6 +1112,24 @@ def main() -> int:
                 "detail": exc.detail,
             },
         }
+    except MemoryError:
+        sys.stderr.write("MemoryError: the memory limit was reached\n")
+        sys.stderr.flush()
+        return EXIT_MEMORY
+    except OSError as exc:
+        if exc.errno in (errno.EFBIG, errno.ENOSPC):
+            sys.stderr.write(f"{type(exc).__name__}: {exc}\n")
+            sys.stderr.flush()
+            return EXIT_FILE if exc.errno == errno.EFBIG else EXIT_SCRATCH
+        response = {
+            "ok": False,
+            "error": {
+                "code": "verifier_internal_error",
+                "message": f"{type(exc).__name__}: {exc}",
+                "identities": [],
+                "detail": {},
+            },
+        }
     except Exception as exc:  # noqa: BLE001 - bounded JSON error boundary
         response = {
             "ok": False,
@@ -1070,8 +1140,20 @@ def main() -> int:
                 "detail": {},
             },
         }
-    sys.stdout.write(_canonical_json(response) + "\n")
-    sys.stdout.flush()
+    encoded = (_canonical_json(response) + "\n").encode("utf-8")
+    if len(encoded) > MAX_RESPONSE_BYTES:
+        response = {
+            "ok": False,
+            "error": {
+                "code": "worker_output_limit",
+                "message": f"Verifier response exceeds {MAX_RESPONSE_BYTES} byte limit.",
+                "identities": [],
+                "detail": {"limit": "stdout_bytes", "limit_value": MAX_RESPONSE_BYTES, "actual_bytes": len(encoded)},
+            },
+        }
+        encoded = (_canonical_json(response) + "\n").encode("utf-8")
+    sys.stdout.buffer.write(encoded)
+    sys.stdout.buffer.flush()
     return 0 if response.get("ok") else 2
 
 

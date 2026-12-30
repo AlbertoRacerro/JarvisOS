@@ -318,12 +318,13 @@ def test_straight_circular_bore_mm_analytical_and_provenance(tmp_path: Path) -> 
     assert record.flow_path_length.unit == "m"
 
     # Pipe inner_diameter check helper.
-    fm.verify_pipe_inner_diameter(record, 0.020)
+    curr = fm.verify_pipe_inner_diameter("main", record, 0.020)
+    assert curr.valid is True and curr.current is True and curr.stale is False
     with pytest.raises(fm.FluidMeasurementError) as exc_info:
-        fm.verify_pipe_inner_diameter(record, 0.021)
+        fm.verify_pipe_inner_diameter("main", record, 0.021)
     assert exc_info.value.code == "diameter_mismatch"
     with pytest.raises(fm.FluidMeasurementError) as exc_nan:
-        fm.verify_pipe_inner_diameter(record, float("nan"))
+        fm.verify_pipe_inner_diameter("main", record, float("nan"))
     assert exc_nan.value.code == "non_finite_value"
 
     # Frozen & canonical JSON round-trip preserves digest.
@@ -631,7 +632,7 @@ def test_non_circular_rectangular_duct_inspected_but_path_length_unavailable(tmp
     assert record.flow_path_length.unavailable_reason
 
     with pytest.raises(fm.FluidMeasurementError) as exc_info:
-        fm.verify_pipe_inner_diameter(record, 0.024)
+        fm.verify_pipe_inner_diameter("main", record, 0.024)
     assert exc_info.value.code == "straight_bore_required"
 
 
@@ -660,7 +661,7 @@ def test_tapered_frustum_reports_distinct_areas_without_averaging(tmp_path: Path
     assert record.flow_path_length.value is None
 
     with pytest.raises(fm.FluidMeasurementError) as exc_info:
-        fm.verify_pipe_inner_diameter(record, 0.020)
+        fm.verify_pipe_inner_diameter("main", record, 0.020)
     assert exc_info.value.code == "straight_bore_required"
 
 
@@ -891,7 +892,7 @@ def test_host_rejects_nonfinite_and_tampered_verifier_output(tmp_path: Path, mon
     sel = _select_cylinder_faces(insp, expected_unit="mm", domain_id="bore")
     prov = gen.make_provenance(sel)
 
-    # Fetch real verifier response before monkeypatching subprocess.run.
+    # Fetch real verifier response before monkeypatching subprocess.Popen.
     real_resp = fm._invoke_step_verifier(
         {
             "mode": "measure",
@@ -906,11 +907,25 @@ def test_host_rejects_nonfinite_and_tampered_verifier_output(tmp_path: Path, mon
         timeout_seconds=30.0,
     )
 
-    # 1. Verifier emits NaN -> host rejects with non_finite_value.
-    def fake_nan(*_args, **_kwargs):
-        return subprocess.CompletedProcess(args=[], returncode=0, stdout='{"ok": true, "x": NaN}', stderr="")
+    def _patch_verifier_output(stdout_text: str, stderr_text: str = "", returncode: int = 0) -> None:
+        class _FakePopen:
+            def __init__(self, _args, *, stdout=None, stderr=None, **_kwargs):
+                self.pid = 0
+                if stdout is not None:
+                    stdout.write(stdout_text.encode("utf-8"))
+                    stdout.flush()
+                if stderr is not None:
+                    stderr.write(stderr_text.encode("utf-8"))
+                    stderr.flush()
+                self.returncode = returncode
 
-    monkeypatch.setattr(subprocess, "run", fake_nan)
+            def wait(self, timeout=None):
+                return self.returncode
+
+        monkeypatch.setattr(subprocess, "Popen", _FakePopen)
+
+    # 1. Verifier emits NaN -> host rejects with non_finite_value.
+    _patch_verifier_output('{"ok": true, "x": NaN}')
     with pytest.raises(fm.FluidMeasurementError) as e_nan:
         fm.measure_fluid_step(gen.step_path, selection=sel, provenance=prov)
     assert e_nan.value.code == "non_finite_value"
@@ -919,10 +934,7 @@ def test_host_rejects_nonfinite_and_tampered_verifier_output(tmp_path: Path, mon
     tampered_vol = json.loads(json.dumps(real_resp))
     tampered_vol["measurements"]["fluid_volume_m3"] = real_resp["measurements"]["fluid_volume_m3"] * 10.0
 
-    def fake_tampered_vol(*_args, **_kwargs):
-        return subprocess.CompletedProcess(args=[], returncode=0, stdout=json.dumps(tampered_vol), stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_tampered_vol)
+    _patch_verifier_output(json.dumps(tampered_vol))
     with pytest.raises(fm.FluidMeasurementError) as e_tamp:
         fm.measure_fluid_step(gen.step_path, selection=sel, provenance=prov)
     assert e_tamp.value.code == "invalid_measurement"
@@ -932,10 +944,7 @@ def test_host_rejects_nonfinite_and_tampered_verifier_output(tmp_path: Path, mon
     tampered_len["straight_circular_bore"]["length_m"] = real_resp["straight_circular_bore"]["length_m"] * 2.0
     tampered_len["measurements"]["flow_path_length_m"] = tampered_len["straight_circular_bore"]["length_m"]
 
-    def fake_tampered_len(*_args, **_kwargs):
-        return subprocess.CompletedProcess(args=[], returncode=0, stdout=json.dumps(tampered_len), stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_tampered_len)
+    _patch_verifier_output(json.dumps(tampered_len))
     with pytest.raises(fm.FluidMeasurementError) as e_len:
         fm.measure_fluid_step(gen.step_path, selection=sel, provenance=prov)
     assert e_len.value.code == "invalid_measurement"
@@ -959,10 +968,7 @@ def test_host_rejects_nonfinite_and_tampered_verifier_output(tmp_path: Path, mon
         "reason": "Curved inlet.",
     }
 
-    def fake_curved_section(*_args, **_kwargs):
-        return subprocess.CompletedProcess(args=[], returncode=0, stdout=json.dumps(swapped_resp), stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_curved_section)
+    _patch_verifier_output(json.dumps(swapped_resp))
     with pytest.raises(fm.FluidMeasurementError) as e_sec:
         fm.measure_fluid_step(gen.step_path, selection=swapped, provenance=gen.make_provenance(swapped))
     assert e_sec.value.code == "invalid_measurement"
@@ -1053,7 +1059,7 @@ def test_real_studio_runtime_cylinder_verified_independently_of_worker_facts(tmp
         assert measured.inlet_area.value == pytest.approx(math.pi * r_m**2, rel=1e-8)
         assert measured.outlet_area.value == pytest.approx(math.pi * r_m**2, rel=1e-8)
         assert measured.flow_path_length.value == pytest.approx(h_m, rel=1e-8)
-        fm.verify_pipe_inner_diameter(measured, 0.025)
+        fm.verify_pipe_inner_diameter(gen.workspace_id, measured, 0.025)
     finally:
         get_settings.cache_clear()
 
@@ -1514,7 +1520,7 @@ def test_record_digest_tampering_caught_by_currency_and_pipe_check(tmp_path: Pat
     assert curr.valid is False and curr.current is False and curr.stale is True
     assert curr.reasons == ("record_digest_mismatch",)
     with pytest.raises(fm.FluidMeasurementError) as e_pipe:
-        fm.verify_pipe_inner_diameter(tampered, 0.020)
+        fm.verify_pipe_inner_diameter(gen.workspace_id, tampered, 0.020)
     assert e_pipe.value.code == "record_digest_mismatch"
 
 
@@ -1944,7 +1950,7 @@ def test_runner_registration_admits_optional_ports_as_hints_and_rejects_unknown_
         assert measured.flow_path_length.value == pytest.approx(0.080, rel=1e-8)
         assert measured.inlet_area.value == pytest.approx(math.pi * 0.0125**2, rel=1e-8)
         assert measured.outlet_area.value == pytest.approx(math.pi * 0.0125**2, rel=1e-8)
-        fm.verify_pipe_inner_diameter(measured, 0.025)
+        fm.verify_pipe_inner_diameter("main", measured, 0.025)
 
         # 2. Without ports, registration omits the 'ports' key while keeping schema metadata.
         v_plain = _publish_geom_version("# plain cylinder without ports\n")
@@ -2005,3 +2011,292 @@ def test_runner_registration_admits_optional_ports_as_hints_and_rejects_unknown_
             assert count == 0, f"Case {idx} registered artifacts despite refusal"
     finally:
         get_settings.cache_clear()
+
+
+def test_verify_pipe_inner_diameter_requires_pinned_fresh_currency_fixed_tol_and_finite_math(
+    tmp_path: Path,
+) -> None:
+    step_path, _sha = _export_step(bd.Cylinder(10.0, 50.0), tmp_path / "pipe_guard.step")
+    gen = _seed_generation(step_path.read_bytes(), unit="mm", radius=10.0, length=50.0, link_parameter=True)
+    insp = studio_service.inspect_geometry_faces(gen.workspace_id, gen.run_id, expected_unit="mm", domain_id="bore")
+    sel = _select_cylinder_faces(insp, expected_unit="mm", domain_id="bore")
+    record = studio_service.measure_geometry_fluid(gen.workspace_id, gen.run_id, selection=sel)
+
+    # Genuine fresh record passes and returns currency evidence.
+    curr = fm.verify_pipe_inner_diameter(gen.workspace_id, record, 0.020)
+    assert curr.valid is True and curr.current is True and curr.stale is False
+
+    # 1. Caller cannot loosen tolerance via area_rel_tol.
+    with pytest.raises(TypeError):
+        fm.verify_pipe_inner_diameter(gen.workspace_id, record, 0.050, area_rel_tol=1.0)  # type: ignore[call-arg]
+
+    # 2. Forged record with recomputed valid digest is rejected via fresh check_measurement_currency.
+    forged_inlet = record.inlet_area.model_dump(mode="json")
+    forged_inlet["value"] = math.pi * (0.050**2) / 4.0
+    forged_outlet = record.outlet_area.model_dump(mode="json")
+    forged_outlet["value"] = math.pi * (0.050**2) / 4.0
+    forged_tol = dict(record.tolerances)
+    forged_tol["area_rel_tol"] = 0.99
+    forged_rehashed = _forge_with_recomputed_digest(
+        record,
+        inlet_area=forged_inlet,
+        outlet_area=forged_outlet,
+        tolerances=forged_tol,
+    )
+    assert forged_rehashed.digest_valid() is True
+    with pytest.raises(fm.FluidMeasurementError) as e_forged:
+        fm.verify_pipe_inner_diameter(gen.workspace_id, forged_rehashed, 0.050)
+    assert e_forged.value.code == "measurement_mismatch"
+
+    # 3. Forged straight_circular_bore.verified=True on a non-circular box is rejected before bore check.
+    box_path, _box_sha = _export_step(bd.Box(20.0, 30.0, 40.0), tmp_path / "pipe_guard_box.step")
+    box_gen = _seed_generation(box_path.read_bytes(), unit="mm", radius=20.0, length=40.0)
+    box_insp = studio_service.inspect_geometry_faces(box_gen.workspace_id, box_gen.run_id, expected_unit="mm", domain_id="duct")
+    z_faces = sorted(box_insp["faces"], key=lambda f: f["center_m"][2])
+    box_sel = fm.FluidDomainSelection(
+        domain_id="duct",
+        flow_model="fully_enclosed_fully_wetted",
+        expected_unit="mm",
+        inlet_faces=(z_faces[0]["face_id"],),
+        outlet_faces=(z_faces[-1]["face_id"],),
+        wall_faces=tuple(f["face_id"] for f in box_insp["faces"] if f["face_id"] not in {z_faces[0]["face_id"], z_faces[-1]["face_id"]}),
+    )
+    box_rec = studio_service.measure_geometry_fluid(box_gen.workspace_id, box_gen.run_id, selection=box_sel)
+    forged_box = _forge_with_recomputed_digest(
+        box_rec,
+        straight_circular_bore={
+            "verified": True,
+            "code": None,
+            "reason": None,
+            "diameter_m": 0.02,
+            "radius_m": 0.01,
+            "length_m": 0.04,
+            "axis_origin_m": [0.0, 0.0, 0.0],
+            "axis_direction": [0.0, 0.0, 1.0],
+            "inlet_normal_dot_axis": -1.0,
+            "outlet_normal_dot_axis": 1.0,
+            "inlet_outlet_normal_dot": -1.0,
+            "inlet_outlet_area_rel_diff": 0.0,
+            "wall_area_rel_error": 0.0,
+            "volume_rel_error": 0.0,
+        },
+    )
+    with pytest.raises(fm.FluidMeasurementError) as e_box:
+        fm.verify_pipe_inner_diameter(box_gen.workspace_id, forged_box, 0.02)
+    assert e_box.value.code == "measurement_mismatch"
+
+    # 4. Wrong workspace is rejected.
+    with pytest.raises(fm.FluidMeasurementError) as e_ws:
+        fm.verify_pipe_inner_diameter("other-workspace", record, 0.020)
+    assert e_ws.value.code == "workspace_mismatch"
+
+    # 5. Numerical overflow, underflow, non-finite, non-positive, boolean, and huge int are rejected cleanly.
+    for bad_d in (
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        0.0,
+        -0.02,
+        True,
+        1e154,
+        1e155,
+        1e200,
+        1e308,
+        10**400,
+        1e-200,
+    ):
+        with pytest.raises(fm.FluidMeasurementError) as e_num:
+            fm.verify_pipe_inner_diameter(gen.workspace_id, record, bad_d)  # type: ignore[arg-type]
+        assert e_num.value.code == "non_finite_value", f"Expected non_finite_value for {bad_d!r}"
+
+    # 6. Overflow guards in helpers never raise raw OverflowError.
+    assert fm._is_finite_number(10**400) is False
+    assert fm._is_unit_vector((1e200, 0.0, 0.0)) is False
+
+    # 7. Unusable linked parameter makes verify_pipe_inner_diameter refuse.
+    assert gen.parameter_id is not None
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            "UPDATE parameters SET value = value + 1.0 WHERE id = ?",
+            (gen.parameter_id,),
+        )
+        conn.commit()
+    with pytest.raises(fm.FluidMeasurementError) as e_link:
+        fm.verify_pipe_inner_diameter(gen.workspace_id, record, 0.020)
+    assert e_link.value.code == "linked_parameter_unusable"
+
+    # 8. Superseded published version makes verify_pipe_inner_diameter refuse.
+    step2_path, _sha2 = _export_step(bd.Cylinder(10.0, 50.0), tmp_path / "pipe_guard_v2.step")
+    gen_v2 = _seed_generation(step2_path.read_bytes(), unit="mm", radius=10.0, length=50.0)
+    insp_v2 = studio_service.inspect_geometry_faces(gen_v2.workspace_id, gen_v2.run_id, expected_unit="mm", domain_id="bore")
+    sel_v2 = _select_cylinder_faces(insp_v2, expected_unit="mm", domain_id="bore")
+    rec_v2 = studio_service.measure_geometry_fluid(gen_v2.workspace_id, gen_v2.run_id, selection=sel_v2)
+    v2_id, v2_art = str(uuid4()), str(uuid4())
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            """INSERT INTO artifacts
+               (id, workspace_id, filename, stored_path, artifact_type, sha256, source_ref, status, created_at)
+               VALUES (?, ?, 'studio_geometry.py', ?, 'python_script', ?, ?, 'registered', '2026-10-18T00:00:00Z')""",
+            (v2_art, gen_v2.workspace_id, str(gen_v2.source_path), gen_v2.source_sha256, f"model_spec:{gen_v2.model_spec_id}"),
+        )
+        conn.execute(
+            """INSERT INTO model_versions
+               (id, workspace_id, model_spec_id, version_label, implementation_artifact_id, implementation_kind, status, created_at)
+               VALUES (?, ?, ?, 'Pipe Guard v2', ?, 'studio_geometry_v1', 'published', '2026-10-18T00:00:00Z')""",
+            (v2_id, gen_v2.workspace_id, gen_v2.model_spec_id, v2_art),
+        )
+        conn.execute(
+            """INSERT INTO studio_published_versions
+               (version_id, model_spec_id, contract_json, source_sha256, contract_sha256, created_at)
+               VALUES (?, ?, ?, ?, ?, '2026-10-18T00:00:00Z')""",
+            (
+                v2_id,
+                gen_v2.model_spec_id,
+                json.dumps(gen_v2.contract, sort_keys=True, separators=(",", ":")),
+                gen_v2.source_sha256,
+                gen_v2.contract_sha256,
+            ),
+        )
+        conn.commit()
+    with pytest.raises(fm.FluidMeasurementError) as e_sup:
+        fm.verify_pipe_inner_diameter(gen_v2.workspace_id, rec_v2, 0.020)
+    assert e_sup.value.code == "source_version_superseded"
+
+
+def test_invoke_step_verifier_bounded_io_preserves_complete_results_and_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import signal
+
+    def _run_fake_script(code: str) -> Path:
+        script = tmp_path / f"fake_verifier_{uuid4().hex}.py"
+        script.write_text(code, encoding="utf-8")
+        return script
+
+    # 1. Complete legitimate large stdout JSON (> 64 KiB) is preserved without truncation.
+    large_payload = "A" * 100_000
+    script_ok = _run_fake_script(
+        f'import json, sys; sys.stdout.buffer.write(json.dumps({{"ok": True, "blob": "{large_payload}"}}).encode())\n'
+    )
+    monkeypatch.setattr(fm, "_VERIFIER_SCRIPT", script_ok)
+    resp = fm._invoke_step_verifier({"mode": "inspect"}, timeout_seconds=10.0)
+    assert resp["ok"] is True and resp["blob"] == large_payload
+
+    # 2. Complete legitimate structured JSON error message (> 1000 chars) is preserved without truncation.
+    long_msg = "E" * 2000
+    long_ids = [f"face:{i}" for i in range(50)]
+    script_err = _run_fake_script(
+        "import json, sys\n"
+        f"msg = {long_msg!r}\n"
+        f"ids = {long_ids!r}\n"
+        "sys.stdout.buffer.write(json.dumps({'ok': False, 'error': {'code': 'ambiguous_face', 'message': msg, 'identities': ids, 'detail': {'k': 'v'}}}).encode())\n"
+        "raise SystemExit(2)\n"
+    )
+    monkeypatch.setattr(fm, "_VERIFIER_SCRIPT", script_err)
+    with pytest.raises(fm.FluidMeasurementError) as e_struct:
+        fm._invoke_step_verifier({"mode": "inspect"}, timeout_seconds=10.0)
+    assert e_struct.value.code == "ambiguous_face"
+    assert e_struct.value.message == long_msg
+    assert list(e_struct.value.identities) == sorted(long_ids)
+
+    # 3. Complete legitimate stderr (> 500 chars) is preserved without truncation when stdout is empty.
+    long_stderr = "stderr-detail-" + ("Z" * 1500)
+    script_stderr = _run_fake_script(f"import sys\nsys.stderr.write({long_stderr!r})\nraise SystemExit(1)\n")
+    monkeypatch.setattr(fm, "_VERIFIER_SCRIPT", script_stderr)
+    with pytest.raises(fm.FluidMeasurementError) as e_stderr:
+        fm._invoke_step_verifier({"mode": "inspect"}, timeout_seconds=10.0)
+    assert e_stderr.value.code == "worker_failed"
+    assert long_stderr in e_stderr.value.message
+    assert e_stderr.value.detail["stderr"] == long_stderr
+
+    # 4. Oversized stdout is refused with worker_output_limit (no silent truncation).
+    monkeypatch.setattr(fm, "MAX_VERIFIER_RESPONSE_BYTES", 1024)
+    script_big_out = _run_fake_script("import sys\nsys.stdout.buffer.write(b'x' * 4096)\n")
+    monkeypatch.setattr(fm, "_VERIFIER_SCRIPT", script_big_out)
+    with pytest.raises(fm.FluidMeasurementError) as e_big_out:
+        fm._invoke_step_verifier({"mode": "inspect"}, timeout_seconds=10.0)
+    assert e_big_out.value.code == "worker_output_limit"
+    assert e_big_out.value.detail["limit"] == "stdout_bytes"
+
+    # 5. Oversized stderr with empty stdout is refused with worker_output_limit (no silent truncation).
+    monkeypatch.setattr(fm, "MAX_VERIFIER_STDERR_BYTES", 1024)
+    script_big_err = _run_fake_script("import sys\nsys.stderr.write('e' * 4096)\nraise SystemExit(1)\n")
+    monkeypatch.setattr(fm, "_VERIFIER_SCRIPT", script_big_err)
+    with pytest.raises(fm.FluidMeasurementError) as e_big_err:
+        fm._invoke_step_verifier({"mode": "inspect"}, timeout_seconds=10.0)
+    assert e_big_err.value.code == "worker_output_limit"
+    assert e_big_err.value.detail["limit"] == "stderr_bytes"
+
+    # 6. Limit exit codes and signals map cleanly to worker_limit.
+    for rc, expected_limit in (
+        (3, "memory_bytes"),
+        (4, "file_bytes"),
+        (5, "scratch_bytes"),
+        (-int(signal.SIGXCPU), "cpu_seconds"),
+        (-int(signal.SIGXFSZ), "file_bytes"),
+        (-int(signal.SIGKILL), "killed"),
+    ):
+        err = fm._verifier_limit_error(rc)
+        assert err is not None and err.code == "worker_limit" and err.detail["limit"] == expected_limit
+
+    # 7. Timeout kills the child process group.
+    script_sleep = _run_fake_script("import time\ntime.sleep(30)\n")
+    monkeypatch.setattr(fm, "_VERIFIER_SCRIPT", script_sleep)
+    with pytest.raises(fm.FluidMeasurementError) as e_to:
+        fm._invoke_step_verifier({"mode": "inspect"}, timeout_seconds=0.3)
+    assert e_to.value.code == "worker_timeout"
+
+    # 8. Real _invoke_step_verifier never uses capture_output=True (file-backed Popen with start_new_session=True).
+    captured_kwargs: dict[str, Any] = {}
+    real_popen = subprocess.Popen
+
+    def _spy_popen(args, **kwargs):
+        captured_kwargs.update(kwargs)
+        return real_popen(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", _spy_popen)
+    monkeypatch.setattr(fm, "_VERIFIER_SCRIPT", script_ok)
+    monkeypatch.setattr(fm, "MAX_VERIFIER_RESPONSE_BYTES", 16 * 1024 * 1024)
+    assert fm._invoke_step_verifier({"mode": "inspect"}, timeout_seconds=10.0)["ok"] is True
+    assert captured_kwargs.get("start_new_session") is True
+    assert captured_kwargs.get("env") == {}
+    assert captured_kwargs.get("stdout") is not subprocess.PIPE
+    assert captured_kwargs.get("stderr") is not subprocess.PIPE
+
+
+def test_step_verifier_streaming_copy_and_overflow_guards(tmp_path: Path) -> None:
+    import importlib.util
+
+    verifier_path = Path(fm._VERIFIER_SCRIPT)
+    spec = importlib.util.spec_from_file_location("test_step_verifier_mod", verifier_path)
+    assert spec is not None and spec.loader is not None
+    sv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sv)
+
+    assert sv._finite(10**400) is False
+    assert sv._norm_vec((1e200, 0.0, 0.0)) == pytest.approx(1e200)
+
+    # Valid STEP streams into destination and verifies SHA-256.
+    src_step, sha = _export_step(bd.Cylinder(10.0, 40.0), tmp_path / "stream_src.step")
+    dst_step = tmp_path / "stream_dst.step"
+    sv._copy_pinned_step(str(src_step), sha, dst_step, root_dir=str(tmp_path))
+    assert dst_step.read_bytes() == src_step.read_bytes()
+
+    # Wrong SHA-256 is refused.
+    dst_bad = tmp_path / "stream_bad.step"
+    with pytest.raises(sv.VerificationError) as e_sha:
+        sv._copy_pinned_step(str(src_step), "0" * 64, dst_bad, root_dir=str(tmp_path))
+    assert e_sha.value.code == "step_hash_mismatch"
+
+    # Non-ISO header is refused.
+    junk = tmp_path / "junk.step"
+    junk.write_bytes(b"NOT-A-STEP-FILE")
+    junk_sha = _sha256_bytes(junk.read_bytes())
+    with pytest.raises(sv.VerificationError) as e_hdr:
+        sv._copy_pinned_step(str(junk), junk_sha, tmp_path / "junk_dst.step", root_dir=str(tmp_path))
+    assert e_hdr.value.code == "step_parse_failed"
+
+    # Real step_verifier.py rejects oversized request with invalid_request.
+    with pytest.raises(fm.FluidMeasurementError) as e_req:
+        fm._invoke_step_verifier({"mode": "inspect", "pad": "x" * (fm.MAX_REQUEST_BYTES + 1)}, timeout_seconds=10.0)
+    assert e_req.value.code == "invalid_request"

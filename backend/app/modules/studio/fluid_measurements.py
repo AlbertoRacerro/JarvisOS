@@ -12,10 +12,12 @@ import hashlib
 import json
 import math
 import os
+import signal
 import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,7 +36,20 @@ MEASUREMENT_SCHEMA_VERSION = "studio_fluid_measurements_v1"
 DOMAIN_SELECTION_VERSION = "studio_fluid_domain_v1"
 FLOW_MODEL_ENCLOSED_WETTED = "fully_enclosed_fully_wetted"
 
+# cap: OS/IPC safety limit on STEP file size before streaming into isolated OCCT verifier
 MAX_STEP_BYTES = 64 * 1024 * 1024
+# cap: OS/IPC safety limit on JSON request payload sent to isolated STEP verifier subprocess
+MAX_REQUEST_BYTES = 1024 * 1024
+# cap: OS/IPC safety limit on stdout response from isolated STEP verifier (refuses rather than truncates)
+MAX_VERIFIER_RESPONSE_BYTES = 16 * 1024 * 1024
+# cap: OS/IPC safety limit on stderr diagnostic output from isolated STEP verifier (refuses rather than truncates)
+MAX_VERIFIER_STDERR_BYTES = 256 * 1024
+# cap: OS RLIMIT_AS memory ceiling for native OCCT STEP verifier subprocess to prevent host OOM
+VERIFIER_MAX_MEMORY_BYTES = 4 * 1024 * 1024 * 1024
+VERIFIER_MAX_CPU_SECONDS = 120
+# cap: OS RLIMIT_FSIZE file ceiling for isolated STEP verifier subprocess (matches MAX_STEP_BYTES + 1 MiB)
+VERIFIER_MAX_FILE_BYTES = MAX_STEP_BYTES + 1024 * 1024
+_VERIFIER_EXIT_LIMITS = {3: "memory_bytes", 4: "file_bytes", 5: "scratch_bytes"}
 DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_LINEAR_REL_TOL = 1e-6
 DEFAULT_AREA_REL_TOL = 1e-5
@@ -76,7 +91,12 @@ def _sha256_json(value: Any) -> str:
 
 
 def _is_finite_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (OverflowError, ValueError):
+        return False
 
 
 def _check_all_finite(value: Any) -> bool:
@@ -101,7 +121,7 @@ def _require_expected_unit(expected_unit: str) -> float:
 def _is_unit_vector(vec: tuple[float, float, float]) -> bool:
     if not all(_is_finite_number(v) for v in vec):
         return False
-    norm = math.sqrt(vec[0] ** 2 + vec[1] ** 2 + vec[2] ** 2)
+    norm = math.hypot(float(vec[0]), float(vec[1]), float(vec[2]))
     return math.isclose(norm, 1.0, rel_tol=0.0, abs_tol=1e-5)
 
 
@@ -651,49 +671,211 @@ class FluidMeasurementRecord(BaseModel):
         return self.record_digest == self.compute_digest()
 
 
+def _kill_process_group(proc: subprocess.Popen[bytes]) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()
+
+
+def _read_bounded_regular_file(path: Path, *, max_bytes: int) -> tuple[bytes, int, bool]:
+    """Read a regular file completely when <= max_bytes; refuse without reading more when over limit."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise FluidMeasurementError("worker_failed", "STEP verifier output file is not a regular file.")
+        if info.st_size > max_bytes:
+            return b"", int(info.st_size), True
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65_536, max_bytes + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > max_bytes:
+                return b"", total, True
+        return b"".join(chunks), total, False
+    finally:
+        os.close(fd)
+
+
+def _verifier_limit_error(returncode: int, stderr_text: str = "") -> FluidMeasurementError | None:
+    limit_name: str | None = None
+    limit_value: int | None = None
+    if returncode < 0:
+        sig = -returncode
+        if sig == signal.SIGXCPU:
+            limit_name, limit_value = "cpu_seconds", VERIFIER_MAX_CPU_SECONDS
+        elif sig == signal.SIGXFSZ:
+            limit_name, limit_value = "file_bytes", VERIFIER_MAX_FILE_BYTES
+        elif sig == signal.SIGKILL:
+            limit_name = "killed"
+    elif returncode in _VERIFIER_EXIT_LIMITS:
+        limit_name = _VERIFIER_EXIT_LIMITS[returncode]
+        limit_value = {
+            "memory_bytes": VERIFIER_MAX_MEMORY_BYTES,
+            "file_bytes": VERIFIER_MAX_FILE_BYTES,
+        }.get(limit_name)
+    if limit_name is None:
+        return None
+    detail: dict[str, Any] = {"exit_code": returncode, "limit": limit_name}
+    if limit_value is not None:
+        detail["limit_value"] = limit_value
+    if stderr_text:
+        detail["stderr"] = stderr_text
+    if limit_name == "killed":
+        message = f"STEP verifier was killed by SIGKILL (exit {returncode})."
+    else:
+        message = (
+            f"STEP verifier hit the {limit_name} limit"
+            + (f" ({limit_value})" if limit_value is not None else "")
+            + f" (exit {returncode})."
+        )
+    if stderr_text:
+        message = f"{message} {stderr_text}"
+    return FluidMeasurementError("worker_limit", message, detail=detail)
+
+
 def _invoke_step_verifier(request: dict[str, Any], *, timeout_seconds: float) -> dict[str, Any]:
     if not _VERIFIER_SCRIPT.is_file():
         raise FluidMeasurementError("verifier_unavailable", "Standalone STEP verifier script is missing.")
+    if not _is_finite_number(timeout_seconds) or float(timeout_seconds) <= 0.0:
+        raise FluidMeasurementError("invalid_request", "timeout_seconds must be a finite positive number.")
     try:
-        request_text = _canonical_json(request)
+        request_bytes = _canonical_json(request).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise FluidMeasurementError("invalid_request", f"Verifier request is not canonical JSON: {exc}") from exc
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-I", str(_VERIFIER_SCRIPT)],
-            input=request_text,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            env={},
-            check=False,
+    if len(request_bytes) > MAX_REQUEST_BYTES:
+        raise FluidMeasurementError(
+            "invalid_request",
+            f"Verifier request exceeds {MAX_REQUEST_BYTES} byte limit.",
         )
-    except subprocess.TimeoutExpired as exc:
-        raise FluidMeasurementError("worker_timeout", f"STEP verifier timed out after {timeout_seconds}s.") from exc
-    except OSError as exc:
-        raise FluidMeasurementError("verifier_unavailable", f"Failed to launch STEP verifier: {exc}") from exc
 
-    stdout = (proc.stdout or "").strip()
-    if not stdout:
-        stderr = (proc.stderr or "").strip()[:500]
-        raise FluidMeasurementError("worker_failed", f"STEP verifier produced no output (exit {proc.returncode}): {stderr}")
-    try:
-        response = json.loads(stdout, parse_constant=lambda _: float("nan"))
-    except (ValueError, RecursionError) as exc:
-        raise FluidMeasurementError("worker_failed", "STEP verifier returned malformed JSON.") from exc
+    with tempfile.TemporaryDirectory(prefix="jarvis-step-invoke-") as temp_dir:
+        scratch = Path(temp_dir)
+        request_path = scratch / "request.json"
+        stdout_path = scratch / "stdout.log"
+        stderr_path = scratch / "stderr.log"
+        req_fd = os.open(request_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            view = memoryview(request_bytes)
+            while view:
+                view = view[os.write(req_fd, view):]
+        finally:
+            os.close(req_fd)
+
+        try:
+            with (
+                request_path.open("rb") as stdin_fh,
+                stdout_path.open("wb") as stdout_fh,
+                stderr_path.open("wb") as stderr_fh,
+            ):
+                proc = subprocess.Popen(
+                    [sys.executable, "-I", str(_VERIFIER_SCRIPT)],
+                    stdin=stdin_fh,
+                    stdout=stdout_fh,
+                    stderr=stderr_fh,
+                    env={},
+                    start_new_session=True,
+                )
+                try:
+                    returncode = proc.wait(timeout=float(timeout_seconds))
+                except subprocess.TimeoutExpired as exc:
+                    _kill_process_group(proc)
+                    raise FluidMeasurementError(
+                        "worker_timeout", f"STEP verifier timed out after {timeout_seconds}s."
+                    ) from exc
+                except BaseException:
+                    _kill_process_group(proc)
+                    raise
+        except OSError as exc:
+            raise FluidMeasurementError("verifier_unavailable", f"Failed to launch STEP verifier: {exc}") from exc
+
+        stdout_bytes, stdout_size, stdout_exceeded = _read_bounded_regular_file(
+            stdout_path, max_bytes=MAX_VERIFIER_RESPONSE_BYTES
+        )
+        if stdout_exceeded:
+            raise FluidMeasurementError(
+                "worker_output_limit",
+                f"STEP verifier stdout exceeded {MAX_VERIFIER_RESPONSE_BYTES} byte limit; refusing truncated output.",
+                detail={
+                    "exit_code": returncode,
+                    "limit": "stdout_bytes",
+                    "limit_value": MAX_VERIFIER_RESPONSE_BYTES,
+                    "actual_bytes": stdout_size,
+                },
+            )
+        try:
+            stdout = stdout_bytes.decode("utf-8").strip()
+        except UnicodeDecodeError as exc:
+            raise FluidMeasurementError("worker_failed", "STEP verifier returned invalid UTF-8 on stdout.") from exc
+
+        if not stdout:
+            stderr_bytes, stderr_size, stderr_exceeded = _read_bounded_regular_file(
+                stderr_path, max_bytes=MAX_VERIFIER_STDERR_BYTES
+            )
+            stderr_text = "" if stderr_exceeded else stderr_bytes.decode("utf-8", errors="replace").strip()
+            limit_err = _verifier_limit_error(returncode, stderr_text)
+            if limit_err is not None:
+                if stderr_exceeded:
+                    limit_err.detail["stderr_exceeded_limit"] = True
+                    limit_err.detail["stderr_limit_value"] = MAX_VERIFIER_STDERR_BYTES
+                    limit_err.detail["stderr_actual_bytes"] = stderr_size
+                raise limit_err
+            if stderr_exceeded:
+                raise FluidMeasurementError(
+                    "worker_output_limit",
+                    f"STEP verifier produced no output (exit {returncode}) and stderr exceeded "
+                    f"{MAX_VERIFIER_STDERR_BYTES} byte limit; refusing truncated error output.",
+                    detail={
+                        "exit_code": returncode,
+                        "limit": "stderr_bytes",
+                        "limit_value": MAX_VERIFIER_STDERR_BYTES,
+                        "actual_bytes": stderr_size,
+                    },
+                )
+            message = (
+                f"STEP verifier produced no output (exit {returncode}): {stderr_text}"
+                if stderr_text
+                else f"STEP verifier produced no output (exit {returncode})."
+            )
+            detail: dict[str, Any] = {"exit_code": returncode}
+            if stderr_text:
+                detail["stderr"] = stderr_text
+            raise FluidMeasurementError("worker_failed", message, detail=detail)
+
+        try:
+            response = json.loads(stdout, parse_constant=lambda _: float("nan"))
+        except (ValueError, RecursionError) as exc:
+            stderr_bytes, stderr_size, stderr_exceeded = _read_bounded_regular_file(
+                stderr_path, max_bytes=MAX_VERIFIER_STDERR_BYTES
+            )
+            stderr_text = "" if stderr_exceeded else stderr_bytes.decode("utf-8", errors="replace").strip()
+            limit_err = _verifier_limit_error(returncode, stderr_text)
+            if limit_err is not None:
+                raise limit_err from exc
+            raise FluidMeasurementError("worker_failed", "STEP verifier returned malformed JSON.") from exc
+
     if not isinstance(response, dict) or not _check_all_finite(response):
         raise FluidMeasurementError("non_finite_value", "STEP verifier returned non-finite or non-object JSON.")
 
     if not response.get("ok"):
         err = response.get("error") if isinstance(response.get("error"), dict) else {}
         code = str(err.get("code") or "worker_failed")
-        message = str(err.get("message") or f"STEP verifier failed with exit code {proc.returncode}.")
+        message = str(err.get("message") or f"STEP verifier failed with exit code {returncode}.")
         identities = err.get("identities") if isinstance(err.get("identities"), list) else []
         detail = err.get("detail") if isinstance(err.get("detail"), dict) else {}
         raise FluidMeasurementError(code, message, identities=identities, detail=detail)
 
-    if proc.returncode != 0:
-        raise FluidMeasurementError("worker_failed", f"STEP verifier exited with status {proc.returncode}.")
+    if returncode != 0:
+        limit_err = _verifier_limit_error(returncode)
+        if limit_err is not None:
+            raise limit_err
+        raise FluidMeasurementError("worker_failed", f"STEP verifier exited with status {returncode}.")
     return response
 
 
@@ -1481,10 +1663,13 @@ def check_measurement_currency(
         )
     record_dump = record.model_dump(mode="json")
     fresh_dump = fresh.model_dump(mode="json")
-    if record_dump != fresh_dump:
+    if record_dump != fresh_dump or record.record_digest != fresh.record_digest:
         mismatched_fields = sorted(
             key for key in set(record_dump) | set(fresh_dump) if record_dump.get(key) != fresh_dump.get(key)
         )
+        if record.record_digest != fresh.record_digest and "record_digest" not in mismatched_fields:
+            mismatched_fields.append("record_digest")
+            mismatched_fields.sort()
         return GenerationMeasurementCurrency(
             valid=False,
             current=False,
@@ -1517,20 +1702,64 @@ def check_measurement_currency(
 
 
 def verify_pipe_inner_diameter(
+    workspace_id: str,
     record: FluidMeasurementRecord,
     inner_diameter_m: float,
     *,
-    area_rel_tol: float = DEFAULT_AREA_REL_TOL,
-) -> None:
-    """Confirm a consumer's circular inner diameter matches both verified bore end sections.
+    connection: sqlite3.Connection | None = None,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+) -> GenerationMeasurementCurrency:
+    """Confirm a consumer's circular inner diameter matches a pinned, fresh bore measurement.
 
-    Never substitutes an equivalent or hydraulic diameter for a non-circular or tapered domain.
+    Always re-verifies the record against persisted Studio state and the pinned STEP file via
+    ``check_measurement_currency``, uses the fixed trusted ``DEFAULT_AREA_REL_TOL``, and never
+    substitutes an equivalent or hydraulic diameter for a non-circular or tapered domain.
     """
     if not record.digest_valid():
         raise FluidMeasurementError(
             "record_digest_mismatch",
             "Measurement record digest is invalid; refusing consumer verification.",
         )
+    if not _is_finite_number(inner_diameter_m):
+        raise FluidMeasurementError("non_finite_value", "inner_diameter_m must be a finite positive number.")
+    diameter = float(inner_diameter_m)
+    if diameter <= 0.0:
+        raise FluidMeasurementError("non_finite_value", "inner_diameter_m must be a finite positive number.")
+    try:
+        expected_area = math.pi * (diameter * diameter) / 4.0
+    except OverflowError as exc:
+        raise FluidMeasurementError(
+            "non_finite_value",
+            "Computed circular cross-sectional area overflowed for inner_diameter_m.",
+        ) from exc
+    if not math.isfinite(expected_area) or expected_area <= 0.0:
+        raise FluidMeasurementError(
+            "non_finite_value",
+            "Computed circular cross-sectional area is not finite and positive for inner_diameter_m.",
+        )
+
+    currency = check_measurement_currency(
+        workspace_id,
+        record,
+        connection=connection,
+        timeout_seconds=timeout_seconds,
+    )
+    if not currency.valid or not currency.current or currency.stale:
+        code = currency.reasons[0] if currency.reasons else "measurement_not_current"
+        reason_text = ", ".join(currency.reasons) or "not current"
+        raise FluidMeasurementError(
+            code,
+            f"Measurement record is not valid and current for workspace {workspace_id!r}: {reason_text}.",
+            detail={
+                "valid": currency.valid,
+                "current": currency.current,
+                "stale": currency.stale,
+                "superseded": currency.superseded,
+                "reasons": list(currency.reasons),
+                **currency.detail,
+            },
+        )
+
     if (
         not record.straight_circular_bore.verified
         or record.flow_path_length.status != "verified"
@@ -1541,21 +1770,32 @@ def verify_pipe_inner_diameter(
             "straight_bore_required",
             "Straight constant circular bore verification is required before matching inner_diameter.",
         )
-    if not _is_finite_number(inner_diameter_m) or float(inner_diameter_m) <= 0.0:
-        raise FluidMeasurementError("non_finite_value", "inner_diameter_m must be a finite positive number.")
-    expected_area = math.pi * (float(inner_diameter_m) ** 2) / 4.0
+
+    area_rel_tol = DEFAULT_AREA_REL_TOL
     for measure in (record.inlet_area, record.outlet_area):
-        assert measure.value is not None
-        allowed = area_rel_tol * max(expected_area, measure.value)
-        if abs(measure.value - expected_area) > allowed:
+        if measure.value is None or not _is_finite_number(measure.value) or float(measure.value) <= 0.0:
+            raise FluidMeasurementError(
+                "non_finite_value",
+                f"Verified {measure.measure_id} area must be a finite positive number.",
+            )
+        actual_area = float(measure.value)
+        diff = abs(actual_area - expected_area)
+        allowed = area_rel_tol * max(expected_area, actual_area)
+        if not math.isfinite(diff) or not math.isfinite(allowed):
+            raise FluidMeasurementError(
+                "non_finite_value",
+                f"Tolerance check overflowed for {measure.measure_id}.",
+            )
+        if diff > allowed:
             raise FluidMeasurementError(
                 "diameter_mismatch",
-                f"Consumer inner_diameter ({inner_diameter_m:.6g} m, area {expected_area:.6g} m2) "
-                f"disagrees with verified {measure.measure_id} ({measure.value:.6g} m2).",
+                f"Consumer inner_diameter ({diameter:.6g} m, area {expected_area:.6g} m2) "
+                f"disagrees with verified {measure.measure_id} ({actual_area:.6g} m2).",
                 detail={
                     "measure_id": measure.measure_id,
                     "expected_area_m2": expected_area,
-                    "actual_area_m2": measure.value,
+                    "actual_area_m2": actual_area,
                     "area_rel_tol": area_rel_tol,
                 },
             )
+    return currency
