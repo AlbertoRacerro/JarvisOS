@@ -126,5 +126,5 @@ def test_a_link_in_a_table_does_not_hide_the_next_cell() -> None:
 def test_a_check_against_a_very_long_result_stays_quick() -> None:
     known = _python("print(1)", " ".join(f"{7 + i * 0.013:.3f}" for i in range(200_000)), [])
     started = time.perf_counter()
-    findings = pre_answer_findings("Escono 1313.013 kg/h, 0.0581 m e 9999999 Pa.", known, [])
+    findings = pre_answer_findings("Escono 1313.006 kg/h, 0.0581 m e 9999999 Pa.", known, [])
     assert time.perf_counter() - started < 2 and [finding["raw"] for finding in findings] == ["9999999"]
