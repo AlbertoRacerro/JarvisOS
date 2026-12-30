@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { designTarget } from "../app/designTargets";
 import { getComponentCfdRun, getComponentCfdToolchain, getComponentFluidDomainStatus, getComponentStudyContractSchema, listComponentStudyTemplates, setComponentStudyTemplate, startComponentCfdRun,
-  type CfdRun, type DesignComponent, type FluidDomain, type JsonSchema, type PipeStudyContract } from "../api/designProject";
+  type CfdRun, type DesignComponent, type FluidDomain, type GenericCfdRun, type JsonSchema, type PipeStudyContract } from "../api/designProject";
+import FluidJourneyPanel from "./FluidJourneyPanel";
 import { runLabel } from "../components/design/designText";
 import { changed, duration, entranceProblem, meshWord, OPTION_WORD, regimeFor, SETTING_WORD, suggestedTolerance, switchRegime, TOLERANCE, toleranceText, tookSeconds } from "../components/space3d/fluidRunLogic";
 import { number } from "../components/space3d/space3dLogic";
@@ -23,6 +24,12 @@ type Props = Readonly<{
   onStarted(run: CfdRun): Promise<void>;
   /** The step where a free shape gets its mesh and its physics. */
   onOpenNode(node: "Geometry" | "Mesh" | "Physics"): void;
+  /** Spec 518: Freeform generic CFD journey props. */
+  genericRuns?: readonly GenericCfdRun[];
+  editGenericRun?: GenericCfdRun | null;
+  onEditGenericRunConsumed?(): void;
+  onGenericRunsChange?(runs: GenericCfdRun[]): void;
+  onCompareGeneric?(ids: string[]): void;
 }>;
 const stateWord = (run: CfdRun) => isActiveState(run.state) ? "in corso" : run.state === "finished" ? "" : run.state === "stopped" ? "fermata" : "non riuscita";
 const optionText = (run: CfdRun) => [runLabel(run), stateWord(run)].filter(Boolean).join(" · ");
@@ -41,7 +48,11 @@ const settled = <T,>(result: PromiseSettledResult<T>) => result.status === "fulf
  * A new simulation starts from the one on screen: every setting it was computed with is here, a change is marked
  * against it, and one button saves the settings and starts the run.
  */
-export default function FluidSetup({ projectId, versionId, component, runs, shown, compared, onChoose, onSaved, onStarted, onOpenNode }: Props) {
+export default function FluidSetup({
+  projectId, versionId, component, runs, shown, compared, onChoose, onSaved, onStarted, onOpenNode,
+  genericRuns = [], editGenericRun = null, onEditGenericRunConsumed = () => undefined,
+  onGenericRunsChange = () => undefined, onCompareGeneric = () => undefined,
+}: Props) {
   const [schema, setSchema] = useState<JsonSchema | null>(null);
   const [schemaFailed, setSchemaFailed] = useState(false);
   const [domain, setDomain] = useState<FluidDomain | null>(null);
@@ -190,8 +201,9 @@ export default function FluidSetup({ projectId, versionId, component, runs, show
 
   if (ready === "error") return <div className="fluid-setup">{picker}<p role="alert">Impossibile verificare il dominio fluido.</p></div>;
   if (ready === "none") return <div className="fluid-setup"><p>Per simulare il flusso serve prima la forma del pezzo.</p><button type="button" className="fluid-setup__go" onClick={() => onOpenNode("Geometry")}>Disegna la geometria</button></div>;
-  if (ready === "free") return <div className="fluid-setup">{picker}<p>Questa forma non è un tubo dritto: si calcola con la mesh su forma libera, in due passi.</p>
-    <button type="button" className="fluid-setup__go" onClick={() => onOpenNode("Mesh")}>1. Prepara la mesh</button><button type="button" onClick={() => onOpenNode("Physics")}>2. Scegli il flusso e avvia</button></div>;
+  if (ready === "free") return <FluidJourneyPanel projectId={projectId} versionId={versionId} component={component}
+    runs={genericRuns} editRun={editGenericRun} onEditRunConsumed={onEditGenericRunConsumed}
+    onSaved={onSaved} onGenericRunsChange={onGenericRunsChange} onCompareGeneric={onCompareGeneric} onOpenNode={onOpenNode} />;
   if (!form || !fields) return <div className="fluid-setup">{picker}<p role="status">{schemaFailed ? "I parametri della simulazione non si sono letti." : "Leggo i parametri…"}</p></div>;
 
   const took = tookSeconds(base?.run), quick = !differs.has("mesh_level") && took !== null;

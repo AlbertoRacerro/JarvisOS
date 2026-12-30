@@ -350,6 +350,8 @@ export type MeshRun = {
   run_id: string; kind: "mesh"; state: CfdRunState; live: boolean; queued_at: string; started_at?: string; finished_at?: string;
   message?: string; refused_at?: string; source: string; setup_digest: string; candidate_digest: string;
   stale: boolean; stale_reasons: string[]; events?: number; events_truncated?: boolean;
+  stop_mode?: string; stop_requested_at?: string; holder_pids?: number[];
+  start_requests?: { request_id: string; request_digest?: string; at?: string; source_run_id?: string | null; flow?: Sourced; postprocess?: Sourced | null }[];
   mesh?: { status: string; reasons: string[]; cells?: number | null; patch_faces?: Record<string, number>; tools_run?: string[];
     settings?: Sourced & { disabled_checks?: string[] }; limits?: Sourced & { ceilings?: Record<string, unknown>; warnings?: string[] };
     limit?: Record<string, unknown> | null; tool_versions?: Record<string, string>; files?: Record<string, string>;
@@ -538,6 +540,11 @@ export type GenericCfdRun = {
   coverage?: GenericCfdCoverage;
   events?: number;
   events_truncated?: boolean;
+  request_id?: string | null;
+  request_digest?: string | null;
+  started_from_run_id?: string | null;
+  stop_requested_at?: string;
+  holder_pids?: number[];
   stale: boolean;
   stale_reasons: string[];
   qualifies_publication: boolean;
@@ -951,6 +958,11 @@ export type LightHistoryRun = {
   stage_stale_reasons: { tracks: string[]; light: string[]; exposure: string[] };
   events?: number;
   events_truncated?: boolean;
+  request_id?: string | null;
+  request_digest?: string | null;
+  started_from_run_id?: string | null;
+  stop_requested_at?: string;
+  holder_pids?: number[];
   stale: boolean;
   stale_reasons: string[];
   qualifies_publication: boolean;
@@ -1389,3 +1401,84 @@ export const readDesignDatasheet = (
     `${base(projectId)}/${encodeURIComponent(versionId)}/datasheet${query}`,
   );
 };
+
+/** Spec 518: Coordinated one-start Fluid journey (mesh setup -> checked mesh -> generic flow run). */
+export type FluidStartRequest = {
+  request_id: string;
+  mesh_setup: {
+    mapping: MeshSetup["mapping"];
+    settings: Sourced;
+    limits: Sourced;
+    bands: Sourced;
+    location: { point?: unknown; source?: string };
+  };
+  flow: Sourced;
+  postprocess?: Sourced | null;
+  source_run_id?: string | null;
+  expected_revision: number;
+  expected_active_version_id: string;
+};
+
+export type FluidStartStep = "mesh_setup" | "mesh" | "flow_setup" | "postprocess" | "flow" | string;
+
+export type FluidStartState = {
+  request_id: string;
+  source_run_id: string | null;
+  active: boolean;
+  step: FluidStartStep;
+  mesh_run_id: string | null;
+  mesh_state: CfdRunState | null;
+  flow_run_id: string | null;
+  flow_state: CfdRunState | null;
+  failed_step: FluidStartStep | null;
+  code: string | null;
+  reason: string | null;
+  holder_pids: number[];
+  stop_requested: boolean;
+  continue_possible: boolean;
+  mesh_reusable: boolean;
+  requested: {
+    flow: Sourced | null;
+    postprocess: Sourced | null;
+  };
+  owned_elsewhere: string | null;
+};
+
+export const startComponentFluid = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+  payload: FluidStartRequest,
+) =>
+  announced(
+    meshRequest<FluidStartState>(
+      `${componentPath(projectId, versionId, componentId)}/fluid-starts`,
+      "POST",
+      payload,
+    ),
+  );
+
+export const getComponentFluidStart = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+  requestId?: string | null,
+) => {
+  const query = requestId ? `?request_id=${encodeURIComponent(requestId)}` : "";
+  return meshRequest<FluidStartState | null>(
+    `${componentPath(projectId, versionId, componentId)}/fluid-starts/latest${query}`,
+  );
+};
+
+export const stopComponentFluid = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+  requestId: string,
+  options?: { keep_last_state?: boolean },
+) =>
+  meshRequest<FluidStartState>(
+    `${componentPath(projectId, versionId, componentId)}/fluid-starts/${encodeURIComponent(requestId)}/stop`,
+    "POST",
+    options?.keep_last_state !== undefined ? { keep_last_state: options.keep_last_state } : {},
+  );

@@ -36,6 +36,13 @@ import {
 } from "./space3dLogic";
 import "./space3d.css";
 
+export type CameraSyncState = Readonly<{
+  position: readonly [number, number, number];
+  target: readonly [number, number, number];
+  sourceId: string;
+  seq: number;
+}>;
+
 type Props = Readonly<{
   /** The part as drawn in the CAD, or null when it has no geometry yet. */
   geometryUrl: string | null; geometryState: GeometryState;
@@ -50,6 +57,13 @@ type Props = Readonly<{
   /** Position along the tube (m) shared with the charts below. */
   station: number | null;
   onStation(x: number): void;
+  /** Optional controlled field / scale / camera sync for side-by-side generic comparison (spec 518). */
+  genericFieldName?: GenericFieldKey;
+  onGenericFieldNameChange?(name: GenericFieldKey): void;
+  genericScaleRange?: { min: number; max: number } | null;
+  cameraSync?: CameraSyncState | null;
+  onCameraChange?(state: { position: [number, number, number]; target: [number, number, number] }): void;
+  paneId?: string;
 }>;
 type Way = "heave" | "surge" | "pitch";
 type Hover = Readonly<{ left: number; flip: boolean; top: number; value: string; where: string }>;
@@ -73,13 +87,21 @@ export type GeometryState = "none" | "loading" | "failed" | "undrawn" | "ready";
 const GEOMETRY_WORD: Record<GeometryState, string | null> = { none: "Questo pezzo non ha ancora una geometria", loading: "Apro la geometria…",
   failed: "La geometria di questo pezzo non si è letta", undrawn: "La geometria di questo pezzo non ha un modello 3D da disegnare", ready: null };
 
-export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, genericField = null, density, scope = null, genericScope = null, motion = null, station, onStation }: Props) {
+export default function SpaceCanvas({
+  geometryUrl, geometryState, lens, field, genericField = null, density, scope = null, genericScope = null, motion = null, station, onStation,
+  genericFieldName: controlledGenericFieldName, onGenericFieldNameChange, genericScaleRange = null, cameraSync = null, onCameraChange, paneId = "main",
+}: Props) {
   const mount = useRef<HTMLDivElement>(null);
   const [part, setPart] = useState<{ url: string; root: THREE.Group; bounds: Bounds } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [noView, setNoView] = useState(false);
   const [name, setName] = useState<FieldName>("U");
-  const [genericFieldName, setGenericFieldName] = useState<GenericFieldKey>("U");
+  const [localGenericFieldName, setLocalGenericFieldName] = useState<GenericFieldKey>("U");
+  const genericFieldName = controlledGenericFieldName ?? localGenericFieldName;
+  const setGenericFieldName = (next: GenericFieldKey) => {
+    setLocalGenericFieldName(next);
+    onGenericFieldNameChange?.(next);
+  };
   const [hiddenSurfaces, setHiddenSurfaces] = useState<ReadonlySet<string>>(() => new Set());
   const [closed, setClosed] = useState(false);
   const [choice, setChoice] = useState<boolean | null>(null);
@@ -87,10 +109,17 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, g
   const enlarged = choice ?? lens === "fluid";
   const [way, setWay] = useState<Way>("heave");
   const [hover, setHover] = useState<Hover | null>(null);
-  const view = useRef<{ scene: THREE.Scene; content: THREE.Group; look(direction: readonly [number, number, number]): void } | null>(null);
+  const view = useRef<{
+    scene: THREE.Scene; content: THREE.Group;
+    look(direction: readonly [number, number, number]): void;
+    applyCamera(position: readonly [number, number, number], target: readonly [number, number, number]): void;
+  } | null>(null);
   const framed = useRef<string | null>(null);
   const pickStation = useRef(onStation);
   pickStation.current = onStation;
+  const notifyCamera = useRef(onCameraChange);
+  notifyCamera.current = onCameraChange;
+  const syncingRef = useRef(false);
 
   // The renderer lives as long as the space: changing lens repaints the part and keeps the point of view.
   const probe = useRef<{ targets: THREE.Mesh[]; read(hit: THREE.Intersection): { value: string; where: string; x: number } | null }>({ targets: [], read: () => null });
@@ -132,7 +161,16 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, g
       camera.near = radius / 500; camera.far = radius * 50; camera.updateProjectionMatrix();
       controls.target.copy(centre); controls.update(); dirty = true;
     };
-    view.current = { scene, content, look };
+    const applyCamera = (position: readonly [number, number, number], target: readonly [number, number, number]) => {
+      syncingRef.current = true;
+      camera.position.set(position[0], position[1], position[2]);
+      controls.target.set(target[0], target[1], target[2]);
+      controls.update();
+      moved = true;
+      dirty = true;
+      syncingRef.current = false;
+    };
+    view.current = { scene, content, look, applyCamera };
     const resize = () => {
       const width = Math.max(host.clientWidth, 1), height = Math.max(host.clientHeight, 1);
       camera.aspect = width / height; camera.updateProjectionMatrix(); renderer.setSize(width, height); dirty = true;
@@ -164,7 +202,18 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, g
     let held = false;
     controls.addEventListener("start", () => { held = true; });
     controls.addEventListener("end", () => { held = false; });
-    controls.addEventListener("change", () => { dirty = true; if (held) moved = true; });
+    controls.addEventListener("change", () => {
+      dirty = true;
+      if (held) {
+        moved = true;
+        if (!syncingRef.current && notifyCamera.current) {
+          notifyCamera.current({
+            position: [camera.position.x, camera.position.y, camera.position.z],
+            target: [controls.target.x, controls.target.y, controls.target.z],
+          });
+        }
+      }
+    });
     let frame = 0;
     // Still unless something changed: a results view must not keep the graphics card busy.
     const draw = () => { frame = requestAnimationFrame(draw); controls.update(); if (dirty || scene.userData.dirty) { dirty = false; scene.userData.dirty = false; renderer.render(scene, camera); } };
@@ -197,10 +246,15 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, g
     [genericPainted, hiddenSurfaces],
   );
   const genericRhoRef = genericPainted?.rho_ref_kg_m3 ?? density;
-  const genericRange = useMemo(
+  const ownGenericRange = useMemo(
     () => (genericPainted ? genericFieldRange(genericPainted, activeGenericField, genericRhoRef, visibleGenericSurfaces) : null),
     [genericPainted, activeGenericField, genericRhoRef, visibleGenericSurfaces],
   );
+  const genericRange = genericScaleRange ?? ownGenericRange;
+  useEffect(() => {
+    if (!cameraSync || cameraSync.sourceId === paneId || !view.current) return;
+    view.current.applyCamera(cameraSync.position, cameraSync.target);
+  }, [cameraSync, paneId]);
   const genericPatches = useMemo(
     () => (genericPainted ? genericSurfaceMeshes(genericPainted, activeGenericField, genericRhoRef, visibleGenericSurfaces) : []),
     [genericPainted, activeGenericField, genericRhoRef, visibleGenericSurfaces],

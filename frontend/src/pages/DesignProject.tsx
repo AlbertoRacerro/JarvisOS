@@ -183,6 +183,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const genericCfdRuns = genericRunsState.runs;
   const [genericRunsEpoch, setGenericRunsEpoch] = useState(0);
   const [genericRepostBusyKey, setGenericRepostBusyKey] = useState<string | null>(null);
+  const [editGenericRun, setEditGenericRun] = useState<GenericCfdRun | null>(null);
   const [compareIds, setCompareIds] = useState<string[] | null>(null);
   const [environmentOpen, setEnvironmentOpen] = useState(false);
   const [versions, setVersions] = useState<DesignVersionSet | null>(null);
@@ -243,7 +244,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   // Jarvis worked on a part of this version: the page reads the parts again and, on the CFD stage, opens the one it worked on.
   const [byJarvis, setByJarvis] = useState(false);
   const [recordsOpen, setRecordsOpen] = useState(false);
-  useEffect(() => { setRecordsOpen(false); }, [selectedId]);
+  useEffect(() => { setRecordsOpen(false); setEditGenericRun(null); }, [selectedId]);
   const writing = useRef(false);
   useEffect(() => { writing.current = false; }, [stage, selectedId, selectedNode]);
   const onJarvisChange = useRef<() => Promise<void>>(async () => undefined);
@@ -713,7 +714,14 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
           runs={cfdRuns} chosen={compareIds} onFieldState={reportFieldSlice} />
           : glbUrl && placementMarker && selectedNode === "Geometry" ? <BluecadGlbViewer key={glbUrl} artifactUrl={glbUrl} placementMarker={placementMarker} />
           : active && selected && sameProject ? <DesignPartView projectId={projectId} versionId={active.id} componentId={selected.id} geometryUrl={glbUrl} geometryState={geometryState} lens={lens} runs={partRuns} genericRuns={genericCfdRuns} genericRunsLoading={genericRunsLoading || genericRepostBusy} genericRefreshKey={genericRunsState.key ?? ""} runsRead={!sameProject || cfdRuns === null ? "loading" : cfdRuns === "unavailable" ? "failed" : "ready"} motion={motion}
-            follow={fluidRuns.follow} past={fluidRuns.past} problem={fluidRuns.problem} onStop={fluidRuns.stop} onLook={fluidRuns.look} />
+            follow={fluidRuns.follow} past={fluidRuns.past} problem={fluidRuns.problem} onStop={fluidRuns.stop} onLook={fluidRuns.look}
+            compareGenericIds={view.compareIds ?? null}
+            onCompareGenericIds={(ids) => showView({ ...view, compareIds: ids }, true)}
+            onEditGenericRun={(run) => {
+              setEditGenericRun(run);
+              if (selectedNode !== "Results") selectNode("Results");
+            }}
+            onOpenGenericRun={(runId) => showView({ stage: "CFD", componentId: selected.id, node: "Physics", runId })} />
           : <div className="design-project__viewport-empty" role="status">{components.length ? "Scegli un componente a sinistra" : "Apri un'unità dal flowsheet per disegnarla qui"}</div>}
       </section>
       <DesignSplitter label="Resize inspector" controls="design-pane-inspector" bounds={RIGHT_BOUNDS} side="end" width={widths.right}
@@ -748,7 +756,9 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
               : selectedNode === "Results" ? <>
                 {flat ? <CfdRunPicker runs={cfdRuns} chosen={compareIds} onChoose={setCompareIds} />
                   : active ? <FluidSetup key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} runs={Array.isArray(cfdRuns) ? cfdRuns : cfdRuns === "unavailable" ? [] : null}
-                    shown={partRuns[0]} compared={partRuns[1]} onChoose={setCompareIds} onSaved={reload} onStarted={fluidRuns.refresh} onOpenNode={selectNode} /> : null}
+                    shown={partRuns[0]} compared={partRuns[1]} onChoose={setCompareIds} onSaved={reload} onStarted={fluidRuns.refresh} onOpenNode={selectNode}
+                    genericRuns={genericCfdRuns} editGenericRun={editGenericRun} onEditGenericRunConsumed={() => setEditGenericRun(null)}
+                    onGenericRunsChange={onGenericRunsChange} onCompareGeneric={(ids) => showView({ ...view, node: "Results", compareIds: ids }, true)} /> : null}
                 {firstVersion ? <AppLink href="/design/studies" navigate={navigate} {...designTarget("design.link.studies")}>Apri gli studi</AppLink> : null}</>
               : null}
           </section>

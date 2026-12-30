@@ -66,6 +66,7 @@ import {
   type PostprocessDraft,
 } from "./cfdGenericFlowSetup";
 import { flatRows, logNotice, refusalOf, valueText, type DraftValue, type Refusal } from "./cfdMeshSetup";
+import { RESIDUAL_TARGET_INAPPLICABLE_REASON, RESIDUAL_TARGET_KEY, isResidualTargetApplicable, residualTargetDisplay } from "./fluidJourney";
 import { applyEvents, canStop, emptyConsole, isActiveState, runStateText, type ConsoleState } from "./cfdRunConsole";
 import { shortDigest } from "./studyTemplateForm";
 import "../components/process/SolverConsole.css";
@@ -178,7 +179,7 @@ function ClosureNote({ regime, name, value }: { regime?: GenericCfdBubbleRegime;
   );
 }
 
-function SettingSectionTable({
+export function SettingSectionTable({
   title,
   fields,
   draft,
@@ -235,10 +236,15 @@ function SettingSectionTable({
                   ? ` · host <= ${hostCeilings[name]}`
                   : "";
               const enumValue = entry.text || valueText(field.default);
+              const isTolerance = name === RESIDUAL_TARGET_KEY;
+              const tolView = isTolerance ? residualTargetDisplay(field, entry) : null;
               return (
                 <tr key={name} className={isRefused ? "is-refused" : undefined} aria-invalid={isRefused || undefined}>
                   <td title={field.dictionary}>
                     <span>{name}</span>
+                    {isTolerance && tolView?.isSuggested ? (
+                      <small className="draft-hint"> (valore suggerito)</small>
+                    ) : null}
                     {notApplicable ? <small className="draft-hint"> (not applicable: {notApplicable})</small>
                       : !active && !unknownReason ? <small className="draft-hint"> (inactive for current mode)</small> : null}
                   </td>
@@ -260,7 +266,7 @@ function SettingSectionTable({
                       <input
                         aria-label={`${title}: ${name}`}
                         disabled={disabled}
-                        value={entry.text}
+                        value={tolView ? tolView.value : entry.text}
                         placeholder={valueText(displayDefault) || "none"}
                         onChange={(event) => onEdit(name, event.target.value)}
                       />
@@ -269,6 +275,9 @@ function SettingSectionTable({
                   </td>
                   <td>
                     {valueText(displayDefault) || <Empty />}
+                    {isTolerance ? (
+                      <small className="draft-hint"> (valore suggerito)</small>
+                    ) : null}
                     {field.current_default !== undefined ? (
                       <small className="draft-hint"> (kept from the saved setup; new setups: {valueText(field.current_default)})</small>
                     ) : null}
@@ -393,6 +402,7 @@ function GenericCfdRunEvidence({
           : ""}
         {run.user_stopped_kept ? " · stopped by user (last state kept, non a convergenza)" : ""}
         {run.stale ? ` · stale: ${formatStaleReasons(run.stale_reasons)}` : ""}
+        {run.started_from_run_id ? ` · started from ${run.started_from_run_id.slice(0, 8)}` : ""}
       </p>
       <p className="design-project__context-links">
         <button type="button" onClick={() => onEditAndRerun(run)}>
@@ -1026,21 +1036,27 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
             </div>
 
             {sections.map((section) => (
-              <SettingSectionTable
-                key={section.id}
-                title={section.title}
-                fields={section.fields}
-                draft={draft.settings}
-                effective={effective}
-                hostCeilings={ceilings}
-                refusedField={saveError?.field}
-                notApplicable={domain === "no_body" && section.id === SOLID_WALL_SECTION ? NO_INTERNAL_BODY_REASON : undefined}
-                unknownReason={domain === "unknown" && section.id === SOLID_WALL_SECTION ? DOMAIN_UNKNOWN_REASON : undefined}
-                regime={section.id === "interphase" || section.id === "phases" ? saved?.bubble_regime : undefined}
-                showRegimeNote={section.id === "interphase"}
-                onEdit={(name, text) => setDraft((current) => (current ? editSetting(schema, current, name, text) : current))}
-                onReset={(name) => setDraft((current) => (current ? resetSetting(current, name) : current))}
-              />
+              <div key={section.id}>
+                <SettingSectionTable
+                  title={section.title}
+                  fields={section.fields}
+                  draft={draft.settings}
+                  effective={effective}
+                  hostCeilings={ceilings}
+                  refusedField={saveError?.field}
+                  notApplicable={domain === "no_body" && section.id === SOLID_WALL_SECTION ? NO_INTERNAL_BODY_REASON : undefined}
+                  unknownReason={domain === "unknown" && section.id === SOLID_WALL_SECTION ? DOMAIN_UNKNOWN_REASON : undefined}
+                  regime={section.id === "interphase" || section.id === "phases" ? saved?.bubble_regime : undefined}
+                  showRegimeNote={section.id === "interphase"}
+                  onEdit={(name, text) => setDraft((current) => (current ? editSetting(schema, current, name, text) : current))}
+                  onReset={(name) => setDraft((current) => (current ? resetSetting(current, name) : current))}
+                />
+                {section.id === "solver" && !isResidualTargetApplicable(effective.solver_mode) ? (
+                  <p className="draft-hint fluid-journey__inapplicable" role="note" aria-label="residual_target inapplicable">
+                    <code>residual_target</code>: {RESIDUAL_TARGET_INAPPLICABLE_REASON}
+                  </p>
+                ) : null}
+              </div>
             ))}
 
             {ceilings && "unavailable" in ceilings ? (
