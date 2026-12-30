@@ -195,10 +195,12 @@ def measurement_currency(
     record: fluid_measurements.FluidMeasurementRecord,
     *,
     connection: sqlite3.Connection | None = None,
+    timeout_seconds: float = fluid_measurements.DEFAULT_TIMEOUT_SECONDS,
 ) -> fluid_measurements.GenerationMeasurementCurrency:
-    """Recompute reference integrity, linked-input usability, and version currency for a record."""
+    """Recompute reference integrity, pinned STEP measurements, linked inputs, and version currency."""
     return fluid_measurements.check_measurement_currency(
         workspace_id,
         record,
         connection=connection,
+        timeout_seconds=timeout_seconds,
     )

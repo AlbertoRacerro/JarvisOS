@@ -877,6 +877,11 @@ def measure_geometry_fluid(
     )
 
 
-def geometry_measurement_currency(workspace_id: str, record):
-    """Check persisted source, linked-input, and version currency for a geometry measurement (spec 519)."""
-    return geometry.measurement_currency(workspace_id, record)
+def geometry_measurement_currency(
+    workspace_id: str,
+    record,
+    *,
+    timeout_seconds: float = geometry.fluid_measurements.DEFAULT_TIMEOUT_SECONDS,
+):
+    """Check persisted source, pinned STEP measurements, linked inputs, and version currency (spec 519)."""
+    return geometry.measurement_currency(workspace_id, record, timeout_seconds=timeout_seconds)

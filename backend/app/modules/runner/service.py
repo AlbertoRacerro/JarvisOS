@@ -1,11 +1,15 @@
 import hashlib
 import json
 import mimetypes
+import re
 import shutil
 from collections.abc import Sequence
-from math import isfinite
+from math import hypot, isfinite
 from pathlib import Path
+from typing import Annotated, Literal
 from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app.core.database import open_sqlite_connection
 from app.core.paths import build_paths
@@ -688,17 +692,189 @@ def _run_studio_calc_job(
 
 
 _GEOMETRY_MIME = {"model.step": "application/step", "model.stl": "model/stl", "model.glb": "model/gltf-binary"}
+STUDIO_GEOMETRY_FACTS_SCHEMA_VERSION = "studio_geometry_facts_v1"
+_STUDIO_GEOMETRY_PORT_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def _require_finite_geometry_number(value: object, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(float(value)):
+        raise ValueError(f"{label} must be a finite number.")
+    return float(value)
+
+
+def _require_geometry_vec3(value: object, label: str, *, nonzero: bool = False) -> list[float]:
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise ValueError(f"{label} must be a 3-element numeric vector.")
+    vec = [_require_finite_geometry_number(item, label) for item in value]
+    if nonzero and hypot(vec[0], vec[1], vec[2]) == 0.0:
+        raise ValueError(f"{label} must have non-zero norm.")
+    return vec
+
+
+class _StudioGeometryTubePortV1(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    interface: Literal["tube"]
+    origin: list[float]
+    direction: list[float]
+    outer_d: float
+    wall_t: float
+
+    @field_validator("origin", mode="before")
+    @classmethod
+    def check_origin(cls, value: object) -> list[float]:
+        return _require_geometry_vec3(value, "origin")
+
+    @field_validator("direction", mode="before")
+    @classmethod
+    def check_direction(cls, value: object) -> list[float]:
+        return _require_geometry_vec3(value, "direction", nonzero=True)
+
+    @field_validator("outer_d", mode="before")
+    @classmethod
+    def check_outer_d(cls, value: object) -> float:
+        num = _require_finite_geometry_number(value, "outer_d")
+        if num <= 0.0:
+            raise ValueError("outer_d must be positive.")
+        return num
+
+    @field_validator("wall_t", mode="before")
+    @classmethod
+    def check_wall_t(cls, value: object) -> float:
+        num = _require_finite_geometry_number(value, "wall_t")
+        if num < 0.0:
+            raise ValueError("wall_t must be non-negative.")
+        return num
+
+    @model_validator(mode="after")
+    def check_wall_thickness(self) -> "_StudioGeometryTubePortV1":
+        if self.wall_t >= self.outer_d / 2.0:
+            raise ValueError("wall_t must be strictly less than outer_d / 2.")
+        return self
+
+
+class _StudioGeometryPadPortV1(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    interface: Literal["pad"]
+    origin: list[float]
+    direction: list[float]
+    pad_d: float
+
+    @field_validator("origin", mode="before")
+    @classmethod
+    def check_origin(cls, value: object) -> list[float]:
+        return _require_geometry_vec3(value, "origin")
+
+    @field_validator("direction", mode="before")
+    @classmethod
+    def check_direction(cls, value: object) -> list[float]:
+        return _require_geometry_vec3(value, "direction", nonzero=True)
+
+    @field_validator("pad_d", mode="before")
+    @classmethod
+    def check_pad_d(cls, value: object) -> float:
+        num = _require_finite_geometry_number(value, "pad_d")
+        if num <= 0.0:
+            raise ValueError("pad_d must be positive.")
+        return num
+
+
+_StudioGeometryPortV1 = Annotated[
+    _StudioGeometryTubePortV1 | _StudioGeometryPadPortV1,
+    Field(discriminator="interface"),
+]
+
+
+class _StudioGeometryFactsV1(BaseModel):
+    """Versioned schema for untrusted worker-reported geometry facts (hints only)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    valid: bool
+    solids: int
+    volume: float
+    bbox_min: list[float]
+    bbox_max: list[float]
+    ports: dict[str, _StudioGeometryPortV1] = Field(default_factory=dict)
+
+    @field_validator("valid", mode="before")
+    @classmethod
+    def check_valid(cls, value: object) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError("valid must be a boolean.")
+        return value
+
+    @field_validator("solids", mode="before")
+    @classmethod
+    def check_solids(cls, value: object) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError("solids must be a non-negative integer.")
+        return value
+
+    @field_validator("volume", mode="before")
+    @classmethod
+    def check_volume(cls, value: object) -> float:
+        return _require_finite_geometry_number(value, "volume")
+
+    @field_validator("bbox_min", "bbox_max", mode="before")
+    @classmethod
+    def check_bbox(cls, value: object) -> list[float]:
+        return _require_geometry_vec3(value, "bbox")
+
+    @field_validator("ports", mode="before")
+    @classmethod
+    def check_ports(cls, value: object) -> dict[str, object]:
+        if not isinstance(value, dict):
+            raise ValueError("ports must be an object.")
+        normalized: dict[str, object] = {}
+        for name, port in sorted(value.items()):
+            if not isinstance(name, str) or not _STUDIO_GEOMETRY_PORT_NAME_RE.fullmatch(name):
+                raise ValueError("Invalid port name.")
+            if not isinstance(port, dict):
+                raise ValueError("Port entry must be an object.")
+            interface = port.get("interface")
+            if interface not in ("tube", "pad"):
+                raise ValueError("Port interface must be 'tube' or 'pad'.")
+            normalized[name] = port
+        return normalized
+
+
+# Future admitted worker fact keys must be added via a versioned schema entry,
+# keeping extra="forbid" so unknown keys stay refused.
+_STUDIO_GEOMETRY_FACTS_SCHEMAS: dict[str, type[BaseModel]] = {
+    STUDIO_GEOMETRY_FACTS_SCHEMA_VERSION: _StudioGeometryFactsV1,
+}
+
+
+def _validate_studio_geometry_facts(facts: object) -> dict[str, object]:
+    if not isinstance(facts, dict):
+        raise RunnerSafetyError("runner_result_invalid_json", "Studio geometry facts are invalid.")
+    has_ports = "ports" in facts
+    schema = _STUDIO_GEOMETRY_FACTS_SCHEMAS[STUDIO_GEOMETRY_FACTS_SCHEMA_VERSION]
+    try:
+        parsed = schema.model_validate(facts)
+    except ValidationError as exc:
+        raise RunnerSafetyError("runner_result_invalid_json", "Studio geometry facts are invalid.") from exc
+    data = parsed.model_dump(mode="json")
+    if not has_ports:
+        data.pop("ports", None)
+    return data
 
 
 def _studio_geometry_output(
     workspace_id: str, simulation_run_id: str, output_dir: Path, job, record: studio_runtime.RunRecord,
 ) -> tuple[dict[str, object], str, list[str]]:
-    """Register the admitted geometry artifacts and the shape facts as one run output."""
-    facts = record.result
-    if not isinstance(facts, dict) or set(facts) != {"valid", "solids", "volume", "bbox_min", "bbox_max"}:
-        raise RunnerSafetyError("runner_result_invalid_json", "Studio geometry facts are invalid.")
-    output: dict[str, object] = {"geometry": facts, "artifacts": [
-        {"name": item.name, "sha256": item.sha256, "size_bytes": item.size_bytes} for item in record.artifacts]}
+    """Register the admitted geometry artifacts and validated worker fact hints as one run output."""
+    facts = _validate_studio_geometry_facts(record.result)
+    output: dict[str, object] = {
+        "facts_schema_version": STUDIO_GEOMETRY_FACTS_SCHEMA_VERSION,
+        "worker_hints_only": True,
+        "geometry": facts,
+        "artifacts": [
+            {"name": item.name, "sha256": item.sha256, "size_bytes": item.size_bytes} for item in record.artifacts
+        ],
+    }
     output_payload = _canonical_result_json(output)
     (output_dir / "result.json").write_text(output_payload, encoding="utf-8")
     declared = [{"path": "result.json", "role": "studio_geometry_facts", "artifact_type": "json",

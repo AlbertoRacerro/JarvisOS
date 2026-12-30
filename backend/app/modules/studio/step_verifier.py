@@ -91,14 +91,57 @@ def _unit_vec(v: tuple[float, float, float]) -> tuple[float, float, float]:
     return (v[0] / n, v[1] / n, v[2] / n)
 
 
-def _read_pinned_step(step_path: str, expected_sha256: str) -> bytes:
+def _open_regular_file_nofollow(step_path: str, *, root_dir: str | None = None) -> int:
+    if not isinstance(step_path, str) or not step_path:
+        raise VerificationError("step_file_invalid", "STEP path must be a non-empty string.")
     path = Path(step_path)
-    if not isinstance(expected_sha256, str) or len(expected_sha256) != 64:
-        raise VerificationError("step_hash_mismatch", "Expected STEP SHA-256 digest is invalid.")
+    if not path.is_absolute() or ".." in path.parts or "." in path.parts:
+        raise VerificationError("step_file_invalid", "STEP path must be a normalized absolute path.")
+
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+    nofollow = os.O_NOFOLLOW
+    file_flags = os.O_RDONLY | nofollow | os.O_NONBLOCK | os.O_CLOEXEC
+
+    if root_dir is not None:
+        if not isinstance(root_dir, str) or not root_dir:
+            raise VerificationError("step_file_invalid", "STEP root_dir must be a non-empty string.")
+        root = Path(root_dir)
+        if not root.is_absolute() or ".." in root.parts or "." in root.parts:
+            raise VerificationError("step_file_invalid", "STEP root_dir must be a normalized absolute path.")
+        try:
+            rel = path.relative_to(root)
+        except ValueError as exc:
+            raise VerificationError("step_file_invalid", "STEP path is outside the pinned root directory.") from exc
+        if not rel.parts:
+            raise VerificationError("step_file_invalid", "STEP path must name a file inside root_dir.")
+        anchor = os.fspath(root)
+        segments = rel.parts
+    else:
+        if len(path.parts) < 2:
+            raise VerificationError("step_file_invalid", "STEP path must name a regular file.")
+        anchor = "/"
+        segments = path.parts[1:]
+
+    cur_fd: int | None = None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        cur_fd = os.open(anchor, dir_flags)
+        for segment in segments[:-1]:
+            next_fd = os.open(segment, dir_flags | nofollow, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = next_fd
+        file_fd = os.open(segments[-1], file_flags, dir_fd=cur_fd)
     except OSError as exc:
         raise VerificationError("step_file_invalid", f"STEP file cannot be opened safely: {exc}") from exc
+    finally:
+        if cur_fd is not None:
+            os.close(cur_fd)
+    return file_fd
+
+
+def _read_pinned_step(step_path: str, expected_sha256: str, *, root_dir: str | None = None) -> bytes:
+    if not isinstance(expected_sha256, str) or len(expected_sha256) != 64:
+        raise VerificationError("step_hash_mismatch", "Expected STEP SHA-256 digest is invalid.")
+    fd = _open_regular_file_nofollow(step_path, root_dir=root_dir)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
@@ -899,16 +942,19 @@ def _handle_request(request: dict[str, Any]) -> dict[str, Any]:
         raise VerificationError("invalid_request", f"Unsupported verifier mode: {mode!r}")
 
     step_path = request.get("step_path")
+    root_dir = request.get("root_dir")
     expected_sha256 = request.get("expected_step_sha256")
     expected_unit = request.get("expected_unit")
     domain_id = request.get("domain_id") or "fluid"
 
     if not isinstance(step_path, str) or not step_path:
         raise VerificationError("invalid_request", "Missing step_path.")
+    if root_dir is not None and (not isinstance(root_dir, str) or not root_dir):
+        raise VerificationError("invalid_request", "root_dir must be a non-empty string when provided.")
     if not isinstance(domain_id, str) or not domain_id:
         raise VerificationError("invalid_request", "Missing domain_id.")
 
-    step_bytes = _read_pinned_step(step_path, expected_sha256)
+    step_bytes = _read_pinned_step(step_path, expected_sha256, root_dir=root_dir)
 
     with tempfile.TemporaryDirectory(prefix="jarvis-step-verify-") as temp_dir:
         pinned_copy = Path(temp_dir) / "pinned.step"

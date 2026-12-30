@@ -24,6 +24,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app.core.database import open_sqlite_connection
+from app.core.paths import build_paths
 from app.modules.bluecad.cfd_pipe.region_mapping import RegionMappingError, metres_per_unit
 from app.modules.runner.linked_parameters import require_linked_parameters_usable
 from app.modules.runner.safety import RunnerSafetyError, model_implementation_root, run_root
@@ -111,10 +112,70 @@ def _strict_json_loads(raw: str) -> Any:
     return json.loads(raw, parse_constant=_reject_constant)
 
 
+def _trusted_root_for_workspace_paths() -> Path:
+    paths = build_paths()
+    # Anchor at data_root when workspaces_dir lives under it so a symlinked
+    # `workspaces/` directory is rejected by segment-by-segment O_NOFOLLOW.
+    try:
+        paths.workspaces_dir.relative_to(paths.data_root)
+        return paths.data_root
+    except ValueError:
+        return paths.workspaces_dir
+
+
+def _open_pinned_regular_fd(
+    file_path: Path,
+    *,
+    root_dir: Path | None,
+    invalid_code: str,
+    label: str,
+) -> int:
+    if not isinstance(file_path, Path):
+        file_path = Path(file_path)
+    if not file_path.is_absolute() or ".." in file_path.parts or "." in file_path.parts:
+        raise FluidMeasurementError(invalid_code, f"{label} path must be a normalized absolute path.")
+
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+    nofollow = os.O_NOFOLLOW
+    file_flags = os.O_RDONLY | nofollow | os.O_NONBLOCK | os.O_CLOEXEC
+
+    if root_dir is not None:
+        if not root_dir.is_absolute() or ".." in root_dir.parts or "." in root_dir.parts:
+            raise FluidMeasurementError(invalid_code, f"{label} root directory must be a normalized absolute path.")
+        try:
+            rel = file_path.relative_to(root_dir)
+        except ValueError as exc:
+            raise FluidMeasurementError(invalid_code, f"{label} path is outside the pinned root directory.") from exc
+        if not rel.parts:
+            raise FluidMeasurementError(invalid_code, f"{label} path must name a file inside root directory.")
+        anchor = os.fspath(root_dir)
+        segments = rel.parts
+    else:
+        if len(file_path.parts) < 2:
+            raise FluidMeasurementError(invalid_code, f"{label} path must name a regular file.")
+        anchor = "/"
+        segments = file_path.parts[1:]
+
+    cur_fd: int | None = None
+    try:
+        cur_fd = os.open(anchor, dir_flags)
+        for segment in segments[:-1]:
+            next_fd = os.open(segment, dir_flags | nofollow, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = next_fd
+        return os.open(segments[-1], file_flags, dir_fd=cur_fd)
+    except OSError as exc:
+        raise FluidMeasurementError(invalid_code, f"{label} file cannot be opened safely: {exc}") from exc
+    finally:
+        if cur_fd is not None:
+            os.close(cur_fd)
+
+
 def _sha256_pinned_regular_file(
     file_path: Path,
     expected_sha256: str,
     *,
+    root_dir: Path | None = None,
     mismatch_code: str,
     invalid_code: str,
     label: str,
@@ -122,10 +183,7 @@ def _sha256_pinned_regular_file(
 ) -> str:
     if not isinstance(expected_sha256, str) or len(expected_sha256) != 64:
         raise FluidMeasurementError(mismatch_code, f"Expected {label} SHA-256 must be a 64-char hex digest.")
-    try:
-        fd = os.open(file_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError as exc:
-        raise FluidMeasurementError(invalid_code, f"{label} file cannot be opened safely: {exc}") from exc
+    fd = _open_pinned_regular_fd(file_path, root_dir=root_dir, invalid_code=invalid_code, label=label)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
@@ -156,10 +214,16 @@ def _sha256_pinned_regular_file(
     return actual
 
 
-def _hash_pinned_step_file(step_path: Path, expected_step_sha256: str) -> str:
+def _hash_pinned_step_file(
+    step_path: Path,
+    expected_step_sha256: str,
+    *,
+    root_dir: Path | None = None,
+) -> str:
     return _sha256_pinned_regular_file(
         step_path,
         expected_step_sha256,
+        root_dir=root_dir,
         mismatch_code="step_hash_mismatch",
         invalid_code="step_file_invalid",
         label="STEP",
@@ -298,6 +362,7 @@ class VerifiedGeometryGeneration:
     linked_inputs_usable: bool
     linked_inputs_reason: str | None
     newer_run_ids: tuple[str, ...]
+    trusted_root: Path | None = None
 
     def to_provenance(self, selection_digest: str) -> MeasurementProvenance:
         return MeasurementProvenance(
@@ -638,21 +703,22 @@ def list_step_faces(
     expected_step_sha256: str,
     expected_unit: Literal["mm", "m"],
     domain_id: str = "fluid",
+    root_dir: Path | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Inspect a hash-pinned STEP file in an isolated process and return its face catalogue."""
     _require_expected_unit(expected_unit)
-    pinned_sha = _hash_pinned_step_file(step_path, expected_step_sha256)
-    return _invoke_step_verifier(
-        {
-            "mode": "inspect",
-            "step_path": str(step_path.resolve()),
-            "expected_step_sha256": pinned_sha,
-            "expected_unit": expected_unit,
-            "domain_id": domain_id,
-        },
-        timeout_seconds=timeout_seconds,
-    )
+    pinned_sha = _hash_pinned_step_file(step_path, expected_step_sha256, root_dir=root_dir)
+    request: dict[str, Any] = {
+        "mode": "inspect",
+        "step_path": str(step_path),
+        "expected_step_sha256": pinned_sha,
+        "expected_unit": expected_unit,
+        "domain_id": domain_id,
+    }
+    if root_dir is not None:
+        request["root_dir"] = str(root_dir)
+    return _invoke_step_verifier(request, timeout_seconds=timeout_seconds)
 
 
 def _build_face_section(face: FaceGeometryDetail) -> FaceSectionMeasure:
@@ -788,6 +854,7 @@ def verify_studio_geometry_generation(
                 "The pinned Studio source artifact hash disagrees with the published version record.",
             )
 
+        trusted_root = _trusted_root_for_workspace_paths()
         expected_source_path = model_implementation_root(workspace_id) / row["model_version_id"] / "studio_geometry.py"
         source_path = Path(row["source_path"])
         if source_path != expected_source_path:
@@ -795,6 +862,7 @@ def verify_studio_geometry_generation(
         _sha256_pinned_regular_file(
             source_path,
             row["source_sha256"],
+            root_dir=trusted_root,
             mismatch_code="studio_source_invalid",
             invalid_code="studio_source_invalid",
             label="Studio source",
@@ -872,6 +940,7 @@ def verify_studio_geometry_generation(
             _sha256_pinned_regular_file(
                 path,
                 artifact["sha256"],
+                root_dir=trusted_root,
                 mismatch_code="studio_artifact_invalid",
                 invalid_code="studio_artifact_invalid",
                 label=f"Studio artifact {name}",
@@ -955,6 +1024,7 @@ def verify_studio_geometry_generation(
         linked_inputs_usable=linked_usable,
         linked_inputs_reason=linked_reason,
         newer_run_ids=tuple(newer_run_ids),
+        trusted_root=trusted_root,
     )
 
 
@@ -983,6 +1053,7 @@ def inspect_generation_faces(
         expected_step_sha256=generation.step_sha256,
         expected_unit=expected_unit,
         domain_id=domain_id,
+        root_dir=generation.trusted_root,
         timeout_seconds=timeout_seconds,
     )
     return {**inspected, "generation": generation.summary()}
@@ -993,29 +1064,30 @@ def _measure_verified_step_file(
     *,
     selection: FluidDomainSelection,
     provenance: MeasurementProvenance,
+    root_dir: Path | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> FluidMeasurementRecord:
-    _require_expected_unit(selection.expected_unit)
+    expected_length_m_factor = _require_expected_unit(selection.expected_unit)
     if provenance.selection_digest != selection.digest():
         raise FluidMeasurementError(
             "selection_digest_mismatch",
             "Provenance selection_digest does not match the explicit fluid domain selection.",
         )
-    pinned_sha = _hash_pinned_step_file(step_path, provenance.step_sha256)
+    pinned_sha = _hash_pinned_step_file(step_path, provenance.step_sha256, root_dir=root_dir)
 
-    response = _invoke_step_verifier(
-        {
-            "mode": "measure",
-            "step_path": str(step_path.resolve()),
-            "expected_step_sha256": pinned_sha,
-            "expected_unit": selection.expected_unit,
-            "domain_id": selection.domain_id,
-            "inlet_faces": list(selection.inlet_faces),
-            "outlet_faces": list(selection.outlet_faces),
-            "wall_faces": list(selection.wall_faces),
-        },
-        timeout_seconds=timeout_seconds,
-    )
+    request: dict[str, Any] = {
+        "mode": "measure",
+        "step_path": str(step_path),
+        "expected_step_sha256": pinned_sha,
+        "expected_unit": selection.expected_unit,
+        "domain_id": selection.domain_id,
+        "inlet_faces": list(selection.inlet_faces),
+        "outlet_faces": list(selection.outlet_faces),
+        "wall_faces": list(selection.wall_faces),
+    }
+    if root_dir is not None:
+        request["root_dir"] = str(root_dir)
+    response = _invoke_step_verifier(request, timeout_seconds=timeout_seconds)
 
     try:
         unit_conv = UnitConversionEvidence.model_validate(response["unit_conversion"])
@@ -1026,7 +1098,9 @@ def _measure_verified_step_file(
     except (KeyError, ValidationError, TypeError) as exc:
         raise FluidMeasurementError("invalid_measurement", f"Verifier output violated typed contract: {exc}") from exc
 
-    if unit_conv.expected_unit != selection.expected_unit:
+    if unit_conv.expected_unit != selection.expected_unit or not math.isclose(
+        unit_conv.length_to_m_factor, expected_length_m_factor, rel_tol=1e-12, abs_tol=0.0
+    ):
         raise FluidMeasurementError("step_unit_mismatch", "Verifier unit conversion does not match expected unit.")
 
     role_of: dict[str, Literal["inlet", "outlet", "wall"]] = {}
@@ -1272,6 +1346,7 @@ def measure_generation_fluid(
         generation.step_path,
         selection=validated_selection,
         provenance=provenance,
+        root_dir=generation.trusted_root,
         timeout_seconds=timeout_seconds,
     )
 
@@ -1300,7 +1375,7 @@ def measure_fluid_step(
         require_current_version=require_current_version,
         require_linked_inputs=True,
     )
-    if step_path.resolve() != generation.step_path.resolve():
+    if step_path != generation.step_path:
         raise FluidMeasurementError(
             "step_path_mismatch",
             "Supplied STEP path does not belong to the verified Studio geometry generation.",
@@ -1315,6 +1390,7 @@ def measure_fluid_step(
         generation.step_path,
         selection=validated_selection,
         provenance=expected_provenance,
+        root_dir=generation.trusted_root,
         timeout_seconds=timeout_seconds,
     )
 
@@ -1324,8 +1400,9 @@ def check_measurement_currency(
     record: FluidMeasurementRecord,
     *,
     connection: sqlite3.Connection | None = None,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> GenerationMeasurementCurrency:
-    """Recompute reference integrity, linked-input usability, and version currency for a record."""
+    """Recompute reference integrity, pinned STEP measurements, linked inputs, and version currency."""
     if not record.digest_valid():
         return GenerationMeasurementCurrency(
             valid=False,
@@ -1381,6 +1458,42 @@ def check_measurement_currency(
             rebind_available=bool(generation.newer_run_ids),
             newer_run_ids=generation.newer_run_ids,
             reasons=("provenance_mismatch",),
+        )
+    try:
+        fresh_selection = validate_domain_selection(record.selected_domain.model_dump(mode="json"))
+        fresh = _measure_verified_step_file(
+            generation.step_path,
+            selection=fresh_selection,
+            provenance=expected_provenance,
+            root_dir=generation.trusted_root,
+            timeout_seconds=timeout_seconds,
+        )
+    except FluidMeasurementError as exc:
+        return GenerationMeasurementCurrency(
+            valid=False,
+            current=False,
+            stale=True,
+            superseded=generation.superseded,
+            rebind_available=bool(generation.newer_run_ids),
+            newer_run_ids=generation.newer_run_ids,
+            reasons=(exc.code,),
+            detail={"message": exc.message, **exc.detail},
+        )
+    record_dump = record.model_dump(mode="json")
+    fresh_dump = fresh.model_dump(mode="json")
+    if record_dump != fresh_dump:
+        mismatched_fields = sorted(
+            key for key in set(record_dump) | set(fresh_dump) if record_dump.get(key) != fresh_dump.get(key)
+        )
+        return GenerationMeasurementCurrency(
+            valid=False,
+            current=False,
+            stale=True,
+            superseded=generation.superseded,
+            rebind_available=bool(generation.newer_run_ids),
+            newer_run_ids=generation.newer_run_ids,
+            reasons=("measurement_mismatch",),
+            detail={"mismatched_fields": mismatched_fields},
         )
     reasons: list[str] = []
     detail: dict[str, Any] = {}

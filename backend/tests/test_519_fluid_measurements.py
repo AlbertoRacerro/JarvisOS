@@ -1516,3 +1516,492 @@ def test_record_digest_tampering_caught_by_currency_and_pipe_check(tmp_path: Pat
     with pytest.raises(fm.FluidMeasurementError) as e_pipe:
         fm.verify_pipe_inner_diameter(tampered, 0.020)
     assert e_pipe.value.code == "record_digest_mismatch"
+
+
+def _forge_with_recomputed_digest(record: fm.FluidMeasurementRecord, **updates: Any) -> fm.FluidMeasurementRecord:
+    data = record.model_dump(mode="json")
+    data.update(updates)
+    data.pop("record_digest", None)
+    digest = fm._sha256_json(data)
+    data["record_digest"] = digest
+    forged = fm.FluidMeasurementRecord.model_validate(data)
+    assert forged.digest_valid() is True
+    return forged
+
+
+def test_check_measurement_currency_rejects_forged_recomputed_digest_and_bore(tmp_path: Path) -> None:
+    step_path, _sha = _export_step(bd.Cylinder(10.0, 50.0), tmp_path / "forge_cyl.step")
+    gen = _seed_generation(step_path.read_bytes(), unit="mm", radius=10.0, length=50.0)
+    insp = studio_service.inspect_geometry_faces(gen.workspace_id, gen.run_id, expected_unit="mm", domain_id="bore")
+    sel = _select_cylinder_faces(insp, expected_unit="mm", domain_id="bore")
+    record = studio_service.measure_geometry_fluid(gen.workspace_id, gen.run_id, selection=sel)
+
+    # Genuine unmodified record passes fresh pinned STEP verification.
+    ok_curr = studio_service.geometry_measurement_currency(gen.workspace_id, record)
+    assert ok_curr.valid is True and ok_curr.current is True and ok_curr.stale is False
+
+    # 1. Forged top-level surface area with recomputed digest.
+    forged_total = _forge_with_recomputed_digest(record, total_surface_area_m2=record.total_surface_area_m2 * 2.0)
+    c_total = studio_service.geometry_measurement_currency(gen.workspace_id, forged_total)
+    assert c_total.valid is False and c_total.current is False and c_total.stale is True
+    assert c_total.reasons == ("measurement_mismatch",)
+    assert "total_surface_area_m2" in c_total.detail["mismatched_fields"]
+
+    # 2. Forged individual typed measures with recomputed digest.
+    for field_name in ("inlet_area", "outlet_area", "wetted_wall_area", "fluid_volume", "flow_path_length"):
+        orig_measure = getattr(record, field_name).model_dump(mode="json")
+        orig_measure["value"] = orig_measure["value"] * 1.25
+        forged = _forge_with_recomputed_digest(record, **{field_name: orig_measure})
+        curr = studio_service.geometry_measurement_currency(gen.workspace_id, forged)
+        assert curr.valid is False and curr.current is False and curr.stale is True
+        assert curr.reasons == ("measurement_mismatch",)
+        assert field_name in curr.detail["mismatched_fields"]
+
+    # 3. Forged straight_circular_bore fields with recomputed digest.
+    forged_bore_data = record.straight_circular_bore.model_dump(mode="json")
+    forged_bore_data["length_m"] = forged_bore_data["length_m"] * 3.0
+    forged_bore = _forge_with_recomputed_digest(record, straight_circular_bore=forged_bore_data)
+    c_bore = studio_service.geometry_measurement_currency(gen.workspace_id, forged_bore)
+    assert c_bore.valid is False and c_bore.current is False and c_bore.stale is True
+    assert c_bore.reasons == ("measurement_mismatch",)
+    assert "straight_circular_bore" in c_bore.detail["mismatched_fields"]
+
+    # 4. Forged tolerances (attempt to loosen trusted settings) with recomputed digest.
+    forged_tol = dict(record.tolerances)
+    forged_tol["area_rel_tol"] = 0.5
+    forged_tols = _forge_with_recomputed_digest(record, tolerances=forged_tol)
+    c_tols = studio_service.geometry_measurement_currency(gen.workspace_id, forged_tols)
+    assert c_tols.valid is False and c_tols.current is False and c_tols.stale is True
+    assert c_tols.reasons == ("measurement_mismatch",)
+    assert "tolerances" in c_tols.detail["mismatched_fields"]
+
+    # 5. Flip straight_circular_bore.verified=True on a non-circular rectangular duct with recomputed digest.
+    rect_path, _rect_sha = _export_step(bd.Box(20.0, 30.0, 40.0), tmp_path / "forge_rect.step")
+    rect_gen = _seed_generation(rect_path.read_bytes(), unit="mm", radius=20.0, length=40.0)
+    rect_insp = studio_service.inspect_geometry_faces(rect_gen.workspace_id, rect_gen.run_id, expected_unit="mm", domain_id="duct")
+    z_faces = sorted(rect_insp["faces"], key=lambda f: f["center_m"][2])
+    inlet_f = [z_faces[0]["face_id"]]
+    outlet_f = [z_faces[-1]["face_id"]]
+    wall_f = [f["face_id"] for f in rect_insp["faces"] if f["face_id"] not in inlet_f + outlet_f]
+    rect_sel = fm.FluidDomainSelection(
+        domain_id="duct",
+        flow_model="fully_enclosed_fully_wetted",
+        expected_unit="mm",
+        inlet_faces=tuple(inlet_f),
+        outlet_faces=tuple(outlet_f),
+        wall_faces=tuple(wall_f),
+    )
+    rect_rec = studio_service.measure_geometry_fluid(rect_gen.workspace_id, rect_gen.run_id, selection=rect_sel)
+    assert rect_rec.straight_circular_bore.verified is False
+    fake_bore = {
+        "verified": True,
+        "code": None,
+        "reason": None,
+        "diameter_m": 0.02,
+        "radius_m": 0.01,
+        "length_m": 0.04,
+        "axis_origin_m": [0.0, 0.0, 0.0],
+        "axis_direction": [0.0, 0.0, 1.0],
+        "inlet_normal_dot_axis": -1.0,
+        "outlet_normal_dot_axis": 1.0,
+        "inlet_outlet_normal_dot": -1.0,
+        "inlet_outlet_area_rel_diff": 0.0,
+        "wall_area_rel_error": 0.0,
+        "volume_rel_error": 0.0,
+    }
+    forged_rect = _forge_with_recomputed_digest(rect_rec, straight_circular_bore=fake_bore)
+    c_rect = studio_service.geometry_measurement_currency(rect_gen.workspace_id, forged_rect)
+    assert c_rect.valid is False and c_rect.current is False and c_rect.stale is True
+    assert c_rect.reasons == ("measurement_mismatch",)
+    assert "straight_circular_bore" in c_rect.detail["mismatched_fields"]
+
+    # 6. Forged record against a superseded generation must still be invalid (not merely stale).
+    v2_id, v2_art = str(uuid4()), str(uuid4())
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            """INSERT INTO artifacts
+               (id, workspace_id, filename, stored_path, artifact_type, sha256, source_ref, status, created_at)
+               VALUES (?, ?, 'studio_geometry.py', ?, 'python_script', ?, ?, 'registered', '2026-10-18T00:00:00Z')""",
+            (v2_art, gen.workspace_id, str(gen.source_path), gen.source_sha256, f"model_spec:{gen.model_spec_id}"),
+        )
+        conn.execute(
+            """INSERT INTO model_versions
+               (id, workspace_id, model_spec_id, version_label, implementation_artifact_id, implementation_kind, status, created_at)
+               VALUES (?, ?, ?, 'Fluid Bore v2', ?, 'studio_geometry_v1', 'published', '2026-10-18T00:00:00Z')""",
+            (v2_id, gen.workspace_id, gen.model_spec_id, v2_art),
+        )
+        conn.execute(
+            """INSERT INTO studio_published_versions
+               (version_id, model_spec_id, contract_json, source_sha256, contract_sha256, created_at)
+               VALUES (?, ?, ?, ?, ?, '2026-10-18T00:00:00Z')""",
+            (
+                v2_id,
+                gen.model_spec_id,
+                json.dumps(gen.contract, sort_keys=True, separators=(",", ":")),
+                gen.source_sha256,
+                gen.contract_sha256,
+            ),
+        )
+        conn.commit()
+    c_sup_forged = studio_service.geometry_measurement_currency(gen.workspace_id, forged_total)
+    assert c_sup_forged.valid is False and c_sup_forged.superseded is True
+    assert c_sup_forged.reasons == ("measurement_mismatch",)
+
+
+def test_pinned_reads_reject_parent_directory_symlink_swaps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+
+    step_path, sha = _export_step(bd.Cylinder(10.0, 50.0), tmp_path / "sym_base.step")
+
+    # 1. Direct list_step_faces & step_verifier.py reject a symlinked parent dir holding identical bytes.
+    real_parent = tmp_path / "real_parent"
+    real_parent.mkdir()
+    (real_parent / "model.step").write_bytes(step_path.read_bytes())
+    sym_parent = tmp_path / "sym_parent"
+    sym_parent.symlink_to(real_parent)
+    with pytest.raises(fm.FluidMeasurementError) as e_dir:
+        fm.list_step_faces(sym_parent / "model.step", expected_step_sha256=sha, expected_unit="mm")
+    assert e_dir.value.code == "step_file_invalid"
+    with pytest.raises(fm.FluidMeasurementError) as e_ver:
+        fm._invoke_step_verifier(
+            {
+                "mode": "inspect",
+                "step_path": str(sym_parent / "model.step"),
+                "expected_step_sha256": sha,
+                "expected_unit": "mm",
+                "domain_id": "bore",
+            },
+            timeout_seconds=30.0,
+        )
+    assert e_ver.value.code == "step_file_invalid"
+    with pytest.raises(fm.FluidMeasurementError) as e_ver_root:
+        fm._invoke_step_verifier(
+            {
+                "mode": "inspect",
+                "step_path": str(sym_parent / "model.step"),
+                "root_dir": str(tmp_path),
+                "expected_step_sha256": sha,
+                "expected_unit": "mm",
+                "domain_id": "bore",
+            },
+            timeout_seconds=30.0,
+        )
+    assert e_ver_root.value.code == "step_file_invalid"
+
+    # 2. Generation reads reject swapped geometry/, runs/<run_id>/, model_implementations/<ver_id>/, and workspaces/.
+    gen = _seed_generation(step_path.read_bytes(), unit="mm", radius=10.0, length=50.0)
+    insp = studio_service.inspect_geometry_faces(gen.workspace_id, gen.run_id, expected_unit="mm", domain_id="bore")
+    sel = _select_cylinder_faces(insp, expected_unit="mm", domain_id="bore")
+    record = studio_service.measure_geometry_fluid(gen.workspace_id, gen.run_id, selection=sel)
+
+    # 2a. Swap runs/<run_id>/geometry -> symlink to identical copy.
+    geom_dir = gen.step_path.parent
+    geom_backup = tmp_path / "geom_backup"
+    shutil.move(str(geom_dir), str(geom_backup))
+    geom_dir.symlink_to(geom_backup)
+    try:
+        with pytest.raises(fm.FluidMeasurementError) as e_geom_sym:
+            studio_service.inspect_geometry_faces(gen.workspace_id, gen.run_id, expected_unit="mm", domain_id="bore")
+        assert e_geom_sym.value.code == "studio_artifact_invalid"
+        with pytest.raises(fm.FluidMeasurementError) as e_meas_sym:
+            studio_service.measure_geometry_fluid(gen.workspace_id, gen.run_id, selection=sel)
+        assert e_meas_sym.value.code == "studio_artifact_invalid"
+        curr_sym = studio_service.geometry_measurement_currency(gen.workspace_id, record)
+        assert curr_sym.valid is False and curr_sym.current is False and curr_sym.stale is True
+        assert curr_sym.reasons == ("studio_artifact_invalid",)
+        # Also reject a symlinked alias path passed to measure_fluid_step.
+        with pytest.raises(fm.FluidMeasurementError) as e_alias:
+            fm.measure_fluid_step(geom_backup / "model.step", selection=sel, provenance=gen.make_provenance(sel))
+        assert e_alias.value.code == "studio_artifact_invalid"
+    finally:
+        geom_dir.unlink()
+        shutil.move(str(geom_backup), str(geom_dir))
+
+    # 2b. Swap runs/<run_id> (grandparent) -> symlink to identical copy.
+    r_dir = geom_dir.parent
+    r_backup = tmp_path / "run_backup"
+    shutil.move(str(r_dir), str(r_backup))
+    r_dir.symlink_to(r_backup)
+    try:
+        with pytest.raises(fm.FluidMeasurementError) as e_run_sym:
+            fm.verify_studio_geometry_generation(gen.workspace_id, gen.run_id)
+        assert e_run_sym.value.code == "studio_artifact_invalid"
+    finally:
+        r_dir.unlink()
+        shutil.move(str(r_backup), str(r_dir))
+
+    # 2c. Swap model_implementations/<version_id> (source parent) -> symlink to identical copy.
+    src_dir = gen.source_path.parent
+    src_backup = tmp_path / "src_backup"
+    shutil.move(str(src_dir), str(src_backup))
+    src_dir.symlink_to(src_backup)
+    try:
+        with pytest.raises(fm.FluidMeasurementError) as e_src_sym:
+            fm.verify_studio_geometry_generation(gen.workspace_id, gen.run_id)
+        assert e_src_sym.value.code == "studio_source_invalid"
+    finally:
+        src_dir.unlink()
+        shutil.move(str(src_backup), str(src_dir))
+
+    # 2d. Swap data_root/workspaces -> symlink to identical copy.
+    from app.core.paths import build_paths
+
+    ws_root = build_paths().workspaces_dir
+    ws_backup = tmp_path / "ws_backup"
+    shutil.move(str(ws_root), str(ws_backup))
+    ws_root.symlink_to(ws_backup)
+    try:
+        with pytest.raises(fm.FluidMeasurementError) as e_ws_sym:
+            fm.verify_studio_geometry_generation(gen.workspace_id, gen.run_id)
+        assert e_ws_sym.value.code == "studio_source_invalid"
+    finally:
+        ws_root.unlink()
+        shutil.move(str(ws_backup), str(ws_root))
+
+    # 2e. measure_fluid_step rejects a symlinked alias path even when the pinned dir is real.
+    alias_dir = tmp_path / "alias_geom"
+    alias_dir.symlink_to(geom_dir)
+    with pytest.raises(fm.FluidMeasurementError) as e_step_alias:
+        fm.measure_fluid_step(alias_dir / "model.step", selection=sel, provenance=gen.make_provenance(sel))
+    assert e_step_alias.value.code == "step_path_mismatch"
+
+    # 2f. TOCTOU swap right after host verification returns and before step_verifier opens the file.
+    orig_invoke = fm._invoke_step_verifier
+
+    def swap_then_invoke(request: dict[str, Any], *, timeout_seconds: float) -> dict[str, Any]:
+        toctou_backup = tmp_path / "toctou_geom_backup"
+        shutil.move(str(geom_dir), str(toctou_backup))
+        geom_dir.symlink_to(toctou_backup)
+        try:
+            return orig_invoke(request, timeout_seconds=timeout_seconds)
+        finally:
+            geom_dir.unlink()
+            shutil.move(str(toctou_backup), str(geom_dir))
+
+    monkeypatch.setattr(fm, "_invoke_step_verifier", swap_then_invoke)
+    with pytest.raises(fm.FluidMeasurementError) as e_toctou:
+        studio_service.measure_geometry_fluid(gen.workspace_id, gen.run_id, selection=sel)
+    assert e_toctou.value.code == "step_file_invalid"
+
+
+def test_runner_registration_admits_optional_ports_as_hints_and_rejects_unknown_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.modules.runner import guarded_service
+    from app.modules.runner import service as runner_service
+    from app.modules.runner.models import RunnerJobCreate
+    from app.modules.studio_runtime import worker as studio_worker
+
+    _ensure_storage("main")
+    monkeypatch.setenv("JARVISOS_STUDIO_USER_CODE_ENABLED", "1")
+    get_settings.cache_clear()
+    try:
+        monkeypatch.setattr(runtime, "status", lambda: {"enabled": True, "available": True, "reason": None})
+
+        def _publish_geom_version(source_text: str) -> str:
+            model_spec_id = str(uuid4())
+            version_id = str(uuid4())
+            source_artifact_id = str(uuid4())
+            contract = {
+                "category": "geometry",
+                "inputs": [
+                    {"name": "radius", "label": "Radius", "unit": "mm", "description": "Bore radius"},
+                    {"name": "length", "label": "Length", "unit": "mm", "description": "Bore length"},
+                ],
+            }
+            contract_json = json.dumps(contract, sort_keys=True, separators=(",", ":"))
+            contract_sha = _sha256_bytes(contract_json.encode("utf-8"))
+            input_contract_payload, input_contract_sha = studio_service._input_contract(contract)
+            source_bytes = source_text.encode("utf-8")
+            source_sha = _sha256_bytes(source_bytes)
+            source_path = model_implementation_root("main") / version_id / "studio_geometry.py"
+            source_path.parent.mkdir(parents=True, exist_ok=True)
+            source_path.write_bytes(source_bytes)
+            now = "2026-10-15T00:00:00Z"
+            with open_sqlite_connection() as conn:
+                conn.execute(
+                    """INSERT INTO model_specs (id, workspace_id, title, engineering_question, status, created_at, updated_at)
+                       VALUES (?, 'main', 'Runner Ports Bore', 'Measure bore?', 'published', ?, ?)""",
+                    (model_spec_id, now, now),
+                )
+                conn.execute(
+                    """INSERT INTO artifacts
+                       (id, workspace_id, filename, stored_path, artifact_type, sha256, source_ref, status, created_at)
+                       VALUES (?, 'main', 'studio_geometry.py', ?, 'python_script', ?, ?, 'registered', ?)""",
+                    (source_artifact_id, str(source_path), source_sha, f"model_spec:{model_spec_id}", now),
+                )
+                conn.execute(
+                    """INSERT INTO model_versions
+                       (id, workspace_id, model_spec_id, version_label, implementation_artifact_id,
+                        implementation_kind, status, input_contract_payload, input_contract_sha256, created_at)
+                       VALUES (?, 'main', ?, 'v1', ?, 'studio_geometry_v1', 'published', ?, ?, ?)""",
+                    (version_id, model_spec_id, source_artifact_id, input_contract_payload, input_contract_sha, now),
+                )
+                conn.execute(
+                    """INSERT INTO studio_published_versions
+                       (version_id, model_spec_id, contract_json, source_sha256, contract_sha256, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (version_id, model_spec_id, contract_json, source_sha, contract_sha, now),
+                )
+                conn.commit()
+            return version_id
+
+        def _make_fake_run(shape_result: Any, *, facts_override: Any = None):
+            def _fake_run(request: runtime.RunRequest, *, profile: str = "calculation", artifact_dir: Path | None = None):
+                assert profile == "geometry" and artifact_dir is not None
+                artifact_dir.mkdir(parents=True, exist_ok=True)
+                facts = studio_worker._geometry(shape_result, artifact_dir=str(artifact_dir))
+                if facts_override is not None:
+                    facts = facts_override(facts)
+                artifacts = []
+                for name in runtime.ARTIFACT_NAMES:
+                    p = artifact_dir / name
+                    data = p.read_bytes()
+                    artifacts.append(
+                        runtime.Artifact(name=name, sha256=_sha256_bytes(data), size_bytes=len(data))
+                    )
+                return runtime.RunRecord(
+                    source_sha256=_sha256_bytes(request.source.encode("utf-8")),
+                    limits=runtime.AppliedLimits(
+                        wall_seconds=120,
+                        cpu_seconds=480,
+                        memory_bytes=4 * 1024**3,
+                        processes=32,
+                        file_bytes=64 * 1024**2,
+                    ),
+                    mechanism="test-worker-geometry",
+                    duration_seconds=0.1,
+                    classification="ok",
+                    result=facts,
+                    profile="geometry",
+                    artifacts=artifacts,
+                )
+
+            return _fake_run
+
+        cyl_shape = bd.Cylinder(12.5, 80.0)
+        ports_payload = {
+            "inlet": {
+                "origin": [999.0, 0.0, 0.0],
+                "direction": [0, 0, -1],
+                "interface": "tube",
+                "outer_d": 500.0,
+                "wall_t": 0.0,
+            },
+            "sensor_pad": {
+                "origin": [0, 12.5, 0],
+                "direction": [0.0, 1.0, 0.0],
+                "interface": "pad",
+                "pad_d": 6,
+            },
+        }
+        v_ports = _publish_geom_version("# cylinder with forged port hints\n")
+        input_set = {"radius": {"value": 12.5, "unit": "mm"}, "length": {"value": 80.0, "unit": "mm"}}
+
+        # 1. Valid optional ports survive production runner registration as worker hints only.
+        monkeypatch.setattr(runtime, "run", _make_fake_run({"shape": cyl_shape, "ports": ports_payload}))
+        created = guarded_service.create_runner_job(
+            "main", RunnerJobCreate(model_version_id=v_ports, input_set=input_set)
+        )
+        ran = runner_service.run_runner_job(created.runner_job.id)
+        assert ran.runner_job.status == "succeeded", ran.error
+        assert ran.output is not None
+        assert ran.output["facts_schema_version"] == runner_service.STUDIO_GEOMETRY_FACTS_SCHEMA_VERSION
+        assert ran.output["worker_hints_only"] is True
+        assert ran.output["geometry"]["ports"] == {
+            "inlet": {
+                "origin": [999.0, 0.0, 0.0],
+                "direction": [0.0, 0.0, -1.0],
+                "interface": "tube",
+                "outer_d": 500.0,
+                "wall_t": 0.0,
+            },
+            "sensor_pad": {
+                "origin": [0.0, 12.5, 0.0],
+                "direction": [0.0, 1.0, 0.0],
+                "interface": "pad",
+                "pad_d": 6.0,
+            },
+        }
+        with open_sqlite_connection() as conn:
+            facts_row = conn.execute(
+                """SELECT a.stored_path FROM run_artifacts ra
+                   JOIN artifacts a ON a.id = ra.artifact_id
+                   WHERE ra.simulation_run_id = ? AND a.filename = 'result.json'""",
+                (ran.simulation_run.id,),
+            ).fetchone()
+        assert facts_row is not None
+        persisted = json.loads(Path(facts_row["stored_path"]).read_text(encoding="utf-8"))
+        assert persisted["facts_schema_version"] == runner_service.STUDIO_GEOMETRY_FACTS_SCHEMA_VERSION
+        assert persisted["worker_hints_only"] is True
+        assert persisted["geometry"]["ports"] == ran.output["geometry"]["ports"]
+
+        # Host STEP measurement ignores the forged port hints completely.
+        insp = studio_service.inspect_geometry_faces("main", ran.simulation_run.id, expected_unit="mm", domain_id="bore")
+        sel = _select_cylinder_faces(insp, expected_unit="mm", domain_id="bore")
+        measured = studio_service.measure_geometry_fluid("main", ran.simulation_run.id, selection=sel)
+        assert measured.provenance.worker_hints_used is False
+        assert measured.flow_path_length.value == pytest.approx(0.080, rel=1e-8)
+        assert measured.inlet_area.value == pytest.approx(math.pi * 0.0125**2, rel=1e-8)
+        assert measured.outlet_area.value == pytest.approx(math.pi * 0.0125**2, rel=1e-8)
+        fm.verify_pipe_inner_diameter(measured, 0.025)
+
+        # 2. Without ports, registration omits the 'ports' key while keeping schema metadata.
+        v_plain = _publish_geom_version("# plain cylinder without ports\n")
+        monkeypatch.setattr(runtime, "run", _make_fake_run(cyl_shape))
+        created_plain = guarded_service.create_runner_job(
+            "main", RunnerJobCreate(model_version_id=v_plain, input_set=input_set)
+        )
+        ran_plain = runner_service.run_runner_job(created_plain.runner_job.id)
+        assert ran_plain.runner_job.status == "succeeded", ran_plain.error
+        assert ran_plain.output is not None
+        assert ran_plain.output["facts_schema_version"] == runner_service.STUDIO_GEOMETRY_FACTS_SCHEMA_VERSION
+        assert ran_plain.output["worker_hints_only"] is True
+        assert "ports" not in ran_plain.output["geometry"]
+
+        # 3. Empty ports dict is preserved.
+        v_empty = _publish_geom_version("# cylinder with empty ports\n")
+        monkeypatch.setattr(runtime, "run", _make_fake_run({"shape": cyl_shape, "ports": {}}))
+        created_empty = guarded_service.create_runner_job(
+            "main", RunnerJobCreate(model_version_id=v_empty, input_set=input_set)
+        )
+        ran_empty = runner_service.run_runner_job(created_empty.runner_job.id)
+        assert ran_empty.runner_job.status == "succeeded", ran_empty.error
+        assert ran_empty.output is not None and ran_empty.output["geometry"]["ports"] == {}
+
+        # 4. Unknown keys and malformed port/fact payloads fail production registration with no artifacts.
+        bad_cases = [
+            lambda f: {**f, "extra": 123},
+            lambda f: {**f, "flow_path_length": 0.05},
+            lambda f: {**f, "worker_hints_only": False},
+            lambda f: {**f, "facts_schema_version": "other"},
+            lambda f: {**f, "valid": "true"},
+            lambda f: {**f, "solids": True},
+            lambda f: {**f, "volume": float("nan")},
+            lambda f: {**f, "ports": None},
+            lambda f: {**f, "ports": ["inlet"]},
+            lambda f: {**f, "ports": {"in-let": {"origin": [0, 0, 0], "direction": [1, 0, 0], "interface": "pad", "pad_d": 5}}},
+            lambda f: {**f, "ports": {"inlet": {"origin": [0, 0, 0], "direction": [1, 0, 0], "interface": "tube", "outer_d": 10, "wall_t": 1, "pad_d": 5}}},
+            lambda f: {**f, "ports": {"pad1": {"origin": [0, 0, 0], "direction": [1, 0, 0], "interface": "pad", "pad_d": 5, "outer_d": 10}}},
+            lambda f: {**f, "ports": {"inlet": {"origin": [True, 0, 0], "direction": [1, 0, 0], "interface": "pad", "pad_d": 5}}},
+            lambda f: {**f, "ports": {"inlet": {"origin": [0, 0, 0], "direction": [0, 0, 0], "interface": "pad", "pad_d": 5}}},
+            lambda f: {**f, "ports": {"inlet": {"origin": [0, 0, 0], "direction": [1, 0, 0], "interface": "tube", "outer_d": 10, "wall_t": 5}}},
+            lambda f: {**f, "ports": {"inlet": {"origin": [0, 0, 0], "direction": [1, 0, 0]}}},
+        ]
+        for idx, mutate in enumerate(bad_cases):
+            v_bad = _publish_geom_version(f"# bad facts case {idx}\n")
+            monkeypatch.setattr(runtime, "run", _make_fake_run(cyl_shape, facts_override=mutate))
+            created_bad = guarded_service.create_runner_job(
+                "main", RunnerJobCreate(model_version_id=v_bad, input_set=input_set)
+            )
+            ran_bad = runner_service.run_runner_job(created_bad.runner_job.id)
+            assert ran_bad.runner_job.status == "failed", f"Case {idx} unexpectedly succeeded"
+            assert ran_bad.error is not None and ran_bad.error["code"] == "runner_result_invalid_json", f"Case {idx}: {ran_bad.error}"
+            with open_sqlite_connection() as conn:
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM run_artifacts WHERE simulation_run_id = ?",
+                    (ran_bad.simulation_run.id,),
+                ).fetchone()[0]
+            assert count == 0, f"Case {idx} registered artifacts despite refusal"
+    finally:
+        get_settings.cache_clear()
