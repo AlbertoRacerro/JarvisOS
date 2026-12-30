@@ -26,7 +26,7 @@ filters = { quantity = ["dimensionless"] }
 equation = "Re = rho u D / mu"
 function = "pipe.reynolds"
 inputs = [{ symbol = "rho", unit = "1", def = "" }, { symbol = "u", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "mu", unit = "1", def = "" }]
-requires = [{ on = "rho", min = 1e-09, note = "must be positive" }, { on = "u", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "mu", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "rho", above = 0.0, note = "must be positive" }, { on = "u", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "mu", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "not stated in the source read"
 words_en = "Reynolds number tube flow regime laminar turbulent velocity diameter viscosity density"
@@ -50,7 +50,7 @@ filters = { quantity = ["dimensionless"] }
 equation = "Pr = cp mu / k"
 function = "pipe.prandtl"
 inputs = [{ symbol = "cp", unit = "1", def = "" }, { symbol = "mu", unit = "1", def = "" }, { symbol = "k", unit = "1", def = "" }]
-requires = [{ on = "cp", min = 1e-09, note = "must be positive" }, { on = "mu", min = 1e-09, note = "must be positive" }, { on = "k", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "cp", above = 0.0, note = "must be positive" }, { on = "mu", above = 0.0, note = "must be positive" }, { on = "k", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "not stated in the source read"
 words_en = "Prandtl number fluid properties heat capacity viscosity conductivity"
@@ -74,7 +74,7 @@ filters = { quantity = ["dimensionless"] }
 equation = "Gz = (D/L) Re Pr"
 function = "pipe.graetz"
 inputs = [{ symbol = "D", unit = "1", def = "" }, { symbol = "L", unit = "1", def = "" }, { symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }]
-requires = [{ on = "D", min = 1e-09, note = "must be positive" }, { on = "L", min = 1e-09, note = "must be positive" }, { on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "D", above = 0.0, note = "must be positive" }, { on = "L", above = 0.0, note = "must be positive" }, { on = "Re", above = 0.0, note = "must be positive" }, { on = "Pr", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "not stated in the source read"
 words_en = "Graetz number thermal entry tube heated length laminar developing temperature profile"

@@ -26,7 +26,7 @@ filters = { quantity = ["entry-length"], regime = ["laminar"] }
 equation = "L_e = 0.0575 Re D"
 function = "pipe.entry_length_hydrodynamic_laminar"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Re", max = 2300, note = "laminar" }]
 accuracy = "Constant differs by about 15% between textbooks"
 words_en = "entry length hydrodynamic laminar developing velocity profile fully developed entrance region tube"
@@ -50,7 +50,7 @@ filters = { quantity = ["entry-length"], regime = ["laminar"] }
 equation = "L_t = 0.05 Re Pr D"
 function = "pipe.entry_length_thermal_laminar"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "Pr", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Re", max = 2300, note = "laminar" }]
 accuracy = "not stated in the source read"
 words_en = "entry length thermal laminar developing temperature profile fully developed heat transfer tube Graetz"
@@ -74,7 +74,7 @@ filters = { quantity = ["entry-length"], regime = ["turbulent"] }
 equation = "L_e = 1.359 D Re^(1/4)"
 function = "pipe.entry_length_hydrodynamic_turbulent"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Re", min = 4000, note = "turbulent" }]
 accuracy = "not stated in the source read"
 words_en = "entry length turbulent developing velocity profile fully developed entrance region tube"

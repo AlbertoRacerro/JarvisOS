@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import registry
-from .units import TEMPERATURE_SYMBOLS, to_unit
+from .units import TEMPERATURE_SYMBOLS, is_difference, to_unit
 
 ALIASES = {
     "diameter": "D", "d": "D", "id": "D", "di": "D", "inside_diameter": "D", "inner_diameter": "D",
@@ -39,8 +39,10 @@ DEFINITIONS = {"Re": "rho u D/mu", "Pr": "cp mu/k", "Gz": "(D/L) Re Pr", "L_D": 
 class Resolution:
     values: dict[str, float] = field(default_factory=dict)  # SI numbers by symbol, given or derived
     raw: dict[str, Any] = field(default_factory=dict)  # values of symbols the registry does not know, as written
+    given: dict[str, Any] = field(default_factory=dict)  # every value as the caller named it (a package function takes these)
     notes: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    unread: dict[str, str] = field(default_factory=dict)  # symbols that were given but could not be read, and why
     fluid: str | None = None
 
 
@@ -77,6 +79,7 @@ def fluid_properties(fluid: str, T: float, P: float, *, liquid_hint: bool = Fals
 def resolve(known: dict[str, Any] | None) -> Resolution:  # noqa: C901 - one linear derivation table
     out = Resolution()
     variables = registry.variables()
+    out.given = dict(known or {})
     for name, value in (known or {}).items():
         symbol = canonical(name)
         if symbol == "fluid":
@@ -85,9 +88,11 @@ def resolve(known: dict[str, Any] | None) -> Resolution:  # noqa: C901 - one lin
             continue
         if symbol in variables:
             try:
-                out.values[symbol] = to_unit(value, variables[symbol]["unit"], temperature=symbol in TEMPERATURE_SYMBOLS)
+                out.values[symbol] = to_unit(value, variables[symbol]["unit"], temperature=symbol in TEMPERATURE_SYMBOLS,
+                                             difference=is_difference(symbol, variables[symbol]["def"]))
             except ValueError as error:
                 out.errors.append(str(error))
+                out.unread[symbol] = str(error)
         else:
             out.raw[symbol] = value
     v = out.values

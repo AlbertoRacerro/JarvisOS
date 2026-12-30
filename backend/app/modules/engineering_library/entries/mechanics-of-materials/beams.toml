@@ -27,7 +27,7 @@ filters = { quantity = ["stress"], geometry = ["beam"] }
 equation = "sigma = M c / I"
 function = "mechanics.bending_stress"
 inputs = [{ symbol = "M", unit = "N*m", def = "" }, { symbol = "c", unit = "m", def = "" }, { symbol = "I", unit = "m^4", def = "" }]
-requires = [{ on = "c", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "c", above = 0.0, note = "must be positive" }, { on = "I", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact for a straight elastic prismatic beam away from loads and supports"
 words_en = "bending stress flexure formula Navier sigma M c over I beam moment section modulus"
@@ -51,7 +51,7 @@ filters = { quantity = ["deflection", "stress"], geometry = ["beam"] }
 equation = "delta_max = F Lb^3/(3 E I) ; M_max = F Lb"
 function = "mechanics.cantilever_point"
 inputs = [{ symbol = "F", unit = "N", def = "" }, { symbol = "Lb", unit = "m", def = "" }, { symbol = "E", unit = "Pa", def = "" }, { symbol = "I", unit = "m^4", def = "" }, { symbol = "c", unit = "m", def = "Distance from the neutral axis to the extreme fibre (half the depth for a symmetric section).", optional = true }]
-requires = [{ on = "F", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "E", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "F", above = 0.0, note = "must be positive" }, { on = "Lb", above = 0.0, note = "must be positive" }, { on = "E", above = 0.0, note = "must be positive" }, { on = "I", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact for small deflections of a prismatic elastic beam (shear deformation neglected, fine for L/depth above about 10)"
 words_en = "cantilever beam point load free end tip deflection maximum bending moment fixed support mensola"
@@ -75,7 +75,7 @@ filters = { quantity = ["deflection", "stress"], geometry = ["beam"] }
 equation = "delta_max = w Lb^4/(8 E I) ; M_max = w Lb^2/2"
 function = "mechanics.cantilever_udl"
 inputs = [{ symbol = "w", unit = "N/m", def = "" }, { symbol = "Lb", unit = "m", def = "" }, { symbol = "E", unit = "Pa", def = "" }, { symbol = "I", unit = "m^4", def = "" }, { symbol = "c", unit = "m", def = "Distance from the neutral axis to the extreme fibre (half the depth for a symmetric section).", optional = true }]
-requires = [{ on = "w", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "E", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "w", above = 0.0, note = "must be positive" }, { on = "Lb", above = 0.0, note = "must be positive" }, { on = "E", above = 0.0, note = "must be positive" }, { on = "I", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact for small deflections of a prismatic elastic beam (shear deformation neglected, fine for L/depth above about 10)"
 words_en = "cantilever beam uniform distributed load UDL deflection maximum bending moment fixed support mensola"
@@ -99,7 +99,7 @@ filters = { quantity = ["deflection", "stress"], geometry = ["beam"] }
 equation = "delta_max = F Lb^3/(48 E I) ; M_max = F Lb/4"
 function = "mechanics.simply_supported_point"
 inputs = [{ symbol = "F", unit = "N", def = "" }, { symbol = "Lb", unit = "m", def = "" }, { symbol = "E", unit = "Pa", def = "" }, { symbol = "I", unit = "m^4", def = "" }, { symbol = "c", unit = "m", def = "Distance from the neutral axis to the extreme fibre (half the depth for a symmetric section).", optional = true }]
-requires = [{ on = "F", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "E", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "F", above = 0.0, note = "must be positive" }, { on = "Lb", above = 0.0, note = "must be positive" }, { on = "E", above = 0.0, note = "must be positive" }, { on = "I", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact for small deflections of a prismatic elastic beam (shear deformation neglected, fine for L/depth above about 10)"
 words_en = "simply supported beam point load centre midspan deflection maximum bending moment supported at both ends trave appoggiata"
@@ -123,7 +123,7 @@ filters = { quantity = ["deflection", "stress"], geometry = ["beam"] }
 equation = "delta_max = 5 w Lb^4/(384 E I) ; M_max = w Lb^2/8"
 function = "mechanics.simply_supported_udl"
 inputs = [{ symbol = "w", unit = "N/m", def = "" }, { symbol = "Lb", unit = "m", def = "" }, { symbol = "E", unit = "Pa", def = "" }, { symbol = "I", unit = "m^4", def = "" }, { symbol = "c", unit = "m", def = "Distance from the neutral axis to the extreme fibre (half the depth for a symmetric section).", optional = true }]
-requires = [{ on = "w", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "E", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "w", above = 0.0, note = "must be positive" }, { on = "Lb", above = 0.0, note = "must be positive" }, { on = "E", above = 0.0, note = "must be positive" }, { on = "I", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact for small deflections of a prismatic elastic beam (shear deformation neglected, fine for L/depth above about 10)"
 words_en = "simply supported beam uniform distributed load UDL deflection maximum bending moment supported at both ends trave appoggiata"
@@ -147,7 +147,7 @@ filters = { quantity = ["deflection", "stress"], geometry = ["beam"] }
 equation = "delta_max = F Lb^3/(192 E I) ; M_max = F Lb/8"
 function = "mechanics.fixed_fixed_point"
 inputs = [{ symbol = "F", unit = "N", def = "" }, { symbol = "Lb", unit = "m", def = "" }, { symbol = "E", unit = "Pa", def = "" }, { symbol = "I", unit = "m^4", def = "" }, { symbol = "c", unit = "m", def = "Distance from the neutral axis to the extreme fibre (half the depth for a symmetric section).", optional = true }]
-requires = [{ on = "F", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "E", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "F", above = 0.0, note = "must be positive" }, { on = "Lb", above = 0.0, note = "must be positive" }, { on = "E", above = 0.0, note = "must be positive" }, { on = "I", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact for small deflections of a prismatic elastic beam (shear deformation neglected, fine for L/depth above about 10)"
 words_en = "fixed fixed beam clamped both ends built in point load centre midspan deflection maximum bending moment trave doppiamente incastrata"
@@ -171,7 +171,7 @@ filters = { quantity = ["deflection", "stress"], geometry = ["beam"] }
 equation = "delta_max = w Lb^4/(384 E I) ; M_max = w Lb^2/12"
 function = "mechanics.fixed_fixed_udl"
 inputs = [{ symbol = "w", unit = "N/m", def = "" }, { symbol = "Lb", unit = "m", def = "" }, { symbol = "E", unit = "Pa", def = "" }, { symbol = "I", unit = "m^4", def = "" }, { symbol = "c", unit = "m", def = "Distance from the neutral axis to the extreme fibre (half the depth for a symmetric section).", optional = true }]
-requires = [{ on = "w", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "E", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "w", above = 0.0, note = "must be positive" }, { on = "Lb", above = 0.0, note = "must be positive" }, { on = "E", above = 0.0, note = "must be positive" }, { on = "I", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact for small deflections of a prismatic elastic beam (shear deformation neglected, fine for L/depth above about 10)"
 words_en = "fixed fixed beam clamped both ends built in uniform distributed load UDL deflection maximum bending moment trave doppiamente incastrata"

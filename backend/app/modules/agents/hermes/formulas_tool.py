@@ -15,8 +15,7 @@ from app.modules.ai.agent_contracts import StructuredToolCall
 from app.modules.engineering_library import local
 
 FORMULAS_TOOL_NAMES = frozenset({"jarvis_formulas", "mcp__jarvis__jarvis_formulas"})
-_ARGUMENTS = {"q", "known", "branch", "id", "report", "draft", "history"}
-MAX_KNOWN = 40
+_ARGUMENTS = {"q", "known", "branch", "id", "report", "draft", "history", "weaker"}
 
 
 def _local_dir() -> Any:
@@ -26,9 +25,9 @@ def _local_dir() -> Any:
 def _known(value: Any) -> dict[str, Any] | None:
     if value is None:
         return {}
-    if not isinstance(value, dict) or len(value) > MAX_KNOWN:
+    if not isinstance(value, dict):
         return None
-    if not all(isinstance(k, str) and isinstance(v, (str, int, float)) and not isinstance(v, bool) for k, v in value.items()):
+    if not all(isinstance(k, str) and isinstance(v, (str, int, float, bool)) for k, v in value.items()):
         return None
     return dict(value)
 
@@ -63,9 +62,9 @@ def dispatch_formulas_tool(call: StructuredToolCall) -> tuple[dict[str, Any] | N
         local.save_draft(folder, title, source, str(draft.get("words", "")))
         return {"saved": "kept locally as a draft; it is only ever offered as 'already found, source ...'"}, ""
     if isinstance(query, str) and query.strip():
-        return lib.find(query, known, folder), ""
+        return lib.find(query, known, folder, weaker=arguments.get("weaker") is True), ""
     if isinstance(branch, str):
-        return lib.browse(branch), ""
+        return lib.browse(branch, folder), ""
     if branch is None and query is None:
-        return lib.browse(""), ""
+        return lib.browse("", folder), ""
     return None, "invalid_arguments"

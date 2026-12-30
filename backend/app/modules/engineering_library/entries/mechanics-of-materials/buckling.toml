@@ -27,7 +27,7 @@ filters = { quantity = ["buckling", "stress"], geometry = ["column"] }
 equation = "P_cr = pi^2 E I/(K_eff Lb)^2"
 function = "mechanics.euler_load"
 inputs = [{ symbol = "E", unit = "Pa", def = "" }, { symbol = "I", unit = "m^4", def = "Smallest second moment of area of the section (the weak axis buckles first)." }, { symbol = "Lb", unit = "m", def = "Here the unsupported length of the column." }, { symbol = "K_eff", unit = "1", def = "K_eff: 1 pinned-pinned, 2 fixed-free (cantilever), 0.699 fixed-pinned, 0.5 fixed-fixed; the 0.699 is pi divided by the first root 4.4934 of tan x = x." }]
-requires = [{ on = "E", min = 1e-09, note = "must be positive" }, { on = "I", min = 1e-09, note = "must be positive" }, { on = "Lb", min = 1e-09, note = "must be positive" }, { on = "K_eff", min = 1e-09, note = "must be positive" }, { on = "K_eff", min = 0.4, max = 2.5, note = "effective length factors lie between 0.5 and 2 (up to 2.1 for sway cases)" }]
+requires = [{ on = "E", above = 0.0, note = "must be positive" }, { on = "I", above = 0.0, note = "must be positive" }, { on = "Lb", above = 0.0, note = "must be positive" }, { on = "K_eff", above = 0.0, note = "must be positive" }, { on = "K_eff", min = 0.4, max = 2.5, note = "effective length factors lie between 0.5 and 2 (up to 2.1 for sway cases)" }]
 ranges = []
 accuracy = "Exact for an ideal slender elastic column; real columns buckle lower (imperfections, eccentricity): apply a safety factor"
 words_en = "Euler buckling critical load column slender pinned fixed free end conditions effective length K factor compression"
@@ -51,7 +51,7 @@ filters = { quantity = ["buckling", "stress"], geometry = ["column"] }
 equation = "sigma_cr = pi^2 E/lam_slender^2"
 function = "mechanics.euler_stress"
 inputs = [{ symbol = "E", unit = "Pa", def = "" }, { symbol = "lam_slender", unit = "1", def = "" }]
-requires = [{ on = "E", min = 1e-09, note = "must be positive" }, { on = "lam_slender", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "E", above = 0.0, note = "must be positive" }, { on = "lam_slender", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact for an ideal slender elastic column"
 words_en = "Euler critical stress buckling slenderness ratio K L over r column radius of gyration"

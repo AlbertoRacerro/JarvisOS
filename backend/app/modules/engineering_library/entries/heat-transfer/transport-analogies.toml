@@ -1,0 +1,425 @@
+# Formulas of the transport phenomena data book (Rohde, TU Delft OPEN 2026, CC BY 4.0): formulas and correlations only; its tables and charts
+# are kept on the user's computer, not here. Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Heat transfer correlations of the heat-species analogy: conduction limits, tubes, plates, cylinders, spheres, natural convection"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-30"
+how = "worked example run by backend/tests/test_engineering_library.py; the expected value is plain arithmetic of the printed equation"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-30"
+how = "equation read in the data book page and compared with two independent transcriptions of the page (page image reader and text-layer reader, fresh contexts; differences settled on the page)"
+
+[[entry]]
+id = "sphere-conduction-nu"
+title = "Nusselt number for conduction only around a sphere in an infinite medium (stationary), Nu = 2"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number" }]
+filters = { quantity = ["nusselt"], geometry = ["sphere"] }
+equation = "Nu = 2"
+function = "analogy.nu_sphere_conduction"
+inputs = []
+requires = []
+ranges = []
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt heat transfer sphere infinite medium conduction only stationary data book Rohde Delft"
+words_it = "Nusselt scambio termico sfera mezzo infinito sola conduzione stazionario"
+pitfalls = "Characteristic length is the sphere diameter; stationary limit (Re = 0, no flow)."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "Nu = 2", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = {}, expect = { Nu = 2.0 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "plate-conduction-nu"
+title = "Nusselt number for conduction only inside a large flat plate (stationary), Nu = 1"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number" }]
+filters = { quantity = ["nusselt"], geometry = ["conduction-limit"] }
+equation = "Nu = 1"
+function = "analogy.nu_plate_conduction"
+inputs = []
+requires = []
+ranges = []
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt heat transfer conduction only large flat plate stationary data book Rohde Delft"
+words_it = "Nusselt scambio termico sola conduzione lastra piana grande stazionario"
+pitfalls = "Characteristic length is the plate thickness; stationary limit."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "Nu = 1", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = {}, expect = { Nu = 1.0 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "annulus-conduction-nu"
+title = "Nusselt number for conduction only inside a long annulus between diameters D_1 and D_2 (stationary), based on D_2"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu_D2", unit = "1", what = "Nusselt number based on D_2" }]
+filters = { quantity = ["nusselt"], geometry = ["annulus"] }
+equation = "Nu_D2 = 2/log(D_2/D_1)"
+function = "analogy.nu_annulus_conduction"
+inputs = [{ symbol = "D_1", unit = "m", def = "" }, { symbol = "D_2", unit = "m", def = "" }]
+requires = []
+ranges = [{ on = "D_1", min = 1e-09, note = "must be positive" }, { on = "D_2", min = 1e-09, note = "must be positive" }]
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt heat transfer long annulus concentric cylinders conduction only stationary data book Rohde Delft"
+words_it = "Nusselt scambio termico anello intercapedine cilindri concentrici sola conduzione"
+pitfalls = "D_2 must be larger than D_1; the Nusselt (Sherwood) number is based on the OUTER diameter D_2."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "Nu_D2 = 2/ln(D2/D1)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { D_1 = 0.02, D_2 = 0.05 }, expect = { Nu_D2 = 2.182713335874583 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "long-term-conduction-nu"
+title = "Nusselt numbers for the long-time (last term) of transient conduction inside a large plate, a sphere and a long cylinder: 4.93, 6.6, 5.8"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu_plate", unit = "1", what = "plate" }, { name = "Nu_sphere", unit = "1", what = "sphere" }, { name = "Nu_cylinder", unit = "1", what = "long cylinder" }]
+filters = { quantity = ["nusselt"], geometry = ["conduction-limit"] }
+equation = "Nu_plate = 4.93 ; Nu_sphere = 6.6 ; Nu_cylinder = 5.8"
+function = "analogy.nu_long_term"
+inputs = []
+requires = []
+ranges = []
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt heat transfer long term transient conduction plate sphere cylinder data book Rohde Delft"
+words_it = "Nusselt scambio termico lungo termine conduzione transitoria lastra sfera cilindro"
+pitfalls = "The characteristic length is the one of the Biot and Fourier numbers of the source (a diameter, D = 2R)."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "Nu = 4.93 / 6.6 / 5.8", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = {}, expect = { Nu_plate = 4.93, Nu_sphere = 6.6, Nu_cylinder = 5.8 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "tube-laminar-developing-local-nu"
+title = "Local Nusselt number, laminar flow in a tube, thermally developing, Nu(x) = 1.08 Gz^(-1/3) (Gz as printed, below 0.05)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number" }]
+filters = { quantity = ["nusselt"], geometry = ["circular-tube"], regime = ["laminar"] }
+equation = "Nu = 1.08 Gz_inv^(-1/3)"
+function = "analogy.nu_tube_developing_local"
+inputs = [{ symbol = "Gz_inv", unit = "1", def = "" }]
+requires = []
+ranges = [{ on = "Gz_inv", min = 1e-09, max = 0.05, note = "as printed: Gz(x) < 0.05" }]
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt heat transfer laminar flow tube developing local entry region graetz data book Rohde Delft"
+words_it = "Nusselt scambio termico moto laminare tubo in sviluppo locale regione di ingresso graetz"
+pitfalls = "The source's Gz is the INVERSE of the usual Graetz number: x/(D Re Pr). Local value at the distance x."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "Nu(x) = 1.08*Gz(x)**(-1/3)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { Gz_inv = 0.01 }, expect = { Nu = 5.012915940301801 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "tube-laminar-developing-average-nu"
+title = "Mean Nusselt number over 0 to L, laminar flow in a tube, thermally developing, <Nu> = 1.62 Gz^(-1/3) (Gz as printed, below 0.05)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number" }]
+filters = { quantity = ["nusselt"], geometry = ["circular-tube"], regime = ["laminar"] }
+equation = "Nu = 1.62 Gz_inv^(-1/3)"
+function = "analogy.nu_tube_developing_average"
+inputs = [{ symbol = "Gz_inv", unit = "1", def = "" }]
+requires = []
+ranges = [{ on = "Gz_inv", min = 1e-09, max = 0.05, note = "as printed: Gz(L) < 0.05" }]
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt heat transfer laminar flow tube developing mean average entry region graetz data book Rohde Delft"
+words_it = "Nusselt scambio termico moto laminare tubo in sviluppo medio regione di ingresso graetz"
+pitfalls = "Gz here is x/(D Re Pr) taken at the tube length L (the inverse of the usual Graetz number)."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "<Nu>_L = 1.62*Gz(L)**(-1/3)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { Gz_inv = 0.02 }, expect = { Nu = 5.968131027797426 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "tube-turbulent-nu"
+title = "Nusselt number, turbulent flow in tubes, Nu = 0.027 Re^0.8 Pr^(1/3) (Re above 1e4, Pr 0.7 and more)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number" }]
+filters = { quantity = ["nusselt"], geometry = ["circular-tube"], regime = ["turbulent"] }
+equation = "Nu = 0.027 Re^0.8 Pr^(1/3)"
+function = "analogy.nu_tube_turbulent"
+inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }]
+requires = []
+ranges = [{ on = "Re", min = 10000.0, note = "as printed: Re > 10^4" }, { on = "Pr", min = 0.7, note = "as printed: Pr >= 0.7" }]
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt heat transfer turbulent flow tube pipe forced convection data book Rohde Delft"
+words_it = "Nusselt scambio termico moto turbolento tubo convezione forzata"
+pitfalls = "Same form as Sieder-Tate without the viscosity ratio: properties at the bulk temperature."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "Nu = 0.027 Re**0.8 Pr**(1/3)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { Re = 50000.0, Pr = 7.0 }, expect = { Nu = 296.64642188787883 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "plate-parallel-local-nu"
+title = "Local Nusselt number on a flat plate parallel to the flow, Nu(x) = 0.332 Re(x)^0.5 Pr^(1/3) (Re(x) below 3e5)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number" }]
+filters = { quantity = ["nusselt"], geometry = ["flat-plate"], regime = ["laminar"] }
+equation = "Nu = 0.332 Re^0.5 Pr^(1/3)"
+function = "analogy.nu_plate_local"
+inputs = [{ symbol = "Re", unit = "1", def = "Here Re = rho u x/mu at the distance x from the leading edge." }, { symbol = "Pr", unit = "1", def = "" }]
+requires = []
+ranges = [{ on = "Re", min = 1e-09, max = 300000.0, note = "as printed: Re(x) < 3 x 10^5" }]
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt heat transfer flat plate parallel flow local laminar boundary layer data book Rohde Delft"
+words_it = "Nusselt scambio termico lastra piana flusso parallelo locale laminare strato limite"
+pitfalls = "LOCAL value at x (the mean over the plate is twice as large: see the Pohlhausen entry)."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "Nu(x) = 0.332*Re(x)**0.5*Pr**(1/3) ; Re(x) = rho*v_{x=0}*x/eta", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { Re = 100000.0, Pr = 0.7 }, expect = { Nu = 93.2189264376131 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "cylinder-crossflow-nu"
+title = "Mean Nusselt number, long cylinder perpendicular to the flow, <Nu> = 0.57 Re^0.5 Pr^(1/3) (Re 10 to 1e4, Pr above 0.7)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number" }]
+filters = { quantity = ["nusselt"], geometry = ["external-cylinder"] }
+equation = "Nu = 0.57 Re^0.5 Pr^(1/3)"
+function = "analogy.nu_cylinder_crossflow"
+inputs = [{ symbol = "Re", unit = "1", def = "Re = rho u D/mu on the cylinder diameter." }, { symbol = "Pr", unit = "1", def = "" }]
+requires = []
+ranges = [{ on = "Re", min = 10.0, max = 10000.0, note = "as printed: 10 < Re < 10^4" }, { on = "Pr", min = 0.7, note = "as printed: Pr > 0.7" }]
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt heat transfer cylinder perpendicular crossflow cross flow mean external data book Rohde Delft"
+words_it = "Nusselt scambio termico cilindro perpendicolare al flusso flusso trasversale medio esterno"
+pitfalls = "Pe >> 1 as printed. The mass form carries an extra 0.42 Sc^(1/5) term and a wider Re range than the heat form (printed so; it matches the Kramers form)."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "Nu = 0.57 Re**0.5 Pr**(1/3)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { Re = 1000.0, Pr = 7.0 }, expect = { Nu = 34.48055140490742 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "sphere-flow-nu"
+title = "Mean Nusselt number, flow around a sphere, <Nu> = 2 + 0.66 Re^0.5 Pr^(1/3) (Re 10 to 1e4, Pr above 0.7)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number" }]
+filters = { quantity = ["nusselt"], geometry = ["sphere"] }
+equation = "Nu = 2 + 0.66 Re^0.5 Pr^(1/3)"
+function = "analogy.nu_sphere_flow"
+inputs = [{ symbol = "Re", unit = "1", def = "Re = rho u D/mu on the sphere diameter." }, { symbol = "Pr", unit = "1", def = "" }]
+requires = []
+ranges = [{ on = "Re", min = 10.0, max = 10000.0, note = "as printed: 10 < Re < 10^4" }, { on = "Pr", min = 0.7, note = "as printed: Pr > 0.7" }]
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt heat transfer flow around sphere particle mean external data book Rohde Delft"
+words_it = "Nusselt scambio termico flusso attorno a una sfera particella medio esterno"
+pitfalls = "Pe >> 1 as printed; the limit Re = 0 is the conduction value 2."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "Nu = 2 + 0.66 Re**0.5 Pr**(1/3)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { Re = 1000.0, Pr = 7.0 }, expect = { Nu = 41.92484899515596 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "vertical-plate-laminar-nu"
+title = "Mean Nusselt number, natural convection on a single vertical plate, laminar, <Nu> = 0.52 Ra^(1/4) (Ra 1e4 to 1e8)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number" }]
+filters = { quantity = ["nusselt"], geometry = ["flat-plate"], regime = ["laminar"] }
+equation = "Nu = 0.52 Ra_L^(1/4)"
+function = "analogy.nu_vertical_plate_laminar"
+inputs = [{ symbol = "Ra_L", unit = "1", def = "Rayleigh number Gr Pr on the length the source names (the height of a plate, the gap between plates)." }]
+requires = []
+ranges = [{ on = "Ra_L", min = 10000.0, max = 100000000.0, note = "as printed: 10^4 < Ra < 10^8 (laminar)" }]
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt natural convection free convection vertical plate laminar single data book Rohde Delft"
+words_it = "Nusselt convezione naturale lastra verticale laminare singola"
+pitfalls = "Mean value on the length the entry names. The source prints no Pr or Sc dependence."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "Nu = 0.52 Ra_L**(1/4)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { Ra_L = 1000000.0 }, expect = { Nu = 16.443843832875572 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "vertical-plate-turbulent-nu"
+title = "Mean Nusselt number, natural convection on a single vertical plate, turbulent, <Nu> = 0.12 Ra^(1/3) (Ra above 1e8)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number" }]
+filters = { quantity = ["nusselt"], geometry = ["flat-plate"], regime = ["turbulent"] }
+equation = "Nu = 0.12 Ra_L^(1/3)"
+function = "analogy.nu_vertical_plate_turbulent"
+inputs = [{ symbol = "Ra_L", unit = "1", def = "Rayleigh number Gr Pr on the length the source names (the height of a plate, the gap between plates)." }]
+requires = []
+ranges = [{ on = "Ra_L", min = 100000000.0, note = "as printed: Ra > 10^8 (turbulent)" }]
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt natural convection free convection vertical plate turbulent single data book Rohde Delft"
+words_it = "Nusselt convezione naturale lastra verticale turbolenta singola"
+pitfalls = "Mean value on the length the entry names. The source prints no Pr or Sc dependence."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "Nu = 0.12 Ra_L**(1/3)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { Ra_L = 10000000000.0 }, expect = { Nu = 258.53216280382594 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "horizontal-plates-conduction-nu"
+title = "Nusselt number, natural convection between two large horizontal plates, Ra below 1e3, <Nu> = 1 (conduction)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number" }]
+filters = { quantity = ["nusselt"], geometry = ["flat-plate"], regime = ["any"] }
+equation = "Nu = 1"
+function = "analogy.nu_horizontal_plates_conduction"
+inputs = [{ symbol = "Ra_L", unit = "1", def = "Rayleigh number Gr Pr on the length the source names (the height of a plate, the gap between plates)." }]
+requires = []
+ranges = [{ on = "Ra_L", max = 1000.0, note = "as printed: Ra < 10^3" }]
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt natural convection free convection horizontal plates two large conduction data book Rohde Delft"
+words_it = "Nusselt convezione naturale due lastre orizzontali grandi conduzione"
+pitfalls = "No convection below the critical Rayleigh number: pure conduction (diffusion)."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "Nu = 1", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { Ra_L = 500.0 }, expect = { Nu = 1.0 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "horizontal-plates-laminar-nu"
+title = "Mean Nusselt number, natural convection between two large horizontal plates, laminar, <Nu> = 0.15 Ra^(1/4) (Ra 1e4 to 1e7)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number" }]
+filters = { quantity = ["nusselt"], geometry = ["flat-plate"], regime = ["laminar"] }
+equation = "Nu = 0.15 Ra_L^(1/4)"
+function = "analogy.nu_horizontal_plates_laminar"
+inputs = [{ symbol = "Ra_L", unit = "1", def = "Rayleigh number Gr Pr on the length the source names (the height of a plate, the gap between plates)." }]
+requires = []
+ranges = [{ on = "Ra_L", min = 10000.0, max = 10000000.0, note = "as printed: 10^4 < Ra < 10^7 (laminar)" }]
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt natural convection free convection horizontal plates two large laminar data book Rohde Delft"
+words_it = "Nusselt convezione naturale due lastre orizzontali grandi laminare"
+pitfalls = "Mean value on the length the entry names. The source prints no Pr or Sc dependence."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "Nu = 0.15 Ra_L**(1/4)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { Ra_L = 100000.0 }, expect = { Nu = 2.6674191150583844 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "horizontal-plates-turbulent-nu"
+title = "Mean Nusselt number, natural convection between two large horizontal plates, turbulent, <Nu> = 0.17 Ra^(1/3) (Ra above 1e7)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number" }]
+filters = { quantity = ["nusselt"], geometry = ["flat-plate"], regime = ["turbulent"] }
+equation = "Nu = 0.17 Ra_L^(1/3)"
+function = "analogy.nu_horizontal_plates_turbulent"
+inputs = [{ symbol = "Ra_L", unit = "1", def = "Rayleigh number Gr Pr on the length the source names (the height of a plate, the gap between plates)." }]
+requires = []
+ranges = [{ on = "Ra_L", min = 10000000.0, note = "as printed: Ra > 10^7 (turbulent)" }]
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt natural convection free convection horizontal plates two large turbulent data book Rohde Delft"
+words_it = "Nusselt convezione naturale due lastre orizzontali grandi turbolento"
+pitfalls = "Mean value on the length the entry names. The source prints no Pr or Sc dependence."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "Nu = 0.17 Ra_L**(1/3)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { Ra_L = 1000000000.0 }, expect = { Nu = 169.99999999999994 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "above-hot-plate-nu"
+title = "Mean Nusselt number, natural convection above a single hot plate, <Nu> = 0.17 Ra^(1/3) (Ra above 1e8)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "semi-empirical"
+gives = [{ name = "Nu", unit = "1", what = "Nusselt number" }]
+filters = { quantity = ["nusselt"], geometry = ["flat-plate"], regime = ["turbulent"] }
+equation = "Nu = 0.17 Ra_L^(1/3)"
+function = "analogy.nu_above_hot_plate"
+inputs = [{ symbol = "Ra_L", unit = "1", def = "Rayleigh number Gr Pr on the length the source names (the height of a plate, the gap between plates)." }]
+requires = []
+ranges = [{ on = "Ra_L", min = 100000000.0, note = "as printed: Ra > 10^8" }]
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Nusselt natural convection free convection above single hot plate horizontal upward data book Rohde Delft"
+words_it = "Nusselt convezione naturale sopra una lastra calda singola"
+pitfalls = "Mean value on the length the entry names. The source prints no Pr or Sc dependence."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 11 (printed 6)", eq = "Nu = 0.17 Ra_L**(1/3)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { Ra_L = 10000000000.0 }, expect = { Nu = 366.2538973054201 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "fourier-number-heat"
+title = "Fourier number of unsteady heat conduction, Fo = a t/D^2 (D = 2R)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "Fo", unit = "1", what = "Fourier number" }]
+filters = { quantity = ["dimensionless"] }
+equation = "Fo = a_th t_time/l_char^2"
+function = "analogy.fourier_heat"
+inputs = [{ symbol = "a_th", unit = "m^2/s", def = "" }, { symbol = "t_time", unit = "s", def = "" }, { symbol = "l_char", unit = "m", def = "Here the object dimension D = 2R (R the half thickness or the radius)." }]
+requires = [{ on = "a_th", above = 0.0, note = "must be positive" }, { on = "t_time", above = 0.0, note = "must be positive" }, { on = "l_char", above = 0.0, note = "must be positive" }]
+ranges = []
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "Fourier number unsteady transient conduction dimensionless time data book Rohde Delft"
+words_it = "numero di Fourier conduzione non stazionaria transitoria tempo adimensionale"
+pitfalls = "Exactly as printed in the data book: read the title for the quantity, the length and the conditions it is written for."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF pages 7, 24, 25, 26, 27 (printed 2, 19, 20, 21, 22)", eq = "Fo = a*t/D**2 (heat)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { a_th = 1.4e-07, t_time = 600.0, l_char = 0.05 }, expect = { Fo = 0.0336 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]

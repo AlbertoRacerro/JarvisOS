@@ -1,0 +1,89 @@
+# Formulas of the transport phenomena data book (Rohde, TU Delft OPEN 2026, CC BY 4.0): formulas and correlations only; its tables and charts
+# are kept on the user's computer, not here. Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "Radiation exchange between two surfaces: net flow, effective emission, view factors"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-30"
+how = "worked example run by backend/tests/test_engineering_library.py; the expected value is plain arithmetic of the printed equation"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-30"
+how = "equation read in the data book page and compared with two independent transcriptions of the page (page image reader and text-layer reader, fresh contexts; differences settled on the page)"
+
+[[entry]]
+id = "radiation-net-exchange-two-bodies"
+title = "Net radiation heat flow between two surfaces, phi = A_1 e_eff sigma (T_1^4 - T_2^4)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "law"
+gives = [{ name = "phi_net", unit = "W", what = "net radiation heat flow from 1 to 2" }]
+filters = { quantity = ["radiation", "heat-duty"] }
+equation = "phi_net = A_1 e_eff 5.670374419e-8 (T_1^4 - T_2^4)"
+function = "basics.radiation_net"
+inputs = [{ symbol = "A_1", unit = "m^2", def = "" }, { symbol = "e_eff", unit = "1", def = "" }, { symbol = "T_1", unit = "K", def = "Here the absolute temperature of surface 1 (not the wall-conduction meaning of the registry note)." }, { symbol = "T_2", unit = "K", def = "Here the absolute temperature of surface 2." }]
+requires = [{ on = "A_1", above = 0.0, note = "must be positive" }, { on = "e_eff", min = 0.0, max = 1.0, note = "outside the range of the equation" }]
+ranges = []
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "radiation net heat exchange two bodies surfaces effective emission coefficient Stefan Boltzmann data book Rohde Delft"
+words_it = "irraggiamento scambio netto di calore due corpi superfici coefficiente di emissione efficace Stefan Boltzmann"
+pitfalls = "Absolute temperatures; e_eff from the effective-emission entry; sigma = 5.670374419e-8 W/(m2 K4) (the book prints 5.67032e-8)."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 28 (printed 23)", eq = "phi_net,1->2 = A1*e_eff*sigma*(T1**4 - T2**4)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { A_1 = 2.0, e_eff = 0.6, T_1 = 500.0, T_2 = 300.0 }, expect = { phi_net = 3701.6204207232 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "radiation-effective-emission-coefficient"
+title = "Effective emission coefficient of two grey surfaces, e_eff = 1/((1-e1)/e1 + (A1/A2)(1-e2)/e2 + 1/F_12)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "theory"
+gives = [{ name = "e_eff", unit = "1", what = "effective emission coefficient of the pair" }]
+filters = { quantity = ["radiation"] }
+equation = "e_eff = 1/((1 - emissivity_1)/emissivity_1 + (A_1/A_2) (1 - emissivity_2)/emissivity_2 + 1/F_12)"
+function = "basics.effective_emission"
+inputs = [{ symbol = "emissivity_1", unit = "1", def = "" }, { symbol = "emissivity_2", unit = "1", def = "" }, { symbol = "A_1", unit = "m^2", def = "" }, { symbol = "A_2", unit = "m^2", def = "" }, { symbol = "F_12", unit = "1", def = "" }]
+requires = [{ on = "emissivity_1", above = 0.0, max = 1.0, note = "must be positive" }, { on = "emissivity_2", above = 0.0, max = 1.0, note = "must be positive" }, { on = "A_1", above = 0.0, note = "must be positive" }, { on = "A_2", above = 0.0, note = "must be positive" }, { on = "F_12", above = 0.0, max = 1.0, note = "must be positive" }]
+ranges = []
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "effective emission coefficient two grey surfaces form factor radiation exchange data book Rohde Delft"
+words_it = "coefficiente di emissione efficace due superfici grigie fattore di forma irraggiamento"
+pitfalls = "Exactly as printed in the data book: read the title for the quantity, the length and the conditions it is written for."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 28 (printed 23)", eq = "e_eff = ((1 - e1)/e1 + (A1/A2)*(1 - e2)/e2 + 1/F_1->2)**(-1)", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { emissivity_1 = 0.8, emissivity_2 = 0.5, A_1 = 1.0, A_2 = 2.0, F_12 = 0.6 }, expect = { e_eff = 0.4137931034482758 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
+
+[[entry]]
+id = "view-factor-reciprocity"
+title = "Reciprocity of view (form) factors, A_1 F_12 = A_2 F_21"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "law"
+gives = [{ name = "F_21", unit = "1", what = "form factor from surface 2 to surface 1" }]
+filters = { quantity = ["radiation"] }
+equation = "F_21 = F_12 A_1/A_2"
+function = "basics.form_factor_reciprocal"
+inputs = [{ symbol = "F_12", unit = "1", def = "" }, { symbol = "A_1", unit = "m^2", def = "" }, { symbol = "A_2", unit = "m^2", def = "" }]
+requires = [{ on = "F_12", min = 0.0, max = 1.0, note = "outside the range of the equation" }, { on = "A_1", above = 0.0, note = "must be positive" }, { on = "A_2", above = 0.0, note = "must be positive" }]
+ranges = []
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "view factor form factor reciprocity radiation two surfaces areas data book Rohde Delft"
+words_it = "fattore di vista fattore di forma reciprocita irraggiamento due superfici aree"
+pitfalls = "Exactly as printed in the data book: read the title for the quantity, the length and the conditions it is written for."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 28 (printed 23)", eq = "F_1->2/F_2->1 = A2/A1", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { F_12 = 0.4, A_1 = 2.0, A_2 = 5.0 }, expect = { F_21 = 0.16 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]

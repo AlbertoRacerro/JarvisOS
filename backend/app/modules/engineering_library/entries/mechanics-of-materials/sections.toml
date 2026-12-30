@@ -27,7 +27,7 @@ filters = { quantity = ["section-property"], geometry = ["beam"] }
 equation = "I = b h_sec^3/12 ; S = b h_sec^2/6"
 function = "mechanics.section_rectangle"
 inputs = [{ symbol = "b", unit = "m", def = "" }, { symbol = "h_sec", unit = "m", def = "" }]
-requires = [{ on = "b", min = 1e-09, note = "must be positive" }, { on = "h_sec", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "b", above = 0.0, note = "must be positive" }, { on = "h_sec", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact"
 words_en = "second moment of area moment of inertia rectangle rectangular section section modulus b h cubed over 12 beam"
@@ -51,7 +51,7 @@ filters = { quantity = ["section-property"], geometry = ["beam"] }
 equation = "I = pi Do^4/64 ; S = pi Do^3/32"
 function = "mechanics.section_circle"
 inputs = [{ symbol = "Do", unit = "m", def = "" }]
-requires = [{ on = "Do", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Do", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact"
 words_en = "second moment of area moment of inertia solid circular round bar shaft section modulus pi D to the fourth over 64 polar moment"
@@ -75,7 +75,7 @@ filters = { quantity = ["section-property"], geometry = ["beam"] }
 equation = "I = pi (Do^4 - Dbore^4)/64 ; S = pi (Do^4 - Dbore^4)/(32 Do)"
 function = "mechanics.section_hollow_circle"
 inputs = [{ symbol = "Do", unit = "m", def = "" }, { symbol = "Dbore", unit = "m", def = "" }]
-requires = [{ on = "Do", min = 1e-09, note = "must be positive" }, { on = "Dbore", min = 0.0, note = "the bore cannot be negative" }]
+requires = [{ on = "Do", above = 0.0, note = "must be positive" }, { on = "Dbore", min = 0.0, note = "the bore cannot be negative" }]
 ranges = []
 accuracy = "Exact"
 words_en = "second moment of area moment of inertia hollow circular tube pipe section modulus Do Di pi over 64 polar moment annulus"
@@ -99,7 +99,7 @@ filters = { quantity = ["section-property"], geometry = ["beam"] }
 equation = "I = (b h_sec^3 - b_in h_in^3)/12 ; S = (b h_sec^3 - b_in h_in^3)/(6 h_sec)"
 function = "mechanics.section_hollow_rectangle"
 inputs = [{ symbol = "b", unit = "m", def = "" }, { symbol = "h_sec", unit = "m", def = "" }, { symbol = "b_in", unit = "m", def = "" }, { symbol = "h_in", unit = "m", def = "" }]
-requires = [{ on = "b", min = 1e-09, note = "must be positive" }, { on = "h_sec", min = 1e-09, note = "must be positive" }, { on = "b_in", min = 1e-09, note = "must be positive" }, { on = "h_in", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "b", above = 0.0, note = "must be positive" }, { on = "h_sec", above = 0.0, note = "must be positive" }, { on = "b_in", above = 0.0, note = "must be positive" }, { on = "h_in", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact"
 words_en = "second moment of area moment of inertia hollow rectangle box section rectangular tube section modulus"
@@ -123,7 +123,7 @@ filters = { quantity = ["section-property"], geometry = ["beam"] }
 equation = "I = b h_sec^3/36 ; S = b h_sec^2/24"
 function = "mechanics.section_triangle"
 inputs = [{ symbol = "b", unit = "m", def = "" }, { symbol = "h_sec", unit = "m", def = "" }]
-requires = [{ on = "b", min = 1e-09, note = "must be positive" }, { on = "h_sec", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "b", above = 0.0, note = "must be positive" }, { on = "h_sec", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact"
 words_en = "second moment of area moment of inertia triangle triangular section centroid b h cubed over 36"
@@ -147,7 +147,7 @@ filters = { quantity = ["section-property"], geometry = ["beam"] }
 equation = "I = (b h_sec^3 - (b - t_web) (h_sec - 2 t_fl)^3)/12 ; S = (b h_sec^3 - (b - t_web) (h_sec - 2 t_fl)^3)/(6 h_sec)"
 function = "mechanics.section_i_beam"
 inputs = [{ symbol = "b", unit = "m", def = "Here the flange width." }, { symbol = "h_sec", unit = "m", def = "Here the total depth of the section." }, { symbol = "t_web", unit = "m", def = "" }, { symbol = "t_fl", unit = "m", def = "" }]
-requires = [{ on = "b", min = 1e-09, note = "must be positive" }, { on = "h_sec", min = 1e-09, note = "must be positive" }, { on = "t_web", min = 1e-09, note = "must be positive" }, { on = "t_fl", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "b", above = 0.0, note = "must be positive" }, { on = "h_sec", above = 0.0, note = "must be positive" }, { on = "t_web", above = 0.0, note = "must be positive" }, { on = "t_fl", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact for a sharp-cornered section (fillets of rolled profiles add a little)"
 words_en = "second moment of area moment of inertia I beam H beam section flange web section modulus steel profile IPE HEA"
@@ -171,7 +171,7 @@ filters = { quantity = ["section-property"], geometry = ["beam"] }
 equation = "I = I_c + A_sec d_off^2"
 function = "mechanics.parallel_axis"
 inputs = [{ symbol = "I_c", unit = "m^4", def = "" }, { symbol = "A_sec", unit = "m^2", def = "" }, { symbol = "d_off", unit = "m", def = "" }]
-requires = [{ on = "I_c", min = 1e-09, note = "must be positive" }, { on = "A_sec", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "I_c", above = 0.0, note = "must be positive" }, { on = "A_sec", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact"
 words_en = "parallel axis theorem Steiner Huygens second moment of area transfer axis composite section"

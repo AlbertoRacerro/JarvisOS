@@ -13,7 +13,6 @@ from typing import Any
 
 from .search import normalize, stem
 
-MAX_TEXT = 400
 _FILES = {"missing": "missing.jsonl", "drafts": "drafts.jsonl", "problems": "problems.jsonl"}
 
 
@@ -43,7 +42,7 @@ def _read(folder: Path, kind: str) -> list[dict[str, Any]]:
 
 def words_only(text: str) -> str:
     """Search words with numbers, units and anything that is not a plain word removed."""
-    return " ".join(w for w in normalize(text).split() if w.isalpha() and 2 < len(w) < 24)[:MAX_TEXT]
+    return " ".join(w for w in normalize(text).split() if w.isalpha() and len(w) > 2)
 
 
 def record_missing(folder: Path, query: str) -> None:
@@ -57,7 +56,7 @@ def missing_list(folder: Path) -> list[dict[str, Any]]:
 
 
 def save_draft(folder: Path, title: str, source: str, words: str = "") -> dict[str, Any]:
-    row = {"title": re.sub(r"\s+", " ", title)[:200], "source": re.sub(r"\s+", " ", source)[:MAX_TEXT],
+    row = {"title": re.sub(r"\s+", " ", title), "source": re.sub(r"\s+", " ", source),
            "words": words_only(words or title)}
     _append(folder, "drafts", row)
     return row
@@ -75,7 +74,7 @@ def find_drafts(folder: Path, query_tokens: list[str]) -> list[dict[str, Any]]:
 
 
 def report_problem(folder: Path, entry_id: str, text: str) -> None:
-    _append(folder, "problems", {"id": entry_id, "text": re.sub(r"\s+", " ", text)[:MAX_TEXT]})
+    _append(folder, "problems", {"id": entry_id, "text": re.sub(r"\s+", " ", text)})
 
 
 def open_problems(folder: Path) -> list[dict[str, Any]]:

@@ -26,7 +26,7 @@ filters = { quantity = ["nusselt", "mixed-convection"], geometry = ["circular-tu
 equation = "Nu = 4.36 (1 + (Ra/18000)^4)^0.045"
 function = "inserts.laminar_mixed_convection_nusselt"
 inputs = [{ symbol = "Ra", unit = "1", def = "" }]
-requires = [{ on = "Ra", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Ra", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "not stated; the paper reports good agreement of its smooth-tube data with it for Ra 2e7-3.5e7"
 words_en = "mixed convection natural convection buoyancy laminar smooth tube Nusselt Rayleigh number uniform heat flux horizontal"

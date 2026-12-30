@@ -15,12 +15,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from . import library, local, reading, registry, search
+from . import book, local, reading, registry, search
 from .derive import resolve
 from .evaluate import evaluate as _evaluate
 
 __all__ = ["calc", "card", "find", "browse", "suggest", "use", "fn", "source", "Value"]
 NOT_IN_LIBRARY = "The library does not have this (search words recorded in the local missing list)."
+NOTHING_WHOLE = "No entry covers the whole request; the ones under weaker_matches share part of its words: open those that fit with id=<name>."
 PROBLEM_NOTE = registry.PROBLEM_NOTE
 
 
@@ -34,7 +35,7 @@ def _valid_text(entry: dict[str, Any]) -> str:
         low, high = item.get("min"), item.get("max")
         span = f"{low:g}..{high:g}" if low is not None and high is not None else (f">={low:g}" if low is not None else f"<={high:g}")
         parts.append(f"{item['on']} {span}")
-    return "; ".join(parts) or "not limited"
+    return "; ".join(parts) or entry.get("valid_text") or "not limited"
 
 
 def _gives_text(entry: dict[str, Any]) -> str:
@@ -54,6 +55,8 @@ def _line(entry: dict[str, Any], level: str, result: dict[str, Any] | None) -> d
             row["outside_range"] = [f"{o['on']}={_sig(o['value'])} outside {o['min']}..{o['max']}" for o in result["outside_range"]]
         if result["assumed"]:
             row["assumed"] = result["assumed"]
+        if not result["range_checked"]:
+            row["range_checked"] = False
     elif status == "missing":
         row["needs"] = [f"{m['symbol']} [{m['unit']}]" for m in result["missing"]]
     elif status == "impossible":
@@ -73,7 +76,7 @@ def _differences(lines: list[dict[str, Any]]) -> list[str]:
 def _spread(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
     groups: dict[str, list[tuple[str, float]]] = {}
     for line in lines:
-        if "value" in line and "outside_range" not in line:
+        if "value" in line and "outside_range" not in line and line.get("range_checked", True):
             for name, value in line["value"].items():
                 groups.setdefault(name, []).append((line["id"], value))
     out = []
@@ -97,7 +100,7 @@ def subjects() -> list[str]:
     return [f"{area} ({n})" for area, n in sorted(counts.items())]
 
 
-def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = None) -> dict[str, Any]:
+def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = None, weaker: bool = False) -> dict[str, Any]:
     """Everything in the library that applies to the request (see search.py), calculated when ``known`` is enough."""
     catalog = registry.load()
     reports = local.open_problems(local_dir) if local_dir else []
@@ -105,7 +108,7 @@ def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = N
     resolution = resolve(known) if known else None
     if resolution is not None and "Re" in resolution.values:  # rank the entries valid at this Re first
         found = search.match(q, known_re=resolution.values["Re"])
-    lines, drafts = [], []
+    rows, drafts = [], []
     for entry_id in found["ids"]:
         entry = catalog.entries[entry_id]
         level = registry.effective_level(entry, reports)
@@ -113,16 +116,20 @@ def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = N
             drafts.append({"title": entry["title"], "source": _source_short(entry), "level": "draft",
                            "note": "a problem was reported on this entry; not offered as a formula until rechecked"})
             continue
-        lines.append(_line(entry, level, _evaluate(entry, resolution) if resolution else None))
+        rows.append((entry, level))
+    curated = [row for row in rows if row[1] != "package"]
     out: dict[str, Any] = {"request": {"filters": found["filters"], "typos_fixed": found["typos"]}}
-    if len(lines) > search.BROAD:
-        out["too_broad"] = (f"{len(lines)} entries apply; none listed one by one. Go down with branch=<name> "
+    # Entries read from package docstrings come after the curated ones; when they would make the list too long they are
+    # grouped by branch with their names, and the curated entries are still listed one by one.
+    listed = rows if len(rows) <= search.BROAD else (curated if len(curated) <= search.BROAD else [])
+    lines = [_line(entry, level, _evaluate(entry, resolution) if resolution else None) for entry, level in listed]
+    out["found"], out["shown"] = len(rows), len(lines)
+    if rows and not listed:
+        out["too_broad"] = (f"{len(rows)} entries apply; none listed one by one. Go down with branch=<name> "
                             "or add what is wanted (geometry, regime, quantity).")
-        out["branches"] = search.branch_counts([line["id"] for line in lines])
-        out["found"], out["shown"] = len(lines), 0
-    else:
+        out["branches"] = search.branch_counts([entry["id"] for entry, _ in rows], name_them=True)
+    elif rows:
         lines.sort(key=lambda row: ("outside_range" in row or "needs" in row or "impossible" in row or "error" in row, ))
-        out["found"] = out["shown"] = len(lines)
         differ = _differences(lines)
         for line in lines:  # only what differs is kept on each line; the full record is one call away
             for key in ("regime", "geometry", "valid", "basis"):
@@ -133,6 +140,14 @@ def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = N
             out["they_differ_by"] = differ + ["(read each title: it states the assumption)"]
         if resolution:
             out["spread_among_valid"] = _spread(lines)
+        if len(listed) < len(rows):
+            out["package_functions"] = {"found": len(rows) - len(curated),
+                                        "note": "published open-source package functions, not re-read by us; open one with id=<name>",
+                                        "branches": search.branch_counts([e["id"] for e, level in rows if level == "package"], name_them=True)}
+    if found["weaker"]:  # nothing the words touch is hidden: counted here, named when asked for
+        out["weaker_matches"] = {"found": len(found["weaker"]), "note": "they share only part of the words", **(
+            {"branches": search.branch_counts(found["weaker"], name_them=True)} if weaker or not rows  # with no better answer they are the answer
+            else {"list_them": "the same search with weaker=true"})}
     if found["ambiguous"]:
         words = " and ".join(f"'{w}'" for w in found["ambiguous"])
         out["ambiguous"] = (f"{words} alone does not say which device: wire coil inside a straight tube, helically coiled tube "
@@ -147,26 +162,34 @@ def find(q: str, known: dict[str, Any] | None = None, local_dir: Path | None = N
     if found["problems"]:
         out["problem_types"] = [{"id": p, "title": catalog.problems[p]["title"]} for p in found["problems"]]
         out["problem_note"] = PROBLEM_NOTE
-    library_rows, library_total = library.search(found["tokens"]) if found["tokens"] else ([], 0)
-    if library_rows:
-        out["library"] = library_rows
-        if library_total > len(library_rows):
-            out["library_not_shown"] = library_total - len(library_rows)
     if local_dir:
         drafts += local.find_drafts(local_dir, found["tokens"])
     if drafts:
         out["drafts_found"] = drafts
-    if not lines and not out.get("branches"):
-        out["answer"] = NOT_IN_LIBRARY
+    book_hits = book.match(local_dir, found["tokens"]) if local_dir else []
+    if book_hits:
+        out["book"] = _book_answer(book_hits)
+    if local_dir and book.load(local_dir)[1]:
+        out["book_problems"] = book.load(local_dir)[1]
+    if not rows and not book_hits:
+        out["answer"] = NOTHING_WHOLE if found["weaker"] else NOT_IN_LIBRARY
         out["missing_recorded"] = True
         if local_dir:
             local.record_missing(local_dir, q)
     return out
 
 
+def _book_answer(hits: list[tuple[dict[str, Any], list[str]]]) -> dict[str, Any]:
+    """Tables and curves of the local book folder that apply: one line each, or the branches with counts and names when many."""
+    note = "tables and curves kept in the local data folder, not re-read by this library; open one with id=<id>"
+    if len(hits) <= search.BROAD:
+        return {"found": len(hits), "note": note, "entries": [book.line(entry, rows) for entry, rows in hits]}
+    return {"found": len(hits), "note": note, "branches": book.branch_counts([entry for entry, _ in hits])}
+
+
 def _source_short(entry: dict[str, Any]) -> str:
     first = entry["source"][0]
-    return f"{first['author']} {first['year']}, {first['title']}"[:200]
+    return f"{first['author']} {first['year']}, {first['title']}"
 
 
 def card(entry_id: str, local_dir: Path | None = None, known: dict[str, Any] | None = None,
@@ -191,12 +214,17 @@ def card(entry_id: str, local_dir: Path | None = None, known: dict[str, Any] | N
 
 def use(entry_id: str, known: dict[str, Any] | None = None, local_dir: Path | None = None,
         history: bool = False) -> dict[str, Any]:
+    table = book.item(local_dir, entry_id) if entry_id not in registry.load().entries else None
+    if table is not None:
+        return book.read(table, known)
     out = card(entry_id, local_dir, known, history)
     entry = registry.load().entries.get(entry_id)
     if entry is not None and out.get("level") != "draft":
         result = _evaluate(entry, resolve(known)) if known else None
         if result is not None:
             out["result"] = _line(entry, out["level"], result)
+            if result.get("unused"):
+                out["result"]["not_used"] = result["unused"]
             gives = {g["name"] for g in entry["gives"]}  # what the entry works out itself is not shown a second way
             out["derived"] = [note for note in resolve(known).notes if note.split(" ", 1)[0] not in gives]
     return out
@@ -214,8 +242,16 @@ def source(entry_id: str) -> str:
     return inspect.getsource(fn(entry_id))
 
 
-def browse(branch: str = "") -> dict[str, Any]:
-    return search.browse(branch)
+def browse(branch: str = "", local_dir: Path | None = None) -> dict[str, Any]:
+    prefix = branch.strip("/ ")
+    shown = book.browse(local_dir, prefix)
+    if shown is not None:
+        return shown
+    out = search.browse(branch)
+    items = book.load(local_dir)[0]
+    if not prefix and items:  # the local book folder is one more branch of the root
+        out["sub_branches"] = sorted([*out["sub_branches"], {"name": "book", "entries": len(items)}], key=lambda row: row["name"])
+    return out
 
 
 def suggest(text: str) -> dict[str, Any]:
@@ -253,5 +289,8 @@ def calc(entry_id: str, **known: Any) -> Any:
     if result["status"] != "ok":
         raise ValueError(result.get("error", "calculation failed"))
     warnings = [f"{o['on']}={o['value']:.4g} is outside the valid range {o['min']}..{o['max']}" for o in result["outside_range"]]
+    warnings += result["assumed"] + [f"{name} was given but this function does not use it" for name in result["unused"]]
+    if not result["range_checked"]:
+        warnings.append(f"range not checked: {_valid_text(entry)}")
     values = {v["name"]: Value(v["value"], entry_id, v["unit"], warnings) for v in result["values"]}
     return next(iter(values.values())) if len(values) == 1 else values

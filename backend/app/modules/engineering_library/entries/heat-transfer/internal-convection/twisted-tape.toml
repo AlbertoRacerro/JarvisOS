@@ -26,7 +26,7 @@ filters = { quantity = ["friction-factor", "pressure-drop"], geometry = ["twiste
 equation = "f_F = 15.767 psi^2 (1 + 1e-6 Sw^2.55)^(1/6) phi (1 + (pi/(2 y))^2) / Re ; Sw = Re phi sqrt((1 + (pi/(2 y))^2)/y) ; phi = pi/(pi - 4 delta_t/D) ; psi = (pi + 2 - 2 delta_t/D)/(pi - 4 delta_t/D)"
 function = "inserts.twisted_tape_laminar_friction"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "y", unit = "1", def = "Here y = H/D, H being the axial length of ONE 180-degree turn of the tape (half a revolution); sources that say twist pitch without more are ambiguous." }, { symbol = "delta_t", unit = "1", def = "" }, { symbol = "rho", unit = "1", def = "", optional = true }, { symbol = "u", unit = "1", def = "", optional = true }, { symbol = "L", unit = "1", def = "", optional = true }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "y", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "y", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Sw", min = 300, max = 1400, note = "stated range of the correlation (Yang et al., Manglik and Bergles 1993a)" }]
 accuracy = "within +-10% of data for the friction factor (thesis); Sw 300-1400; outside it still calculated and flagged"
 words_en = "friction factor pressure drop laminar twisted tape insert swirl Manglik Bergles tube viscous flow Fanning Darcy"
@@ -54,7 +54,7 @@ filters = { quantity = ["nusselt"], geometry = ["twisted-tape"], regime = ["lami
 equation = "Nu = 4.612 ((1 + 0.0951 Gz^0.894)^2.5 + 6.413e-9 (Sw Pr^0.391)^3.835)^0.2 mu_ratio^0.14 ; Gz = (pi/4) Re Pr D/L ; Sw = Re phi sqrt((1 + (pi/(2 y))^2)/y) ; phi = pi/(pi - 4 delta_t/D)"
 function = "inserts.twisted_tape_laminar_nusselt"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "L", unit = "1", def = "" }, { symbol = "y", unit = "1", def = "Here y = H/D, H being the axial length of ONE 180-degree turn of the tape (half a revolution); sources that say twist pitch without more are ambiguous." }, { symbol = "delta_t", unit = "1", def = "" }, { symbol = "mu_ratio", unit = "1", def = "", default = 1.0 }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "L", min = 1e-09, note = "must be positive" }, { on = "y", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "Pr", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "L", above = 0.0, note = "must be positive" }, { on = "y", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Sw", min = 300, max = 1400, note = "stated range (Yang et al., Manglik and Bergles 1993a)" }]
 accuracy = "not stated in the pages read; Sw 300-1400. The Ra term of the source is left out (free convection negligible when Gr << Sw^2)"
 words_en = "Nusselt laminar twisted tape insert uniform wall temperature mean heat transfer swirl Manglik Bergles tube"
@@ -80,7 +80,7 @@ filters = { quantity = ["nusselt"], geometry = ["twisted-tape"], regime = ["lami
 equation = "Nu_z = 5.172 (1 + 5.484e-3 Pr^0.7 (Re/y)^1.25)^(1/2)"
 function = "inserts.twisted_tape_uhf_local_nusselt"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "y", unit = "1", def = "Here y = H/D, H being the axial length of ONE 180-degree turn of the tape (half a revolution); sources that say twist pitch without more are ambiguous." }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "y", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "Pr", above = 0.0, note = "must be positive" }, { on = "y", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "not stated in the page read"
 words_en = "Nusselt laminar twisted tape uniform heat flux local Hong Bergles electric heating swirl"
@@ -105,7 +105,7 @@ filters = { quantity = ["friction-factor", "pressure-drop"], geometry = ["twiste
 equation = "f_D = 0.3164 Re^(-0.25) phi^1.75 psi^1.25 (1 + 2.752/y^1.29) ; phi = pi/(pi - 4 delta_t/D) ; psi = (pi + 2 - 2 delta_t/D)/(pi - 4 delta_t/D)"
 function = "inserts.twisted_tape_turbulent_friction"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "y", unit = "1", def = "Here y = H/D, H being the axial length of ONE 180-degree turn of the tape (half a revolution); sources that say twist pitch without more are ambiguous." }, { symbol = "delta_t", unit = "1", def = "" }, { symbol = "rho", unit = "1", def = "", optional = true }, { symbol = "u", unit = "1", def = "", optional = true }, { symbol = "L", unit = "1", def = "", optional = true }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "y", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "y", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Re", min = 10000, note = "stated range (OSTI report, Manglik and Bergles 1993b)" }]
 accuracy = "not stated in the pages read; Re > 10000. The review states that this pair of correlations describes most friction data within 10% for laminar, transitional and turbulent flows"
 words_en = "friction factor pressure drop turbulent twisted tape insert Manglik Bergles tube swirl Darcy"
@@ -131,7 +131,7 @@ filters = { quantity = ["nusselt"], geometry = ["twisted-tape"], regime = ["turb
 equation = "Nu = 0.023 Re^0.8 Pr^0.4 phi^0.8 psi^0.2 mu_ratio^n (1 + 0.769/y) ; n = 0.3 - 0.12 heating ; phi = pi/(pi - 4 delta_t/D) ; psi = (pi + 2 - 2 delta_t/D)/(pi - 4 delta_t/D)"
 function = "inserts.twisted_tape_turbulent_nusselt"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "y", unit = "1", def = "Here y = H/D, H being the axial length of ONE 180-degree turn of the tape (half a revolution); sources that say twist pitch without more are ambiguous." }, { symbol = "delta_t", unit = "1", def = "" }, { symbol = "mu_ratio", unit = "1", def = "", default = 1.0 }, { symbol = "heating", unit = "1", def = "", default = 1.0 }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "y", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "Pr", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "y", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Re", min = 10000, note = "stated (OSTI report)" }, { on = "Pr", min = 3.5, note = "stated (OSTI report)" }]
 accuracy = "not stated in the pages read"
 words_en = "Nusselt turbulent twisted tape insert Manglik Bergles heat transfer tube swirl liquid heating cooling"
