@@ -48,7 +48,8 @@ def _scrub(text: str) -> str:
 
 def _limit_text(limit: str | None, value: int | None) -> str:
     if limit is None:
-        return "error: resource limit reached"
+        return ("[the system ended the script before it finished, most likely because the computer was short of memory. "
+                "What it printed is above.]")
     if limit in {"wall_seconds", "cpu_seconds"} and value is not None:
         what = "running" if limit == "wall_seconds" else "computing"
         return (f"[stopped after {value} seconds of {what}: the time limit of one script. What it printed is above. "
