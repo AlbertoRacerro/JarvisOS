@@ -51,6 +51,7 @@ def _sibling(name: str) -> Any:
 
 
 vault_guard = _sibling("vault_guard")
+cgroup_pause = _sibling("cgroup_pause")
 
 SCHEMA = "relay-jobs.v1"
 DEFAULT_CONTROL = Path.home() / "jarvis-control" / "work" / "continuity"
@@ -150,7 +151,7 @@ def read_timing(job_id: str, root: Path | None = None) -> dict[str, Any]:
 
 def write_timing(job_id: str, timing: dict[str, Any], root: Path | None = None) -> None:
     """Atomically persist the honest timing sidecar (temp + fsync + os.replace)."""
-    payload = {
+    payload: dict[str, Any] = {
         "clock_basis": "CLOCK_MONOTONIC",
         "active_elapsed_s": timing.get("active_elapsed_s"),
         "paused_elapsed_s": float(timing.get("paused_elapsed_s") or 0.0),
@@ -159,6 +160,9 @@ def write_timing(job_id: str, timing: dict[str, Any], root: Path | None = None) 
         "last_observed_at": timing.get("last_observed_at"),
         "ended_at": timing.get("ended_at"),
     }
+    for key in ("pause_started_mono", "pause_started_at", "pause_boot_id", "run_started_mono", "run_boot_id"):
+        if timing.get(key) is not None:
+            payload[key] = timing[key]
     write_json_atomic(timing_path(job_id, root), payload)
 
 
@@ -178,6 +182,7 @@ def _update_timing(job_id: str, root: Path | None = None, **updates: Any) -> dic
         "started_at": current.get("started_at"),
         "last_observed_at": current.get("last_observed_at"),
         "ended_at": current.get("ended_at"),
+        **{k: current[k] for k in ("pause_started_mono", "pause_started_at", "pause_boot_id", "run_started_mono", "run_boot_id") if k in current},
         **updates,
     }
     try:
@@ -185,6 +190,33 @@ def _update_timing(job_id: str, root: Path | None = None, **updates: Any) -> dic
     except OSError:
         pass
     return merged
+
+
+def _read_timing_raw(job_id: str, root: Path | None = None) -> dict[str, Any]:
+    try:
+        data = json.loads(timing_path(job_id, root).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _compute_active_elapsed(
+    timing: dict[str, Any],
+    now_mono: float,
+    start_mono: float,
+    boot_id: str | None,
+) -> tuple[float, float, bool]:
+    """Return ``(active_elapsed_s, total_paused_s, currently_paused)`` without counting paused time as active."""
+    paused_done = float(timing.get("paused_elapsed_s") or 0.0)
+    pause_mono = timing.get("pause_started_mono")
+    pause_boot = timing.get("pause_boot_id")
+    if isinstance(pause_mono, (int, float)) and (boot_id is None or pause_boot is None or pause_boot == boot_id):
+        in_flight = max(now_mono - float(pause_mono), 0.0)
+        frozen_active = timing.get("active_elapsed_s")
+        if isinstance(frozen_active, (int, float)):
+            return max(float(frozen_active), 0.0), paused_done + in_flight, True
+        return max((float(pause_mono) - start_mono) - paused_done, 0.0), paused_done + in_flight, True
+    return max((now_mono - start_mono) - paused_done, 0.0), paused_done, False
 
 
 def job_path(job_id: str, root: Path | None = None) -> Path:
@@ -673,10 +705,20 @@ def _signal_pid_verified(pid: int, identity: dict[str, Any], sig: int, proc_root
         os.close(pidfd)
 
 
-def run_wrapper(job_id: str, root: Path | None = None, *, poll: float = POLL, grace: float = STOP_GRACE) -> int:
+def run_wrapper(
+    job_id: str,
+    root: Path | None = None,
+    *,
+    poll: float = POLL,
+    grace: float = STOP_GRACE,
+    delegated_cgroup_parent: Path | str | None = None,
+    cgroup_root: Path | None = None,
+) -> int:
     """The job's own process: launch the command, track monotonic elapsed time and warnings, and handle explicit cancel.
 
     No clock-triggered destructive stops occur (even opt-in). Wrapper interruption leaves surviving children alive.
+    When an already-delegated per-job cgroup v2 parent is available without privilege escalation, the child tree
+    is placed into a dedicated leaf cgroup (excluding wrapper, backend, serve, and unrelated jobs).
     """
     job = load(job_id, root)
     if job is None or job.get("status") != "starting":
@@ -692,10 +734,23 @@ def run_wrapper(job_id: str, root: Path | None = None, *, poll: float = POLL, gr
     signal.signal(signal.SIGINT, lambda *_: stopping.update(why="wrapper_signal"))
     started_at = iso(now_utc())
     start_mono = time.monotonic()
-    job.update(**process_identity(os.getpid()), status="running", started_at=started_at)
+    boot_id = cgroup_pause.current_boot_id()
+    cg_handle, cg_reason = cgroup_pause.create_delegated_leaf(
+        job_id,
+        delegated_parent=delegated_cgroup_parent,
+        cgroup_root=cgroup_root or cgroup_pause.DEFAULT_CGROUP_ROOT,
+        controller_pids=(os.getpid(), os.getppid()),
+    )
+    job.update(**process_identity(os.getpid()), status="running", started_at=started_at,
+               paused=False, pause_state="running", pause_unsupported_reason=cg_reason)
+    if cg_handle is not None:
+        job.update(cg_handle.to_dict())
+    else:
+        job.update(cgroup_path=None, cgroup_inode=None)
     write_json_atomic(job_path(job_id, root), job)
     _update_timing(job_id, root, started_at=started_at, active_elapsed_s=0.0, paused_elapsed_s=0.0,
-                   unobserved_gap_s=0.0, last_observed_at=started_at, ended_at=None)
+                   unobserved_gap_s=0.0, last_observed_at=started_at, ended_at=None,
+                   run_started_mono=start_mono, run_boot_id=boot_id)
     raw_warn = job.get("warn_after_s")
     if raw_warn is None and job.get("wall_s") is not None:
         raw_warn = job.get("wall_s")
@@ -707,60 +762,114 @@ def run_wrapper(job_id: str, root: Path | None = None, *, poll: float = POLL, gr
             job.update(status="failed", ended_at=iso(now_utc()), reason="invalid worker binding")
             write_json_atomic(job_path(job_id, root), job)
             _update_timing(job_id, root, active_elapsed_s=0.0, last_observed_at=iso(now_utc()), ended_at=iso(now_utc()))
+            if cg_handle is not None:
+                cgroup_pause.cleanup_job_cgroup(cg_handle)
             return 1
         child_env["TASK_FILE"] = next(iter(job["inputs"]))
         child_env["WORKTREE"] = job["cwd"]
     with open(job["log"], "ab") as log:
+        procs_fd: int | None = None
+        if cg_handle is not None:
+            try:
+                procs_fd = cgroup_pause.open_procs_fd(cg_handle.leaf_path)
+            except OSError:
+                cgroup_pause.cleanup_job_cgroup(cg_handle)
+                cg_handle = None
+                cg_reason = "cgroup_v2_not_writable"
+                job.update(cgroup_path=None, cgroup_inode=None, pause_unsupported_reason=cg_reason)
+                write_json_atomic(job_path(job_id, root), job)
+
+        def _child_preexec() -> None:
+            os.nice(10)
+            if procs_fd is not None:
+                try:
+                    os.write(procs_fd, b"0\n")
+                except OSError:
+                    pass
+
         try:
             child = subprocess.Popen(job["argv"], cwd=job["cwd"], stdin=subprocess.DEVNULL, stdout=log,
                                      stderr=subprocess.STDOUT, start_new_session=True, env=child_env,
-                                     preexec_fn=lambda: os.nice(10))
+                                     preexec_fn=_child_preexec)  # noqa: PLW1509 - single-threaded before beat thread starts
         except OSError as exc:
             now_s = iso(now_utc())
             log.write(f"[relay-jobs] cannot start: {type(exc).__name__}: {exc}\n".encode())
             job.update(status="failed", exit_code=None, ended_at=now_s, reason="cannot start")
             write_json_atomic(job_path(job_id, root), job)
             _update_timing(job_id, root, active_elapsed_s=0.0, last_observed_at=now_s, ended_at=now_s)
+            if cg_handle is not None:
+                cgroup_pause.cleanup_job_cgroup(cg_handle)
             return 1
+        finally:
+            if procs_fd is not None:
+                os.close(procs_fd)
         why: str | None = None
         leftovers = 0
         ended = threading.Event()
         last_timing_flush = start_mono
         try:
-            job["child"] = process_identity(child.pid)
+            child_ident = process_identity(child.pid)
+            job["child"] = child_ident
+            if cg_handle is not None:
+                enrolled_pids, _ = cgroup_pause._read_cgroup_procs(cg_handle.leaf_path)
+                if enrolled_pids and child.pid in enrolled_pids:
+                    cg_handle.owner_root_pid = child.pid
+                    cg_handle.owner_root_identity = dict(child_ident)
+                    job.update(cg_handle.to_dict())
+                else:
+                    cgroup_pause.cleanup_job_cgroup(cg_handle)
+                    cg_handle = None
+                    job.update(cgroup_path=None, cgroup_inode=None, pause_unsupported_reason="cgroup_v2_not_writable")
             write_json_atomic(job_path(job_id, root), job)
             _write_beat(beat_path(job))
             threading.Thread(target=_beat_until, args=(beat_path(job), ended), daemon=True).start()
             while child.poll() is None:
-                elapsed = time.monotonic() - start_mono
+                now_mono = time.monotonic()
+                timing_now = _read_timing_raw(job_id, root)
+                active_elapsed, _paused_total, is_paused = _compute_active_elapsed(
+                    timing_now, now_mono, start_mono, boot_id
+                )
                 if stopping["why"]:
                     why = stopping["why"]
                     break
                 if cancel_marker.exists():
                     why = "cancelled"
                     break
-                if warn_after_s is not None and not warned and elapsed >= warn_after_s:
+                if not is_paused and warn_after_s is not None and not warned and active_elapsed >= warn_after_s:
                     warned = True
                     warn_iso = iso(now_utc())
                     log.write(
-                        f"[relay-jobs] warning: elapsed {elapsed:.1f}s reached warn_after_s {warn_after_s:g}s "
+                        f"[relay-jobs] warning: elapsed {active_elapsed:.1f}s reached warn_after_s {warn_after_s:g}s "
                         "(continuing; no clock-triggered stop)\n".encode()
                     )
                     log.flush()
-                    job.update(wall_warning_emitted=True, warned_at=warn_iso, elapsed_s=round(elapsed, 3))
+                    job.update(wall_warning_emitted=True, warned_at=warn_iso, elapsed_s=round(active_elapsed, 3))
                     write_json_atomic(job_path(job_id, root), job)
-                    _update_timing(job_id, root, active_elapsed_s=round(elapsed, 3), last_observed_at=warn_iso)
-                    last_timing_flush = time.monotonic()
-                elif time.monotonic() - last_timing_flush >= BEAT_EVERY:
-                    _update_timing(job_id, root, active_elapsed_s=round(elapsed, 3), last_observed_at=iso(now_utc()))
-                    last_timing_flush = time.monotonic()
+                    _update_timing(job_id, root, active_elapsed_s=round(active_elapsed, 3), last_observed_at=warn_iso)
+                    last_timing_flush = now_mono
+                elif not is_paused and now_mono - last_timing_flush >= BEAT_EVERY:
+                    _update_timing(job_id, root, active_elapsed_s=round(active_elapsed, 3), last_observed_at=iso(now_utc()))
+                    last_timing_flush = now_mono
                 time.sleep(poll)
         except Exception as exc:  # noqa: BLE001 - preserve surviving child on wrapper observation error
             why = "wrapper_error"
             job["reason"] = f"wrapper error: {type(exc).__name__}"
             log.write(f"[relay-jobs] {job['reason']}\n".encode())
-        elapsed_final = round(time.monotonic() - start_mono, 3)
+        final_mono = time.monotonic()
+        final_timing = _read_timing_raw(job_id, root)
+        active_final_raw, paused_final_raw, was_paused = _compute_active_elapsed(
+            final_timing, final_mono, start_mono, boot_id
+        )
+        elapsed_final = round(active_final_raw, 3)
+        paused_final = round(paused_final_raw, 3)
         now_s = iso(now_utc())
+        timing_close: dict[str, Any] = {
+            "active_elapsed_s": elapsed_final,
+            "paused_elapsed_s": paused_final,
+            "last_observed_at": now_s,
+        }
+        if was_paused:
+            timing_close.update(pause_started_mono=None, pause_started_at=None, pause_boot_id=None)
         if why == "cancelled":
             # Only explicit user cancellation stops the process tree.
             leftovers = _stop_tree(child, grace)
@@ -769,9 +878,12 @@ def run_wrapper(job_id: str, root: Path | None = None, *, poll: float = POLL, gr
             if leftovers:
                 log.write(f"[relay-jobs] stopped {leftovers} leftover process(es)\n".encode())
             log.write(f"[relay-jobs] {status} (exit {code})\n".encode())
-            job.update(status=status, exit_code=code, ended_at=now_s, elapsed_s=elapsed_final, leftovers_stopped=leftovers)
+            job.update(status=status, exit_code=code, ended_at=now_s, elapsed_s=elapsed_final,
+                       leftovers_stopped=leftovers, paused=False, pause_state="stopped")
             write_json_atomic(job_path(job_id, root), job)
-            _update_timing(job_id, root, active_elapsed_s=elapsed_final, last_observed_at=now_s, ended_at=now_s)
+            _update_timing(job_id, root, **timing_close, ended_at=now_s)
+            if cg_handle is not None:
+                cgroup_pause.cleanup_job_cgroup(cg_handle)
             cancel_marker.unlink(missing_ok=True)
             ended.set()
             ledger("finding", f"Durable job {job_id} ({job['label']}) ended {status} (exit {code}); log {job['log']}.",
@@ -787,16 +899,21 @@ def run_wrapper(job_id: str, root: Path | None = None, *, poll: float = POLL, gr
             job.update(status=status, elapsed_s=elapsed_final, reason=reason,
                        ended_at=None if child_live else now_s)
             write_json_atomic(job_path(job_id, root), job)
-            _update_timing(job_id, root, active_elapsed_s=elapsed_final, last_observed_at=now_s,
-                           ended_at=None if child_live else now_s)
+            _update_timing(job_id, root, active_elapsed_s=elapsed_final, paused_elapsed_s=paused_final,
+                           last_observed_at=now_s, ended_at=None if child_live else now_s)
+            if not child_live and cg_handle is not None:
+                cgroup_pause.cleanup_job_cgroup(cg_handle)
             ended.set()
             return 0
         code = child.wait()
         status = "succeeded" if code == 0 else "failed"
         log.write(f"[relay-jobs] {status} (exit {code})\n".encode())
-        job.update(status=status, exit_code=code, ended_at=now_s, elapsed_s=elapsed_final, leftovers_stopped=0)
+        job.update(status=status, exit_code=code, ended_at=now_s, elapsed_s=elapsed_final,
+                   leftovers_stopped=0, paused=False, pause_state="stopped")
         write_json_atomic(job_path(job_id, root), job)
-        _update_timing(job_id, root, active_elapsed_s=elapsed_final, last_observed_at=now_s, ended_at=now_s)
+        _update_timing(job_id, root, **timing_close, ended_at=now_s)
+        if cg_handle is not None:
+            cgroup_pause.cleanup_job_cgroup(cg_handle)
         cancel_marker.unlink(missing_ok=True)
         ended.set()
         ledger("finding", f"Durable job {job_id} ({job['label']}) ended {status} (exit {code}); log {job['log']}.",
@@ -1059,6 +1176,209 @@ def resume_cut_off(root: Path | None = None, **kw: Any) -> list[str]:
     return lines
 
 
+def _job_cgroup_handle(job: dict[str, Any]) -> Any | None:
+    handle = cgroup_pause.JobCgroupHandle.from_dict(job)
+    if handle is None:
+        return None
+    controllers = set(handle.controller_pids)
+    wrapper_pid = job.get("pid")
+    if type(wrapper_pid) is int and wrapper_pid > 0:
+        controllers.add(wrapper_pid)
+    handle.controller_pids = tuple(sorted(controllers))
+    if handle.owner_root_pid is None and isinstance(job.get("child"), dict):
+        child_pid = job["child"].get("pid")
+        if type(child_pid) is int and child_pid > 0:
+            handle.owner_root_pid = child_pid
+            handle.owner_root_identity = dict(job["child"])
+    return handle
+
+
+def pause_whole_job(
+    job_id: str,
+    root: Path | None = None,
+    *,
+    notifier: Any | None = None,
+    notify_sender: Callable[[str], str | None] | None = None,
+    notify_log: Callable[[str], None] | None = None,
+    confirm_timeout_s: float = cgroup_pause.DEFAULT_CONFIRM_TIMEOUT_S,
+    poll_s: float = cgroup_pause.POLL_INTERVAL_S,
+    proc_root: Path = Path("/proc"),
+    check_proc_cgroup: bool | None = None,
+    known_owned: tuple[tuple[int, int], ...] = (),
+) -> dict[str, Any]:
+    """Pause the whole job tree via dedicated delegated per-job cgroup v2 ONLY (spec 522, Slice 2).
+
+    Refuses cleanly without privilege escalation, ``/proc`` scanning fallback, two-scan ``pidfd`` fallback,
+    or ``flock`` freeze claims. On refusal, leaves the job running untouched and emits an explicit,
+    sanitized Italian Slack alert via ``relay_continuity_notify.Notifier``.
+    """
+    job = load(job_id, root)
+    if job is None:
+        raise ValueError(f"unknown job {job_id}")
+    status = effective_status(job, proc_root)
+    if status not in ACTIVE + ("orphaned",):
+        return {
+            "paused": False,
+            "frozen": None,
+            "frozen_confirmed": False,
+            "pause_method": None,
+            "pause_unsupported_reason": "job_not_running",
+            "job_status": status,
+            "alert_sent": False,
+            "alert_text": None,
+        }
+    if job.get("paused") is True and job.get("pause_state") == "frozen":
+        return {
+            "paused": True,
+            "already_paused": True,
+            "frozen": 1,
+            "frozen_confirmed": True,
+            "pause_method": job.get("pause_method") or "cgroup_v2",
+            "pause_unsupported_reason": None,
+            "job_status": status,
+            "alert_sent": False,
+            "alert_text": None,
+        }
+
+    def _refuse(reason: str) -> dict[str, Any]:
+        job.update(paused=False, pause_state="refused", pause_unsupported_reason=reason)
+        write_json_atomic(job_path(job_id, root), job)
+        timing = read_timing(job_id, root)
+        alert_sent, alert_text = cgroup_pause.emit_pause_unsupported_alert(
+            job_id,
+            reason,
+            label=job.get("label"),
+            timing=timing,
+            notifier=notifier,
+            notify_sender=notify_sender,
+            notify_log=notify_log,
+            now=now_utc(),
+        )
+        return {
+            "paused": False,
+            "frozen": None,
+            "frozen_confirmed": False,
+            "pause_method": None,
+            "pause_unsupported_reason": reason,
+            "job_status": status,
+            "alert_sent": alert_sent,
+            "alert_text": alert_text,
+        }
+
+    handle = _job_cgroup_handle(job)
+    if handle is None:
+        return _refuse(str(job.get("pause_unsupported_reason") or "cgroup_v2_not_delegated"))
+    if handle.job_id != job_id:
+        return _refuse("cgroup_job_mismatch")
+
+    result = cgroup_pause.freeze_job_cgroup(
+        handle,
+        confirm_timeout_s=confirm_timeout_s,
+        poll_s=poll_s,
+        proc_root=proc_root,
+        check_proc_cgroup=check_proc_cgroup,
+        known_owned=known_owned,
+    )
+    if not result.get("paused"):
+        return _refuse(str(result.get("pause_unsupported_reason") or "cgroup_freeze_unconfirmed"))
+
+    timing_raw = _read_timing_raw(job_id, root)
+    paused_at_mono = float(result["paused_at_mono"])
+    boot_id = result.get("boot_id")
+    paused_done = float(timing_raw.get("paused_elapsed_s") or 0.0)
+    run_start_mono = timing_raw.get("run_started_mono")
+    run_boot = timing_raw.get("run_boot_id")
+    updates: dict[str, Any] = {
+        "paused_elapsed_s": round(paused_done, 3),
+        "pause_started_mono": paused_at_mono,
+        "pause_started_at": result["paused_at"],
+        "pause_boot_id": boot_id,
+        "last_observed_at": result["paused_at"],
+    }
+    if isinstance(run_start_mono, (int, float)) and (boot_id is None or run_boot is None or run_boot == boot_id):
+        updates["active_elapsed_s"] = round(max((paused_at_mono - float(run_start_mono)) - paused_done, 0.0), 3)
+    _update_timing(job_id, root, **updates)
+
+    job.update(
+        paused=True,
+        pause_state="frozen",
+        pause_method="cgroup_v2",
+        pause_unsupported_reason=None,
+        pause_started_at=result["paused_at"],
+    )
+    write_json_atomic(job_path(job_id, root), job)
+    return {**result, "job_status": status, "alert_sent": False, "alert_text": None}
+
+
+def resume_whole_job(
+    job_id: str,
+    root: Path | None = None,
+    *,
+    confirm_timeout_s: float = cgroup_pause.DEFAULT_CONFIRM_TIMEOUT_S,
+    poll_s: float = cgroup_pause.POLL_INTERVAL_S,
+    proc_root: Path = Path("/proc"),
+    check_proc_cgroup: bool | None = None,
+    known_owned: tuple[tuple[int, int], ...] = (),
+) -> dict[str, Any]:
+    """Resume a frozen job via dedicated delegated per-job cgroup v2 and confirm ``frozen 0``."""
+    job = load(job_id, root)
+    if job is None:
+        raise ValueError(f"unknown job {job_id}")
+    handle = _job_cgroup_handle(job)
+    if handle is None:
+        return {
+            "resumed": False,
+            "frozen": None,
+            "frozen_confirmed": False,
+            "reason": str(job.get("pause_unsupported_reason") or "cgroup_v2_not_delegated"),
+        }
+    if handle.job_id != job_id:
+        return {"resumed": False, "frozen": None, "frozen_confirmed": False, "reason": "cgroup_job_mismatch"}
+
+    result = cgroup_pause.resume_job_cgroup(
+        handle,
+        confirm_timeout_s=confirm_timeout_s,
+        poll_s=poll_s,
+        proc_root=proc_root,
+        check_proc_cgroup=check_proc_cgroup,
+        known_owned=known_owned,
+    )
+    if not result.get("resumed"):
+        job.update(pause_state="resume_failed", pause_unsupported_reason=result.get("reason"))
+        write_json_atomic(job_path(job_id, root), job)
+        return result
+
+    timing_raw = _read_timing_raw(job_id, root)
+    prev_paused = float(timing_raw.get("paused_elapsed_s") or 0.0)
+    pause_mono = timing_raw.get("pause_started_mono")
+    pause_boot = timing_raw.get("pause_boot_id")
+    resumed_mono = float(result["resumed_at_mono"])
+    resumed_boot = result.get("boot_id")
+    cycle_s = 0.0
+    if isinstance(pause_mono, (int, float)) and (
+        resumed_boot is None or pause_boot is None or pause_boot == resumed_boot
+    ):
+        cycle_s = max(resumed_mono - float(pause_mono), 0.0)
+    new_paused = round(prev_paused + cycle_s, 3)
+    _update_timing(
+        job_id,
+        root,
+        paused_elapsed_s=new_paused,
+        pause_started_mono=None,
+        pause_started_at=None,
+        pause_boot_id=None,
+        last_observed_at=result["resumed_at"],
+    )
+    job.update(
+        paused=False,
+        pause_state="running",
+        pause_unsupported_reason=None,
+        pause_started_at=None,
+    )
+    write_json_atomic(job_path(job_id, root), job)
+    return {**result, "pause_cycle_s": round(cycle_s, 3), "paused_elapsed_s": new_paused}
+
+
 def cancel(job_id: str, root: Path | None = None) -> str:
     job = load(job_id, root)
     if job is None:
@@ -1078,6 +1398,7 @@ def cancel(job_id: str, root: Path | None = None) -> str:
 
 def summary(job: dict[str, Any], root: Path | None = None) -> str:
     status = effective_status(job)
+    pause_tag = " [paused]" if job.get("paused") is True else ""
     code = "" if job.get("exit_code") is None else f" exit {job['exit_code']}"
     timing = read_timing(job["id"], root)
     elapsed = timing.get("active_elapsed_s")
@@ -1090,7 +1411,7 @@ def summary(job: dict[str, Any], root: Path | None = None) -> str:
         when = f"deadline {job['deadline']}"
     else:
         when = "no-clock-limit"
-    return f"{job['id']} {status}{code}{elapsed_txt} [{job.get('label')}] spec {job.get('spec') or '-'} {when} log {job.get('log')}"
+    return f"{job['id']} {status}{pause_tag}{code}{elapsed_txt} [{job.get('label')}] spec {job.get('spec') or '-'} {when} log {job.get('log')}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1122,6 +1443,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("id")
     p.add_argument("-n", type=int, default=40)
     p = sub.add_parser("cancel", help="stop a running job (SIGTERM, then SIGKILL)")
+    p.add_argument("id")
+    p = sub.add_parser("pause", help="pause a running job via dedicated delegated cgroup v2 only")
+    p.add_argument("id")
+    p = sub.add_parser("resume-job", help="resume a cgroup-v2-paused job")
     p.add_argument("id")
     sub.add_parser("resume", help="continue every worker the usage limit cut off, in its own session and worktree")
     sub.add_parser("serve", help="run the job service: compute jobs then outlive a supervisor restart")
@@ -1170,6 +1495,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "cancel":
             print(cancel(args.id))
             return 0
+        if args.cmd == "pause":
+            result = pause_whole_job(args.id)
+            print(json.dumps(result, indent=1, sort_keys=True))
+            return 0 if result.get("paused") else 1
+        if args.cmd == "resume-job":
+            result = resume_whole_job(args.id)
+            print(json.dumps(result, indent=1, sort_keys=True))
+            return 0 if result.get("resumed") else 1
     except ValueError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2

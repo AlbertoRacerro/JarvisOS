@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib.util
 import os
 import resource
 import shlex
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -384,6 +386,202 @@ def _emit_wall_warning(callback: Callable[[float, float], None] | None, threshol
             callback(threshold, round(elapsed, 3))
 
 
+_CGROUP_PAUSE_MOD: Any | None = None
+
+
+def _load_cgroup_pause() -> Any:
+    """Lazily load ``scripts/cgroup_pause.py`` (single source of truth for delegated cgroup v2 pause)."""
+    global _CGROUP_PAUSE_MOD
+    if _CGROUP_PAUSE_MOD is not None:
+        return _CGROUP_PAUSE_MOD
+    if "cgroup_pause" in sys.modules:
+        _CGROUP_PAUSE_MOD = sys.modules["cgroup_pause"]
+        return _CGROUP_PAUSE_MOD
+    path = _REPO_ROOT / "scripts" / "cgroup_pause.py"
+    spec = importlib.util.spec_from_file_location("cgroup_pause", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load cgroup_pause helper from {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["cgroup_pause"] = module
+    spec.loader.exec_module(module)
+    _CGROUP_PAUSE_MOD = module
+    return module
+
+
+def _tool_process_identity(pid: int, proc_root: Path = Path("/proc")) -> dict[str, Any]:
+    ident: dict[str, Any] = {"pid": pid}
+    base = proc_root / str(pid)
+    with contextlib.suppress(OSError, ValueError, IndexError):
+        stat_text = (base / "stat").read_text(encoding="ascii", errors="replace")
+        ident["pid_start"] = int(stat_text.rsplit(")", 1)[1].split()[19])
+    with contextlib.suppress(OSError):
+        ident["pid_namespace"] = os.readlink(base / "ns/pid")
+    with contextlib.suppress(OSError):
+        ident["boot_id"] = (proc_root / "sys/kernel/random/boot_id").read_text(encoding="ascii", errors="replace").strip()
+    return ident
+
+
+def prepare_job_cgroup(
+    job_id: str,
+    *,
+    delegated_parent: Path | str | None = None,
+    cgroup_root: Path | None = None,
+    controller_pids: tuple[int, ...] = (),
+    require_cgroup2_fs: bool | None = None,
+    proc_mounts: Path = Path("/proc/mounts"),
+) -> tuple[Any | None, str | None]:
+    """Create a dedicated, already-delegated per-job leaf cgroup v2 without privilege escalation."""
+    cg = _load_cgroup_pause()
+    controllers = tuple(sorted({os.getpid(), os.getppid(), *controller_pids}))
+    return cg.create_delegated_leaf(
+        job_id,
+        delegated_parent=delegated_parent,
+        cgroup_root=cgroup_root if cgroup_root is not None else cg.DEFAULT_CGROUP_ROOT,
+        controller_pids=controllers,
+        require_cgroup2_fs=require_cgroup2_fs,
+        proc_mounts=proc_mounts,
+    )
+
+
+def enroll_tool_cgroup(
+    handle: Any,
+    pid: int,
+    *,
+    identity: dict[str, Any] | None = None,
+    proc_root: Path = Path("/proc"),
+) -> tuple[bool, str | None]:
+    """Enroll one launched tool root PID (never backend/wrapper/serve) into its dedicated leaf cgroup."""
+    cg = _load_cgroup_pause()
+    ident = identity if identity is not None else _tool_process_identity(pid, proc_root)
+    return cg.enroll_pid(handle, pid, identity=ident)
+
+
+def pause_whole_job(
+    handle: Any | None,
+    *,
+    job_id: str | None = None,
+    label: str | None = None,
+    timing_dir: Path | None = None,
+    timing_id: str | None = None,
+    run_lock_target: tuple[int, int] | None = None,
+    notifier: Any | None = None,
+    notify_sender: Callable[[str], str | None] | None = None,
+    notify_log: Callable[[str], None] | None = None,
+    confirm_timeout_s: float = 2.0,
+    poll_s: float = 0.02,
+    proc_root: Path = Path("/proc"),
+    check_proc_cgroup: bool | None = None,
+    known_owned: tuple[tuple[int, int], ...] = (),
+    unsupported_reason: str | None = None,
+) -> dict[str, Any]:
+    """Pause a tool/job tree via dedicated delegated per-job cgroup v2 ONLY (spec 522, Slice 2).
+
+    Refuses cleanly without privilege escalation, scanning fallback, two-scan ``pidfd`` fallback, or
+    ``flock`` freeze claims. On refusal, leaves the calculation running untouched and emits an explicit,
+    sanitized Italian Slack alert via ``scripts/relay_continuity_notify.py::Notifier``.
+    """
+    cg = _load_cgroup_pause()
+    effective_id = job_id or (handle.job_id if handle is not None else "unknown")
+    timing_snapshot: dict[str, Any] | None = None
+    if timing_dir is not None and timing_id is not None:
+        from app.modules.bluecad.cfd_pipe import run_timing
+
+        timing_snapshot = run_timing.read_timing(timing_dir, timing_id)
+
+    def _refuse(reason: str) -> dict[str, Any]:
+        alert_sent, alert_text = cg.emit_pause_unsupported_alert(
+            effective_id,
+            reason,
+            label=label or effective_id,
+            timing=timing_snapshot,
+            notifier=notifier,
+            notify_sender=notify_sender,
+            notify_log=notify_log,
+        )
+        return {
+            "paused": False,
+            "frozen": None,
+            "frozen_confirmed": False,
+            "pause_method": None,
+            "pause_unsupported_reason": reason,
+            "alert_sent": alert_sent,
+            "alert_text": alert_text,
+        }
+
+    if handle is None:
+        return _refuse(unsupported_reason or "cgroup_v2_not_delegated")
+    if run_lock_target is not None:
+        handle.run_lock_target = run_lock_target
+
+    result = cg.freeze_job_cgroup(
+        handle,
+        confirm_timeout_s=confirm_timeout_s,
+        poll_s=poll_s,
+        proc_root=proc_root,
+        check_proc_cgroup=check_proc_cgroup,
+        known_owned=known_owned,
+    )
+    if not result.get("paused"):
+        return _refuse(str(result.get("pause_unsupported_reason") or "cgroup_freeze_unconfirmed"))
+
+    if timing_dir is not None and timing_id is not None:
+        from app.modules.bluecad.cfd_pipe import run_timing
+
+        run_timing.record_pause_started(
+            timing_dir,
+            timing_id,
+            paused_at_mono=float(result["paused_at_mono"]),
+            paused_at=result["paused_at"],
+            boot_id=result.get("boot_id"),
+        )
+    return {**result, "alert_sent": False, "alert_text": None}
+
+
+def resume_whole_job(
+    handle: Any | None,
+    *,
+    timing_dir: Path | None = None,
+    timing_id: str | None = None,
+    confirm_timeout_s: float = 2.0,
+    poll_s: float = 0.02,
+    proc_root: Path = Path("/proc"),
+    check_proc_cgroup: bool | None = None,
+    known_owned: tuple[tuple[int, int], ...] = (),
+) -> dict[str, Any]:
+    """Resume a frozen tool/job tree via dedicated delegated per-job cgroup v2 and confirm ``frozen 0``."""
+    cg = _load_cgroup_pause()
+    if handle is None:
+        return {
+            "resumed": False,
+            "frozen": None,
+            "frozen_confirmed": False,
+            "reason": "cgroup_v2_not_delegated",
+        }
+    result = cg.resume_job_cgroup(
+        handle,
+        confirm_timeout_s=confirm_timeout_s,
+        poll_s=poll_s,
+        proc_root=proc_root,
+        check_proc_cgroup=check_proc_cgroup,
+        known_owned=known_owned,
+    )
+    if not result.get("resumed"):
+        return result
+    paused_elapsed_s: float | None = None
+    if timing_dir is not None and timing_id is not None:
+        from app.modules.bluecad.cfd_pipe import run_timing
+
+        updated = run_timing.record_pause_resumed(
+            timing_dir,
+            timing_id,
+            resumed_at_mono=float(result["resumed_at_mono"]),
+            resumed_at=result["resumed_at"],
+            boot_id=result.get("boot_id"),
+        )
+        paused_elapsed_s = float(updated.get("paused_elapsed_s") or 0.0)
+    return {**result, "paused_elapsed_s": paused_elapsed_s}
+
+
 def _run_limited(
     command: list[str],
     cwd: str | Path,
@@ -393,6 +591,7 @@ def _run_limited(
     on_stdout: Callable[[str], None] | None,
     lifeline: bool = False,
     on_wall_warning: Callable[[float, float], None] | None = None,
+    cgroup_handle: Any | None = None,
 ) -> ToolRunResult:
     """Run one tool in its own session under memory, disk, output limits and explicit cancellation.
 
@@ -414,6 +613,9 @@ def _run_limited(
     # the polled directory size stays the primary disk check.
     with contextlib.suppress(ProcessLookupError):
         resource.prlimit(process.pid, resource.RLIMIT_FSIZE, (limits.disk_bytes, limits.disk_bytes))
+    if cgroup_handle is not None:
+        with contextlib.suppress(Exception):
+            enroll_tool_cgroup(cgroup_handle, process.pid)
     lock = threading.Lock()
     captured = {"stdout": bytearray(), "stderr": bytearray()}
     state: dict[str, Any] = {"output": 0, "limit": None, "callback_error": None}
@@ -527,6 +729,7 @@ def run_tool(
     on_stdout: Callable[[str], None] | None = None,
     limits: RunLimits | None = None,
     on_wall_warning: Callable[[float, float], None] | None = None,
+    cgroup_handle: Any | None = None,
 ) -> ToolRunResult:
     """Run a pinned tool with captured output, monotonic elapsed usage, and optional live stdout lines.
 
@@ -554,7 +757,10 @@ def run_tool(
         warn_after = min(warn_candidates) if warn_candidates else None
         if warn_after != limits.wall_seconds:
             limits = replace(limits, wall_seconds=warn_after)
-        return _run_limited(command, cwd, env, limits, cancel, on_stdout, on_wall_warning=on_wall_warning)
+        return _run_limited(
+            command, cwd, env, limits, cancel, on_stdout,
+            on_wall_warning=on_wall_warning, cgroup_handle=cgroup_handle,
+        )
     started = time.monotonic()
     wall_warned = False
     if on_stdout is not None:
