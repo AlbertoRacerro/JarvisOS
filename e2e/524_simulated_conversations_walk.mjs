@@ -356,7 +356,8 @@ try {
   releaseLive();
   await liveResponse;
   await jarvis.getByTestId('sim-readonly-banner').waitFor();
-  assert(await jarvis.getByText('test late failure').count() === 0, 'live failure leaked into simulated transcript');
+  assert(await jarvis.locator('.jarvis-sidecar__error').count() === 0, 'live error alert leaked into simulated transcript');
+  assert(await jarvis.getByText(/Jarvis è occupato o si sta avviando/).count() === 0, 'live 503 failure message leaked into simulated transcript');
   assert(await jarvis.locator('form.jarvis-sidecar__composer').count() === 0, 'live draft leaked into simulated viewer');
   await context.unroute(interactionPath, holdLive);
   await realHistory.locator('summary').click();
