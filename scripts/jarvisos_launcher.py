@@ -578,43 +578,55 @@ def wsl_distro(config: dict[str, str]) -> str:
     return name
 
 
-def spawn_backend() -> None:
+def backend_wsl_arguments() -> str:
+    """Arguments of the hidden wsl.exe that holds the backend.
+
+    WSL stops a distro's background processes once no wsl.exe session is
+    attached; a hidden wsl.exe holder keeps the backend alive after the
+    launcher window closes.
+    """
     script = str(Path(__file__).resolve())
+    distro = wsl_distro(load_config())
+    overrides = [f"{key}={os.environ[key]}" for key in ("JARVISOS_LAUNCHER_CONFIG", "JARVISOS_LAUNCHER_STATE") if key in os.environ]
+    words = [*overrides, "/usr/bin/python3", script, "serve"]
+    credential_files = []
+    if os.path.lexists(ENCRYPTED_CREDENTIALS_DIR):
+        metadata = ENCRYPTED_CREDENTIALS_DIR.lstat()
+        if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+            raise LaunchError("The encrypted credential store is not a regular directory.")
+        for path in sorted(ENCRYPTED_CREDENTIALS_DIR.iterdir()):
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]*", path.name) or path.is_symlink() or not path.is_file():
+                raise LaunchError("The encrypted credential store contains an invalid entry.")
+            credential_files.append(path)
+    if credential_files:
+        account = pwd.getpwuid(os.getuid()).pw_name
+        properties = ["-p", "Type=exec", "-p", f"User={account}", "-p", f"WorkingDirectory={REPO}"]
+        for key in ("JARVISOS_LAUNCHER_CONFIG", "JARVISOS_LAUNCHER_STATE"):
+            if key in os.environ:
+                properties.extend(["-p", f"Environment={key}={os.environ[key]}"])
+        for path in credential_files:
+            properties.extend(["-p", f"LoadCredentialEncrypted={path.name}:{path}"])
+        words = ["/usr/bin/systemd-run", "--wait", "--collect", "--unit=jarvisos-backend", *properties,
+                 "/usr/bin/python3", script, "serve"]
+    if any(re.search(r"[\s'\"]", word) for word in [*words, str(REPO)]):
+        raise LaunchError("Paths containing spaces or quotes are not supported by the WSL launcher.")
+    root_option = "-u root " if credential_files else ""
+    return f"-d {distro} {root_option}--cd {REPO} -- /usr/bin/env {' '.join(words)}"
+
+
+def spawn_backend() -> None:
     if running_under_wsl():
-        # WSL stops a distro's background processes once no wsl.exe session is
-        # attached; a hidden wsl.exe holder keeps the backend alive after this
-        # launcher window closes.
-        distro = wsl_distro(load_config())
-        overrides = [f"{key}={os.environ[key]}" for key in ("JARVISOS_LAUNCHER_CONFIG", "JARVISOS_LAUNCHER_STATE") if key in os.environ]
-        words = [*overrides, "/usr/bin/python3", script, "serve"]
-        credential_files = []
-        if os.path.lexists(ENCRYPTED_CREDENTIALS_DIR):
-            metadata = ENCRYPTED_CREDENTIALS_DIR.lstat()
-            if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
-                raise LaunchError("The encrypted credential store is not a regular directory.")
-            for path in sorted(ENCRYPTED_CREDENTIALS_DIR.iterdir()):
-                if not re.fullmatch(r"[A-Z][A-Z0-9_]*", path.name) or path.is_symlink() or not path.is_file():
-                    raise LaunchError("The encrypted credential store contains an invalid entry.")
-                credential_files.append(path)
-        if credential_files:
-            account = pwd.getpwuid(os.getuid()).pw_name
-            properties = ["-p", "Type=exec", "-p", f"User={account}", "-p", f"WorkingDirectory={REPO}"]
-            for key in ("JARVISOS_LAUNCHER_CONFIG", "JARVISOS_LAUNCHER_STATE"):
-                if key in os.environ:
-                    properties.extend(["-p", f"Environment={key}={os.environ[key]}"])
-            for path in credential_files:
-                properties.extend(["-p", f"LoadCredentialEncrypted={path.name}:{path}"])
-            words = ["/usr/bin/systemd-run", "--wait", "--collect", "--unit=jarvisos-backend", *properties,
-                     "/usr/bin/python3", script, "serve"]
-        if any(re.search(r"[\s'\"]", word) for word in [*words, str(REPO)]):
-            raise LaunchError("Paths containing spaces or quotes are not supported by the WSL launcher.")
-        root_option = "-u root " if credential_files else ""
-        args = f"-d {distro} {root_option}--cd {REPO} -- /usr/bin/env {' '.join(words)}"
-        command = f"Start-Process -WindowStyle Hidden -FilePath \"$env:WINDIR\\System32\\wsl.exe\" -ArgumentList '{args}'"
-        subprocess.run([windows_tool("powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", command], check=True,
-                       cwd="/mnt/c/Windows", capture_output=True, timeout=60)
+        command = ("Start-Process -WindowStyle Hidden -FilePath \"$env:WINDIR\\System32\\wsl.exe\" "
+                   f"-ArgumentList '{backend_wsl_arguments()}'")
+        try:
+            subprocess.run([windows_tool("powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", command], check=True,
+                           cwd="/mnt/c/Windows", capture_output=True, timeout=60)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            detail = (exc.stderr or b"").decode("utf-8", "replace").strip()
+            raise LaunchError("Windows did not answer WSL's request to start the server. Start JarvisOS from its desktop icon, "
+                              f"which does not need that request. {detail}") from exc
     else:
-        subprocess.Popen([sys.executable, script, "serve"], start_new_session=True, stdin=subprocess.DEVNULL,
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve"], start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -698,6 +710,12 @@ def resolve_port_conflict(port: int) -> None:
         raise LaunchError(f"Port {port} is still in use by a process this launcher cannot identify (for example another user or Windows). Close it, or set JARVISOS_PORT in {CONFIG_FILE}.")
 
 
+# Exit code of `start --from-windows`: everything is ready and the caller, which is
+# already on Windows, starts the backend itself. WSL's bridge to Windows programs can
+# hang (accept4 failed 110), so the desktop icon never depends on it.
+WINDOWS_STARTS_BACKEND = 75
+
+
 def relaunch(argv: list[str]) -> None:
     sys.stdout.flush()
     os.execv(argv[0], argv)
@@ -719,6 +737,8 @@ def start(args: argparse.Namespace) -> int:
         say(f"No configuration at {CONFIG_FILE}; using defaults (local model and Hermes need `setup`).")
     port = port_of(config)
     url = f"http://127.0.0.1:{port}/"
+    if args.backend_started:
+        return finish_start(args, port, url, started)
     loaded_head = read_git_state(fetch=False).head
     state = update_checkout(args.no_update)
     if state.head != loaded_head:
@@ -746,7 +766,14 @@ def start(args: argparse.Namespace) -> int:
         env = backend_env(config, port)
         ensure_database(env)
         say(f"Starting JarvisOS on {url} …")
+        if args.from_windows:
+            return WINDOWS_STARTS_BACKEND
         spawn_backend()
+    return finish_start(args, port, url, started)
+
+
+def finish_start(args: argparse.Namespace, port: int, url: str, started: float) -> int:
+    config = load_config()
     ready_state, message = wait_ready(port, float(config.get("JARVISOS_READY_TIMEOUT_S", 420)))
     elapsed = time.monotonic() - started
     if ready_state == "ready":
@@ -763,9 +790,21 @@ def start(args: argparse.Namespace) -> int:
         say(f"JarvisOS interface available in {elapsed:.0f}s; local AI is degraded: {message}")
     else:
         raise LaunchError(f"JarvisOS is not ready after {elapsed:.0f}s: {message}. See {STATE_DIR / 'logs' / 'backend.log'}")
-    if not args.no_browser:
+    if not args.no_browser and not args.from_windows:
         open_browser(url)
     say(f"Logs: {STATE_DIR / 'logs'}")
+    return 0
+
+
+def windows_command(_: argparse.Namespace) -> int:
+    """Print, for the desktop icon, the wsl.exe arguments that hold the backend."""
+    print(backend_wsl_arguments())
+    return 0
+
+
+def page(_: argparse.Namespace) -> int:
+    """Print the address the desktop icon opens."""
+    print(f"http://127.0.0.1:{port_of(load_config())}/")
     return 0
 
 
@@ -811,15 +850,31 @@ def setup(args: argparse.Namespace) -> int:
 
 def windows_desktop_shortcut_script(repo: Path, distro: str, icon: str | None) -> str:
     launcher = f"{repo}/scripts/jarvisos_launcher.py"
-    def link(name: str, command: str, description: str) -> str:
-        arguments = f"-d {distro} --cd {repo} -- /usr/bin/python3 {launcher} {command}"
+    wsl = "\"$env:WINDIR\\System32\\wsl.exe\""
+    if re.search(r"[^A-Za-z0-9._/-]", launcher):
+        raise LaunchError("The desktop icon needs a checkout path of plain letters, digits, '.', '_', '-' and '/'.")
+    base = f"-d {distro} --cd {repo} -- /usr/bin/python3 {launcher}"
+    words = ",".join(f"'{word}'" for word in base.split())
+    # Runs on Windows: it starts the backend holder and opens the page itself. The mutex makes a second click wait
+    # for the first one to finish starting; an abandoned one (window closed) is taken over.
+    opening = ("$w=$env:WINDIR+'\\System32\\wsl.exe'; $b=" + words + "; $m=New-Object Threading.Mutex $false,'JarvisOS-start'; "
+               "try{if(!$m.WaitOne(0)){'Another JarvisOS launch is in progress; waiting for it.'; [void]$m.WaitOne()}}catch{}; "
+               "& $w @b start --from-windows; $r=$LASTEXITCODE; "
+               f"if($r -eq {WINDOWS_STARTS_BACKEND}){{$c=& $w @b windows-command; $r=$LASTEXITCODE; if($r){{$c}}else{{"
+               "Start-Process -WindowStyle Hidden $w $c; & $w @b start --from-windows --backend-started; $r=$LASTEXITCODE}}; "
+               "$m.ReleaseMutex(); "  # before waiting for a key: an error left on screen must not hold the next click
+               "if($r){Read-Host 'Press Enter to close'}else{Start-Process (& $w @b page); Start-Sleep 4}")
+    powershell = "\"$env:WINDIR\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\""
+
+    def link(name: str, target: str, arguments: str, description: str) -> str:
+        quoted = arguments.replace("'", "''")
         icon_line = f"$s.IconLocation = '{icon}';" if icon else ""
         return (f"$s = $shell.CreateShortcut((Join-Path $desktop '{name}.lnk'));"
-                f"$s.TargetPath = \"$env:WINDIR\\System32\\wsl.exe\"; $s.Arguments = '{arguments}';"
+                f"$s.TargetPath = {target}; $s.Arguments = '{quoted}';"
                 f"$s.Description = '{description}'; $s.WorkingDirectory = $env:USERPROFILE; {icon_line} $s.Save();")
     return ("$shell = New-Object -ComObject WScript.Shell; $desktop = [Environment]::GetFolderPath('Desktop');"
-            + link("JarvisOS", "start --pause-on-error", "Update and open JarvisOS")
-            + link("Stop JarvisOS", "stop --pause-on-error", "Stop JarvisOS and its local model")
+            + link("JarvisOS", powershell, f"-NoProfile -Command {opening}", "Update and open JarvisOS")
+            + link("Stop JarvisOS", wsl, f"{base} stop --pause-on-error", "Stop JarvisOS and its local model")
             + "Write-Output $desktop")
 
 
@@ -854,18 +909,23 @@ def main(argv: list[str] | None = None) -> int:
         if name == "start":
             command.add_argument("--no-update", action="store_true")
             command.add_argument("--no-browser", action="store_true")
+            command.add_argument("--from-windows", action="store_true", help="the caller runs on Windows: it starts the backend (exit 75) and opens the page")
+            command.add_argument("--backend-started", action="store_true", help="only wait for a backend the caller has just started")
             command.add_argument("--hold", type=float, default=4.0, help="seconds to keep the window open after success")
         if name == "setup":
             command.add_argument("--from-pid", type=int)
     sub.add_parser("serve")
+    sub.add_parser("windows-command")
+    sub.add_parser("page")
     args = parser.parse_args(argv)
     if args.command == "serve":
         serve()
         return 0
-    handlers = {"start": start, "stop": stop, "status": status, "setup": setup, "install-shortcut": install_shortcut}
+    handlers = {"start": start, "stop": stop, "status": status, "setup": setup, "install-shortcut": install_shortcut,
+                "windows-command": windows_command, "page": page}
     try:
         code = handlers[args.command](args)
-        if args.command == "start" and args.pause_on_error:
+        if args.command == "start" and args.pause_on_error and not args.from_windows:
             time.sleep(args.hold)
         return code
     except (LaunchError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
