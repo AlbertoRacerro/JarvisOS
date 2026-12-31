@@ -92,7 +92,7 @@ def test_euler_settings_and_deferred_refusal() -> None:
                 _admit(**{field: value})
     with pytest.raises(GenericFlowSettingError, match="SETTING_INCONSISTENT"):
         _admit(nu=1e-6)
-    for key in ("populationBalance", "IATE", "velocityGroup", "coalescence", "breakup",
+    for key in ("populationBalance", "velocityGroup", "coalescence", "breakup",
                 "reactingTwoPhaseEulerFoam", "interphaseMassTransfer", "Higbie", "kLa",
                 "interFoam", "interIsoFoam", "wallLubrication", "multiphaseEulerFoam"):
         assert key in DEFERRED_SETTINGS

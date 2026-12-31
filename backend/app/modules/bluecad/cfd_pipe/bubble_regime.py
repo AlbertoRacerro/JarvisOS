@@ -190,6 +190,8 @@ def _assess(v: Mapping[str, Any]) -> dict[str, Any]:
     size = f"{_fmt(d * 1000.0)} mm"
     if v["diameter_model"] == "isothermal":
         size += " (reference size; it follows the pressure)"
+    elif v["diameter_model"] == "IATE":
+        size += " (inlet/initial size; local mean diameter varies via IATE)"
     fit_dispersion = "none" if turbulence == "laminar" else "Burns"
     return {
         "available": True,

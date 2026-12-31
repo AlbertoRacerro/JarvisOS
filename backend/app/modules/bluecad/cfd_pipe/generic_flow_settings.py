@@ -74,6 +74,7 @@ class GenericFlowField:
     minimum: int | float | None = None
     maximum: int | float | None = None
     applies_when: dict[str, Any] | None = None
+    description: str | None = None
 
 
 SETTING_FIELDS: dict[str, GenericFlowField] = {
@@ -263,9 +264,10 @@ _EULER = {"solver_mode": "twoPhaseEulerFoam"}
 def _euler_field(section: str, dictionary: str, default: Any, unit: str, kind: str,
                  domain: str, valid: Check, *, choices: tuple[str, ...] | None = None,
                  minimum: float | int | None = None, maximum: float | int | None = None,
-                 applies_when: dict[str, Any] | None = None) -> GenericFlowField:
+                 applies_when: dict[str, Any] | None = None,
+                 description: str | None = None) -> GenericFlowField:
     return GenericFlowField(section, dictionary, default, unit, kind, domain, valid, choices,
-                            minimum, maximum, applies_when or _EULER)
+                            minimum, maximum, applies_when or _EULER, description)
 
 
 SETTING_FIELDS.update({
@@ -278,8 +280,20 @@ SETTING_FIELDS.update({
     "liquid_cv_j_kg_k": _euler_field("phases", "constant/thermophysicalProperties.water", 4182.0, "J/(kg*K)", "real", "> 0", _gt(0), minimum=0),
     "liquid_pr": _euler_field("phases", "constant/thermophysicalProperties.water", 7.0, "dimensionless", "real", "> 0", _gt(0), minimum=0),
     "surface_tension_n_m": _euler_field("phases", "constant/phaseProperties", 0.072, "N/m", "real", "> 0", _gt(0), minimum=0),
-    "diameter_model": _euler_field("phases", "constant/phaseProperties", "constant", "model", "enum", "constant or isothermal", lambda v: v in ("constant", "isothermal"), choices=("constant", "isothermal")),
+    "diameter_model": _euler_field("phases", "constant/phaseProperties", "constant", "model", "enum", "constant, isothermal, or IATE", lambda v: v in ("constant", "isothermal", "IATE"), choices=("constant", "isothermal", "IATE")),
     "bubble_diameter_m": _euler_field("phases", "constant/phaseProperties", 0.004, "m", "real", "0.0001 to 0.05", _closed(1e-4, .05), minimum=1e-4, maximum=.05),
+    "iate_d_max_m": _euler_field("phases", "constant/phaseProperties", 0.01, "m", "real", "0.001 to 0.05", _closed(1e-3, .05), minimum=1e-3, maximum=.05, applies_when={**_EULER, "diameter_model": "IATE"}),
+    "iate_d_min_m": _euler_field("phases", "constant/phaseProperties", 1e-4, "m", "real", "1e-5 to 0.01", _closed(1e-5, 1e-2), minimum=1e-5, maximum=1e-2, applies_when={**_EULER, "diameter_model": "IATE"}),
+    "iate_residual_alpha": _euler_field("phases", "constant/phaseProperties", 1e-6, "dimensionless", "real", "1e-9 to 0.001", _closed(1e-9, 1e-3), minimum=1e-9, maximum=1e-3, applies_when={**_EULER, "diameter_model": "IATE"}),
+    "iate_source_wake_entrainment": _euler_field("phases", "constant/phaseProperties", "yes", "switch", "enum", "yes or no", lambda v: v in ("yes", "no"), choices=("yes", "no"), applies_when={**_EULER, "diameter_model": "IATE"}),
+    "iate_source_random_coalescence": _euler_field("phases", "constant/phaseProperties", "yes", "switch", "enum", "yes or no", lambda v: v in ("yes", "no"), choices=("yes", "no"), applies_when={**_EULER, "diameter_model": "IATE"}),
+    "iate_source_turbulent_breakup": _euler_field("phases", "constant/phaseProperties", "yes", "switch", "enum", "yes or no", lambda v: v in ("yes", "no"), choices=("yes", "no"), applies_when={**_EULER, "diameter_model": "IATE"}),
+    "iate_cwe": _euler_field("phases", "constant/phaseProperties", 0.002, "dimensionless", "real", "0 to 0.1", _closed(0.0, 0.1), minimum=0.0, maximum=0.1, applies_when={**_EULER, "diameter_model": "IATE"}),
+    "iate_crc": _euler_field("phases", "constant/phaseProperties", 0.04, "dimensionless", "real", "0 to 1", _closed(0.0, 1.0), minimum=0.0, maximum=1.0, applies_when={**_EULER, "diameter_model": "IATE"}),
+    "iate_c": _euler_field("phases", "constant/phaseProperties", 3.0, "dimensionless", "real", "0 to 30", _closed(0.0, 30.0), minimum=0.0, maximum=30.0, applies_when={**_EULER, "diameter_model": "IATE"}),
+    "iate_alpha_max": _euler_field("phases", "constant/phaseProperties", 0.75, "dimensionless", "real", "0.1 to 0.95", _closed(0.1, 0.95), minimum=0.1, maximum=0.95, applies_when={**_EULER, "diameter_model": "IATE"}),
+    "iate_cti": _euler_field("phases", "constant/phaseProperties", 0.085, "dimensionless", "real", "0 to 1", _closed(0.0, 1.0), minimum=0.0, maximum=1.0, applies_when={**_EULER, "diameter_model": "IATE"}),
+    "iate_we_cr": _euler_field("phases", "constant/phaseProperties", 6.0, "dimensionless", "real", "1 to 100", _closed(1.0, 100.0), minimum=1.0, maximum=100.0, applies_when={**_EULER, "diameter_model": "IATE"}),
     "gas_residual_alpha": _euler_field("phases", "constant/phaseProperties", 0.01, "dimensionless", "real", "1e-6 to 0.1", _closed(1e-6, .1), minimum=1e-6, maximum=.1),
     "liquid_residual_alpha": _euler_field("phases", "constant/phaseProperties", 0.01, "dimensionless", "real", "1e-6 to 0.1", _closed(1e-6, .1), minimum=1e-6, maximum=.1),
     "drag_model": _euler_field("interphase", "constant/phaseProperties", "IshiiZuber", "model", "enum", "SchillerNaumann, IshiiZuber, or TomiyamaCorrelated", lambda v: v in ("SchillerNaumann", "IshiiZuber", "TomiyamaCorrelated"), choices=("SchillerNaumann", "IshiiZuber", "TomiyamaCorrelated")),
@@ -312,6 +326,14 @@ SETTING_FIELDS.update({
     "n_limiter_iterations": _euler_field("transient_numerics", "system/fvSolution", 10, "iterations", "int", "1 to 50", _closed(1, 50), minimum=1, maximum=50),
     # Phase energy is solved although the contract is isothermal; limitTemperature keeps both phase temperatures
     # within operating_temp_k ± the band so a spurious energy excursion cannot drive T.air (and perfectGas rho) negative.
+    "iate_convection_scheme": _euler_field(
+        "transient_numerics", "system/fvSchemes", "upwind", "scheme", "enum", "upwind or vanLeer",
+        lambda v: v in ("upwind", "vanLeer"), choices=("upwind", "vanLeer"),
+        applies_when={**_EULER, "diameter_model": "IATE"},
+        description=("Convection scheme of the bubble-area field kappai.air. upwind never makes it negative but "
+                     "smooths it more (first order); vanLeer, the scheme of the OpenFOAM tutorial, is sharper and "
+                     "can diverge where there is almost no gas."),
+    ),
     "temperature_limiter": _euler_field("transient_numerics", "constant/fvOptions", "limitTemperature", "model", "enum", "limitTemperature or none", lambda v: v in ("limitTemperature", "none"), choices=("limitTemperature", "none")),
     "temperature_limit_band_k": _euler_field("transient_numerics", "constant/fvOptions", 10.0, "K", "real", "0.1 to 100", _closed(.1, 100), minimum=.1, maximum=100, applies_when={**_EULER, "temperature_limiter": "limitTemperature"}),
 })
@@ -328,8 +350,10 @@ _EULER_SHARED = frozenset({"solver_mode", "gravity_m_s2", "outlet_pressure_pa",
                            "wall_seconds", "memory_mb", "disk_mb", "processors"})
 
 
-def generic_flow_setting_active(name: str, solver_mode: str) -> bool:
+def generic_flow_setting_active(name: str, solver_mode: str, diameter_model: str | None = None) -> bool:
     """Whether the selected solver consumes an editable native setting."""
+    if name.startswith("iate_"):
+        return solver_mode == "twoPhaseEulerFoam" and diameter_model == "IATE"
     if solver_mode == "twoPhaseEulerFoam":
         return name in EULER_FIELD_NAMES or name in _EULER_SHARED
     return name not in EULER_FIELD_NAMES
@@ -337,7 +361,7 @@ def generic_flow_setting_active(name: str, solver_mode: str) -> bool:
 # Deferred OpenFOAM capabilities from Spec 491 Scope: refused for both user and AI.
 DEFERRED_SETTINGS: dict[str, str] = {
     **{key: "Polydisperse population balances require the dedicated population-balance validation contract."
-       for key in ("populationBalance", "IATE", "velocityGroup", "coalescence", "breakup")},
+       for key in ("populationBalance", "velocityGroup", "coalescence", "breakup")},
     **{key: "Gas-liquid mass transfer and reacting species require a separate validation contract."
        for key in ("reactingTwoPhaseEulerFoam", "interphaseMassTransfer", "Higbie", "kLa")},
     **{key: "Free-surface VOF requires its own interface-tracking validation contract."
@@ -485,16 +509,25 @@ def admit_generic_flow_settings(
         if key not in SETTING_FIELDS:
             raise GenericFlowSettingError("SETTING_UNKNOWN", key, "is not an editable generic CFD setting")
     mode = values.get("solver_mode", SETTING_FIELDS["solver_mode"].default)
+    diameter_model = (
+        values.get("diameter_model", (recorded or {}).get("diameter_model", SETTING_FIELDS["diameter_model"].default))
+        if mode == "twoPhaseEulerFoam"
+        else None
+    )
     for key in keys:
-        if not generic_flow_setting_active(key, mode):
-            raise GenericFlowSettingError("SETTING_INCONSISTENT", key,
-                                          f"is not consumed by solver_mode {mode}")
+        if not generic_flow_setting_active(key, mode, diameter_model):
+            reason = (
+                "is only consumed when solver_mode is twoPhaseEulerFoam and diameter_model is IATE"
+                if key.startswith("iate_")
+                else f"is not consumed by solver_mode {mode}"
+            )
+            raise GenericFlowSettingError("SETTING_INCONSISTENT", key, reason)
 
     ceilings = host_ceilings(host_readings, admitted_memory_bytes) if host_readings is not None else None
     admitted: dict[str, Any] = {}
     origin: dict[str, str] = {}
     for name, spec in SETTING_FIELDS.items():
-        if not generic_flow_setting_active(name, mode):
+        if not generic_flow_setting_active(name, mode, diameter_model):
             continue
         source = sources.get(name, "default" if name not in values else None)
         if source not in SOURCES or (source == "default") != (name not in values):
@@ -552,6 +585,17 @@ def admit_generic_flow_settings(
         for field, valid, message in checks:
             if not valid:
                 raise GenericFlowSettingError("SETTING_INCONSISTENT", field, message)
+        if admitted["diameter_model"] == "IATE":
+            iate_checks = (
+                ("iate_d_min_m", admitted["iate_d_min_m"] < admitted["iate_d_max_m"],
+                 "must be less than iate_d_max_m"),
+                ("bubble_diameter_m",
+                 admitted["iate_d_min_m"] <= admitted["bubble_diameter_m"] <= admitted["iate_d_max_m"],
+                 "must lie within [iate_d_min_m, iate_d_max_m] for IATE"),
+            )
+            for field, valid, message in iate_checks:
+                if not valid:
+                    raise GenericFlowSettingError("SETTING_INCONSISTENT", field, message)
 
     return GenericFlowSettingsAdmission(
         values=admitted,
@@ -623,6 +667,8 @@ def generic_flow_schema(host_readings: HostReadings | None = None, admitted_memo
             entry["maximum"] = spec.maximum
         if spec.applies_when is not None:
             entry["applies_when"] = dict(spec.applies_when)
+        if spec.description is not None:
+            entry["description"] = spec.description
         if name == "outlet_pressure_pa":
             entry["solver_defaults"] = {"twoPhaseEulerFoam": 101325.0}
         if name not in EULER_FIELD_NAMES and name not in _EULER_SHARED and "solver_mode" not in entry.get("applies_when", {}):
