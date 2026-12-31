@@ -31,14 +31,20 @@ export function useDynamicRuns(workspaceId: string, draftId: string, revision: s
 type Props = {
   workspaceId: string; draftId: string; headSeq: number; scenarios: string[]; runs: DynRun[]; refresh(): Promise<void>; runLinks: Record<string, LinkInfo>;
   problem: { code: string | null; message: string } | null; objects: readonly DraftObject[];
+  selectedRunId?: string | null; onSelectRun?: (runId: string) => void;
   sharedTimeCursor: { runId: string; timeS: number } | null; onTimeCursorChange(runId: string, timeS: number): void;
   onWarningJump(target: WarningJump, key: string, runId: string): void; selectedWarning: { runId: string; key: string } | null;
 };
 
 export default function RunsPanel({ workspaceId, draftId, headSeq, scenarios, runs, refresh, runLinks, problem: listProblem, objects,
-  sharedTimeCursor, onTimeCursorChange, onWarningJump, selectedWarning }: Props) {
+  selectedRunId, onSelectRun, sharedTimeCursor, onTimeCursorChange, onWarningJump, selectedWarning }: Props) {
   const [scenarioId, setScenarioId] = useState(scenarios[0] ?? "");
-  const [selected, setSelected] = useState<string | null>(null);
+  const [localSelected, setLocalSelected] = useState<string | null>(null);
+  const selected = selectedRunId !== undefined ? selectedRunId : localSelected;
+  const setSelected = (runId: string) => {
+    if (onSelectRun) onSelectRun(runId);
+    else setLocalSelected(runId);
+  };
   const [problem, setProblem] = useState<{ code: string | null; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => { setScenarioId((current) => (scenarios.includes(current) ? current : scenarios[0] ?? "")); }, [scenarios]);

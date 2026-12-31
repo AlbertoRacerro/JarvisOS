@@ -26,6 +26,7 @@ export default function DynamicPanel({ workspaceId, draft, onUpdated, guided = f
   const [runLinks, setRunLinks] = useState<Record<string, LinkInfo>>({});
   const [problem, setProblem] = useState<{ code: string | null; message: string } | null>(null);
   const [tab, setTab] = useState<DynamicTab | null>(guided ? null : "plant");
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [equipmentJump, setEquipmentJump] = useState<{ id: string; serial: number } | null>(null);
   const [selectedWarning, setSelectedWarning] = useState<{ runId: string; key: string } | null>(null);
   const { runs, refresh, loaded, problem: runProblem } = runsRead;
@@ -44,10 +45,17 @@ export default function DynamicPanel({ workspaceId, draft, onUpdated, guided = f
   // The suggestion is taken once: saving the first scenario must not move the operator off the editor.
   useEffect(() => { if (suggested) setTab(suggested); }, [suggested]);
   const shown = tab ?? suggested;
+  const handleEquipmentJumpHandled = useCallback((serial: number) => {
+    setEquipmentJump((old) => (old && old.serial === serial ? null : old));
+  }, []);
   const jumpToWarning = (target: WarningJump, key: string, runId: string) => {
     setSelectedWarning({ runId, key });
+    setSelectedRunId(runId);
     const id = target.equipmentId;
-    if (id) setEquipmentJump((old) => ({ id, serial: (old?.serial ?? 0) + 1 }));
+    if (id) {
+      setEquipmentJump((old) => ({ id, serial: (old?.serial ?? 0) + 1 }));
+      setTab("plant");
+    }
   };
   const tabs = [["plant", "Plant overview"], ["scenario", "Scenarios"], ["schedule", "Schedules"], ["controller", "Controllers"], ["runs", "Runs and results"], ["compare", "Compare"]] as const;
   const refreshButton = <button type="button" onClick={refreshProfiles}>Refresh environment profiles</button>;
@@ -62,12 +70,12 @@ export default function DynamicPanel({ workspaceId, draft, onUpdated, guided = f
     {/* The header carries the simulation notice; the sections below leave theirs out so the screen shows it once. */}
     <NoticeShown.Provider value={true}>
       {shown === undefined ? <p role="status">Checking this draft's runs…</p> : null}
-      {shown === "plant" && <PlantView key={`${workspaceId}:${draft.draft_id}`} workspaceId={workspaceId} draft={draft} runs={runs} equipmentJump={equipmentJump} />}
+      {shown === "plant" && <PlantView key={`${workspaceId}:${draft.draft_id}`} workspaceId={workspaceId} draft={draft} runs={runs} equipmentJump={equipmentJump} onEquipmentJumpHandled={handleEquipmentJumpHandled} />}
       {shown === "scenario" && <ScenarioEditor key={draft.draft_id} draft={draft} content={content} profiles={profiles} onPatch={onPatch} />}
       {shown === "schedule" && <ScheduleEditor key={draft.draft_id} draft={draft} content={content} links={links} onPatch={onPatch} />}
       {shown === "controller" && <ControllerEditor key={draft.draft_id} draft={draft} content={content} onPatch={onPatch} />}
       {shown === "runs" && <RunsPanel workspaceId={workspaceId} draftId={draft.draft_id} headSeq={draft.seq} scenarios={Object.keys(content.scenarios)} runs={runs} refresh={refresh} runLinks={runLinks} problem={runProblem}
-        objects={draft.objects} sharedTimeCursor={sharedTimeCursor} onTimeCursorChange={onTimeCursorChange} onWarningJump={jumpToWarning} selectedWarning={selectedWarning} />}
+        objects={draft.objects} selectedRunId={selectedRunId} onSelectRun={setSelectedRunId} sharedTimeCursor={sharedTimeCursor} onTimeCursorChange={onTimeCursorChange} onWarningJump={jumpToWarning} selectedWarning={selectedWarning} />}
       {shown === "compare" && <Comparison workspaceId={workspaceId} draftId={draft.draft_id} headSeq={draft.seq} runs={runs} />}
     </NoticeShown.Provider>
   </section>;

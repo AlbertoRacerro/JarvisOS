@@ -9,7 +9,7 @@ import {
 import QuantityLimitsPanel from "../process/QuantityLimitsPanel";
 import ShearExposureResultsPanel from "../process/ShearExposureResultsPanel";
 import {
-  buildCsv, channelLabel, chips, defaultChannels, dynamicWarningJump, ExportRefused, fmtKpi, fmtNum, groupChannelsByUnit, isTerminal, kpis, parseMeasuredRows, parseNoiseRows, provenanceRows, rangeContainingTime, SNAPSHOT_CAVEAT, staleness,
+  buildCsv, channelLabel, chips, defaultChannels, dynamicEventJumps, dynamicWarningJump, ExportRefused, fmtKpi, fmtNum, groupChannelsByUnit, isTerminal, kpis, parseMeasuredRows, parseNoiseRows, provenanceRows, rangeContainingTime, SNAPSHOT_CAVEAT, staleness,
   type DiscriminateResult, type DynRun, type LinkInfo, type Manifest, type ResidualResult, type SeriesData, type WarningJump,
 } from "./dynamicLogic";
 import { Refusal, SimulationNotice } from "./SimulationNotice";
@@ -289,12 +289,12 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
 
   const bounds = useMemo<Range>(() => { const t = overview?.channels.t_s ?? [0, 1]; return [t[0] ?? 0, t[t.length - 1] ?? 1]; }, [overview]);
   const jumpTo = (target: WarningJump, key: string) => {
-    onWarningJump?.(target, key, run.job_id);
     if (target.timeS !== null) {
       const timeS = target.timeS;
       setRange((current) => overview ? rangeContainingTime(current, bounds, timeS) : current);
       onTimeCursorChange?.(run.job_id, timeS);
     }
+    onWarningJump?.(target, key, run.job_id);
   };
   const exportCsv = useCallback(async () => {
     setExporting("Reading every row of the run…"); setProblem(null);
@@ -401,13 +401,22 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
       <h5>Event log ({manifest.event_log?.length ?? 0} events, {actionEvents.length} action events)</h5>
       <div className="dyn-table-scroll"><table aria-label="Event log"><thead><tr><th scope="col">#</th><th scope="col">Time [s]</th><th scope="col">Type</th><th scope="col">What happened</th><th scope="col">Balance</th></tr></thead>
         <tbody>{(manifest.event_log ?? []).map((entry, index) => {
-          const key = `event-${index}`, target = dynamicWarningJump(entry, objects);
-          const actionable = run.status === "succeeded" && target.timeS !== null && Boolean(onWarningJump);
-          const selected = selectedWarningRunId === run.job_id && selectedWarningKey === key;
-          return <tr key={index} data-selected={selected}><td>{index + 1}</td><td>{actionable ? <button type="button" className="dyn-warning-jump"
-            aria-label={`Go to event at ${fmtNum(entry.time_s)} seconds`} aria-pressed={selected} onClick={() => jumpTo(target, key)}>{fmtNum(entry.time_s)}</button> : fmtNum(entry.time_s)}</td>
+          const jumps = dynamicEventJumps(entry, objects, index);
+          const multipleTargets = jumps.length > 1;
+          const singleJump = jumps[0];
+          const singleActionable = !multipleTargets && singleJump && run.status === "succeeded" && singleJump.timeS !== null && Boolean(onWarningJump);
+          const rowSelected = selectedWarningRunId === run.job_id && jumps.some((jump) => selectedWarningKey === jump.key);
+          const summaryText = Array.isArray(entry.actions)
+            ? (entry.actions as Record<string, unknown>[]).map((record) => record.tank ? `${String(record.type)} (${String(record.tank)})` : String(record.type)).join(", ")
+            : String(entry.target ?? entry.observed ?? "");
+          return <tr key={index} data-selected={rowSelected}><td>{index + 1}</td><td>{singleActionable ? <button type="button" className="dyn-warning-jump"
+            aria-label={singleJump.ariaLabel} aria-pressed={selectedWarningRunId === run.job_id && selectedWarningKey === singleJump.key} onClick={() => jumpTo(singleJump, singleJump.key)}>{fmtNum(entry.time_s)}</button> : fmtNum(entry.time_s)}</td>
           <td>{String(entry.type ?? "")}{entry.conditional ? " (state-triggered)" : ""}</td>
-          <td>{Array.isArray(entry.actions) ? (entry.actions as Record<string, unknown>[]).map((record) => String(record.type)).join(", ") : String(entry.target ?? entry.observed ?? "")}</td>
+          <td>{multipleTargets && run.status === "succeeded" && onWarningJump
+            ? <span className="dyn-actions">{jumps.map((jump) => <button key={jump.key} type="button" className="dyn-warning-jump"
+              aria-label={jump.ariaLabel} aria-pressed={selectedWarningRunId === run.job_id && selectedWarningKey === jump.key}
+              onClick={() => jumpTo(jump, jump.key)}>{jump.label}</button>)}</span>
+            : summaryText}</td>
           <td>{(entry.balance as { closed?: boolean } | undefined)?.closed === false ? "OPEN" : entry.type === "actions" ? "closed" : "n/a"}</td></tr>;
         })}</tbody></table></div>
       <p>Balances: {chipRows.find((chip) => chip.id === "balance")?.text}</p>

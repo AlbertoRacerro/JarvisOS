@@ -437,20 +437,93 @@ export type Manifest = {
 export type SeriesData = { channels: Record<string, number[]>; returned_points: number; total_points: number; stride: number };
 
 export type WarningJump = { equipmentId: string | null; timeS: number | null };
+export type EventJump = WarningJump & { key: string; label: string; ariaLabel: string; equipmentTag: string | null; actionType: string };
+
+const finiteNumber = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
+
 /** Match the dynamic limit-check, manifest-finding and event-log records to the draft equipment they name. */
 export function dynamicWarningJump(warning: unknown, objects: readonly DraftObject[]): WarningJump {
   const record = warning && typeof warning === "object" ? warning as Record<string, unknown> : {};
   const units = objects.filter((item) => item.kind === "unit");
+  const peak = finiteNumber(record.peak_time_s);
+  const eventTime = finiteNumber(record.time_s);
+  const time = peak ?? eventTime;
+  if (record.type === "actions" && Array.isArray(record.actions)) {
+    const matched = new Map<string, DraftObject>();
+    for (const action of record.actions) {
+      if (!action || typeof action !== "object") continue;
+      const tank = (action as Record<string, unknown>).tank;
+      if (typeof tank !== "string") continue;
+      const equipment = units.find((item) => item.tag === tank);
+      if (equipment) matched.set(equipment.id, equipment);
+    }
+    return { equipmentId: matched.size === 1 ? [...matched.keys()][0] : null, timeS: time };
+  }
   const id = typeof record.object_id === "string" ? units.find((item) => item.id === record.object_id) : undefined;
   const tag = typeof record.unit === "string" ? record.unit
     : typeof record.object_tag === "string" && (record.scope === "unit" || record.scope === "organism_card") ? record.object_tag
       : typeof record.target === "string" ? record.target : null;
   const equipment = id ?? (tag === null ? undefined : units.find((item) => item.tag === tag));
-  const peak = record.peak_time_s;
-  const eventTime = record.time_s;
-  const time = typeof peak === "number" && Number.isFinite(peak) ? peak
-    : typeof eventTime === "number" && Number.isFinite(eventTime) ? eventTime : null;
   return { equipmentId: equipment?.id ?? null, timeS: time };
+}
+
+/** Resolve one event_log entry into individually labelled jump targets (no arbitrary guess when multiple tanks are acted on). */
+export function dynamicEventJumps(entry: unknown, objects: readonly DraftObject[], eventIndex: number): EventJump[] {
+  const record = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
+  const timeS = finiteNumber(record.time_s);
+  const eventType = typeof record.type === "string" && record.type ? record.type : "event";
+  const timeText = timeS !== null ? fmtNum(timeS) : "n/a";
+  const units = objects.filter((item) => item.kind === "unit");
+
+  if (eventType === "actions" && Array.isArray(record.actions)) {
+    const byUnit = new Map<string, { equipment: DraftObject; types: string[] }>();
+    for (const action of record.actions) {
+      if (!action || typeof action !== "object") continue;
+      const rec = action as Record<string, unknown>;
+      const tank = rec.tank;
+      if (typeof tank !== "string") continue;
+      const equipment = units.find((item) => item.tag === tank);
+      if (!equipment) continue;
+      const kind = typeof rec.type === "string" && rec.type ? rec.type : "action";
+      const existing = byUnit.get(equipment.id);
+      if (existing) {
+        if (!existing.types.includes(kind)) existing.types.push(kind);
+      } else {
+        byUnit.set(equipment.id, { equipment, types: [kind] });
+      }
+    }
+    if (byUnit.size > 0) {
+      return [...byUnit.values()].map(({ equipment, types }) => {
+        const actionType = types.join(", ");
+        return {
+          key: `event-${eventIndex}-${equipment.id}`,
+          label: `${actionType} · ${equipment.tag}`,
+          ariaLabel: `Go to ${eventType} (${actionType}) event on ${equipment.tag} at ${timeText} seconds`,
+          equipmentId: equipment.id,
+          equipmentTag: equipment.tag,
+          actionType,
+          timeS,
+        };
+      });
+    }
+  }
+
+  const single = dynamicWarningJump(record, objects);
+  const equipment = single.equipmentId ? units.find((item) => item.id === single.equipmentId) : undefined;
+  const targetLabel = equipment?.tag
+    ?? (typeof record.target === "string" && record.target ? record.target
+      : typeof record.observed === "string" && record.observed ? record.observed : null);
+  return [{
+    key: `event-${eventIndex}`,
+    label: targetLabel ? `${eventType} · ${targetLabel}` : eventType,
+    ariaLabel: targetLabel
+      ? `Go to ${eventType} event on ${targetLabel} at ${timeText} seconds`
+      : `Go to ${eventType} event at ${timeText} seconds`,
+    equipmentId: single.equipmentId,
+    equipmentTag: equipment?.tag ?? null,
+    actionType: eventType,
+    timeS: single.timeS,
+  }];
 }
 
 /** Move an existing window just far enough to reveal an out-of-range time while preserving its width. */
