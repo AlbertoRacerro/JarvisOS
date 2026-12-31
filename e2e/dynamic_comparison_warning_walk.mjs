@@ -126,9 +126,10 @@ const seedSyntheticFixture = (workspaceId) => {
     "import numpy as np",
     "from app.core.database import open_sqlite_connection",
     "from app.core.paths import build_paths",
+    "from app.modules.environment import profiles",
     "from app.modules.events.service import utc_now",
     "from app.modules.process_stack import draft, dynamic_jobs",
-    "from app.modules.process_stack.draft_models import AddUnit, AddStream, Connect, SetThermo, SetStreamSpec, SetStreamCulture, SetUnitParams, DraftQuantity",
+    "from app.modules.process_stack.draft_models import AddUnit, AddStream, Connect, SetThermo, SetStreamSpec, SetStreamCulture, SetUnitParams, SetScenario, DraftQuantity",
     "from tests.plumbing_170_support import pbr_quantities",
     "ws = sys.argv[1]",
     "now = utc_now()",
@@ -136,6 +137,8 @@ const seedSyntheticFixture = (workspaceId) => {
     "    c.execute(\"INSERT INTO requirements (id, workspace_id, statement, status, created_at, updated_at) VALUES (?, ?, 'Produttivita minima', 'active', ?, ?)\", (str(uuid4()), ws, now, now))",
     "    c.execute(\"INSERT INTO literature_sources (id, workspace_id, title, source_kind, state, created_at, updated_at) VALUES (?, ?, 'Manuale', 'book', 'accepted', ?, ?)\", (str(uuid4()), ws, now, now))",
     "    c.commit()",
+    "stamps = ['2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', '2026-01-03T00:00:00Z']",
+    "profile = profiles.create_profile(ws, name='Dynamic walk profile', timestamps=stamps, channels={'par': [500.0, 500.0, 500.0]}, resolution_minutes=1440, provenance={'kind': 'deterministic_test'})",
     "d = draft.create_draft(ws, 'Dynamic walk synthetic')",
     "did = d['draft_id']",
     "ops = [",
@@ -150,7 +153,7 @@ const seedSyntheticFixture = (workspaceId) => {
     "    SetStreamCulture(op='set_stream_culture', stream='feed', culture={'biomass': DraftQuantity(value=0.0, unit='kg/m3'), 'nitrogen': DraftQuantity(value=0.05, unit='kg/m3'), 'oxygen': DraftQuantity(value=0.0, unit='kg/m3'), 'salinity': DraftQuantity(value=35.0, unit='g/kg')}),",
     "    SetUnitParams(op='set_unit_params', unit='pbr_a', values=pbr_quantities()),",
     "    SetUnitParams(op='set_unit_params', unit='pbr_b', values=pbr_quantities()),",
-    "    {'op': 'set_scenario', 'id': 'synth', 'value': {'units': ['PBR_A', 'PBR_B'], 'profiles': [], 'start_utc': '2026-01-01T00:00:00Z', 'end_utc': '2026-01-03T00:00:00Z', 'output_cadence_s': 3600, 'controller_cadence_s': 300, 'fidelity': 'T1', 'solver_method': 'BDF', 'rtol': 1e-6, 'atol': 1e-9, 'temperature_source': 'unit_mean', 'par_scale': 1.0, 'downstream_enabled': False, 'initial': {'PBR_A': {'X': 0.2, 'N': 0.05, 'O2': 0.008}, 'PBR_B': {'X': 0.2, 'N': 0.05, 'O2': 0.008}}, 'feed_flows': {}, 'circulation': {}}},",
+    "    SetScenario(op='set_scenario', id='synth', value={'units': ['PBR_A', 'PBR_B'], 'profiles': [{'profile_id': profile['profile_id'], 'digest': profile['digest']}], 'start_utc': '2026-01-01T00:00:00Z', 'end_utc': '2026-01-03T00:00:00Z', 'output_cadence_s': 3600, 'controller_cadence_s': 300, 'fidelity': 'T1', 'solver_method': 'BDF', 'rtol': 1e-6, 'atol': 1e-9, 'temperature_source': 'unit_mean', 'par_scale': 1.0, 'downstream_enabled': False, 'initial': {'PBR_A': {'X': 0.2, 'N': 0.05, 'O2': 0.008}, 'PBR_B': {'X': 0.2, 'N': 0.05, 'O2': 0.008}}, 'feed_flows': {}, 'circulation': {}}),",
     "]",
     "d = draft.patch(ws, did, d['revision'], ops)",
     "doc = draft.load_revision(draft.draft_dir(ws, did), d['revision'])['document']",
@@ -213,9 +216,9 @@ const seedSyntheticFixture = (workspaceId) => {
     "    ],",
     "    'balance': {'closed': True},",
     "}]",
-    "write_run('run-synth-a', '2026-01-01T01:00:00Z', 2.0, 0.5, 0.4, events_a)",
-    "write_run('run-synth-b', '2026-01-01T02:00:00Z', 3.0, 0.8, 0.7, [])",
-    "print(json.dumps({'draft_id': did, 'run_a': 'run-synth-a', 'run_b': 'run-synth-b'}))",
+    "write_run('synth-a-run', '2026-01-01T01:00:00Z', 2.0, 0.5, 0.4, events_a)",
+    "write_run('synth-b-run', '2026-01-01T02:00:00Z', 3.0, 0.8, 0.7, [])",
+    "print(json.dumps({'draft_id': did, 'run_a': 'synth-a-run', 'run_b': 'synth-b-run'}))",
   ].join("\n");
   const result = spawnSync(python, ["-c", script, workspaceId], { cwd: backend, env, encoding: "utf8" });
   assert(result.status === 0, `synthetic fixture seed failed: ${result.stderr}`);
@@ -280,6 +283,10 @@ try {
   await page.goto(`${base}/`, { waitUntil: "networkidle" });
   await shot("root");
   await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Design", exact: true }).click();
+  await page.getByRole("navigation", { name: "Sezioni del progetto" }).getByRole("button", { name: "Modello 3D" }).click();
+  const guidedSummary = page.locator("summary", { hasText: "Percorso guidato" });
+  await guidedSummary.waitFor();
+  await guidedSummary.click();
   await page.locator(".guided-flow-bar").waitFor();
 
   let fixture = null;
@@ -292,25 +299,22 @@ try {
     assert(workspaceId, "created guided question has no workspace_id");
     fixture = seedSyntheticFixture(workspaceId);
     await page.reload({ waitUntil: "networkidle" });
-    await page.locator(".guided-flow-bar__question-card", { hasText: "Dynamic walk fixture" }).click();
-    await page.locator(".guided-flow-bar__next-title", { hasText: "Apri il diagramma di processo" }).waitFor();
-    await page.locator(".guided-flow-bar__next-btn").click();
-    await page.waitForURL("**/design/process");
-    await page.getByRole("link", { name: "Design › Dynamic", exact: true }).click();
+    await page.getByRole("navigation", { name: "Sezioni del progetto" }).getByRole("button", { name: "Impianto" }).click();
+    await page.getByRole("group", { name: "Impianto" }).getByRole("button", { name: "Nel tempo" }).click();
   }
 
   const openDynamicStudio = async () => {
     const existingStudio = page.getByRole("region", { name: "Dynamic Studio" });
     if (await existingStudio.isVisible().catch(() => false)) return existingStudio;
 
+    const setupBtn = page.getByRole("button", { name: "Nuova prova" });
+    await setupBtn.waitFor();
+    await setupBtn.click();
     const foldSummary = page.locator("summary", { hasText: "Tutte le impostazioni, programmi e confronti" });
-    if (await foldSummary.count()) {
-      const setupBtn = page.getByRole("button", { name: "Nuova prova" });
-      if (await setupBtn.isVisible().catch(() => false)) await setupBtn.click();
-      await foldSummary.first().click();
-      await existingStudio.waitFor();
-      return existingStudio;
-    }
+    await foldSummary.first().waitFor();
+    await foldSummary.first().click();
+    await existingStudio.waitFor();
+    return existingStudio;
 
     const tools = page.getByRole("navigation", { name: "Design tools" });
     if (await tools.count()) {
@@ -328,7 +332,15 @@ try {
   const openTab = async (studio, pattern) => {
     const guidedNav = studio.getByRole("navigation", { name: "Dynamic simulation steps" });
     if (await guidedNav.count()) {
+      const directSection = studio.locator(".dyn-steps__sections").getByRole("button", { name: pattern });
+      if (await directSection.count()) {
+        await directSection.first().click();
+        return;
+      }
       await guidedNav.getByRole("button", { name: pattern }).first().click();
+      if (await directSection.count()) {
+        await directSection.first().click();
+      }
     } else {
       await studio.getByRole("tablist").getByRole("tab", { name: pattern }).first().click();
     }
@@ -357,6 +369,7 @@ try {
   await table.waitFor();
   if (fixture) {
     await compareSection.getByLabel("Comparison baseline").selectOption(fixture.run_a);
+    await table.getByRole("columnheader", { name: fixture.run_b.slice(0, 8) }).waitFor();
   }
 
   const harvestGoal = fixture
@@ -364,7 +377,7 @@ try {
     : table.locator('select[aria-label^="Goal for "]').first();
   const goalLabel = await harvestGoal.getAttribute("aria-label");
   assert(goalLabel, "KPI goal select is missing aria-label");
-  const goalRow = table.locator("tr", { has: harvestGoal });
+  const goalRow = table.locator(`tr:has([aria-label="${goalLabel}"])`);
   const deltaCell = goalRow.locator("td[data-kpi-verdict]").first();
 
   await harvestGoal.selectOption("higher");
@@ -410,10 +423,13 @@ try {
   }
   const tableAfter = compareAfter.getByRole("table", { name: "Comparison KPI differences" });
   await tableAfter.waitFor();
+  if (fixture) {
+    await tableAfter.getByRole("columnheader", { name: fixture.run_b.slice(0, 8) }).waitFor();
+  }
   const restoredGoal = tableAfter.getByLabel(goalLabel);
   const restoredValue = await restoredGoal.inputValue();
   assert(restoredValue === "lower", `expected restored goal selector '${goalLabel}' to be 'lower', got '${restoredValue}'`);
-  const restoredVerdict = await tableAfter.locator("tr", { has: restoredGoal }).locator("td[data-kpi-verdict]").first().getAttribute("data-kpi-verdict");
+  const restoredVerdict = await tableAfter.locator(`tr:has([aria-label="${goalLabel}"])`).locator("td[data-kpi-verdict]").first().getAttribute("data-kpi-verdict");
   assert(restoredVerdict === lowerVerdict, `expected restored verdict '${lowerVerdict}', got '${restoredVerdict}'`);
   await shot("compare-goal-restored");
   record("compare-goal-restored-via-ui", { goalLabel, restoredValue, restoredVerdict });
@@ -421,7 +437,7 @@ try {
   // 3. Surface 2: Runs and results -> multi-target action event jump (keyboard activation)
   // -> auto-open Plant overview -> visible TimeBar instant -> visible equipment identity
   // -> manual equipment switch -> run preservation -> no stale jump override on remount.
-  await openTab(studioAfter, /Runs and results|Run/i);
+  await openTab(studioAfter, /^Run\b|Runs and results/i);
   const targetRunId = fixture ? fixture.run_a : null;
   const viewBtn = targetRunId
     ? studioAfter.locator(`ul[aria-label="Dynamic runs"] li[data-job="${targetRunId}"]`).getByRole("button", { name: /View results of run/ })
@@ -469,13 +485,13 @@ try {
     await page.keyboard.press("Enter");
     assert((await pbrAButton.getAttribute("aria-pressed")) === "true", "expected manual keyboard selection of PBR_A");
 
-    await openTab(studioAfter, /Runs and results|Run/i);
+    await openTab(studioAfter, /^Run\b|Runs and results/i);
     const preservedResults = studioAfter.locator(`section.dyn-results[data-job="${activeJobId}"]`);
     await preservedResults.waitFor();
     const preservedJump = preservedResults.getByRole("button", { name: jumpLabel });
     assert((await preservedJump.getAttribute("aria-pressed")) === "true", "expected selected jump button to retain aria-pressed=true after returning to Runs");
 
-    await openTab(studioAfter, /Plant overview|Plant/i);
+    await openTab(studioAfter, /Results & compare|Plant overview/i);
     const plantReopened = studioAfter.getByRole("region", { name: "Dynamic plant overview" });
     await plantReopened.waitFor();
     const pbrAReopened = plantReopened.getByRole("group", { name: "Equipment on PFD" }).getByRole("button", { name: "PBR_A", exact: true });
