@@ -40,11 +40,13 @@ from app.modules.ai.settings import (
     project_canonical_ai_status,
     update_ai_settings,
 )
+from app.modules.ai.simulated_conversation_routes import router as simulated_conversation_router
 from app.modules.ai.thread_routes import router as thread_router
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 router.include_router(thread_router)
 router.include_router(jarvis_context_router)
+router.include_router(simulated_conversation_router)
 
 
 @router.get("/settings", response_model=AISettingsRead)

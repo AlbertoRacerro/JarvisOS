@@ -9,6 +9,14 @@ import { followedScreen, mayFollow } from "../../app/jarvisPlayback";
 import { pushHistoryEntry } from "../../app/navHistory";
 import type { StageSelection } from "../../app/selection";
 import {
+  addSimulatedConversationFeedback,
+  getSimulatedConversation,
+  listSimulatedConversations,
+  type SimulatedConversationDetail,
+  type SimulatedConversationSummary,
+  type SimulatedConversationTurn,
+} from "../../api/simulatedConversations";
+import {
   ThreadsRequestError,
   confirmCloudEscalation,
   draftInteractionEscalation,
@@ -345,6 +353,14 @@ export function useJarvisSidecar(
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ThreadDetail | null>(null);
+  const [simulatedConversations, setSimulatedConversations] = useState<SimulatedConversationSummary[]>([]);
+  const [simulatedHistoryError, setSimulatedHistoryError] = useState<string | null>(null);
+  const [selectedSimulatedId, setSelectedSimulatedId] = useState<string | null>(null);
+  const [simulatedDetail, setSimulatedDetail] = useState<SimulatedConversationDetail | null>(null);
+  const [simulatedLoading, setSimulatedLoading] = useState(false);
+  const [simulatedError, setSimulatedError] = useState<string | null>(null);
+  const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, string>>({});
+  const [feedbackSavingKey, setFeedbackSavingKey] = useState<string | null>(null);
   const [preview, setPreview] = useState<ContextPackPreview | null>(null);
   const [projectPackEnabled, setContextEnabled] = useState(false);
   const [routes, setRoutes] = useState<ConversationRoute[]>([]);
@@ -522,10 +538,13 @@ export function useJarvisSidecar(
   const workspaceOwner = useRef(0);
   const listOwner = useRef(0);
   const detailOwner = useRef(0);
+  const simulatedDetailOwner = useRef(0);
+  const simulatedFeedbackOwner = useRef(0);
   const previewOwner = useRef(0);
   const submitOwner = useRef(0);
   const relayEscalationInFlight = useRef(false);
   const selectedThreadRef = useRef<string | null>(null);
+  const selectedSimulatedRef = useRef<string | null>(null);
   // Spec 229: the workspace the selected thread belongs to. After a project switch the old thread id must not be
   // fetched under the new workspace (it 404s and showed a spurious "could not be loaded" error).
   const threadWorkspaceRef = useRef<string | null>(null);
@@ -535,11 +554,14 @@ export function useJarvisSidecar(
   // Opening the panel lands on the latest message, not on the first one.
   const openTranscript = useCallback((list: HTMLOListElement | null) => { transcriptRef.current = list; if (list) { followTranscript.current = true; list.scrollTop = list.scrollHeight; } }, []);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const liveDraftRef = useRef("");
   const dictation = useDictation({ onFinal: (text) => { setPrompt((current) => (current.trim() ? `${current.trimEnd()} ${text}` : text)); promptRef.current?.focus(); } });
   const selectionKey = useMemo(() => selectionIdentity(selection), [selection]);
   const surfaceContext: SurfaceRef = useMemo(() => buildSurfaceRef(routeId, selection, processSurface, studioModelId, search, workspaceId), [routeId, selection, processSurface, studioModelId, search, workspaceId]);
   const surfaceContextKey = JSON.stringify(surfaceContext);
   selectedThreadRef.current = selectedThreadId;
+  selectedSimulatedRef.current = selectedSimulatedId;
+  liveDraftRef.current = prompt;
   // Kept answers stay on this computer: a role that answers from the cloud does not get them.
   const localResponder = isAgent ? currentRoleOption?.route.startsWith("local:") ?? false : activeRoute?.execution_class === "local_compute";
   const keptIds = localResponder ? kept.sent.map((item) => item.id) : [];
@@ -621,14 +643,25 @@ export function useJarvisSidecar(
     workspaceOwner.current += 1;
     listOwner.current += 1;
     detailOwner.current += 1;
+    simulatedDetailOwner.current += 1;
+    simulatedFeedbackOwner.current += 1;
     previewOwner.current += 1;
     submitOwner.current += 1;
     const workspaceToken = workspaceOwner.current;
     const listToken = listOwner.current;
     threadWorkspaceRef.current = null;
+    selectedSimulatedRef.current = null;
     setThreads([]);
     setSelectedThreadId(null);
     setDetail(null);
+    setSimulatedConversations([]);
+    setSimulatedHistoryError(null);
+    setSelectedSimulatedId(null);
+    setSimulatedDetail(null);
+    setSimulatedLoading(false);
+    setSimulatedError(null);
+    setFeedbackDrafts({});
+    setFeedbackSavingKey(null);
     setPreview(null);
     setPending(null);
     setInFlight(null);
@@ -647,6 +680,16 @@ export function useJarvisSidecar(
     if (!workspaceId) return;
 
     setLoadingThreads(true);
+    void listSimulatedConversations(workspaceId)
+      .then((nextSimulated) => {
+        if (workspaceOwner.current !== workspaceToken || listOwner.current !== listToken) return;
+        setSimulatedHistoryError(null);
+        setSimulatedConversations(nextSimulated);
+      })
+      .catch(() => {
+        if (workspaceOwner.current !== workspaceToken || listOwner.current !== listToken) return;
+        setSimulatedHistoryError("Non riesco a caricare le conversazioni simulate.");
+      });
     void listThreads(workspaceId)
       .then((nextThreads) => {
         if (workspaceOwner.current !== workspaceToken || listOwner.current !== listToken) return;
@@ -774,7 +817,7 @@ export function useJarvisSidecar(
 
   // Spec 161: the default escalation goes through Relay; the API path is a deliberate choice.
   const prepareRelayEscalation = async (sourceInteraction: string, editedText?: string) => {
-    if (!workspaceId || !selectedThreadId || relayEscalationInFlight.current) return;
+    if (!workspaceId || !selectedThreadId || selectedSimulatedRef.current !== null || relayEscalationInFlight.current) return;
     relayEscalationInFlight.current = true;
     setCloudSource(null);
     setCloudDraft(null);
@@ -914,16 +957,110 @@ export function useJarvisSidecar(
   }
 
   const selectThread = (threadId: string | null) => {
-    if (threadId === selectedThreadId) return;
+    if (threadId === selectedThreadId && selectedSimulatedId === null) return;
     detailOwner.current += 1;
+    simulatedDetailOwner.current += 1;
+    simulatedFeedbackOwner.current += 1;
     submitOwner.current += 1;
     threadWorkspaceRef.current = workspaceId;
+    selectedSimulatedRef.current = null;
+    setSelectedSimulatedId(null);
+    setSimulatedDetail(null);
+    setSimulatedLoading(false);
+    setSimulatedError(null);
+    setFeedbackDrafts({});
+    setFeedbackSavingKey(null);
     setSelectedThreadId(threadId);
     setDetail(null);
     setPending(null);
     setError(null);
     setPageShared(true);
     followTranscript.current = true;
+  };
+
+  const selectSimulatedConversation = (conversationId: string) => {
+    if (conversationId === selectedSimulatedId) return;
+    detailOwner.current += 1;
+    simulatedDetailOwner.current += 1;
+    simulatedFeedbackOwner.current += 1;
+    submitOwner.current += 1;
+    selectedSimulatedRef.current = conversationId;
+    setSelectedThreadId(null);
+    setDetail(null);
+    setPending(null);
+    setError(null);
+    setSelectedSimulatedId(conversationId);
+    setSimulatedDetail(null);
+    setSimulatedLoading(true);
+    setSimulatedError(null);
+    setFeedbackDrafts({});
+    setFeedbackSavingKey(null);
+    followTranscript.current = true;
+  };
+
+  useEffect(() => {
+    if (!selectedSimulatedId) return;
+    const targetId = selectedSimulatedId;
+    const workspaceToken = workspaceOwner.current;
+    const detailToken = ++simulatedDetailOwner.current;
+    setSimulatedLoading(true);
+    void getSimulatedConversation(targetId, workspaceId)
+      .then((next) => {
+        if (workspaceOwner.current !== workspaceToken || simulatedDetailOwner.current !== detailToken || selectedSimulatedRef.current !== targetId) return;
+        setSimulatedDetail(next);
+      })
+      .catch(() => {
+        if (workspaceOwner.current !== workspaceToken || simulatedDetailOwner.current !== detailToken || selectedSimulatedRef.current !== targetId) return;
+        setSimulatedError("Non riesco a caricare la conversazione simulata.");
+      })
+      .finally(() => {
+        if (workspaceOwner.current !== workspaceToken || simulatedDetailOwner.current !== detailToken || selectedSimulatedRef.current !== targetId) return;
+        setSimulatedLoading(false);
+      });
+    return () => {
+      if (simulatedDetailOwner.current === detailToken) {
+        simulatedDetailOwner.current += 1;
+      }
+    };
+  }, [selectedSimulatedId, workspaceId]);
+
+  const submitSimulatedFeedback = async (turnIndex: number | null) => {
+    if (!selectedSimulatedId) return;
+    const targetId = selectedSimulatedId;
+    const key = turnIndex === null ? "overall" : `turn-${turnIndex}`;
+    const note = (feedbackDrafts[key] ?? "").trim();
+    if (!note || feedbackSavingKey !== null) return;
+    const workspaceToken = workspaceOwner.current;
+    const detailToken = simulatedDetailOwner.current;
+    const feedbackToken = ++simulatedFeedbackOwner.current;
+    const isCurrentView = () => (
+      workspaceOwner.current === workspaceToken
+      && simulatedDetailOwner.current === detailToken
+      && simulatedFeedbackOwner.current === feedbackToken
+      && selectedSimulatedRef.current === targetId
+    );
+    setFeedbackSavingKey(key);
+    setSimulatedError(null);
+    try {
+      const saved = await addSimulatedConversationFeedback(targetId, {
+        turn_index: turnIndex,
+        author: "maintainer",
+        note,
+      }, workspaceId);
+      if (!isCurrentView()) return;
+      setSimulatedDetail((current) => current && current.id === targetId
+        ? { ...current, feedback: [...current.feedback, saved], feedback_count: current.feedback_count + 1 }
+        : current);
+      setSimulatedConversations((list) => list.map((item) => item.id === targetId
+        ? { ...item, feedback_count: item.feedback_count + 1 }
+        : item));
+      setFeedbackDrafts((current) => ({ ...current, [key]: "" }));
+    } catch {
+      if (!isCurrentView()) return;
+      setSimulatedError("Non riesco a salvare il giudizio del manutentore.");
+    } finally {
+      if (isCurrentView()) setFeedbackSavingKey(null);
+    }
   };
 
   const chooseResponder = (next: string) => {
@@ -945,6 +1082,7 @@ export function useJarvisSidecar(
   };
   const submit = async (event?: FormEvent, afterThisAnswer = false) => {
     event?.preventDefault();
+    if (selectedSimulatedRef.current !== null) return;
     if (composerTarget === "relay") { await sendRelay(); return; }
     const text = prompt.trim();
     if (!text || attachments.busy) return;
@@ -977,6 +1115,10 @@ export function useJarvisSidecar(
   const sendPrompt = async (message: string, bubble?: BubuExtras, queued?: QueuedMessage): Promise<boolean> => {
     let text = message;
     const fromBubble = bubble !== undefined;
+    if (selectedSimulatedRef.current !== null) {
+      if (fromBubble && text) publishBubuFailedPrompt(text);
+      return false;
+    }
     if (fromBubble) publishBubuFailedPrompt(null);
     // Wait for thread ownership to settle before auto-creating or dispatching.
     // Otherwise a delayed initial list (or explicit creation) can select a
@@ -1110,7 +1252,7 @@ export function useJarvisSidecar(
       if (workspaceOwner.current !== workspaceToken) return false;
       if (fromBubble) publishBubuFailedPrompt(captured.prompt);
       else if (!queued) {
-        const typed = promptRef.current?.value.trim();
+        const typed = (promptRef.current?.value ?? liveDraftRef.current).trim();
         if (typed && typed !== captured.prompt) {
           // Something new is being written already: the message that did not go waits beside it.
           setQueue((list) => [{ id: ++queueIds.current, workspaceId, threadId, text: captured.prompt, ready, effort: chosenEffort, page: sharedPage, kept: sentKept }, ...list]);
@@ -1240,7 +1382,7 @@ export function useJarvisSidecar(
   const usableRoutes = answering.length ? answering : routes.filter(routeUsable);
   const unavailableRoutes = routes.filter((route) => route.execution_class === "agent" && !routeUsable(route));
   const serverHasInFlight = Boolean(inFlight?.requestId && detail?.interactions.some((interaction) => interaction.request_id === inFlight.requestId));
-  const showOptimistic = inFlight && inFlight.workspaceId === workspaceId && (inFlight.threadId === selectedThreadId || inFlight.threadId === null) && !serverHasInFlight;
+  const showOptimistic = !selectedSimulatedId && inFlight && inFlight.workspaceId === workspaceId && (inFlight.threadId === selectedThreadId || inFlight.threadId === null) && !serverHasInFlight;
   const inFlightRole = inFlight?.roleId ? hermesRoles.find(r => r.role_id === inFlight.roleId) : null;
   const optimisticAuthor = inFlight?.sheldonMode ? "Sheldon" : inFlightRole ? inFlightRole.display_name : (isAgent ? currentRoleOption?.display_name ?? "Jarvis" : "Jarvis");
   const hermesCold = activeRoute?.execution_class === "agent" && !activeRoute.availability.model_loaded;
@@ -1265,7 +1407,7 @@ export function useJarvisSidecar(
     }
     return turns;
   }, [detail, optimisticVisible, optimisticPrompt, selectedThreadId]);
-  const bubuPending = inFlight !== null || detailRunning;
+  const bubuPending = !selectedSimulatedId && (inFlight !== null || detailRunning);
   const bubuHandlers = useRef({ submit: async (_prompt: string, _extras?: BubuExtras): Promise<unknown> => undefined, sleep: () => {}, askClaude: (_turnId: string) => {} });
   bubuHandlers.current = {
     submit: (promptText, extras) => sendPrompt(promptText.trim(), extras ?? {}),
@@ -1275,7 +1417,7 @@ export function useJarvisSidecar(
   };
   useEffect(() => registerBubuHandlers({ submit: async (promptText, extras) => { await bubuHandlers.current.submit(promptText, extras); }, sleep: () => bubuHandlers.current.sleep(), askClaude: turnId => bubuHandlers.current.askClaude(turnId) }), []);
   useEffect(() => { publishBubuRelayEnabled(Boolean(relayStatus?.enabled)); }, [relayStatus?.enabled]);
-  useEffect(() => { publishBubuConversation({ ready: Boolean(workspaceId), turns: bubuTurns, pending: bubuPending, error }); }, [workspaceId, bubuTurns, bubuPending, error]);
+  useEffect(() => { publishBubuConversation({ ready: Boolean(workspaceId) && !selectedSimulatedId, turns: bubuTurns, pending: bubuPending, error: selectedSimulatedId ? null : error }); }, [workspaceId, selectedSimulatedId, bubuTurns, bubuPending, error]);
   const sendDisabledReason = !workspaceId ? "Scegli un progetto per parlare con Jarvis."
     : !activeRouteAvailable ? state.detail
     : basisDiscussionBlocked ? null
@@ -1670,8 +1812,114 @@ export function useJarvisSidecar(
   ];
   const activeResponderName = composerTarget === "relay" ? `Relay · ${modelDisplayName(null, relayAgent)}` : activeRoute ? responderLabel(activeRoute) : "Nessun modello";
 
-  const shownThreads = threads.filter((thread) => (thread.title ?? "").toLowerCase().includes(historyQuery.trim().toLowerCase()));
-  const currentTitle = threads.find((thread) => thread.id === selectedThreadId)?.title;
+  const trimmedHistoryQuery = historyQuery.trim().toLowerCase();
+  const shownThreads = threads.filter((thread) => (thread.title ?? "").toLowerCase().includes(trimmedHistoryQuery));
+  const shownSimulated = simulatedConversations.filter((sim) => {
+    if (!trimmedHistoryQuery) return true;
+    const haystack = [sim.title, sim.subject ?? "", sim.model_id ?? "", sim.branch_ref ?? ""].join(" ").toLowerCase();
+    return haystack.includes(trimmedHistoryQuery);
+  });
+  const totalConversationCount = threads.length + simulatedConversations.length;
+  const currentTitle = selectedSimulatedId
+    ? (simulatedDetail?.title ?? simulatedConversations.find((sim) => sim.id === selectedSimulatedId)?.title)
+    : threads.find((thread) => thread.id === selectedThreadId)?.title;
+  const formatSimulatedTools = (tools: unknown[]): string => tools.map((tool) => {
+    if (typeof tool === "string") return tool;
+    if (tool && typeof tool === "object") {
+      const record = tool as Record<string, unknown>;
+      if (typeof record.name === "string" && record.name.trim()) return record.name.trim();
+      if (typeof record.tool === "string" && record.tool.trim()) return record.tool.trim();
+      if (typeof record.id === "string" && record.id.trim()) return record.id.trim();
+      try {
+        return JSON.stringify(tool);
+      } catch {
+        return "strumento";
+      }
+    }
+    return String(tool);
+  }).join(", ");
+  const renderSimulatedFeedbackBox = (turnIndex: number | null, heading: string) => {
+    const key = turnIndex === null ? "overall" : `turn-${turnIndex}`;
+    const items = (simulatedDetail?.feedback ?? []).filter((entry) => entry.turn_index === turnIndex);
+    const draft = feedbackDrafts[key] ?? "";
+    const saving = feedbackSavingKey === key;
+    const anySaving = feedbackSavingKey !== null;
+    return (
+      <div className={`jarvis-sim-feedback${turnIndex === null ? " jarvis-sim-feedback--overall" : ""}`} data-testid={`sim-feedback-${key}`}>
+        <span className="jarvis-sim-feedback__title">{heading}</span>
+        {items.length > 0 ? (
+          <ul className="jarvis-sim-feedback__list">
+            {items.map((item) => (
+              <li key={item.id} className="jarvis-sim-feedback__item">
+                <div className="jarvis-sim-feedback__item-meta">
+                  {item.author}{item.verdict ? ` · ${item.verdict}` : ""} · {relativeTime(item.created_at)}
+                </div>
+                <p>{item.note}</p>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <div className="jarvis-sim-feedback__form">
+          <textarea
+            aria-label={heading}
+            placeholder={turnIndex === null ? "Scrivi un giudizio complessivo su questa simulazione…" : "Scrivi un giudizio su questa risposta…"}
+            value={draft}
+            disabled={saving}
+            onChange={(event) => {
+              const value = event.target.value;
+              setFeedbackDrafts((current) => ({ ...current, [key]: value }));
+            }}
+          />
+          <div className="jarvis-sim-feedback__actions">
+            <button
+              type="button"
+              className="jarvis-sim-feedback__save"
+              disabled={!draft.trim() || anySaving}
+              onClick={() => void submitSimulatedFeedback(turnIndex)}
+            >
+              {saving ? "Salvataggio…" : "Salva giudizio"}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+  const renderSimulatedTurn = (turn: SimulatedConversationTurn) => {
+    if (turn.speaker === "supervisor_sim") {
+      return (
+        <li key={turn.id} className="jarvis-turn jarvis-turn--user">
+          <div className="jarvis-bubble jarvis-bubble--user">
+            <div className="jarvis-bubble__meta">
+              <span className="jarvis-bubble__author">Supervisor (simulazione)</span>
+            </div>
+            <JarvisMessageText text={turn.content} />
+          </div>
+          {renderSimulatedFeedbackBox(turn.turn_index, `Giudizio sul turno ${turn.turn_index}`)}
+        </li>
+      );
+    }
+    const metricParts = [
+      turn.elapsed_ms != null ? `${(turn.elapsed_ms / 1000).toFixed(turn.elapsed_ms < 10000 ? 1 : 0)}s` : null,
+      (turn.input_tokens != null || turn.output_tokens != null)
+        ? `${turn.input_tokens != null ? compactTokens(turn.input_tokens) : "—"} letti / ${turn.output_tokens != null ? compactTokens(turn.output_tokens) : "—"} scritti`
+        : null,
+      turn.tokens_per_second != null ? `${turn.tokens_per_second.toFixed(1)} tok/s` : null,
+      turn.tools_used.length > 0 ? `strumenti: ${formatSimulatedTools(turn.tools_used)}` : null,
+    ].filter(Boolean);
+    return (
+      <li key={turn.id} className="jarvis-turn">
+        <div className="jarvis-bubble jarvis-bubble--jarvis">
+          <div className="jarvis-bubble__meta">
+            <span className="jarvis-bubble__author">Jarvis (simulazione)</span>
+            {simulatedDetail?.model_id ? <span>{modelDisplayName(simulatedDetail.model_id)}</span> : null}
+          </div>
+          <JarvisMessageText text={turn.content} />
+          {metricParts.length > 0 ? <p className="jarvis-sim-metrics">{metricParts.join(" · ")}</p> : null}
+        </div>
+        {renderSimulatedFeedbackBox(turn.turn_index, `Giudizio sul turno ${turn.turn_index}`)}
+      </li>
+    );
+  };
   const attachmentWarning = attachments.items.some((item) => item.kind === "image") && isAgent && activeModel && !activeModel.reads_images ? "Questo modello non vede le immagini."
     : attachments.items.some((item) => item.kind === "file") && !isAgent ? "I file li legge solo l'agente Jarvis."
       : activeModel?.context_window && attachments.items.reduce((sum, item) => sum + (item.text?.length ?? 0), 0) > activeModel.context_window * FILE_CHARS_PER_WINDOW_TOKEN ? "Troppo lungo per leggerlo tutto: resta fuori l'ultima parte." : null;
@@ -1698,43 +1946,90 @@ export function useJarvisSidecar(
         <span className={`jarvis-status jarvis-status--${state.tone}`} role="status" title={state.detail} aria-label={state.label} aria-description={state.detail}><i aria-hidden="true" /><span>{state.label}</span></span>
       </div>
       <div className="jarvis-sidecar__header-actions">
-        <button type="button" className="jarvis-icon-button jarvis-icon-button--new-conversation" onClick={() => selectThread(null)} disabled={!workspaceId || submitting || selectedThreadId === null} title="Nuova conversazione" aria-label="Nuova conversazione"><ChatCircleDots size={15} aria-hidden="true" /><span>Nuova conversazione</span></button>
+        <button type="button" className="jarvis-icon-button jarvis-icon-button--new-conversation" onClick={() => selectThread(null)} disabled={!workspaceId || submitting || (selectedThreadId === null && selectedSimulatedId === null)} title="Nuova conversazione" aria-label="Nuova conversazione"><ChatCircleDots size={15} aria-hidden="true" /><span>Nuova conversazione</span></button>
         <button type="button" className="jarvis-icon-button" aria-pressed={wide} aria-label={wide ? "Chat più stretta" : "Chat più larga"} title={wide ? "Chat più stretta" : "Chat più larga"} onClick={toggleWide}>{wide ? <ArrowsInLineHorizontal size={15} aria-hidden="true" /> : <ArrowsOutLineHorizontal size={15} aria-hidden="true" />}</button>
         <SidecarChromeActions />
       </div>
     </header>
 
     <div className="jarvis-sidecar__shelf">
-    {workspaceId && threads.length ? <details className="jarvis-sidecar__history"><summary title="Conversazioni"><span>{currentTitle || "Nuova conversazione"}</span><small>{threads.length} conversazion{threads.length === 1 ? "e" : "i"}</small></summary>
-      {threads.length > 6 ? <input type="search" aria-label="Cerca nelle conversazioni" placeholder="Cerca nelle conversazioni" value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} /> : null}
-      <ul>{shownThreads.map((thread) => <li key={thread.id}><button type="button" aria-current={thread.id === selectedThreadId ? "true" : undefined} disabled={submitting} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); selectThread(thread.id); }}><span>{(thread.title || "Senza titolo").slice(0, 90)}</span><small>{relativeTime(thread.last_activity_at)}</small></button></li>)}{!shownThreads.length ? <li className="jarvis-sidecar__hint">Nessuna conversazione trovata</li> : null}</ul>
+    {workspaceId && (totalConversationCount > 0 || simulatedHistoryError !== null) ? <details className="jarvis-sidecar__history"><summary title="Conversazioni"><span>{currentTitle || "Nuova conversazione"}</span><small>{totalConversationCount} conversazion{totalConversationCount === 1 ? "e" : "i"}</small></summary>
+      {totalConversationCount > 6 || simulatedConversations.length > 0 ? <input type="search" aria-label="Cerca nelle conversazioni" placeholder="Cerca nelle conversazioni" value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} /> : null}
+      {simulatedHistoryError ? <p className="jarvis-sidecar__error" role="alert" data-testid="sim-history-error">{simulatedHistoryError}</p> : null}
+      {shownThreads.length > 0 ? (
+        <ul>
+          {shownThreads.map((thread) => <li key={thread.id}><button type="button" aria-current={thread.id === selectedThreadId ? "true" : undefined} disabled={submitting} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); selectThread(thread.id); }}><span>{thread.title || "Senza titolo"}</span><small>{relativeTime(thread.last_activity_at)}</small></button></li>)}
+        </ul>
+      ) : null}
+      {shownSimulated.length > 0 ? (
+        <section className="jarvis-sim-history" aria-label="Simulazioni (sola lettura)">
+          <h3 className="jarvis-sim-history__heading" data-testid="sim-history-heading">Simulazioni (sola lettura)</h3>
+          <ul>
+            {shownSimulated.map((sim) => <li key={`sim-${sim.id}`}><button type="button" aria-current={sim.id === selectedSimulatedId ? "true" : undefined} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); selectSimulatedConversation(sim.id); }}><span>{sim.title || "Senza titolo"}<span className="jarvis-sim-badge">Simulazione</span>{!sim.workspace_id ? <span className="jarvis-sim-badge jarvis-sim-badge--global">Globale</span> : null}</span><small>{relativeTime(sim.updated_at)}</small></button></li>)}
+          </ul>
+        </section>
+      ) : null}
+      {!shownThreads.length && !shownSimulated.length && !simulatedHistoryError ? <p className="jarvis-sidecar__hint">Nessuna conversazione trovata</p> : null}
     </details> : null}
 
-    <ResearchJobsControls workspaceId={workspaceId} threadId={selectedThreadId} initialQuestion={prompt} />
+    {!selectedSimulatedId ? <ResearchJobsControls workspaceId={workspaceId} threadId={selectedThreadId} initialQuestion={prompt} /> : null}
     </div>
 
     <ol className="jarvis-sidecar__transcript" aria-label="Conversazione con Jarvis" aria-live="polite" ref={openTranscript} onScroll={(event) => { const list = event.currentTarget; followTranscript.current = list.scrollHeight - list.scrollTop - list.clientHeight < 80; }}>
-      {!workspaceId ? <li className="jarvis-sidecar__welcome">Scegli un progetto per parlare con Jarvis.</li>
-        : !detail && !showOptimistic ? <li className="jarvis-sidecar__welcome">{loadingThreads ? "Carico le conversazioni…" : "Chiedi qualcosa su questo progetto."}</li> : null}
-      {detail?.interactions.flatMap(renderInteraction)}
-      {showOptimistic && inFlight ? [
-        <li className="jarvis-turn jarvis-turn--user" key="in-flight-user"><div className="jarvis-bubble jarvis-bubble--user"><p>{inFlight.prompt}</p></div></li>,
-        <li className="jarvis-turn" key="in-flight">
-          <div className="jarvis-bubble jarvis-bubble--jarvis is-working">
-            <div className="jarvis-bubble__meta"><span className="jarvis-bubble__author">{optimisticAuthor}</span><span>sta lavorando…</span></div>
-            <RunningAnswer activity={workingLabel(inFlight.startedAt, inFlight.routeClass)} seconds={(now - inFlight.startedAt) / 1000} live={live} />
-            {hermesCold ? <p className="jarvis-bubble__notice">Il primo messaggio avvia l'agente; poi risponde prima.</p> : null}
-          </div>
-        </li>
-      ] : null}
+      {selectedSimulatedId ? (
+        <>
+          <li className="jarvis-sim-banner" role="note" data-testid="sim-readonly-banner">
+            <strong>Conversazione simulata dal supervisor — sola lettura. Non entra in memoria né nelle decisioni.</strong>
+            {simulatedDetail ? (
+              <span className="jarvis-sim-banner__meta">
+                {[
+                  simulatedDetail.subject,
+                  simulatedDetail.branch_ref ? `branch: ${simulatedDetail.branch_ref}` : null,
+                  simulatedDetail.model_id ? `modello: ${simulatedDetail.model_id}` : null,
+                  simulatedDetail.simulator_model ? `simulatore: ${simulatedDetail.simulator_model}` : null,
+                  simulatedDetail.status ? `stato: ${simulatedDetail.status}` : null,
+                  simulatedDetail.workspace_id ? `workspace: ${simulatedDetail.workspace_id}` : "globale",
+                ].filter(Boolean).join(" · ")}
+              </span>
+            ) : null}
+          </li>
+          {simulatedLoading || !simulatedDetail ? (
+            <li className="jarvis-sidecar__welcome">{simulatedLoading ? "Carico la simulazione…" : "Simulazione non disponibile."}</li>
+          ) : (
+            <>
+              {simulatedDetail.turns.map(renderSimulatedTurn)}
+              <li className="jarvis-turn">
+                {renderSimulatedFeedbackBox(null, "Giudizio del manutentore")}
+              </li>
+            </>
+          )}
+        </>
+      ) : (
+        <>
+          {!workspaceId ? <li className="jarvis-sidecar__welcome">Scegli un progetto per parlare con Jarvis.</li>
+            : !detail && !showOptimistic ? <li className="jarvis-sidecar__welcome">{loadingThreads ? "Carico le conversazioni…" : "Chiedi qualcosa su questo progetto."}</li> : null}
+          {detail?.interactions.flatMap(renderInteraction)}
+          {showOptimistic && inFlight ? [
+            <li className="jarvis-turn jarvis-turn--user" key="in-flight-user"><div className="jarvis-bubble jarvis-bubble--user"><p>{inFlight.prompt}</p></div></li>,
+            <li className="jarvis-turn" key="in-flight">
+              <div className="jarvis-bubble jarvis-bubble--jarvis is-working">
+                <div className="jarvis-bubble__meta"><span className="jarvis-bubble__author">{optimisticAuthor}</span><span>sta lavorando…</span></div>
+                <RunningAnswer activity={workingLabel(inFlight.startedAt, inFlight.routeClass)} seconds={(now - inFlight.startedAt) / 1000} live={live} />
+                {hermesCold ? <p className="jarvis-bubble__notice">Il primo messaggio avvia l'agente; poi risponde prima.</p> : null}
+              </div>
+            </li>
+          ] : null}
+        </>
+      )}
     </ol>
 
-    {pinnedContent}
-    {error && !relaySource && !cloudSource ? <p className="jarvis-sidecar__error" role="alert">{error}</p> : null}
-    {error && (relaySource || cloudSource) && (relayDraft || cloudDraft) ? <p className="jarvis-sidecar__error" role="alert">{error}</p> : null}
-    {basisDiscussionBlocked && <p className="jarvis-sidecar__error" role="status">Project Basis discussion is unavailable under the current sensitivity controls. Prepare a written proposal above, or clear selected context to ask a general question.</p>}
+    {!selectedSimulatedId ? <>{pinnedContent}</> : null}
+    {selectedSimulatedId && simulatedError ? <p className="jarvis-sidecar__error" role="alert">{simulatedError}</p> : null}
+    {!selectedSimulatedId && error && !relaySource && !cloudSource ? <p className="jarvis-sidecar__error" role="alert">{error}</p> : null}
+    {!selectedSimulatedId && error && (relaySource || cloudSource) && (relayDraft || cloudDraft) ? <p className="jarvis-sidecar__error" role="alert">{error}</p> : null}
+    {!selectedSimulatedId && basisDiscussionBlocked && <p className="jarvis-sidecar__error" role="status">Project Basis discussion is unavailable under the current sensitivity controls. Prepare a written proposal above, or clear selected context to ask a general question.</p>}
 
-    <form onSubmit={(event) => void submit(event)} className="jarvis-sidecar__composer">
+    {!selectedSimulatedId ? <form onSubmit={(event) => void submit(event)} className="jarvis-sidecar__composer">
       {composerTarget === "jarvis" ? <JarvisSees items={seen}>
         <div className="jarvis-sidecar__context-body">
           {contextualContent ? <section className={stageContextClassName} aria-label="Current stage context">{contextualContent}</section> : null}
@@ -1815,6 +2110,6 @@ export function useJarvisSidecar(
         />
         {sendDisabledReason && !effectiveRouteAvailable && composerTarget === "jarvis" ? <small className="jarvis-sidecar__hint">{roleUnavailableReason ?? sendDisabledReason}</small> : null}
       </div>
-    </form>
+    </form> : null}
   </div>;
 }

@@ -67,7 +67,10 @@ LEGACY_CREATE_ONLY_COLUMNS: dict[tuple[str, str], str] = {}
 # are new CREATE IF NOT EXISTS tables (migration 0050).
 # Reviewed for spec 509: design_component_generic_cfd_postprocess_setups (migration 0051) and
 # design_component_generic_cfd_postprocess_undo (migration 0052) are new CREATE IF NOT EXISTS tables.
-BASE_CREATE_ONLY_SHA256 = "960e03442d6f78ced4476fc6eb4819b4dee56af277c10fba02f34bcb0c89150d"
+# Reviewed for simulated conversations (migration 0053): simulated_conversations,
+# simulated_conversation_turns, and simulated_conversation_feedback (with turn_id FK bound to
+# (id, conversation_id, turn_index) and workspace_id FK to workspaces) are new CREATE IF NOT EXISTS tables.
+BASE_CREATE_ONLY_SHA256 = "8f860dc9684043dcdb028b48168cbd35184abd8beffb6fe1fa4b74b148baf869"
 
 # KNOWN DRIFT (spec 028, recorded not fixed): columns added by a migration
 # statement but absent from their owner's CREATE TABLE. A fresh database only has

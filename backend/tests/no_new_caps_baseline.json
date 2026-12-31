@@ -284,7 +284,7 @@
  "frontend/src/components/ai/WorkspaceActionCards.tsx": 2,
  "frontend/src/components/ai/chatAttachments.tsx": 3,
  "frontend/src/components/ai/chatPresentation.ts": 3,
- "frontend/src/components/ai/useJarvisSidecar.tsx": 5,
+ "frontend/src/components/ai/useJarvisSidecar.tsx": 4,
  "frontend/src/components/analytics/AnalyticsDockContent.tsx": 1,
  "frontend/src/components/analytics/analyticsState.ts": 10,
  "frontend/src/components/analytics/variantComparisonNavigation.ts": 1,
