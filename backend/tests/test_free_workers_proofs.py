@@ -270,7 +270,8 @@ def test_a_day_allowance_pool_spent_without_a_reset_comes_back_at_the_next_pacif
     assert wr.bridge_info("temp-a", datetime.now(UTC) + timedelta(days=2)) is None  # the reset clears it
 
 
-def test_review_without_a_timeout_still_has_an_idle_timeout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_review_has_no_time_limit_but_finds_a_dead_peer_by_keepalive_and_refuses_redirects(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("TEMP_POOLS_FILE", str(_pools_file(tmp_path, "gemini_free")))
     worker = _load_worker()
     seen: list[Any] = []
@@ -280,9 +281,24 @@ def test_review_without_a_timeout_still_has_an_idle_timeout(monkeypatch: pytest.
             seen.append(timeout)
             raise OSError("dead socket")
 
-    monkeypatch.setattr(worker.urllib_request_holder if hasattr(worker, "urllib_request_holder") else __import__("urllib.request").request,
-                        "build_opener", lambda *a, **k: Opener())
+    real_opener = wr.keepalive_opener
+    monkeypatch.setattr(wr, "keepalive_opener", lambda: Opener())
+    monkeypatch.setattr(worker, "_routing", lambda: wr)
     task = tmp_path / "t.md"
     task.write_text("x", encoding="utf-8")
     worker.execute_review(worker.argparse.Namespace(pool="a", task_file=str(task), timeout=None, evidence_dir=str(tmp_path / "ev")))
-    assert seen == [worker.REVIEW_IDLE_SECONDS]
+    assert seen == [None]  # no limit on how long a model may think
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    try:
+        connection = wr._KeepAliveHTTPSConnection("127.0.0.1", server.getsockname()[1])
+        monkeypatch.setattr(wr.http.client.HTTPSConnection, "connect",
+                            lambda self: setattr(self, "sock", socket.create_connection(server.getsockname())))
+        connection.connect()
+        assert connection.sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE) == 1
+        assert connection.sock.gettimeout() is None  # and no read limit
+    finally:
+        server.close()
+    handlers = [type(h).__name__ for h in real_opener().handlers]
+    assert "_NoRedirect" in handlers and "_KeepAliveHTTPSHandler" in handlers

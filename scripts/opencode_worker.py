@@ -846,7 +846,10 @@ def execute_run(args: argparse.Namespace,
     return path, result
 
 
-REVIEW_IDLE_SECONDS = 120.0  # a dead socket is dropped after this long without a byte; a slow answer is not cut
+def _routing() -> Any:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import worker_routing
+    return worker_routing
 
 
 def execute_review(args: argparse.Namespace, post: Callable[..., tuple[int, Any]] | None = None) -> tuple[Path, dict[str, Any]]:
@@ -875,8 +878,8 @@ def execute_review(args: argparse.Namespace, post: Callable[..., tuple[int, Any]
         else:
             request = urllib.request.Request(f"{base_url.rstrip('/')}/chat/completions", data=json.dumps(payload).encode("utf-8"),
                                              headers=headers, method="POST")
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(request, timeout=args.timeout or REVIEW_IDLE_SECONDS) as response:  # socket idle time, not total
+            opener = _routing().keepalive_opener()  # no redirect; a dead peer is found by keepalive, a slow answer is never cut
+            with opener.open(request, timeout=args.timeout) as response:  # timeout only when the caller asks for one
                 code, body = response.status, json.loads(response.read().decode("utf-8"))
         answer = ((body.get("choices") or [{}])[0].get("message") or {}).get("content") if isinstance(body, dict) else None
         if code == 200 and isinstance(answer, str) and answer.strip():

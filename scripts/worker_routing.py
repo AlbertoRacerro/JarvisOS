@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import http.client
 import importlib.util
 import json
 import logging
@@ -31,6 +32,7 @@ import queue
 import re
 import shlex
 import shutil
+import socket
 import statistics
 import subprocess
 import sys
@@ -502,6 +504,29 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
         raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
+class _KeepAliveHTTPSConnection(http.client.HTTPSConnection):
+    """A connection whose dead peer the kernel finds (TCP keepalive: idle 30 s, probe every 10 s, 3 misses), so a read needs
+    no time limit: a slow answer is never cut, a vanished server is noticed after about a minute."""
+
+    def connect(self) -> None:
+        super().connect()
+        sock = self.sock
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for name, value in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
+            if hasattr(socket, name):
+                sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), value)
+
+
+class _KeepAliveHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req: Any) -> Any:
+        return self.do_open(_KeepAliveHTTPSConnection, req, context=self._context)
+
+
+def keepalive_opener() -> urllib.request.OpenerDirector:
+    """No proxy, no redirect (the bearer key never follows one), dead peers found by keepalive."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(), _KeepAliveHTTPSHandler())
 
 
 def _http_get_json(url: str, headers: dict[str, str], timeout: float) -> Any:
@@ -2691,7 +2716,7 @@ def bare_command(model: Model, exact: str | None = None, resume: str | None = No
         return (f'python3 scripts/copilot_worker.py run --task-file "$TASK_FILE" '
                 f'--worktree "$WORKTREE" --model {model.key}')
     if model.kind == "opencode":
-        pool_name = model.pool[len("temp-"):] if model.pool.startswith("temp-") else model.pool
+        pool_name = model.pool.removeprefix("temp-")
         script = shlex.quote(str(Path(__file__).resolve().with_name("opencode_worker.py")))
         return (f'python3 {script} run --pool {pool_name} '
                 f'--task-file "$TASK_FILE" --worktree "$WORKTREE"')

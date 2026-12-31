@@ -173,7 +173,7 @@ _AA_RECORD = re.compile(
 
 def _http_get_text(url: str, headers: dict[str, str], timeout: float) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "jarvisos-worker-routing/1", **headers})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _routing()._NoRedirect())  # a redirect is refused
     with opener.open(request, timeout=timeout) as response:
         return response.read().decode("utf-8", errors="replace")
 
@@ -201,8 +201,7 @@ def aa_slug(model: str) -> str:
     """The Artificial Analysis release slug a free model id would carry: no vendor, no free suffix, dots as dashes."""
     name = model.rsplit("/", 1)[-1].lower()
     for suffix in (":free", "-free"):
-        if name.endswith(suffix):
-            name = name[: -len(suffix)]
+        name = name.removesuffix(suffix)
     return re.sub(r"[^a-z0-9]+", "-", name).strip("-")
 
 
