@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
+import type { DraftObject } from "../../api/processDraft";
 import { cancelDynamicRun, failureText, getDynamicRun, listDynamicRuns, startDynamicRun } from "./dynamicApi";
-import { isTerminal, linkBadge, runTitle, staleness, type DynRun, type LinkInfo } from "./dynamicLogic";
+import { isTerminal, linkBadge, runTitle, staleness, type DynRun, type LinkInfo, type WarningJump } from "./dynamicLogic";
 import RunResultsView from "./RunResultsView";
 import { Refusal, SimulationNotice } from "./SimulationNotice";
 
@@ -27,11 +28,23 @@ export function useDynamicRuns(workspaceId: string, draftId: string, revision: s
   return { runs, refresh, problem, loaded };
 }
 
-type Props = { workspaceId: string; draftId: string; headSeq: number; scenarios: string[]; runs: DynRun[]; refresh(): Promise<void>; runLinks: Record<string, LinkInfo>; problem: { code: string | null; message: string } | null };
+type Props = {
+  workspaceId: string; draftId: string; headSeq: number; scenarios: string[]; runs: DynRun[]; refresh(): Promise<void>; runLinks: Record<string, LinkInfo>;
+  problem: { code: string | null; message: string } | null; objects: readonly DraftObject[];
+  selectedRunId?: string | null; onSelectRun?: (runId: string) => void;
+  sharedTimeCursor: { runId: string; timeS: number } | null; onTimeCursorChange(runId: string, timeS: number): void;
+  onWarningJump(target: WarningJump, key: string, runId: string): void; selectedWarning: { runId: string; key: string } | null;
+};
 
-export default function RunsPanel({ workspaceId, draftId, headSeq, scenarios, runs, refresh, runLinks, problem: listProblem }: Props) {
+export default function RunsPanel({ workspaceId, draftId, headSeq, scenarios, runs, refresh, runLinks, problem: listProblem, objects,
+  selectedRunId, onSelectRun, sharedTimeCursor, onTimeCursorChange, onWarningJump, selectedWarning }: Props) {
   const [scenarioId, setScenarioId] = useState(scenarios[0] ?? "");
-  const [selected, setSelected] = useState<string | null>(null);
+  const [localSelected, setLocalSelected] = useState<string | null>(null);
+  const selected = selectedRunId !== undefined ? selectedRunId : localSelected;
+  const setSelected = (runId: string) => {
+    if (onSelectRun) onSelectRun(runId);
+    else setLocalSelected(runId);
+  };
   const [problem, setProblem] = useState<{ code: string | null; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => { setScenarioId((current) => (scenarios.includes(current) ? current : scenarios[0] ?? "")); }, [scenarios]);
@@ -64,6 +77,8 @@ export default function RunsPanel({ workspaceId, draftId, headSeq, scenarios, ru
           {state.state === "stale" && isTerminal(run.status) ? <button type="button" disabled={busy} aria-label={`Re-run scenario ${run.scenario_id}`} onClick={() => void start(run.scenario_id)}>Re-run</button> : null}
         </span></li>;
     })}</ul> : <p>No dynamic run exists for this draft yet.</p>}
-    {chosen ? <RunResultsView workspaceId={workspaceId} draftId={draftId} run={chosen} headSeq={headSeq} link={runLinks[chosen.job_id] ?? null} onRerun={() => void start(chosen.scenario_id)} /> : null}
+    {chosen ? <RunResultsView workspaceId={workspaceId} draftId={draftId} run={chosen} headSeq={headSeq} link={runLinks[chosen.job_id] ?? null}
+      onRerun={() => void start(chosen.scenario_id)} objects={objects} sharedTimeCursor={sharedTimeCursor} onTimeCursorChange={onTimeCursorChange}
+      onWarningJump={onWarningJump} selectedWarningKey={selectedWarning?.key ?? null} selectedWarningRunId={selectedWarning?.runId ?? null} /> : null}
   </div>;
 }

@@ -35,8 +35,13 @@
 .dyn-timeline-row button { text-align: left; width: 100%; }
 .dyn-action { border: 1px solid var(--color-border-default); border-radius: 5px; padding: 10px; }
 .dyn-table-scroll { max-width: 100%; overflow-x: auto; }
+.dyn-kpi-goal { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; font-weight: 400; font-size: .85em; }
+.dyn-kpi-delta--better { color: var(--color-status-success-text); }
+.dyn-kpi-delta--worse { color: var(--color-status-danger-text); }
 .dyn-table, .dyn-table-scroll table { border-collapse: collapse; width: 100%; }
 .dyn-table th, .dyn-table td, .dyn-table-scroll th, .dyn-table-scroll td { border: 1px solid var(--color-border-default); padding: 5px 8px; text-align: left; }
+.dyn-warning-jump { width: 100%; white-space: normal; text-align: left; }
+.dyn-warning-jump[aria-pressed="true"], .dyn-results tr[data-selected="true"] td { outline: 2px solid var(--color-accent-primary); outline-offset: -2px; background: var(--color-bg-subtle); }
 .dyn-plot { min-height: 220px; }
 .dyn-charts, .dyn-chart { min-width: 0; }
 .dyn-chart { margin: 8px 0 18px; }
