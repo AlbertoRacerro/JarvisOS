@@ -797,8 +797,13 @@ def finish_start(args: argparse.Namespace, port: int, url: str, started: float) 
 
 
 def windows_command(_: argparse.Namespace) -> int:
-    """Print, for the desktop icon, the wsl.exe arguments that hold the backend and the page to open."""
+    """Print, for the desktop icon, the wsl.exe arguments that hold the backend."""
     print(backend_wsl_arguments())
+    return 0
+
+
+def page(_: argparse.Namespace) -> int:
+    """Print the address the desktop icon opens."""
     print(f"http://127.0.0.1:{port_of(load_config())}/")
     return 0
 
@@ -846,12 +851,19 @@ def setup(args: argparse.Namespace) -> int:
 def windows_desktop_shortcut_script(repo: Path, distro: str, icon: str | None) -> str:
     launcher = f"{repo}/scripts/jarvisos_launcher.py"
     wsl = "\"$env:WINDIR\\System32\\wsl.exe\""
+    if re.search(r"[^A-Za-z0-9._/-]", launcher):
+        raise LaunchError("The desktop icon needs a checkout path of plain letters, digits, '.', '_', '-' and '/'.")
     base = f"-d {distro} --cd {repo} -- /usr/bin/python3 {launcher}"
-    begin = f"& $w {base} start --pause-on-error --from-windows"
-    # Runs on Windows: it starts the backend holder and opens the page itself.
-    opening = (f"$w=$env:WINDIR+'\\System32\\wsl.exe'; {begin}; $r=$LASTEXITCODE; $c=@(& $w {base} windows-command); "
-               f"if($r -eq {WINDOWS_STARTS_BACKEND}){{Start-Process -WindowStyle Hidden $w $c[0]; "
-               f"{begin} --backend-started; $r=$LASTEXITCODE}}; if($r -eq 0){{Start-Process $c[1]; Start-Sleep 4}}")
+    words = ",".join(f"'{word}'" for word in base.split())
+    # Runs on Windows: it starts the backend holder and opens the page itself. The mutex makes a second click wait
+    # for the first one to finish starting; an abandoned one (window closed) is taken over.
+    opening = ("$w=$env:WINDIR+'\\System32\\wsl.exe'; $b=" + words + "; $m=New-Object Threading.Mutex $false,'JarvisOS-start'; "
+               "try{if(!$m.WaitOne(0)){'Another JarvisOS launch is in progress; waiting for it.'; [void]$m.WaitOne()}}catch{}; "
+               "& $w @b start --from-windows; $r=$LASTEXITCODE; "
+               f"if($r -eq {WINDOWS_STARTS_BACKEND}){{$c=& $w @b windows-command; $r=$LASTEXITCODE; if($r){{$c}}else{{"
+               "Start-Process -WindowStyle Hidden $w $c; & $w @b start --from-windows --backend-started; $r=$LASTEXITCODE}}; "
+               "$m.ReleaseMutex(); "  # before waiting for a key: an error left on screen must not hold the next click
+               "if($r){Read-Host 'Press Enter to close'}else{Start-Process (& $w @b page); Start-Sleep 4}")
     powershell = "\"$env:WINDIR\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\""
 
     def link(name: str, target: str, arguments: str, description: str) -> str:
@@ -904,12 +916,13 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--from-pid", type=int)
     sub.add_parser("serve")
     sub.add_parser("windows-command")
+    sub.add_parser("page")
     args = parser.parse_args(argv)
     if args.command == "serve":
         serve()
         return 0
     handlers = {"start": start, "stop": stop, "status": status, "setup": setup, "install-shortcut": install_shortcut,
-                "windows-command": windows_command}
+                "windows-command": windows_command, "page": page}
     try:
         code = handlers[args.command](args)
         if args.command == "start" and args.pause_on_error and not args.from_windows:

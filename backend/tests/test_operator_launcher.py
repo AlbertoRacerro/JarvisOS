@@ -267,3 +267,11 @@ def test_the_icon_starts_the_backend_and_opens_the_page_from_windows():
     icon = script.split("JarvisOS.lnk")[1]
     assert "powershell.exe" in icon and "windows-command" in icon and "--backend-started" in icon
     assert f"-eq {launcher.WINDOWS_STARTS_BACKEND}" in icon
+    assert "Threading.Mutex" in icon  # two clicks: the second waits, it does not start a second server
+    assert icon.index("if($r){$c}") < icon.index("Start-Process")  # an error is shown, never run as arguments
+    assert icon.index("ReleaseMutex") < icon.index("Read-Host")  # an error left on screen does not hold the next click
+
+
+def test_the_icon_refuses_a_path_that_powershell_would_read_as_code():
+    with pytest.raises(launcher.LaunchError, match="plain letters"):
+        launcher.windows_desktop_shortcut_script(Path("/home/u/a;b"), "Ubuntu", None)
