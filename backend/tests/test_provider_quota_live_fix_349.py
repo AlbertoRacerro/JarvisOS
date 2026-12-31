@@ -442,7 +442,7 @@ def test_free_model_omitted_when_proof_is_stale_or_missing(
     key_file = tmp_path / "key.txt"
     key_file.write_text("secret-token", encoding="utf-8")
     now_str = NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
-    stale_str = (NOW - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stale_str = (NOW - timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     # Pool 1: stale proof (2 hours old)
     pool_stale = {
@@ -618,14 +618,15 @@ def test_free_model_omitted_when_below_index_or_coding_threshold(
     pools_file, _ = _setup_free_pools_fixture(tmp_path, [pool_low_index, pool_low_coding, pool_missing_coding], lists_doc)
     monkeypatch.setenv("TEMP_POOLS_FILE", str(pools_file))
 
-    # All three omitted from quota panel
-    assert pq.read_free_models(tmp_path, now=NOW) == []
+    # Only the pool below the index is omitted from the quota panel
+    assert [m["id"] for m in pq.read_free_models(tmp_path, now=NOW)] == ["low-coding-pool", "missing-coding-pool"]
 
     # Worker router excludes each with exact reason
     entries = wr.load_temp_pools(pools_file)
     assert wr.temp_pool_read(entries[0], now=NOW).reason == "below_index"
-    assert wr.temp_pool_read(entries[1], now=NOW).reason == "below_coding_index"
-    assert wr.temp_pool_read(entries[2], now=NOW).reason == "unindexed"
+    # the coding index is no longer a bar: admission is the Intelligence Index alone
+    assert wr.temp_pool_read(entries[1], now=NOW).free == 1.0
+    assert wr.temp_pool_read(entries[2], now=NOW).free == 1.0
 
 
 def test_codex_stderr_auth_error_returns_auth_required(
@@ -699,15 +700,17 @@ def test_missing_coding_scores_fails_closed_in_panel_and_router(
     lists_file.write_text(json.dumps(lists_doc), encoding="utf-8")
     monkeypatch.setenv("TEMP_POOLS_FILE", str(pools_file))
 
-    # read_free_models must fail closed and return empty
-    assert pq.read_free_models(tmp_path, now=NOW) == []
-
-    # temp_pool_read must fail closed with reason "no_reference"
+    # coding scores are no longer needed: the pool with the index above the reference is admitted
+    assert len(pq.read_free_models(tmp_path, now=NOW)) == 1
     entries = wr.load_temp_pools(pools_file)
-    assert len(entries) == 1
-    p = wr.temp_pool_read(entries[0], now=NOW)
-    assert p.free is None
-    assert p.reason == "no_reference"
+    assert wr.temp_pool_read(entries[0], now=NOW).free == 1.0
+
+    # but a missing reference score still fails closed in the panel and the router
+    pools_data.pop("scores")
+    pools_file.write_text(json.dumps(pools_data), encoding="utf-8")
+    assert pq.read_free_models(tmp_path, now=NOW) == []
+    p = wr.temp_pool_read(wr.load_temp_pools(pools_file)[0], now=NOW)
+    assert p.free is None and p.reason == "no_reference"
 
 
 def test_free_model_proof_precedence_and_temp_prefix(
@@ -1051,7 +1054,7 @@ def test_live_status_alone_rejected_cached_fresh_200_accepted_and_errors_rejecte
     key_file = tmp_path / "key.txt"
     key_file.write_text("secret-token", encoding="utf-8")
     now_str = NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
-    stale_str = (NOW - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stale_str = (NOW - timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def make_pool(name: str, model_id: str, **kwargs: Any) -> dict[str, Any]:
         return {
@@ -1188,8 +1191,7 @@ def test_bounded_probe_producer_behavior_on_refresh(
     assert call["payload"] == {
         "model": "model/probed:free",
         "messages": [{"role": "user", "content": "Reply with OK."}],
-        "max_tokens": 8,
-    }
+    }  # no max_tokens: a cap on the answer is a cap (first rule)
 
     # Lists cache contains probe
     cache = json.loads((tmp_path / "temp-pool-lists.json").read_text(encoding="utf-8"))

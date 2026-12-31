@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 from shutil import which
+from typing import Any
 
 import pytest
 
@@ -185,7 +186,8 @@ def test_v2_permissions_allow_only_worker_file_tools(tmp_path: Path) -> None:
         {"action": "edit", "resource": path, "effect": "deny"}
         for path in ("opencode.json", "opencode.jsonc", ".opencode/*")
     )]
-    assert probe["agents"]["jarvis_probe"]["permissions"] == []
+    # read is required: with every action denied the free gateway refuses the request (measured 2026-12-30)
+    assert probe["agents"]["jarvis_probe"]["permissions"] == [{"action": "read", "resource": "*", "effect": "allow"}]
 
 
 @pytest.mark.parametrize("name", ["opencode.json", "opencode.jsonc", ".opencode"])
@@ -503,74 +505,115 @@ def test_execute_run_retries_on_429_and_succeeds_on_second_attempt(
     assert result_disk["retry_after_seconds"] == 12.0
 
 
-def test_execute_run_exhausts_retries_or_timeout_budget_as_throttled(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, temp_pool: tuple[Path, Path],
-        linked_worktree: Path, no_sandbox: list[tuple[str, Path, Path]]) -> None:
+# Replies copied from real calls on 2026-12-30. The per-minute Gemini reply keeps the real structure with only the
+# per-minute quota ids and a 20 s delay (the real one named a per-day id as well).
+GEMINI_SPENT_DAY = (
+    '{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.",'
+    '"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":['
+    '{"quotaMetric":"generativelanguage.googleapis.com/generate_content_free_tier_requests",'
+    '"quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier","quotaDimensions":{"model":"gemini-4-neon"}},'
+    '{"quotaMetric":"generativelanguage.googleapis.com/generate_content_free_tier_requests",'
+    '"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaDimensions":{"model":"gemini-4-neon"}}]},'
+    '{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"39786s"}]}}')
+GEMINI_PER_MINUTE = GEMINI_SPENT_DAY.replace("PerDayPerProjectPerModel", "PerMinutePerProjectPerModel").replace(
+    "39786s", "20s")
+ZEN_SPENT = ('{"type":"error","timestamp":1798654300194,"sessionID":"ses_x","error":{"type":"provider.quota",'
+             '"message":"Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to '
+             'OpenCode Go to keep going","status":429}}')
+
+
+def _scripted_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, linked_worktree: Path,
+                  replies: list[tuple[int, str, str]], timeout: int | None = None) -> tuple[dict[str, Any], list[float], list[str]]:
+    """Run execute_run against a fake OpenCode that answers `replies` in turn; return result, sleeps, printed lines."""
     fake_bin = tmp_path / "opencode"
     fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     fake_bin.chmod(0o755)
     monkeypatch.setenv("JARVISOS_OPENCODE_BIN", str(fake_bin))
-
+    marked: list[Any] = []
+    monkeypatch.setattr(ow, "_mark_exhausted", lambda pool, seconds, per_day=None: marked.append((pool, seconds, per_day)))
     slept: list[float] = []
-    monkeypatch.setattr(ow.time, "sleep", lambda seconds: slept.append(seconds))
-
-    popen_calls = 0
+    queue = list(replies)
     real_popen = subprocess.Popen
-    stderr_payload = "HTTP 429 Too Many Requests\nRetry-After: 500\n"
 
-    class Always429Popen:
+    class Scripted:
         def __init__(self, cmd: list[str], *args: object, **kwargs: object) -> None:
-            nonlocal popen_calls
-            popen_calls += 1
-            self.returncode = 1
+            self.returncode, self._out, self._err = queue.pop(0)
             self.pid = 99999
 
         def communicate(self, timeout: float | None = None) -> tuple[str, str]:
-            return "", stderr_payload
-
-        def __enter__(self) -> Always429Popen:
-            return self
-
-        def __exit__(self, *exc: object) -> None:
-            pass
+            return self._out, self._err
 
     def popen_factory(cmd: list[str], *args: object, **kwargs: object) -> object:
-        if isinstance(cmd, list) and cmd and cmd[0] == "git":
-            return real_popen(cmd, *args, **kwargs)
-        return Always429Popen(cmd, *args, **kwargs)
+        return real_popen(cmd, *args, **kwargs) if cmd and cmd[0] == "git" else Scripted(cmd, *args, **kwargs)
 
     monkeypatch.setattr(ow.subprocess, "Popen", popen_factory)
-
     task = tmp_path / "task.md"
-    task.write_text("Always 429.", encoding="utf-8")
+    task.write_text("Scripted.", encoding="utf-8")
+    result = ow.execute_run(ow.argparse.Namespace(pool="testpool", task_file=str(task), worktree=str(linked_worktree),
+                                                 timeout=timeout, evidence_dir=str(tmp_path / "evidence")),
+                            sleep=slept.append)[1]
+    result["marked"] = marked
+    return result, slept, queue
 
-    # 1. Exhaust MAX_THROTTLE_RETRIES (with retry_after clamped to MAX_RETRY_AFTER_SECONDS = 120.0)
-    evidence_exhausted = tmp_path / "evidence-exhausted"
-    args_exhausted = ow.argparse.Namespace(pool="testpool", task_file=str(task), worktree=str(linked_worktree),
-                                           timeout=600, evidence_dir=str(evidence_exhausted))
-    _, res_exhausted = ow.execute_run(args_exhausted)
-    assert res_exhausted["status"] == "throttled"
-    assert res_exhausted["reason"] == "rate_limited_429"
-    assert res_exhausted["throttle_retries"] == ow.MAX_THROTTLE_RETRIES
-    assert res_exhausted["retry_after_seconds"] == ow.MAX_RETRY_AFTER_SECONDS
-    assert popen_calls == ow.MAX_THROTTLE_RETRIES + 1
-    assert slept == [ow.MAX_RETRY_AFTER_SECONDS] * ow.MAX_THROTTLE_RETRIES
-    assert ow.cmd_run(args_exhausted) == 2
 
-    # 2. Insufficient remaining timeout budget (timeout=20 <= delay(15) + 10)
-    slept.clear()
-    popen_calls = 0
-    stderr_payload = "HTTP 429 Too Many Requests\n"
-    evidence_short = tmp_path / "evidence-short"
-    args_short = ow.argparse.Namespace(pool="testpool", task_file=str(task), worktree=str(linked_worktree),
-                                       timeout=20, evidence_dir=str(evidence_short))
-    _, res_short = ow.execute_run(args_short)
-    assert res_short["status"] == "throttled"
-    assert res_short["reason"] == "rate_limited_429"
-    assert res_short["throttle_retries"] == 0
-    assert res_short["retry_after_seconds"] == ow.DEFAULT_RETRY_AFTER_SECONDS
-    assert popen_calls == 1
-    assert slept == []
+def test_gemini_spent_day_stops_and_records_the_reset(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                      temp_pool: tuple[Path, Path], linked_worktree: Path,
+                                                      no_sandbox: list[tuple[str, Path, Path]]) -> None:
+    result, slept, _ = _scripted_run(monkeypatch, tmp_path, linked_worktree, [(1, "", GEMINI_SPENT_DAY)])
+    assert (result["status"], result["reason"]) == ("throttled", "quota_exhausted")
+    assert slept == [] and result["marked"] == [("testpool", 39786.0, None)]
+
+
+def test_zen_spent_allowance_stops_without_a_reset(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                   temp_pool: tuple[Path, Path], linked_worktree: Path,
+                                                   no_sandbox: list[tuple[str, Path, Path]]) -> None:
+    result, slept, _ = _scripted_run(monkeypatch, tmp_path, linked_worktree, [(1, ZEN_SPENT, "")])
+    assert result["reason"] == "quota_exhausted" and slept == [] and result["marked"] == [("testpool", None, None)]
+
+
+def test_gemini_per_minute_limit_waits_the_providers_delay_then_goes_on(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, temp_pool: tuple[Path, Path], linked_worktree: Path,
+        no_sandbox: list[tuple[str, Path, Path]], capsys: pytest.CaptureFixture[str]) -> None:
+    result, slept, queue = _scripted_run(monkeypatch, tmp_path, linked_worktree,
+                                         [(1, "", GEMINI_PER_MINUTE), (0, "", "")])
+    assert result["status"] == "succeeded" and slept == [20.0] and queue == []
+    assert result["throttle_retries"] == 1 and result["retry_after_seconds"] == 20.0
+    assert "waiting 20s" in capsys.readouterr().out  # the job log shows the wait
+
+
+def test_a_long_retry_after_is_waited_whole_with_heartbeats(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, temp_pool: tuple[Path, Path], linked_worktree: Path,
+        no_sandbox: list[tuple[str, Path, Path]], capsys: pytest.CaptureFixture[str]) -> None:
+    result, slept, _ = _scripted_run(monkeypatch, tmp_path, linked_worktree,
+                                     [(1, "", "HTTP 429 Too Many Requests\nRetry-After: 500\n"), (0, "", "")])
+    assert result["status"] == "succeeded" and sum(slept) == 500.0 and max(slept) == ow.WAIT_HEARTBEAT_SECONDS
+    assert capsys.readouterr().out.count("still waiting") == len(slept) - 1
+
+
+def test_the_same_failure_twice_without_a_step_in_between_ends_the_run(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, temp_pool: tuple[Path, Path], linked_worktree: Path,
+        no_sandbox: list[tuple[str, Path, Path]]) -> None:
+    result, slept, queue = _scripted_run(monkeypatch, tmp_path, linked_worktree,
+                                         [(1, "", "HTTP 429 Too Many Requests\n")] * 3)
+    assert (result["status"], result["reason"]) == ("throttled", "same_failure_repeating")
+    assert slept == [ow.DEFAULT_RETRY_AFTER_SECONDS] and len(queue) == 1  # one wait, then the repeat ended it
+
+
+def test_a_step_in_between_is_progress_and_the_loop_goes_on(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, temp_pool: tuple[Path, Path], linked_worktree: Path,
+        no_sandbox: list[tuple[str, Path, Path]]) -> None:
+    step = '{"type":"step_start","timestamp":1}\n{"type":"step_finish","timestamp":2}\n'
+    failure = (1, step, "HTTP 429 Too Many Requests\nRetry-After: 5\n")
+    result, slept, _ = _scripted_run(monkeypatch, tmp_path, linked_worktree, [failure, failure, (0, "", "")])
+    assert result["status"] == "succeeded" and slept == [5.0, 5.0]
+
+
+def test_not_enough_timeout_left_for_the_wait_ends_as_throttled(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, temp_pool: tuple[Path, Path], linked_worktree: Path,
+        no_sandbox: list[tuple[str, Path, Path]]) -> None:
+    result, slept, _ = _scripted_run(monkeypatch, tmp_path, linked_worktree,
+                                     [(1, "", "HTTP 429 Too Many Requests\n")], timeout=20)
+    assert (result["status"], result["reason"]) == ("throttled", "rate_limited_429") and slept == []
 
 
 def test_execute_smoke_does_not_penalize_bridge_or_model_on_throttled(
@@ -609,3 +652,27 @@ def test_execute_smoke_does_not_penalize_bridge_or_model_on_throttled(
     assert all(item["throttled"] is True and item["run_status"] == "throttled" for item in smoke_doc["outcomes"])
 
 
+
+
+def test_opencode_is_found_under_the_nvm_node_a_service_does_not_have_on_its_path(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The cause of `unavailable (error)`: the supervisor's PATH has no nvm, so the probe never found OpenCode."""
+    binary = tmp_path / ".nvm" / "versions" / "node" / "v24.0.0" / "bin" / "opencode"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    binary.chmod(0o755)
+    monkeypatch.setattr(ow.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("JARVISOS_OPENCODE_BIN", raising=False)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    assert ow.opencode_binary() == str(binary.resolve())
+
+
+def test_gemini_goes_through_its_own_provider_package(tmp_path: Path) -> None:
+    """The openai-compatible package sends store:false, which Gemini rejects with HTTP 400."""
+    config = json.loads(ow.build_config(tmp_path, "g", "Gemini", "https://example.invalid/v1beta/openai", "m",
+                                        free_list="gemini_free").read_text())
+    entry = config["provider"]["g"]
+    assert entry["npm"] == "@ai-sdk/google"
+    assert entry["options"]["baseURL"] == "https://example.invalid/v1beta"
+    other = json.loads(ow.build_config(tmp_path / "o", "o", "P", "https://example.invalid/v1", "m").read_text())
+    assert other["provider"]["o"]["npm"] == "@ai-sdk/openai-compatible"

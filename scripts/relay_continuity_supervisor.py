@@ -31,6 +31,7 @@ if "relay_continuity_common" not in sys.modules:
     sys.modules["relay_continuity_common"] = _MOD
     _SPEC.loader.exec_module(_MOD)
 from relay_continuity_common import (  # noqa: E402
+    AGENT_POOL,
     AGENTS,
     CATALOG_DETAIL,
     CI_POLL_INTERVAL_SECONDS,
@@ -694,8 +695,8 @@ RENEWAL_WAIT_POLL_INTERVAL_SECONDS = 60.0
 
 def renewal_check(root: Path, host: Host, *, safe: bool, on_auth_failed: Callable[[int], None] | None = None) -> str | None:
     """Called only while supervisor.lock is held and no turn may start."""
-    if not safe:
-        return None
+    if not safe or worker_routing.load_exclusions(host.now()).get("claude") is not None:
+        return None  # the renewal spends a Claude turn: not while the maintainer keeps that provider out (the serve loop calls this directly)
     if not _RENEWAL_LOCK.acquire(blocking=False):
         return None
     try:
@@ -851,8 +852,8 @@ class Supervisor:
 
     def _maybe_renewal_check(self, *, at_turn_boundary: bool = False) -> str | None:
         """Run a bounded Claude renewal check only at safe idle/waiting/turn boundaries."""
-        if not self.allow_renewal:
-            return None
+        if not self.allow_renewal or self.excluded_until("claude") is not None:
+            return None  # the renewal spends a Claude turn; an excluded provider is not touched
         if self.stop_requested():
             return None
         if self.state.get("pending") is not None:
@@ -1047,6 +1048,8 @@ class Supervisor:
         that reset. A missing, stale or failed reading is no evidence either way, so the agent is tried and its
         run decides; a quota failure then records the cooldown that keeps retries bounded."""
         now = self.host.now()
+        if self.excluded_until(agent) is not None:
+            return False  # out of every choice until its date (rule req-8f386134); its own cooldowns are left as they are
         cooldown = self.state["cooldowns"].get(agent)
         if cooldown:
             source = cooldown.get("source")
@@ -1156,6 +1159,10 @@ class Supervisor:
         if cooldown:
             self.state["cooldowns"].pop(agent, None)
         return True
+
+    def excluded_until(self, agent: str) -> datetime | None:
+        """When the maintainer's exclusion of this agent's provider ends (worker-exclusions.json), or None."""
+        return worker_routing.load_exclusions(self.host.now()).get(AGENT_POOL.get(agent, agent))
 
     def _calculate_free_room(self, agent: str, entry: Any) -> float | None:
         native = agent in NATIVE_AGENTS
@@ -1750,6 +1757,8 @@ class Supervisor:
 
     def _unavailable_reason(self, agent: str) -> str:
         """Spec 486: why the first coordinator was passed over, as one reason class for the decision record."""
+        if self.excluded_until(agent) is not None:
+            return "excluded"
         cooldown = self.state["cooldowns"].get(agent) or {}
         catalog = cooldown.get("catalog")
         if catalog == "catalog_no_match":
@@ -1771,6 +1780,8 @@ class Supervisor:
         while True:
             now = self.host.now()
             known = [u for a, c in self.state["cooldowns"].items() if a in AGENTS and (u := parse_ts(c.get("until")))]
+            excluded = {a: u for a in AGENTS if (u := self.excluded_until(a)) is not None}
+            known += list(excluded.values())  # an excluded provider is one more reset to wait for, never a reason to hold
             if not known:
                 return self.hold("no_provider_available")
             since = parse_ts(self.state.get("waiting_since")) or now
@@ -1781,6 +1792,8 @@ class Supervisor:
             wake = min(min(future), now + self.limits.recheck) if future else now + self.limits.recheck
             self.state["phase"] = "waiting"
             self.save()
+            self.host.log("every allowed provider is out of quota; waiting for the first reset"
+                          + "".join(f" ({a} excluded until {iso(u)})" for a, u in excluded.items()))
             self.notify("all_exhausted", dedupe_key=f"all|{iso(min(known))}", next_check_at=iso(wake))
             if (rec := self.state.get("mission")) is not None and self.mission is not None:
                 self.notify("mission_waiting", dedupe_key=f"wait|{self.mission['id']}|{iso(wake)}",
@@ -2231,6 +2244,15 @@ class Supervisor:
     def _launch(self, agent: str, prompt: str, previous: TurnReport) -> TurnReport | str:
         if self.mission is not None and self._mission_task() is None:
             return self._mission_complete()  # every task is recorded: never launch past the last one
+        if self.excluded_until(agent) is not None:
+            # Every path ends here (a same-agent retry, a default to the preferred agent, a choice made before the exclusion
+            # was read). An excluded agent is never started: choose again, or wait for the first reset. Nothing is recorded
+            # as a failure or a cooldown. _choose only returns an agent that is available, so this cannot loop.
+            chosen = self._choose(agent)
+            decided = (chosen, prompt) if chosen is not None else self._wait_or_hold(lambda _agent: prompt)
+            if isinstance(decided, str):
+                return decided
+            agent, prompt = decided
         if self._is_cycle():
             while self._maintainer_paused():  # Pause holds the next turn too, not only the next cycle
                 if self._sleep(30.0):

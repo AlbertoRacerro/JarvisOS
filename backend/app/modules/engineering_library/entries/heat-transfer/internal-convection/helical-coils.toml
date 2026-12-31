@@ -28,7 +28,7 @@ equation_check = "reader"
 equation_check_note = "piecewise"
 function = "convection.helical_nu_schmidt"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "Dc", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "Dc", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "Pr", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "Dc", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "not stated in the source read"
 words_en = "Nusselt helical coil coiled tube serpentine heat transfer coefficient curved pipe turbulent"
@@ -55,7 +55,7 @@ equation_check = "reader"
 equation_check_note = "piecewise"
 function = "convection.helical_nu_mori_nakayama"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "Dc", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "Dc", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "Pr", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "Dc", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "not stated in the source read"
 words_en = "Nusselt helical coil coiled tube serpentine heat transfer coefficient curved pipe turbulent"
@@ -80,7 +80,7 @@ filters = { quantity = ["nusselt"], geometry = ["helical-coil"], regime = ["turb
 equation = "Nu = 0.00619 Re^0.92 Pr^0.4 (1 + 3.455 D/Dc)"
 function = "convection.helical_nu_xin_ebadian"
 inputs = [{ symbol = "Re", unit = "1", def = "" }, { symbol = "Pr", unit = "1", def = "" }, { symbol = "D", unit = "1", def = "" }, { symbol = "Dc", unit = "1", def = "" }]
-requires = [{ on = "Re", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }, { on = "D", min = 1e-09, note = "must be positive" }, { on = "Dc", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Re", above = 0.0, note = "must be positive" }, { on = "Pr", above = 0.0, note = "must be positive" }, { on = "D", above = 0.0, note = "must be positive" }, { on = "Dc", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Pr", min = 0.7, max = 5, note = "ht docstring" }, { on = "Di_Dc", min = 0.0267, max = 0.0884, note = "ht docstring" }]
 accuracy = "not stated in the source read"
 words_en = "Nusselt helical coil coiled tube serpentine heat transfer coefficient curved pipe turbulent"

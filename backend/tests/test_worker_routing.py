@@ -1528,14 +1528,15 @@ def test_zen_probe_uses_standalone_cli_with_shared_config_and_timeout(
     scratch = call["kwargs"]["cwd"]
     assert ("--bind", str(scratch), str(scratch)) in mounts
     assert not any(str(Path.home()) in item for item in argv if item != str(package))
-    assert call["kwargs"]["timeout"] == 90
+    assert call["kwargs"]["timeout"] == wr.PROBE_TIMEOUT
     assert call["kwargs"]["cwd"] == Path(call["kwargs"]["env"]["XDG_CONFIG_HOME"]).parent
     assert call["config"]["provider"] == {
         "opencode": {"models": {"deepseek-v4.1-flash-free": {"name": "deepseek-v4.1-flash-free"}}}
     }
     assert call["config"]["permissions"] == [
         {"action": "*", "resource": "*", "effect": "deny"}]
-    assert call["config"]["agents"]["jarvis_probe"]["permissions"] == []
+    assert call["config"]["agents"]["jarvis_probe"]["permissions"] == [
+        {"action": "read", "resource": "*", "effect": "allow"}]
 
 
 def test_zen_probe_prober_hook_and_empty_cli_output(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2186,15 +2187,14 @@ def test_temporary_pool_tier_moves_with_outcomes_not_smoke_runs(monkeypatch: pyt
 def test_temporary_pool_liveness_follows_the_free_list(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     key = tmp_path / "pool.key"
     key.write_text("secret", encoding="utf-8")
-    target = _temp_file(tmp_path, [_pool("a", key), _pool("old", key, expires_at="2000-01-01T00:00:00Z")])
+    target = _temp_file(tmp_path, [_pool("a", key)])
     monkeypatch.setenv("TEMP_POOLS_FILE", str(target))
     now = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
     entries = wr.load_temp_pools()
-    assert [e["name"] for e in entries] == ["a", "old"] and entries[0]["expires_at"] is None
-    assert wr.temp_pool_read(entries[1], now, opener=_refuse).reason == "expired"
+    assert [e["name"] for e in entries] == ["a"] and "expires_at" not in entries[0]  # no hand-written expiry
     _fresh_lists(tmp_path, ["other:free"], now)
     assert wr.temp_pool_read(entries[0], now, opener=_refuse).reason == "not_listed"
-    _fresh_lists(tmp_path, ["a:free"], now - timedelta(hours=2))
+    _fresh_lists(tmp_path, ["a:free"], now - timedelta(days=2))  # list and proof both stale (a proof lasts 24 h)
     assert wr.temp_pool_read(entries[0], now, opener=_refuse).reason == "list_unreadable"
     seen: list[tuple[str, dict[str, str]]] = []
 
@@ -2220,7 +2220,7 @@ def test_temporary_pool_liveness_follows_the_free_list(monkeypatch: pytest.Monke
     assert cache["probes"]["a:free"]["code"] == 200
     assert cache["probes"]["a:free"]["answered"] is True
     assert "secret" not in (tmp_path / "temp-pool-lists.json").read_text(encoding="utf-8")
-    assert wr.temp_pool_read(entries[0], now + timedelta(minutes=30), opener=_refuse).free == 1.0  # cached
+    assert wr.temp_pool_read(entries[0], now + timedelta(minutes=29), opener=_refuse).free == 1.0  # cached (list TTL is now 30 min)
     key.unlink()
     assert wr.temp_pool_read(entries[0], now, opener=_refuse).reason == "no_key"
 
@@ -2475,3 +2475,49 @@ def test_temp_pool_rejected_live_never_restored_from_snapshot_and_not_persisted(
     snap_only_temp = tmp_path / "only_temp.json"
     assert not wr.write_snapshot(snap_only_temp, {"temp-zen": live_pools["temp-zen"]}, now)
     assert not snap_only_temp.exists()
+
+
+def test_excluded_pool_stays_out_of_routing_until_its_date(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    file = tmp_path / "worker-exclusions.json"
+    file.write_text(json.dumps({"claude": "2027-01-04T00:00:00Z", "codex": "2026-12-01T00:00:00Z", "bad": "x"}),
+                    encoding="utf-8")
+    monkeypatch.setenv("WORKER_EXCLUSIONS_FILE", str(file))
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=UTC)
+    assert set(wr.load_exclusions(now)) == {"claude", "bad"}  # an entry that cannot be read keeps its pool excluded
+    pools = {"claude": wr.Pool("claude", {"5h": 0.9}, 0.9), "codex": wr.Pool("codex", {"5h": 0.9}, 0.9)}
+    out = wr.apply_exclusions(pools, now)
+    assert out["claude"].free is None and out["claude"].reason == "excluded_until_2027-01-04"
+    assert out["codex"].free == 0.9
+    assert wr.apply_exclusions(pools, datetime(2027, 1, 4, tzinfo=UTC))["claude"].free == 0.9
+
+
+def test_gemini_free_list_is_every_listed_model_at_zero_price(tmp_path: Path) -> None:
+    key = tmp_path / "k"
+    key.write_text("secret", encoding="utf-8")
+    entry = {"free_list": "gemini_free", "base_url": "https://example.invalid/v1beta/openai", "key_file": key}
+    seen: list[str] = []
+
+    def opener(url: str, headers: dict[str, str], timeout: float) -> object:
+        seen.append(url)
+        return {"data": [{"id": "models/gemini-x"}, {"id": "gemini-y"}]}
+
+    ids = wr.fetch_free_ids(entry, opener=opener)
+    assert seen == ["https://example.invalid/v1beta/openai/models"]
+    assert ids == ["gemini-x", "gemini-y"] and ids.pricing["gemini-x"] == {"prompt": 0, "completion": 0}
+
+
+def test_exclusions_fail_closed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    target = tmp_path / "worker-exclusions.json"
+    monkeypatch.setenv("WORKER_EXCLUSIONS_FILE", str(target))
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=UTC)
+    assert wr.load_exclusions(now) == {}  # no file: no exclusions
+    target.write_text(json.dumps({"claude": "2027-01-04T00:00:00", "codex": "not a date", "gemini": "2026-12-01T00:00:00Z"}),
+                      encoding="utf-8")
+    got = wr.load_exclusions(now)
+    assert got["claude"] == datetime(2027, 1, 4, tzinfo=UTC)  # no zone: UTC
+    assert "codex" in got  # cannot be read: stays excluded
+    assert "gemini" not in got  # a date that has passed ends it
+    target.write_text("{not json", encoding="utf-8")
+    assert set(wr.load_exclusions(now)) == {"claude"}
+    target.write_text("[1, 2]", encoding="utf-8")
+    assert set(wr.load_exclusions(now)) == {"claude"}

@@ -27,7 +27,7 @@ filters = { quantity = ["dimensionless"] }
 equation = "Ra_L = 9.80665 beta_exp dT_film L_c^3 Pr/nu^2 ; Gr_L = 9.80665 beta_exp dT_film L_c^3/nu^2"
 function = "external.rayleigh"
 inputs = [{ symbol = "beta_exp", unit = "1/K", def = "" }, { symbol = "dT_film", unit = "K", def = "" }, { symbol = "L_c", unit = "m", def = "" }, { symbol = "nu", unit = "m^2/s", def = "" }, { symbol = "Pr", unit = "1", def = "" }]
-requires = [{ on = "beta_exp", min = 1e-09, note = "must be positive" }, { on = "dT_film", min = 1e-09, note = "must be positive" }, { on = "L_c", min = 1e-09, note = "must be positive" }, { on = "nu", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "beta_exp", above = 0.0, note = "must be positive" }, { on = "dT_film", above = 0.0, note = "must be positive" }, { on = "L_c", above = 0.0, note = "must be positive" }, { on = "nu", above = 0.0, note = "must be positive" }, { on = "Pr", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact by definition"
 words_en = "Rayleigh number Grashof number natural convection free convection buoyancy g beta delta T L cubed"
@@ -51,7 +51,7 @@ filters = { quantity = ["nusselt"], geometry = ["external-cylinder"] }
 equation = "Nu = (0.60 + 0.387 Ra_L^(1/6)/(1 + (0.559/Pr)^(9/16))^(8/27))^2"
 function = "external.nu_churchill_chu_cylinder"
 inputs = [{ symbol = "Ra_L", unit = "1", def = "Here Ra based on the cylinder DIAMETER." }, { symbol = "Pr", unit = "1", def = "" }]
-requires = [{ on = "Ra_L", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Ra_L", above = 0.0, note = "must be positive" }, { on = "Pr", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Ra_L", min = 1e-05, max = 1000000000000.0, note = "lower limit from the authors; upper limit 1e12 from Bergman (as quoted in ht)" }]
 accuracy = "Within about 10-15 % of data over the whole range"
 words_en = "Nusselt natural convection horizontal cylinder Churchill Chu free convection pipe tube outside isothermal buoyancy"
@@ -76,7 +76,7 @@ filters = { quantity = ["nusselt"], geometry = ["flat-plate"] }
 equation = "Nu = (0.825 + 0.387 Ra_L^(1/6)/(1 + (0.492/Pr)^(9/16))^(8/27))^2"
 function = "external.nu_churchill_chu_plate"
 inputs = [{ symbol = "Ra_L", unit = "1", def = "Here Ra based on the plate HEIGHT." }, { symbol = "Pr", unit = "1", def = "" }]
-requires = [{ on = "Ra_L", min = 1e-09, note = "must be positive" }, { on = "Pr", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "Ra_L", above = 0.0, note = "must be positive" }, { on = "Pr", above = 0.0, note = "must be positive" }]
 ranges = [{ on = "Ra_L", max = 1000000000000.0, note = "upper limit of the correlation (Wikipedia, opened); it covers laminar and turbulent" }]
 accuracy = "Within about 10-15 % of data over the whole range"
 words_en = "Nusselt natural convection vertical plate flat wall Churchill Chu free convection isothermal buoyancy laminar turbulent"

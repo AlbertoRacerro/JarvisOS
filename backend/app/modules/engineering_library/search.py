@@ -48,6 +48,8 @@ FACET_PATTERNS: dict[str, dict[str, str]] = {
         "pump-power": r"\bpomp|\bpump|prevalenz|\bhead\b|rendiment\w* (della |di )?pomp",
         "affinity": r"affinit|similitudin|similarity law|scaling law|leggi di scala",
         "cavitation": r"cavitaz|cavitat|\bthoma\b",
+        "sherwood": r"sherwood|mass transfer coeff|coefficient\w* d\w* trasferimento d\w* (materia|massa)|trasferimento di (materia|massa)|scambio di materia|\bsh\b",
+        "drag": r"\bdrag (force|coeff)|forza di resistenza|coefficiente di resistenza",
     },
     "geometry": {
         "helical-coil": r"serpentin|coiled (tube|pipe)|helical(ly)? coil|elicoidal|helic|spiral|tubo curvo|tubazione curva|curved (pipe|tube)",
@@ -56,6 +58,11 @@ FACET_PATTERNS: dict[str, dict[str, str]] = {
         "beam": r"\btrave|\bbeam|mensola|cantilever|appoggiat|supported|incastrat",
         "external-cylinder": r"horizontal cylinder|cilindro orizzontale|crossflow|cross flow|flusso trasversale|single cylinder|cilindro singolo|cilindro in flusso|cylinder in",
         "flat-plate": r"flat plate|\bplate\b|\blastr|\bpiastr|vertical wall|parete verticale",
+        "sphere": r"^(?=.*(nusselt|sherwood|heat transfer|mass transfer|convection|convezione|scambio termic|trasferimento))(?=.*(\bspher|\bsfer))",
+        "annulus": r"^(?=.*(nusselt|sherwood|heat transfer|mass transfer|conduction|diffusion|conduzione))(?=.*(\bannul|\banello|intercapedin))",
+        "conduction-limit": r"conduction only|pure conduction|diffusion only|conduction limit|conduzione pura|sola conduzione|long[- ]term|lungo termine",
+        "t-junction": r"\bt[- ]?junction|\btees?\b|giunzione a t|derivazione a t|raccordo a t",
+        "orifice": r"\borific|\borifizi|diaframma",
         "stirred-tank": r"^(?!.*(pomp|pump))(?=.*(stirred|agitat|\bimpeller|\bgirant|miscelator|\bmixer|\bmixing|mescolat|rushton|miscelazion|\bblend)).*",
     },
     "regime": {
@@ -63,15 +70,39 @@ FACET_PATTERNS: dict[str, dict[str, str]] = {
         "turbulent": r"turbolen|turbulen",
     },
 }
-SPECIAL_GEOMETRIES = ("helical-coil", "twisted-tape", "wire-coil", "external-cylinder", "flat-plate", "stirred-tank")
+SPECIAL_GEOMETRIES = ("helical-coil", "twisted-tape", "wire-coil", "external-cylinder", "flat-plate", "stirred-tank", "sphere", "annulus",
+                      "conduction-limit", "t-junction", "orifice")
 GEOMETRY_NAMES = {"helical-coil": "helically coiled tube", "twisted-tape": "twisted tape", "wire-coil": "wire coil",
                   "beam": "beam", "circular-tube": "circular tube", "fin": "fin",
                   "external-cylinder": "cylinder in crossflow or in natural convection", "flat-plate": "flat plate",
-                  "stirred-tank": "stirred vessel"}
+                  "stirred-tank": "stirred vessel", "sphere": "sphere", "annulus": "annulus", "conduction-limit": "conduction or diffusion only, transient",
+                  "t-junction": "T-junction", "orifice": "orifice"}
 # Words that alone do not say which insert is meant: both groups are shown, and the answer says so.
 AMBIGUOUS = {"coil": ("wire-coil", "helical-coil"), "insert": ("twisted-tape", "wire-coil")}
 AMBIGUOUS_PATTERNS = {"coil": r"\bcoil|\bcoils\b", "insert": r"\binsert|\binserto|\binserti"}  # an entry for these is offered only when the request names it
 ANY = "any"
+# Words of a request that the docstrings of the packages say differently. Italian engineering words and a few English
+# synonyms; each stands for a word of the docstrings, never for an entry.
+SAME_AS = {
+    "sfera": "sphere", "sfere": "sphere", "sferico": "sphere", "cilindro": "cylinder", "cilindri": "cylinder",
+    "letto": "bed", "impaccato": "packed", "impaccati": "packed", "riempimento": "packing", "lato": "side",
+    "mantello": "shell tube bank bundle", "shell": "tube bank bundle", "particella": "particle", "particelle": "particle",
+    "velocita": "velocity", "terminale": "terminal", "bifase": "two phase", "bolla": "bubble", "bolle": "bubble",
+    "colonna": "column", "holdup": "void fraction voidage", "ritenzione": "void fraction", "valvola": "valve",
+    "orifizio": "orifice", "diaframma": "orifice", "conducibilita": "conductivity", "conduzione": "conduction",
+    "transitorio": "transient unsteady", "transiente": "transient unsteady", "convezione": "convection",
+    "naturale": "natural free", "forzata": "forced", "trasferimento": "transfer", "scambio": "heat transfer",
+    "termico": "heat", "massa": "mass", "scambiatore": "exchanger", "tubo": "tube pipe", "tubi": "tube pipe",
+    "fascio": "bank bundle", "ebollizione": "boiling", "condensazione": "condensation", "miscelatore": "mixer",
+    "agitatore": "mixer impeller", "densita": "density", "viscosita": "viscosity", "portata": "flow rate",
+    "ugello": "nozzle", "pompa": "pump", "torre": "tower", "vuoto": "void", "frazione": "fraction", "strato": "layer",
+    "lastra": "plate", "piastra": "plate", "alette": "fin", "aletta": "fin", "irraggiamento": "radiation",
+    "sedimentazione": "settling", "fluidizzato": "fluidized", "filtro": "filter", "sicurezza": "relief safety",
+    "rugosita": "roughness", "diametro": "diameter", "lunghezza": "length", "spessore": "thickness",
+    "resistenza": "drag resistance", "trascinamento": "drag", "gas": "gas", "liquido": "liquid", "solido": "solid",
+    "controcorrente": "countercurrent counterflow", "equicorrente": "cocurrent parallel", "nucleata": "nucleate", "goccia": "droplet",
+    "gocce": "droplet", "compressione": "compression", "metanodotto": "pipeline gas", "gasdotto": "pipeline gas",
+}
 
 
 def normalize(text: str) -> str:
@@ -100,6 +131,10 @@ def tokens(text: str) -> list[str]:
     return [stem(t) for t in normalize(text).split() if t and t not in STOPWORDS and not t.isdigit() and len(t) > 1]
 
 
+SAME_AS_WORDS = frozenset(normalize(word) for word in SAME_AS)  # known words: the typo correction leaves them alone
+SAME_AS = {stem(normalize(word)): meaning for word, meaning in SAME_AS.items()}  # keyed by stems, like the request's tokens
+
+
 def entry_text(entry: dict[str, Any]) -> str:
     gives = " ".join(f"{item['name']} {item['what']}" for item in entry.get("gives", []))
     parts = [entry["title"], entry["title"], str(entry.get("words_en", "")), str(entry.get("words_it", "")),
@@ -115,7 +150,25 @@ class Index:
         self.bags: dict[str, set[str]] = {}
         self.title_bags: dict[str, set[str]] = {}
         self.df: dict[str, int] = {}
+        self.pkg_bags: dict[str, set[str]] = {}  # entries read from package docstrings (their weights use the curated document frequencies)
+        self.pkg_titles: dict[str, set[str]] = {}
+        self.pkg_regimes: dict[str, set[str]] = {}
+        self.pkg_names: dict[str, set[str]] = {}  # the words of the function's own name
+        self.pkg_notes: dict[str, set[str]] = {}  # the words of its whole docstring
+        self.note_words: set[str] = set()  # right words that only a docstring uses: not typing mistakes
+        for item_id, item in catalog.entries.items():
+            if item["level"] == "package":
+                bag = set(tokens(entry_text(item)))
+                self.pkg_bags[item_id] = bag
+                self.pkg_titles[item_id] = set(tokens(item["title"]))
+                name = set(normalize(item_id.rsplit(".", 1)[-1].replace("_", " ")).split())
+                self.pkg_names[item_id] = name if any(len(w) > 2 for w in name) and not name & STOPWORDS else set()
+                self.pkg_notes[item_id] = bag | set(tokens(item["pitfalls"]))
+                self.note_words.update(normalize(" ".join([item["pitfalls"], *(ref["title"] for ref in item["source"])])).split())
+                self.pkg_regimes[item_id] = set(read_filters(normalize(item["title"])).get("regime", []))
         for item_id, item in {**catalog.entries, **catalog.problems}.items():
+            if item_id in self.pkg_bags:
+                continue
             bag = set(tokens(entry_text(item) if item_id in catalog.entries else problem_text(item)))
             self.bags[item_id] = bag
             self.title_bags[item_id] = set(tokens(item["title"]))
@@ -126,7 +179,7 @@ class Index:
         self.vocabulary = sorted(set(self.df) | {stem(w) for w in facet_words})
         self.raw_vocabulary = sorted({w for item in {**catalog.entries, **catalog.problems}.values()
                                       for w in normalize(entry_text(item) if "equation" in item else problem_text(item)).split()
-                                      if len(w) > 3} | set(facet_words))
+                                      if len(w) > 3} | set(facet_words) | SAME_AS_WORDS)
         self.total = max(len(self.bags), 1)
 
     def idf(self, token: str) -> float:
@@ -144,12 +197,13 @@ def index() -> Index:
 
 
 def correct_typos(text: str, idx: Index) -> tuple[str, list[str]]:
-    """Replace a word that is not in the vocabulary by its nearest word (ratio >= 0.8), only for words of 5+ letters."""
+    """Replace a word that is not in the vocabulary by its nearest word, only for words of 5+ letters. Ratio above
+    0.8: one letter changed in a word of five (0.8) is as often another word ("drift" and "draft") as a mistake."""
     fixed, changes = [], []
-    known = set(idx.raw_vocabulary)
+    known = set(idx.raw_vocabulary) | idx.note_words
     for word in normalize(text).split():
         if len(word) >= 5 and word not in known and word not in STOPWORDS and not word.isdigit():
-            near = difflib.get_close_matches(word, idx.raw_vocabulary, n=1, cutoff=0.8)
+            near = difflib.get_close_matches(word, idx.raw_vocabulary, n=1, cutoff=0.81)
             if near:
                 changes.append(f"{word}->{near[0]}")
                 word = near[0]
@@ -231,6 +285,67 @@ def lexical(idx: Index, item_id: str, query_tokens: list[str]) -> float:
     return sum(idx.idf(t) * (1.5 if t in title else 1.0) for t in set(query_tokens) if t in bag)
 
 
+def _phrase(pattern: str, text: str) -> list[str]:
+    """The whole words of the request that the pattern read ("mass transfer coeff" reads "coefficient" too)."""
+    found = re.search(pattern, text)
+    if not found or not found.group(0):
+        return []
+    return tokens(" ".join(w.group(0) for w in re.finditer(r"\S+", text) if w.start() < found.end() and w.end() > found.start()))
+
+
+def package_scores(idx: Index, text: str, wanted: dict[str, list[str]]) -> tuple[dict[str, float], list[str]]:
+    """Package entries that answer the words of the request. They carry no facets, so words alone decide. The request is
+    cut into word groups: each word of the request, with what SAME_AS says the docstrings call it, and each word of a
+    quantity the filters understood in either language, which the request's own phrase for it covers as well ("nucleate
+    boiling" is covered by boiling, whatever the filter calls it). An entry needs 60 % of the groups, at least two when there
+    are two or more, and a regime the request names must not contradict the entry's; a function whose own name is in the
+    request always answers. They are listed after the curated entries, never among them. The second value names, best first,
+    the others that share a word with the request or whose notes hold its words: nothing the words touch is hidden."""
+    if not idx.pkg_bags:
+        return {}, []
+    explained: set[str] = set()
+    facets: list[tuple[list[str], list[set[str]]]] = []
+    for facet, values in wanted.items():
+        for value in values:
+            phrase = _phrase(FACET_PATTERNS[facet][value], text)
+            explained.update(phrase)
+            facets.append((tokens(value.replace("-", " ")), [{t, *tokens(SAME_AS.get(t, ""))} for t in phrase]))
+    groups = [{t, *tokens(SAME_AS.get(t, ""))} for t in dict.fromkeys(tokens(text)) if t not in explained]
+    named: set[str] = set().union(*groups)
+    facets = [([t for t in dict.fromkeys(words) if t not in named], phrase) for words, phrase in facets]
+    weights = [min(len(words), len(phrase)) if phrase else len(words) for words, phrase in facets]
+    size = len(groups) + sum(weights)
+    need = max(min(2, size), math.ceil(0.6 * size))
+    said = {w for w in normalize(text).split() if stem(w) not in explained}  # "boiling" read as a quantity is not the function Boiling
+
+    def covered(bag: set[str]) -> list[set[str]]:
+        hit = [g & bag for g in groups if g & bag]
+        for (words, phrase), weight in zip(facets, weights, strict=True):
+            there = [{t} for t in words if t in bag]
+            if phrase and all(g & bag for g in phrase):
+                hit += [set().union(*(g & bag for g in phrase))] * weight
+            elif there:
+                hit += there[: weight * len(there) // len(words)]  # "pressure" alone is not a vapour pressure
+        return hit
+
+    found: dict[str, float] = {}
+    weaker: dict[str, float] = {}
+    for item_id, bag in idx.pkg_bags.items():
+        hit = covered(bag)
+        by_name = bool(idx.pkg_names[item_id]) and idx.pkg_names[item_id] <= said
+        in_notes = covered(idx.pkg_notes[item_id])
+        if not hit and not by_name and len(in_notes) < max(need, 1):
+            continue
+        regimes, title = idx.pkg_regimes[item_id], idx.pkg_titles[item_id]
+        away = len(hit) < need or (wanted.get("regime") and regimes and not regimes & set(wanted["regime"]))
+        score = sum(max(idx.idf(t) * (1.5 if t in title else 1.0) for t in g) for g in hit or in_notes)  # the curated scale
+        if by_name:
+            found[item_id] = score + 10.0  # the user said which one
+        else:
+            (weaker if away else found)[item_id] = score + (0.0 if hit else -10.0)
+    return found, sorted(weaker, key=lambda k: (-weaker[k], k))
+
+
 def facet_only_query(query_tokens: list[str], text: str, wanted: dict[str, list[str]]) -> bool:
     return bool(wanted)
 
@@ -245,6 +360,8 @@ def match(q: str, *, known_re: float | None = None) -> dict[str, Any]:
     scores: dict[str, float] = {}
     words: dict[str, float] = {}
     for entry_id, entry in idx.catalog.entries.items():
+        if entry_id in idx.pkg_bags:
+            continue
         score = lexical(idx, entry_id, query_tokens)
         if wanted:
             if not satisfies(entry, wanted):
@@ -256,27 +373,30 @@ def match(q: str, *, known_re: float | None = None) -> dict[str, Any]:
                 continue
             score += 0.0
         scores[entry_id] = score
+    weak_curated = [] if wanted else sorted(scores, key=lambda k: (-scores[k], k))
     if not wanted and scores:
         top = max(scores.values())
         floor = max(1.2, 0.45 * top)
         scores = {k: v for k, v in scores.items() if v >= floor}
-        known = [t for t in set(query_tokens) if idx.df.get(t)]
-        if len(known) * 2 <= len(set(query_tokens)) and len(set(query_tokens)) >= 3:
-            # most words of the request are unknown to the library ("melting point of aluminium"): one shared word
-            # ("point") is not an answer
-            scores = {k: v for k, v in scores.items() if len(set(query_tokens) & idx.bags[k]) >= 2}
+        if len(set(query_tokens)) >= 3:
+            # a request of three words or more: an entry that has only one of them ("melting point of aluminium" and
+            # "point", "terminal velocity of a sphere" and "sphere") is not an answer; half of the words are needed
+            scores = {k: v for k, v in scores.items() if 2 * len(set(query_tokens) & idx.bags[k]) >= len(set(query_tokens))}
     if wanted and set(wanted) <= {"regime"} and words:
         # a regime alone ("turbulent") lists nothing by itself: when the request also names something (a method, a
         # person), the regime only narrows the entries that answer those words, as without a regime
         best = max(words.values())
         if best >= REGIME_ONLY_NAME:
             scores = {k: v for k, v in scores.items() if words[k] >= max(1.2, 0.45 * best)}
+    left = [k for k in weak_curated if k not in scores]
+    strong, weaker = package_scores(idx, text, wanted)
+    scores.update(strong)
     if known_re is not None:
         for entry_id in scores:
             for item in idx.catalog.entries[entry_id].get("ranges", []):
                 if item["on"] == "Re" and (item.get("min", -1e99) <= known_re <= item.get("max", 1e99)):
                     scores[entry_id] += 0.5
-    ordered = sorted(scores, key=lambda k: (-scores[k], k))
+    ordered = sorted(scores, key=lambda k: (k in idx.pkg_bags, -scores[k], k))  # curated entries first, then the packages
     problems = []
     for problem_id, problem in idx.catalog.problems.items():
         hit = lexical(idx, problem_id, query_tokens)
@@ -284,15 +404,17 @@ def match(q: str, *, known_re: float | None = None) -> dict[str, Any]:
             problems.append((hit, problem_id))
     problems.sort(key=lambda item: (-item[0], item[1]))
     return {"ids": ordered, "ambiguous": ambiguous, "catalog": idx.catalog, "problems": [p for _, p in problems], "filters": wanted, "typos": typos,
-            "tokens": query_tokens}
+            "tokens": query_tokens, "weaker": [*left, *weaker]}
 
 
-def branch_counts(ids: list[str]) -> list[dict[str, Any]]:
-    counts: dict[str, int] = {}
+def branch_counts(ids: list[str], name_them: bool = False) -> list[dict[str, Any]]:
+    """Branches with how many of ``ids`` (best first) are in each; ``name_them`` lists the ids too, so that a name the
+    reader knows (Ergun, Lockhart-Martinelli) can be opened without a second search."""
+    counts: dict[str, list[str]] = {}
     for entry_id in ids:
-        branch = registry.load().entries[entry_id]["branch"]
-        counts[branch] = counts.get(branch, 0) + 1
-    return [{"branch": b, "entries": n} for b, n in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
+        counts.setdefault(registry.load().entries[entry_id]["branch"], []).append(entry_id)
+    rows = [{"branch": b, "entries": len(found), **({"ids": found} if name_them else {})} for b, found in counts.items()]
+    return sorted(rows, key=lambda row: (-row["entries"], row["branch"]))
 
 
 def suggest(text: str) -> dict[str, Any]:
@@ -300,13 +422,13 @@ def suggest(text: str) -> dict[str, Any]:
     idx = index()
     fixed, _ = correct_typos(text, idx)
     found = match(fixed)
+    found["ids"] = [i for i in found["ids"] if i not in idx.pkg_bags]  # a pointer in a chat points at curated entries only
     if not found["filters"]:
         # without a structured hint, a single weak word must not trigger: ask for two stems on one entry
         wanted_stems = set(found["tokens"])
         strong = [i for i in found["ids"] if lexical(idx, i, found["tokens"]) >= 2.4
                   and (len(wanted_stems & idx.bags[i]) >= 2 or wanted_stems & idx.title_bags[i])]
         found["ids"] = strong
-        found["problems"] = found["problems"][:3]
     if not found["ids"] and not found["problems"]:
         return {}
     catalog = registry.load()

@@ -8372,9 +8372,83 @@ def test_launch_oserror_records_last_launch_error(tmp_path: Path) -> None:
     assert len(lle["message"]) <= 220
 
 
+# ---------------------------------------------------------------------------
+# Rule req-8f386134: a provider the maintainer keeps out of routing until a date is never started, and with every
+# allowed provider out of quota the supervisor waits for the first reset instead of holding.
 
 
+def exclude(tmp_path: Path, **until: str) -> None:
+    (tmp_path / "worker-exclusions.json").write_text(json.dumps(until), encoding="utf-8")
 
 
+def test_claude_excluded_and_codex_exhausted_waits_for_the_first_reset(tmp_path: Path) -> None:
+    exclude(tmp_path, claude="2027-01-04T00:00:00Z")
+    codex_reset = T0 + timedelta(hours=2)
+    env = Env(tmp_path, [("codex", CODEX_SUCCESS)])
+    env.relay.readings = room(env, "claude", exhausted={"codex": codex_reset})
+    env.head(SUCCESS)
+    result, sup = env.run(task="next step")
+    assert result == "idle" and sup.state["hold"] is None
+    assert [launch["agent"] for launch in env.relay.launches] == ["codex"]
+    assert env.relay.launches[0]["at"] >= codex_reset
+    assert any("waiting for the first reset" in line and "claude excluded until 2027-01-04" in line for line in env.logs)
+    assert "claude" not in sup.state["cooldowns"]  # the exclusion is not recorded as a failure of the provider
 
 
+def test_claude_excluded_with_nothing_else_known_waits_for_the_exclusion_to_end(tmp_path: Path) -> None:
+    exclude(tmp_path, claude=rc.iso(T0 + timedelta(hours=3)))
+    env = Env(tmp_path, [("claude", SUCCESS)])
+    env.relay.readings = room(env, "claude", exhausted={"codex": T0 + timedelta(hours=9)})
+    env.head(SUCCESS)
+    result, sup = env.run(task="next step")
+    assert result == "idle" and sup.state["hold"] is None
+    assert [launch["agent"] for launch in env.relay.launches] == ["claude"]
+    assert env.relay.launches[0]["at"] >= T0 + timedelta(hours=3)  # only once its date has passed
+
+
+def test_excluded_agent_is_never_available_whatever_its_quota(tmp_path: Path) -> None:
+    exclude(tmp_path, claude="2027-01-04T00:00:00Z", gemini="2027-01-04T00:00:00Z", bad="x")
+    env = Env(tmp_path)
+    env.relay.readings = room(env, "claude", "codex")
+    sup = env.supervisor()
+    sup.state = rc.default_state()
+    assert not sup.available("claude") and not sup.available("hydrogen") and not sup.available("neon")
+    assert sup.available("codex")
+    assert sup._choose("claude") == "codex"
+    assert sup._unavailable_reason("claude") == "excluded"
+
+
+def test_renewal_ping_does_not_touch_an_excluded_claude(tmp_path: Path) -> None:
+    exclude(tmp_path, claude="2027-01-04T00:00:00Z")
+    env = Env(tmp_path)
+    calls: list[str] = []
+    env.host.renewal_credentials = lambda: calls.append("credentials")  # type: ignore[assignment]
+    sup = env.supervisor()
+    sup.state = rc.default_state()
+    assert sup._maybe_renewal_check() is None and calls == []
+    assert rc.renewal_check(tmp_path / "control", env.host, safe=True) is None and calls == []  # the serve loop's own call
+    (tmp_path / "worker-exclusions.json").unlink()
+    sup._maybe_renewal_check()
+    assert calls == ["credentials"]
+
+
+def test_cut_off_claude_worker_is_not_resumed_while_excluded(tmp_path: Path) -> None:
+    exclude(tmp_path, claude="2027-01-04T00:00:00Z")
+    model = next(m for m in rc.worker_routing.all_models() if m.kind == "claude")
+    with pytest.raises(ValueError, match="excluded until 2027-01-04"):
+        rc.relay_jobs.resume({"id": "j-1", "worker": model.key}, "0" * 8)
+
+
+def test_launch_of_an_excluded_agent_chooses_again_or_waits_and_never_starts_it(tmp_path: Path) -> None:
+    """The retry-same path and the default to the preferred agent reach _launch without asking available(): with Claude
+    excluded and Codex out of quota, nothing starts Claude; the launch waits for Codex's reset."""
+    exclude(tmp_path, claude="2027-01-04T00:00:00Z")
+    codex_reset = T0 + timedelta(hours=2)
+    env = Env(tmp_path, [("codex", CODEX_SUCCESS)])
+    env.relay.readings = room(env, "claude", exhausted={"codex": codex_reset})
+    sup = env.supervisor()
+    sup.state["permissions_digest"] = env.host.permissions_digest()
+    sup._launch("claude", "retry turn {nonce}", previous=None)
+    assert [launch["agent"] for launch in env.relay.launches] == ["codex"]
+    assert env.relay.launches[0]["at"] >= codex_reset
+    assert "claude" not in sup.state["cooldowns"] and sup.state["hold"] is None

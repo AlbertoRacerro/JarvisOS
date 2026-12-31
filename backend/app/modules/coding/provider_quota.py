@@ -43,6 +43,9 @@ EXHAUSTED_PERCENT = 99.5
 STALE_AFTER = timedelta(minutes=30)
 DEFAULT_TTL_S = 600
 MIN_TTL_S, MAX_TTL_S = 60, 3600
+# An answered probe or a good job proves a free pool for a day (the same window as PROOF_VALID in scripts/worker_routing.py):
+# an hourly probe would spend the free allowances (Zen's is shared and about 200 requests a day, Gemini's 20).
+OK_PROOF_VALID_S = 24 * 3600
 READ_TIMEOUT_S = 15
 
 FIVE_HOUR_IDS = {"five_hour", "5h", "session", "primary", "hourly"}
@@ -677,23 +680,16 @@ def _verify_free_pool_liveness_and_quality(
     lists_doc: dict[str, Any],
     now: datetime,
 ) -> bool:
-    # 1. Dual curated indexes: index_score and coding_index must both meet reference
+    # 1. Admission is the Artificial Analysis Intelligence Index alone, as in scripts/worker_routing.py (the coding index
+    #    is information, not a bar): the panel shows the pools the router can route.
     ref_score = _resolve_reference_score(pools_doc)
-    ref_coding = _resolve_coding_reference_score(pools_doc)
-    if ref_score is None or ref_coding is None:
+    if ref_score is None:
         return False
 
     score = raw.get("index_score") if raw.get("index_score") is not None else raw.get("intelligence_index")
     if score is None:
         score = raw.get("score")
-    coding = raw.get("coding_index") if raw.get("coding_index") is not None else raw.get("coding_score")
-    if score is None or coding is None:
-        return False
-    if isinstance(score, bool) or isinstance(coding, bool):
-        return False
-    if not isinstance(score, (int, float)) or not isinstance(coding, (int, float)):
-        return False
-    if score < ref_score or coding < ref_coding:
+    if score is None or isinstance(score, bool) or not isinstance(score, (int, float)) or score < ref_score:
         return False
 
     # 2. Expiry check: future expires_at is never proof, but expired is immediately disqualified
@@ -817,7 +813,7 @@ def _verify_free_pool_liveness_and_quality(
             continue
         ts_raw = proof.get("at")
         proof_dt = _ts(ts_raw)
-        if proof_dt is not None and (-60 <= (now - proof_dt).total_seconds() <= 3600):
+        if proof_dt is not None and (-60 <= (now - proof_dt).total_seconds() <= OK_PROOF_VALID_S):
             has_fresh_ok = True
             if newest_ok_dt is None or proof_dt > newest_ok_dt:
                 newest_ok_dt = proof_dt
@@ -926,7 +922,6 @@ def normalize_free_model(
         or raw_status == "unqualified"
         or raw.get("admission") in ("below_index", "below_coding_index", "unindexed", "no_reference")
         or (reference_score is not None and intelligence_index is not None and intelligence_index < reference_score)
-        or (reference_coding_index is not None and coding_index is not None and coding_index < reference_coding_index)
     )
 
     if is_exhausted:
@@ -971,8 +966,8 @@ def read_free_models(control_dir: Path | None = None, now: datetime | None = Non
         return []
 
     ref_score = _resolve_reference_score(data)
-    ref_coding = _resolve_coding_reference_score(data)
-    if ref_score is None or ref_coding is None:
+    ref_coding = _resolve_coding_reference_score(data)  # information only: the index alone admits
+    if ref_score is None:
         return []
 
     lists_doc = _load_lists_doc(path)

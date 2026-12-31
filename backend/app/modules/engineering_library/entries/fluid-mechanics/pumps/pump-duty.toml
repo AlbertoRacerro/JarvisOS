@@ -27,7 +27,7 @@ filters = { quantity = ["npsh", "cavitation"] }
 equation = "NPSH_a = (P - p_v)/(rho g) + h_s - h_f"
 function = "losses.npsh_available"
 inputs = [{ symbol = "P", unit = "Pa", def = "Absolute pressure on the free liquid surface of the suction vessel (101325 Pa for an open tank at sea level)." }, { symbol = "p_v", unit = "Pa", def = "" }, { symbol = "rho", unit = "kg/m^3", def = "" }, { symbol = "h_s", unit = "m", def = "" }, { symbol = "h_f", unit = "m", def = "Assumed 0 if not given: add the pipe friction and fitting losses of the suction line.", default = 0.0 }]
-requires = [{ on = "rho", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "rho", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact energy balance; the uncertainty is in h_f and in p_v at the true liquid temperature"
 words_en = "NPSH available net positive suction head pump suction cavitation margin vapour pressure tank above below pump"
@@ -51,7 +51,7 @@ filters = { quantity = ["pump-power", "power"] }
 equation = "P_hyd = rho g Q H_head ; P_shaft = rho g Q H_head/eta"
 function = "losses.pump_power"
 inputs = [{ symbol = "rho", unit = "kg/m^3", def = "" }, { symbol = "Q", unit = "m^3/s", def = "" }, { symbol = "H_head", unit = "m", def = "" }, { symbol = "eta", unit = "1", def = "Pump efficiency as a fraction (0.7 for 70 %).", optional = true }]
-requires = [{ on = "rho", min = 1e-09, note = "must be positive" }, { on = "Q", min = 1e-09, note = "must be positive" }, { on = "H_head", min = 1e-09, note = "must be positive" }, { on = "eta", min = 1e-09, max = 1.0, note = "an efficiency is between 0 and 1" }]
+requires = [{ on = "rho", above = 0.0, note = "must be positive" }, { on = "Q", above = 0.0, note = "must be positive" }, { on = "H_head", above = 0.0, note = "must be positive" }, { on = "eta", above = 0.0, max = 1.0, note = "an efficiency is between 0 and 1" }]
 ranges = []
 accuracy = "Exact by definition; eta is the weak number (read it from the pump curve at the duty point)"
 words_en = "pump power hydraulic shaft absorbed power flow head efficiency motor sizing kW"
@@ -75,7 +75,7 @@ filters = { quantity = ["pump-power", "affinity"] }
 equation = "Q_2 = Q N_2/N ; H_2 = H_head (N_2/N)^2 ; P_2 = Pw (N_2/N)^3"
 function = "losses.affinity_speed"
 inputs = [{ symbol = "Q", unit = "m^3/s", def = "" }, { symbol = "H_head", unit = "m", def = "" }, { symbol = "N", unit = "1/s", def = "" }, { symbol = "N_2", unit = "1/s", def = "" }, { symbol = "Pw", unit = "W", def = "Power at the original speed.", optional = true }]
-requires = [{ on = "N", min = 1e-09, note = "must be positive" }, { on = "N_2", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "N", above = 0.0, note = "must be positive" }, { on = "N_2", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Good for speed changes of a few tens of percent at constant efficiency; efficiency drops at large changes"
 words_en = "pump affinity laws speed change variable frequency drive flow head power cube law similarity VFD"
@@ -99,7 +99,7 @@ filters = { quantity = ["pump-power", "affinity"] }
 equation = "Q_2 = Q (N_2/N) (Di_2/Di)^3 ; H_2 = H_head (N_2/N)^2 (Di_2/Di)^2 ; P_2 = Pw (N_2/N)^3 (Di_2/Di)^5"
 function = "losses.affinity_similar"
 inputs = [{ symbol = "Q", unit = "m^3/s", def = "" }, { symbol = "H_head", unit = "m", def = "" }, { symbol = "N", unit = "1/s", def = "" }, { symbol = "N_2", unit = "1/s", def = "" }, { symbol = "Di", unit = "m", def = "" }, { symbol = "Di_2", unit = "m", def = "" }, { symbol = "Pw", unit = "W", def = "Power of the original pump.", optional = true }]
-requires = [{ on = "N", min = 1e-09, note = "must be positive" }, { on = "N_2", min = 1e-09, note = "must be positive" }, { on = "Di", min = 1e-09, note = "must be positive" }, { on = "Di_2", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "N", above = 0.0, note = "must be positive" }, { on = "N_2", above = 0.0, note = "must be positive" }, { on = "Di", above = 0.0, note = "must be positive" }, { on = "Di_2", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact for true geometric similarity at equal efficiency; scale effects make large pumps slightly more efficient"
 words_en = "pump similarity laws impeller diameter change scale up geometrically similar flow head power D cubed"
@@ -123,7 +123,7 @@ filters = { quantity = ["cavitation", "npsh"] }
 equation = "sigma_T = NPSH_a / H_head"
 function = "losses.thoma"
 inputs = [{ symbol = "NPSH_a", unit = "m", def = "" }, { symbol = "H_head", unit = "m", def = "" }]
-requires = [{ on = "NPSH_a", min = 1e-09, note = "must be positive" }, { on = "H_head", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "NPSH_a", above = 0.0, note = "must be positive" }, { on = "H_head", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact by definition; compare with the critical value of the pump (from its NPSH required curve)"
 words_en = "Thoma cavitation number sigma pump NPSH over head cavitation index critical sigma"
@@ -147,7 +147,7 @@ filters = { quantity = ["cavitation"] }
 equation = "sigma_c = (P - p_v)/(0.5 rho u^2)"
 function = "losses.cavitation_number"
 inputs = [{ symbol = "P", unit = "Pa", def = "" }, { symbol = "p_v", unit = "Pa", def = "" }, { symbol = "rho", unit = "kg/m^3", def = "" }, { symbol = "u", unit = "m/s", def = "" }]
-requires = [{ on = "rho", min = 1e-09, note = "must be positive" }, { on = "u", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "rho", above = 0.0, note = "must be positive" }, { on = "u", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact by definition; the inception value of sigma depends on the body or valve"
 words_en = "cavitation number sigma flow valve orifice hydrofoil inception vapour pressure dynamic head"

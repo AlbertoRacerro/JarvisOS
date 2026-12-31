@@ -27,7 +27,7 @@ filters = { quantity = ["heat-duty", "conduction"], geometry = ["circular-tube"]
 equation = "q_cyl = 2 pi k_s L_cyl (T_1 - T_2)/log(r_out/r_in)"
 function = "external.conduction_cylinder"
 inputs = [{ symbol = "k_s", unit = "W/(m*K)", def = "" }, { symbol = "L_cyl", unit = "m", def = "" }, { symbol = "r_in", unit = "m", def = "" }, { symbol = "r_out", unit = "m", def = "" }, { symbol = "T_1", unit = "K", def = "" }, { symbol = "T_2", unit = "K", def = "" }]
-requires = [{ on = "k_s", min = 1e-09, note = "must be positive" }, { on = "L_cyl", min = 1e-09, note = "must be positive" }, { on = "r_in", min = 1e-09, note = "must be positive" }, { on = "T_1", min = 1e-09, note = "must be positive" }, { on = "r_out", min = 1e-09, note = "must be positive (larger than the inner radius)" }]
+requires = [{ on = "k_s", above = 0.0, note = "must be positive" }, { on = "L_cyl", above = 0.0, note = "must be positive" }, { on = "r_in", above = 0.0, note = "must be positive" }, { on = "T_1", above = 0.0, note = "must be positive" }, { on = "r_out", above = 0.0, note = "must be positive (larger than the inner radius)" }]
 ranges = []
 accuracy = "Exact for one-dimensional radial steady conduction with constant k"
 words_en = "conduction cylinder wall pipe wall insulation thermal resistance radial steady heat flow ln r2 r1 lagging"
@@ -51,7 +51,7 @@ filters = { quantity = ["critical-radius", "conduction", "heat-duty"], geometry 
 equation = "r_cr = k_s/h_out ; r_cr_sphere = 2 k_s/h_out"
 function = "external.critical_radius"
 inputs = [{ symbol = "k_s", unit = "W/(m*K)", def = "Here the thermal conductivity of the insulation." }, { symbol = "h_out", unit = "W/(m^2*K)", def = "" }]
-requires = [{ on = "k_s", min = 1e-09, note = "must be positive" }, { on = "h_out", min = 1e-09, note = "must be positive" }]
+requires = [{ on = "k_s", above = 0.0, note = "must be positive" }, { on = "h_out", above = 0.0, note = "must be positive" }]
 ranges = []
 accuracy = "Exact for steady radial conduction with a constant outside coefficient"
 words_en = "critical radius of insulation pipe lagging cylinder k over h heat loss increases thin insulation maximum heat loss"

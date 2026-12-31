@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import tempfile
+import urllib.request
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -17,6 +18,11 @@ from typing import Any
 
 OPENROUTER = "https://openrouter.ai/api/v1/models"
 ZEN = "https://opencode.ai/zen/v1/models"
+AA_LEADERBOARD = "https://artificialanalysis.ai/leaderboards/models"  # public page, robots.txt allows all agents
+# Idle time on the socket, not total time: urllib applies it to every blocking read, so a transfer that keeps moving may
+# take as long as it needs, while a server that accepts the connection and goes silent is dropped after this long. The
+# monitor runs inline in the supervisor's owner loop, which must not freeze on a dead connection.
+AA_IDLE_SECONDS = 60
 DEFAULT_WATCHLIST = ("glm-5.4", "glm5.4")
 SAFE_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,150}\Z")
 SAFE_PROVIDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,80}\Z")
@@ -94,7 +100,7 @@ def _source_items(source: dict[str, Any], opener: Callable[..., Any]) -> set[str
         url, headers, suffix = OPENROUTER, {}, ":free"
     elif kind == "opencode_zen":
         url, headers, suffix = ZEN, {}, "-free"
-    else:
+    else:  # openai_models and gemini_free: a keyed /models list
         key_file = Path(source["key_file"])
         if not key_file.is_absolute() or not key_file.is_file():
             raise OSError("source key unavailable")
@@ -113,9 +119,10 @@ def _source_items(source: dict[str, Any], opener: Callable[..., Any]) -> set[str
     if not isinstance(data, list):
         raise ValueError("model list unavailable")
     return {model for item in data if isinstance(item, dict)
-            if isinstance(model := item.get("id"), str) and SAFE_LABEL.fullmatch(model)
+            if isinstance(raw := item.get("id"), str)
+            and SAFE_LABEL.fullmatch(model := raw.removeprefix("models/") if kind == "gemini_free" else raw)
             and model.endswith(suffix)
-            and _zero_price(item) and (kind != "openai_models" or key not in model)}
+            and _zero_price(item) and (kind not in ("openai_models", "gemini_free") or key not in model)}
 
 
 def _sources(config: dict[str, Any]) -> list[dict[str, Any]]:
@@ -147,16 +154,99 @@ def _sources(config: dict[str, Any]) -> list[dict[str, Any]]:
                     built_in["watchlist"] = item["watchlist"]
             continue
         if not (isinstance(sid, str) and SAFE_LABEL.fullmatch(sid) and isinstance(provider, str)
-                and SAFE_PROVIDER.fullmatch(provider) and item.get("free_list") == "openai_models"
+                and SAFE_PROVIDER.fullmatch(provider) and item.get("free_list") in ("openai_models", "gemini_free")
                 and isinstance(item.get("base_url"), str) and item["base_url"].startswith("https://")
                 and isinstance(item.get("key_file"), str) and isinstance(item.get("free_suffix"), str)
-                and item["free_suffix"] == ":free"
+                and item["free_suffix"] == (":free" if item["free_list"] == "openai_models" else "")
                 and "rate_limits" in item and "data_policy" in item):
             continue
         if sid in {s["source_id"] for s in sources}:
             continue
         sources.append(item)
     return sources
+
+
+_AA_RECORD = re.compile(
+    r'"release":\{"slug":"([^"]+)","name":"[^"]*"\},"name":"([^"]*)","shortName":"[^"]*","suffix":(?:"[^"]*"|null),'
+    r'"deprecated":(true|false)[^{}]*?"intelligenceIndex":([0-9.]+|null)')
+
+
+def _http_get_text(url: str, headers: dict[str, str], timeout: float) -> str:
+    request = urllib.request.Request(url, headers={"User-Agent": "jarvisos-worker-routing/1", **headers})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _routing()._NoRedirect())  # a redirect is refused
+    with opener.open(request, timeout=timeout) as response:
+        return response.read().decode("utf-8", errors="replace")
+
+
+def parse_aa_variants(page: str) -> dict[str, dict[str, float]]:
+    """release slug -> {variant (lower case, first word group before a comma): Intelligence Index} for current variants
+    that have a number."""
+    found: dict[str, dict[str, float]] = {}
+    for match in _AA_RECORD.finditer(page.replace('\\"', '"')):
+        slug, name, deprecated, value = match.group(1), match.group(2), match.group(3), match.group(4)
+        if deprecated == "true" or value == "null":
+            continue
+        label = re.search(r"\(([^)]*)\)\s*$", name)
+        variant = label.group(1).split(",")[0].strip().lower() if label else ""
+        found.setdefault(slug, {})[variant] = max(found.get(slug, {}).get(variant, 0.0), float(value))
+    return found
+
+
+def parse_aa_leaderboard(page: str) -> dict[str, float]:
+    """release slug -> its highest Intelligence Index among current variants; releases with no index are absent."""
+    return {slug: max(variants.values()) for slug, variants in parse_aa_variants(page).items()}
+
+
+def aa_slug(model: str) -> str:
+    """The Artificial Analysis release slug a free model id would carry: no vendor, no free suffix, dots as dashes."""
+    name = model.rsplit("/", 1)[-1].lower()
+    for suffix in (":free", "-free"):
+        name = name.removesuffix(suffix)
+    return re.sub(r"[^a-z0-9]+", "-", name).strip("-")
+
+
+def refresh_scores(pool: dict[str, Any], models: set[str], moment: datetime,
+                   fetch: Callable[[str], str] | None = None) -> bool:
+    """Read the leaderboard now and rewrite, from that one reading: the admission bar (`reference_score`, the reference's
+    highest variant), the index of every worker in WORKER_INDEX the page scores (`scores`, at the effort the worker runs),
+    and every listed free model's score (`catalog_scores`). A model or worker the page does not score carries no score
+    and is never admitted; workers left out are named in `scores_source.unlisted_workers`.
+    False (nothing touched) when the page cannot be read."""
+    reference_slug, reference = pool.get("reference_aa"), pool.get("reference")
+    if not isinstance(reference_slug, str) or not isinstance(reference, str):
+        return False  # nothing to compare against: no reading is made
+    try:
+        variants = parse_aa_variants((fetch or (lambda url: _http_get_text(url, {}, AA_IDLE_SECONDS)))(AA_LEADERBOARD))
+    except Exception:  # noqa: BLE001 - an unreadable page keeps the last reading
+        return False
+    scores = {slug: max(values.values()) for slug, values in variants.items()}
+    if not scores or reference_slug not in scores:
+        return False
+    pool["reference_score"] = round(scores[reference_slug])
+    worker_index = getattr(_routing(), "WORKER_INDEX", {})
+    worker_scores: dict[str, int] = {}
+    unlisted: list[str] = []
+    for key, (slug, variant) in worker_index.items():
+        value = variants.get(slug, {}).get(variant)
+        if value is None:
+            unlisted.append(key)
+        else:
+            worker_scores[key] = round(value)
+    pool["scores"] = {**{k: v for k, v in (pool.get("scores") or {}).items() if k not in worker_index}, **worker_scores}
+    catalog: dict[str, int] = {}
+    for model in sorted(models):
+        slug = aa_slug(model)
+        # The leaderboard sometimes prefixes the maker (tencent-hy4-flash for hy4-flash); accept it only when unique.
+        found = [slug] if slug in scores else [k for k in scores if k.endswith("-" + slug)]
+        if len(found) == 1:
+            catalog[model] = round(scores[found[0]])
+    pool["catalog_scores"] = catalog
+    pool["scores_source"] = {"read_at": moment.strftime("%Y-%m-%dT%H:%M:%SZ"), "url": AA_LEADERBOARD,
+                             "intelligence": "Artificial Analysis Intelligence Index; free models at their highest "
+                                             "current variant, workers at the effort they run (WORKER_INDEX); "
+                                             "reference " + reference_slug,
+                             "unlisted_workers": unlisted}
+    return True
 
 
 def _score(model: str, pool: dict[str, Any], config: dict[str, Any]) -> int | None:
@@ -198,6 +288,9 @@ def _routable(entry: dict[str, Any]) -> bool:
 
 
 def _reference(pool: dict[str, Any]) -> int | None:
+    bar = pool.get("reference_score")
+    if isinstance(bar, int) and not isinstance(bar, bool):
+        return bar
     scores, name = pool.get("scores"), pool.get("reference")
     value = scores.get(name) if isinstance(scores, dict) and isinstance(name, str) else None
     return value if isinstance(value, int) and not isinstance(value, bool) else None
@@ -214,7 +307,8 @@ def _notify(callback: Callable[[str, str], Any] | None, kind: str, message: str)
 
 def check(*, control_dir: Path | str | None = None, notify_fn: Callable[[str, str], Any] | None = None,
           now: datetime | None = None, opener: Callable[..., Any] | None = None,
-          log: Callable[[str], None] | None = None) -> dict[str, Any]:
+          log: Callable[[str], None] | None = None,
+          aa_fetch: Callable[[str], str] | None = None) -> dict[str, Any]:
     """Check available sources; retain last known state for any source whose fetch fails."""
     root = Path(control_dir) if control_dir is not None else Path(os.environ.get(
         "RELAY_CONTINUITY_DIR", Path.home() / "jarvis-control" / "work" / "continuity"))
@@ -251,23 +345,17 @@ def check(*, control_dir: Path | str | None = None, notify_fn: Callable[[str, st
         except Exception:  # noqa: BLE001 - source errors must never reveal a key or abort other sources
             if log:
                 log("free model monitor: source unavailable")
+    old_document = json.loads(json.dumps(pool))
+    refresh_scores(pool, set().union(*available.values()) if available else set(), moment, aa_fetch)
     reference = _reference(pool)
     words = _watchlist(pool, config)
     old_pools = pool["pools"]
     new_pools: list[Any] = []
-    old_expired = state.get("expired_auto")
-    expired_by_source = {sid: {model for model in ids if isinstance(model, str)} for sid, ids in old_expired.items()
-                         if isinstance(sid, str) and isinstance(ids, list)} if isinstance(old_expired, dict) else {}
     for entry in old_pools:
         if not isinstance(entry, dict) or entry.get("auto_managed") is not True:
             new_pools.append(entry)
             continue
         sid, model = entry.get("source_id"), entry.get("model")
-        expiry = _time(entry.get("expires_at"))
-        if expiry and moment >= expiry:
-            if isinstance(sid, str) and isinstance(model, str):
-                expired_by_source.setdefault(sid, set()).add(model)
-            continue
         if sid in available and model not in available[sid]:
             continue
         score = _score(model, pool, config) if isinstance(model, str) else None
@@ -282,10 +370,7 @@ def check(*, control_dir: Path | str | None = None, notify_fn: Callable[[str, st
                 and isinstance(entry.get("source_id"), str) and isinstance(entry.get("model"), str)}
     for sid, ids in available.items():
         source = source_by_id[sid]
-        expired_by_source.setdefault(sid, set()).intersection_update(ids)
         for model in sorted(ids):
-            if model in expired_by_source[sid]:
-                continue
             score = _score(model, pool, config)
             if reference is None or score is None or score < reference:
                 continue
@@ -319,7 +404,7 @@ def check(*, control_dir: Path | str | None = None, notify_fn: Callable[[str, st
         if isinstance(raw_words, list):
             source_words.update(word.lower() for word in raw_words
                                 if isinstance(word, str) and SAFE_LABEL.fullmatch(word))
-        qualifying = {model for model in ids if model not in expired_by_source.get(sid, set()) and
+        qualifying = {model for model in ids if
                       (_watched(model, source_words) or
                       (reference is not None and (score := _score(model, pool, config)) is not None
                        and score >= reference))}
@@ -351,7 +436,7 @@ def check(*, control_dir: Path | str | None = None, notify_fn: Callable[[str, st
         for sid, ids in available.items():
             source = source_by_id[sid]
             if entry.get("free_list") == source["free_list"] and (
-                source["free_list"] != "openai_models" or entry.get("base_url") == source["base_url"]
+                source["free_list"] not in ("openai_models", "gemini_free") or entry.get("base_url") == source["base_url"]
             ) and model not in ids:
                 manual_delisted.append(model)
                 break
@@ -359,12 +444,12 @@ def check(*, control_dir: Path | str | None = None, notify_fn: Callable[[str, st
     state.update({"seen_free_by_source": seen,
                   "admitted_strong": admitted, "watched_hits": watched_hits,
                   "alert_hits": hits,
-                  "manual_delisted": sorted(set(manual_delisted)),
-                  "expired_auto": {sid: sorted(ids) for sid, ids in expired_by_source.items() if ids}})
+                  "manual_delisted": sorted(set(manual_delisted))})
+    state.pop("expired_auto", None)
     state["last_attempt_at"] = moment.isoformat()
     if available:
         state["last_checked_at"] = moment.isoformat()
-    if pool["pools"] != old_pools:
+    if pool != old_document:
         _atomic_json(pool_path, pool)
     _atomic_json(state_path, state)
     return {"checked": True, "sources": sorted(available), "alerts": alerts}
@@ -374,7 +459,8 @@ def maybe_run_daily(*, control_dir: Path | str | None = None,
                     notify_fn: Callable[[str, str], Any] | None = None, now: datetime | None = None,
                     interval_hours: float = 24, force: bool = False,
                     opener: Callable[..., Any] | None = None,
-                    log: Callable[[str], None] | None = None) -> dict[str, Any]:
+                    log: Callable[[str], None] | None = None,
+                    aa_fetch: Callable[[str], str] | None = None) -> dict[str, Any]:
     try:
         root = Path(control_dir) if control_dir is not None else Path(os.environ.get(
             "RELAY_CONTINUITY_DIR", Path.home() / "jarvis-control" / "work" / "continuity"))
@@ -387,7 +473,7 @@ def maybe_run_daily(*, control_dir: Path | str | None = None,
         attempt = _time(state.get("last_attempt_at"))  # offline host: retry hourly, not every owner loop
         if not force and attempt and timedelta(0) <= moment - attempt < timedelta(hours=min(1, interval_hours)):
             return {"checked": False, "reason": "retry_backoff"}
-        return check(control_dir=root, notify_fn=notify_fn, now=moment, opener=opener, log=log)
+        return check(control_dir=root, notify_fn=notify_fn, now=moment, opener=opener, log=log, aa_fetch=aa_fetch)
     except Exception:  # noqa: BLE001 - the supervisor must keep running, and exceptions may contain secrets
         if log:
             try:

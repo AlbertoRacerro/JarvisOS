@@ -1,0 +1,41 @@
+# Formulas of the transport phenomena data book (Rohde, TU Delft OPEN 2026, CC BY 4.0): formulas and correlations only; its tables and charts
+# are kept on the user's computer, not here. Generated once from a script; edit by hand from now on. Format: see registry.py.
+
+[branch]
+title = "External flow: drag force"
+
+[[checks.item]]
+kind = "example_reproduced"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-30"
+how = "worked example run by backend/tests/test_engineering_library.py; the expected value is plain arithmetic of the printed equation"
+
+[[checks.item]]
+kind = "source_read"
+who = "claude-sonnet-5.6 builder session"
+when = "2026-12-30"
+how = "equation read in the data book page and compared with two independent transcriptions of the page (page image reader and text-layer reader, fresh contexts; differences settled on the page)"
+
+[[entry]]
+id = "drag-force-on-a-body"
+title = "Drag force on a body, F_D = C_D A rho v^2/2 (A the cross-sectional area)"
+level = "reviewed"
+author = "claude-sonnet-5.6 builder session"
+basis = "definition"
+gives = [{ name = "F_D", unit = "N", what = "drag force" }]
+filters = { quantity = ["drag"], regime = ["any"] }
+equation = "F_D = C_D A_perp rho v_inf^2/2"
+function = "basics.drag_force"
+inputs = [{ symbol = "C_D", unit = "1", def = "" }, { symbol = "A_perp", unit = "m^2", def = "" }, { symbol = "rho", unit = "kg/m^3", def = "" }, { symbol = "v_inf", unit = "m/s", def = "" }]
+requires = [{ on = "A_perp", above = 0.0, note = "must be positive" }, { on = "rho", above = 0.0, note = "must be positive" }, { on = "C_D", min = 0.0, note = "outside the range of the equation" }]
+ranges = []
+accuracy = "As printed in the source; the book gives no accuracy for it"
+words_en = "drag force drag coefficient body cross sectional area free stream velocity data book Rohde Delft"
+words_it = "forza di resistenza coefficiente di resistenza corpo area frontale velocita"
+pitfalls = "C_D depends on the shape and on Re."
+source = [
+  { author = "Rohde", year = 2026, title = "Graphs, Formulas and Tables relevant to Transport Phenomena, 2nd ed.", ref = "TU Delft OPEN Publishing, doi:10.59490/mt.248, PDF page 14 (printed 9)", eq = "F_D = C_D*A_perp*(1/2)*rho*v_inf**2", opened = true, via = "equation as printed; the page was read twice independently (page image and text layer) and the two readings compared item by item, differences settled on the page" },
+]
+examples = [
+  { inputs = { C_D = 0.47, A_perp = 0.01, rho = 1000.0, v_inf = 0.5 }, expect = { F_D = 0.5875 }, tol = 1e-09, kind = "by-hand", origin = "plain arithmetic of the printed equation, done by hand" },
+]
