@@ -50,6 +50,7 @@ from app.modules.bluecad.cfd_pipe import (
 from app.modules.bluecad.cfd_pipe.generic_flow_settings import admit_generic_flow_settings
 from app.modules.bluecad.cfd_pipe.mesh_limits import GIB, HostReadings
 from app.modules.bluecad.registry import ToolRunResult
+from app.modules.workspaces import design_generic_cfd
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HOST = HostReadings(64 * GIB, 500 * GIB, 1000 * GIB, "2026-12-31T00:00:00+00:00", "test", "test")
@@ -830,9 +831,11 @@ def test_case_runs_owner_and_deliver_proposal_to_owner_pause_checkpoint(
     assert calc_watch_alerts.is_pager_watch_event("watch_pause_unsupported") is True
 
 
+@pytest.mark.parametrize("reboot", [False, True])
 def test_case_runs_resume_checkpoint_preserves_timing_and_refuses_tamper(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    reboot: bool,
 ) -> None:
     _reset_case_runs(monkeypatch, tmp_path / "data_root")
     ws_id, comp_id = "ws-resume", "comp-resume"
@@ -879,23 +882,131 @@ def test_case_runs_resume_checkpoint_preserves_timing_and_refuses_tamper(
     case_runs.recover_interrupted()
 
     # Tamper -> fail-closed CaseRunError without advancing timing or modifying controlDict.
+    submissions: list[str] = []
+    monkeypatch.setattr(case_runs, "_submit", lambda _path, submitted_id, *_args: submissions.append(submitted_id))
+    resume_inputs = {"mesh_run_record": {}, "mesh_setup": {}, "mesh_case_dir": case_dir}
     p_path = case_dir / "15" / "p"
     orig_p = p_path.read_text(encoding="utf-8")
     p_path.write_text(_field_text("p", value="uniform 123.0"), encoding="utf-8")
     with pytest.raises(case_runs.CaseRunError) as exc_info:
-        case_runs.resume_checkpoint_run(ws_id, comp_id, run_id, resumed_at_mono=253.0, restart_worker=False)
+        case_runs.resume_checkpoint_run(ws_id, comp_id, run_id, resumed_at_mono=253.0, **resume_inputs)
     assert exc_info.value.code == "cfd_checkpoint_invalid"
     assert calc_watch_checkpoint.read_control_dict_settings(control_path)["startFrom"] == "startTime"
     assert run_timing.read_timing(run_dir, run_id)["paused_elapsed_s"] == pytest.approx(5.0)
 
     # Restore -> clean latestTime resume preserving active_elapsed_s + adding pause cycle.
     p_path.write_text(orig_p, encoding="utf-8")
-    res = case_runs.resume_checkpoint_run(ws_id, comp_id, run_id, resumed_at_mono=253.0, restart_worker=False)
-    assert res["resumed"] is True
-    assert calc_watch_checkpoint.read_control_dict_settings(control_path)["startFrom"] == "latestTime"
-    timing_after = run_timing.read_timing(run_dir, run_id)
-    assert timing_after["active_elapsed_s"] == pytest.approx(18.0)
-    assert timing_after["paused_elapsed_s"] == pytest.approx(35.0)
+    with pytest.raises(case_runs.CaseRunError) as missing:
+        case_runs.resume_checkpoint_run(ws_id, comp_id, run_id)
+    assert missing.value.code == "cfd_checkpoint_inputs_missing"
+    assert calc_watch_checkpoint.read_control_dict_settings(control_path)["startFrom"] == "startTime"
+    assert run_timing.read_timing(run_dir, run_id)["pause_started_mono"] == 223.0
+
+    with monkeypatch.context() as refused:
+        refused.setattr(case_runs, "_admit_start", lambda *_args: (_ for _ in ()).throw(
+            case_runs.CaseRunError("cfd_run_active", "slot occupied", 409)
+        ))
+        with pytest.raises(case_runs.CaseRunError) as occupied:
+            case_runs.resume_checkpoint_run(ws_id, comp_id, run_id, **resume_inputs)
+    assert occupied.value.code == "cfd_run_active"
+    assert calc_watch_checkpoint.read_control_dict_settings(control_path)["startFrom"] == "startTime"
+    assert run_timing.read_timing(run_dir, run_id)["pause_started_mono"] == 223.0
+
+    with monkeypatch.context() as failed_submit:
+        failed_submit.setattr(case_runs, "_submit", lambda *_args: (_ for _ in ()).throw(RuntimeError("refused")))
+        with pytest.raises(RuntimeError, match="refused"):
+            case_runs.resume_checkpoint_run(ws_id, comp_id, run_id, **resume_inputs)
+    assert case_runs.read_generic_flow_run(ws_id, comp_id, run_id)["state"] == "paused"
+    assert calc_watch_checkpoint.read_control_dict_settings(control_path)["startFrom"] == "startTime"
+    assert run_timing.read_timing(run_dir, run_id)["pause_started_mono"] == 223.0
+
+    with monkeypatch.context() as clock:
+        resume_mono = 10.0 if reboot else 253.0
+        if reboot:
+            clock.setattr(calc_watch_checkpoint, "_read_boot_id", lambda: "new-boot")
+            clock.setattr(case_runs.time, "monotonic", lambda: 10.0)
+        res = case_runs.resume_checkpoint_run(ws_id, comp_id, run_id, resumed_at_mono=resume_mono, **resume_inputs)
+        assert res["resumed"] is True
+        assert submissions == [run_id]
+        assert calc_watch_checkpoint.read_control_dict_settings(control_path)["startFrom"] == "latestTime"
+        timing_after = run_timing.read_timing(run_dir, run_id)
+        assert timing_after["active_elapsed_s"] == pytest.approx(18.0)
+        assert timing_after["paused_elapsed_s"] == pytest.approx(5.0 if reboot else 35.0)
+        if reboot:
+            assert timing_after["unobserved_gap_s"] > 0.0
+            case_runs._start_mono[run_id] = timing_after["run_started_mono"]
+            clock.setattr(case_runs.time, "monotonic", lambda: 11.0)
+            case_runs._touch_timing(run_dir, run_id)
+            assert run_timing.read_timing(run_dir, run_id)["active_elapsed_s"] == pytest.approx(19.0)
+            case_runs._start_mono.pop(run_id, None)
+
+
+def test_manifest_rejects_control_dict_change(tmp_path: Path) -> None:
+    case_dir = tmp_path / "case"
+    (case_dir / "system").mkdir(parents=True)
+    control_path = case_dir / "system" / "controlDict"
+    control_path.write_text(_control_dict("simpleFoam"), encoding="utf-8")
+    _write_checkpoint_fields(case_dir / "15", "simpleFoam")
+    assert calc_watch_checkpoint.write_checkpoint_manifest(case_dir, solver_mode="simpleFoam")["ok"]
+    control_path.write_text(_control_dict("simpleFoam").replace("deltaT 1;", "deltaT 2;"), encoding="utf-8")
+    result = calc_watch_checkpoint.verify_checkpoint_manifest(case_dir, expected_solver_mode="simpleFoam")
+    assert result["ok"] is False
+    assert result["reason"] == "control_dict_sha256_mismatch"
+
+
+def test_timing_after_reboot_preserves_active_and_records_gap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run_id = "7" * 32
+    run_timing.write_timing(tmp_path, run_id, {
+        "active_elapsed_s": 18.0, "paused_elapsed_s": 5.0, "unobserved_gap_s": 0.0,
+        "started_at": "2026-12-31T08:00:00Z", "last_observed_at": "2026-12-31T08:00:18Z",
+        "run_started_mono": 200.0, "run_boot_id": "old-boot",
+        "pause_started_mono": 223.0, "pause_boot_id": "old-boot",
+    })
+    monkeypatch.setattr(calc_watch_checkpoint, "_read_boot_id", lambda: "new-boot")
+    run_timing.record_unobserved_gap(tmp_path, run_id)
+    resumed = run_timing.record_pause_resumed(tmp_path, run_id, resumed_at_mono=10.0, boot_id="new-boot")
+    assert resumed["active_elapsed_s"] == 18.0
+    assert resumed["paused_elapsed_s"] == 5.0
+    assert resumed["unobserved_gap_s"] > 0.0
+    case_runs._start_mono[run_id] = 200.0
+    monkeypatch.setattr(case_runs.time, "monotonic", lambda: 11.0)
+    case_runs._touch_timing(tmp_path, run_id)
+    assert run_timing.read_timing(tmp_path, run_id)["active_elapsed_s"] == 18.0
+    case_runs._start_mono.pop(run_id, None)
+
+
+def test_generic_product_routes_resolve_owned_mesh_for_checkpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = {route.path for route in design_generic_cfd.router.routes}
+    assert any(path.endswith("/{run_id}/checkpoint-pause") for path in paths)
+    assert any(path.endswith("/{run_id}/checkpoint-resume") for path in paths)
+    record = {
+        "kind": "generic_flow", "state": "paused", "mesh_run_id": "mesh-id",
+        "candidate_digest": "geometry", "mesh_setup_digest": "mesh-setup", "setup_digest": "flow-setup",
+    }
+    current = {
+        "candidate_digest": "geometry", "mesh_setup_digest": "mesh-setup",
+        "setup_digest": "flow-setup", "mesh_run_id": "mesh-id", "geometry_error": None,
+    }
+    monkeypatch.setattr(design_generic_cfd, "_owned_generic_run_scope", lambda *_args: "workspace")
+    monkeypatch.setattr(design_generic_cfd, "_generic_run_context", lambda *_args: ("workspace", current))
+    monkeypatch.setattr(case_runs, "read_generic_flow_run", lambda *_args: record)
+    seen: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(case_runs, "request_checkpoint_pause", lambda *args: seen.append(args) or {"pause": "requested"})
+    assert design_generic_cfd.pause_component_generic_cfd_run("project", "version", "component", "run") == {
+        "pause": "requested"
+    }
+    assert seen == [("workspace", "component", "run")]
+    mesh = {"setup": {"mapping": {}}}
+    monkeypatch.setattr(design_generic_cfd, "_verify_mesh_run_for_save", lambda *args, **kwargs: mesh)
+    monkeypatch.setattr(case_runs, "resume_checkpoint_run", lambda *args, **kwargs: seen.append((args, kwargs)) or {
+        "resumed": True
+    })
+    assert design_generic_cfd.resume_component_generic_cfd_run("project", "version", "component", "run") == {
+        "resumed": True
+    }
+    assert seen[-1] == (("workspace", "component", "run"), {
+        "mesh_run_record": mesh, "mesh_setup": mesh["setup"],
+    })
 
 
 # ---------------------------------------------------------------------------

@@ -734,6 +734,18 @@ def verify_checkpoint_manifest(
         return {"ok": False, "reason": "manifest_invalid", "details": ["invalid checkpoint_time"]}
     if not isinstance(files, dict) or not files:
         return {"ok": False, "reason": "manifest_invalid", "details": ["manifest files map is empty"]}
+    control_sha = manifest.get("control_dict_sha256")
+    control_path = case_root / "system" / "controlDict"
+    if not isinstance(control_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", control_sha):
+        return {"ok": False, "reason": "manifest_invalid", "details": ["invalid control_dict_sha256"]}
+    if control_path.is_symlink() or not control_path.is_file():
+        return {"ok": False, "reason": "control_dict_missing", "details": ["system/controlDict is missing or a symlink"]}
+    try:
+        actual_sha, _ = _sha256_file(control_path)
+    except OSError:
+        return {"ok": False, "reason": "control_dict_unreadable", "details": ["system/controlDict is unreadable"]}
+    if actual_sha != control_sha:
+        return {"ok": False, "reason": "control_dict_sha256_mismatch", "details": ["system/controlDict changed after checkpoint"]}
 
     # Validate current on-disk checkpoint structure, required fields, finiteness, and parallel consistency.
     live = inspect_checkpoint(
@@ -1029,11 +1041,15 @@ def resume_from_checkpoint(
     timing_snapshot: dict[str, Any] | None = None
     if timing_dir is not None and timing_id is not None:
         resume_mono = float(resumed_at_mono if resumed_at_mono is not None else time.monotonic())
+        prior = run_timing.read_timing(timing_dir, timing_id)
+        boot_id = _read_boot_id()
+        if prior.get("pause_boot_id") is not None and prior.get("pause_boot_id") != boot_id:
+            run_timing.record_unobserved_gap(timing_dir, timing_id)
         timing_snapshot = run_timing.record_pause_resumed(
             timing_dir,
             timing_id,
             resumed_at_mono=resume_mono,
-            boot_id=_read_boot_id(),
+            boot_id=boot_id,
         )
 
     return {

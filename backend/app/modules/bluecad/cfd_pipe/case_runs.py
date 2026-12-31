@@ -390,10 +390,17 @@ def _touch_timing(path: Path, run_id: str, *, ended: bool = False) -> None:
     current = run_timing.read_timing(path, run_id)
     paused_done = float(current.get("paused_elapsed_s") or 0.0)
     run_start_m = current.get("run_started_mono")
-    if isinstance(run_start_m, (int, float)) and not isinstance(run_start_m, bool):
+    boot_id = calc_watch_checkpoint._read_boot_id()
+    same_boot = boot_id is not None and current.get("run_boot_id") == boot_id
+    if isinstance(run_start_m, (int, float)) and not isinstance(run_start_m, bool) and same_boot:
         elapsed = round(max((time.monotonic() - float(run_start_m)) - paused_done, 0.0), 3)
-    else:
+    elif current.get("run_boot_id") is None and run_id in _start_mono:
         elapsed = round(max(time.monotonic() - start_m, 0.0), 3)
+    else:
+        # A persisted monotonic origin from another boot has no duration meaning here.
+        run_timing.record_unobserved_gap(path, run_id)
+        current = run_timing.read_timing(path, run_id)
+        elapsed = current.get("active_elapsed_s")
     run_timing.update_timing(
         path,
         run_id,
@@ -2224,44 +2231,10 @@ def resume_checkpoint_run(
                 f"Run is {record.get('state')}; checkpoint resume requires a paused run.",
                 409,
             )
-        case_dir = path / "case"
-        res = calc_watch_checkpoint.resume_from_checkpoint(
-            case_dir,
-            solver_mode=solver_mode,
-            manifest_dir=path,
-            end_time=end_time,
-            timing_dir=path,
-            timing_id=run_id,
-            resumed_at_mono=resumed_at_mono,
-        )
-        if not res["resumed"]:
-            raise CaseRunError(
-                "cfd_checkpoint_invalid",
-                f"Checkpoint resume refused: {res['reason']}",
-                409,
-            )
-        timing_snapshot = res["timing"] or run_timing.read_timing(path, run_id, record)
-        updated = {
-            **record,
-            "resumed_at": _now(),
-            "checkpoint_time": res["checkpoint_time"],
-            "pause_method": "checkpoint",
-            "timing": {
-                "active_elapsed_s": timing_snapshot.get("active_elapsed_s"),
-                "paused_elapsed_s": timing_snapshot.get("paused_elapsed_s"),
-                "unobserved_gap_s": timing_snapshot.get("unobserved_gap_s"),
-            },
-        }
         if not restart_worker:
-            updated["state"] = "resumed"
-            _write(path / "run.json", updated)
-            return {**updated, "live": False, "resumed": True, "manifest": res["manifest"]}
-
+            raise CaseRunError("cfd_checkpoint_worker_required", "Checkpoint resume requires a solver worker.", 409)
         if record.get("kind") != "generic_flow" or mesh_run_record is None or mesh_setup is None:
-            updated["state"] = "resumed"
-            _write(path / "run.json", updated)
-            return {**updated, "live": False, "resumed": True, "manifest": res["manifest"]}
-
+            raise CaseRunError("cfd_checkpoint_inputs_missing", "Verified generic mesh inputs are required to resume.", 409)
         _admit_start(workspace_id, component_id)
         settings_obj = record.get("settings") or {}
         admission = GenericFlowSettingsAdmission(
@@ -2281,8 +2254,52 @@ def resume_checkpoint_run(
         resolved_mesh_case_dir = (
             mesh_case_dir if mesh_case_dir is not None else (_run_dir(workspace_id, component_id, mesh_run_id) / "case")
         )
+        case_dir = path / "case"
+        control_path = case_dir / "system" / "controlDict"
+        if control_path.is_symlink():
+            raise CaseRunError("cfd_checkpoint_invalid", "Checkpoint resume refused: control_dict_symlink", 409)
+        try:
+            prior_control = control_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise CaseRunError("cfd_checkpoint_invalid", "Checkpoint resume refused: control_dict_unreadable", 409) from exc
+        prior_timing = run_timing.read_timing(path, run_id, record)
+        res = calc_watch_checkpoint.resume_from_checkpoint(
+            case_dir,
+            solver_mode=solver_mode,
+            manifest_dir=path,
+            end_time=end_time,
+            timing_dir=path,
+            timing_id=run_id,
+            resumed_at_mono=resumed_at_mono,
+        )
+        if not res["resumed"]:
+            raise CaseRunError(
+                "cfd_checkpoint_invalid",
+                f"Checkpoint resume refused: {res['reason']}",
+                409,
+            )
+        timing_snapshot = res["timing"] or run_timing.read_timing(path, run_id, record)
+        boot_id = calc_watch_checkpoint._read_boot_id()
+        if boot_id is not None:
+            # Rebase the cumulative active/paused duration onto this boot's clock.
+            timing_snapshot = run_timing.update_timing(
+                path, run_id,
+                run_started_mono=time.monotonic() - float(timing_snapshot.get("active_elapsed_s") or 0.0)
+                - float(timing_snapshot.get("paused_elapsed_s") or 0.0),
+                run_boot_id=boot_id,
+            )
+        updated = {
+            **record,
+            "resumed_at": _now(),
+            "checkpoint_time": res["checkpoint_time"],
+            "pause_method": "checkpoint",
+            "timing": {
+                "active_elapsed_s": timing_snapshot.get("active_elapsed_s"),
+                "paused_elapsed_s": timing_snapshot.get("paused_elapsed_s"),
+                "unobserved_gap_s": timing_snapshot.get("unobserved_gap_s"),
+            },
+        }
         updated["state"] = "queued"
-        _write(path / "run.json", updated)
         stop = threading.Event()
         keep_last = threading.Event()
         checkpoint_pause = threading.Event()
@@ -2310,12 +2327,16 @@ def resume_checkpoint_run(
                 checkpoint_pause,
                 True,
             )
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError):
             _active.pop(run_id, None)
             _keep_last.pop(run_id, None)
             _checkpoint_pause.pop(run_id, None)
-            _fail_submission(path, updated, exc)
+            calc_watch_checkpoint._atomic_write_text(
+                control_path, prior_control
+            )
+            run_timing.write_timing(path, run_id, prior_timing)
             raise
+        _write(path / "run.json", updated)
     return {**updated, "live": True, "resumed": True, "manifest": res["manifest"]}
 
 

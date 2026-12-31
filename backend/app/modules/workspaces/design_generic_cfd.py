@@ -888,6 +888,47 @@ def stop_component_generic_cfd_run(
         raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
 
 
+@router.post("/{component_id}/generic-cfd-runs/{run_id}/checkpoint-pause")
+def pause_component_generic_cfd_run(
+    project_id: str, version_id: str, component_id: str, run_id: str,
+) -> dict[str, Any]:
+    workspace_id = _owned_generic_run_scope(project_id, version_id, component_id, run_id)
+    try:
+        return case_runs.request_checkpoint_pause(workspace_id, component_id, run_id)
+    except case_runs.CaseRunError as error:
+        raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
+
+
+@router.post("/{component_id}/generic-cfd-runs/{run_id}/checkpoint-resume", status_code=202)
+def resume_component_generic_cfd_run(
+    project_id: str, version_id: str, component_id: str, run_id: str,
+) -> dict[str, Any]:
+    workspace_id, current = _generic_run_context(project_id, version_id, component_id)
+    try:
+        record = case_runs.read_generic_flow_run(workspace_id, component_id, run_id)
+    except case_runs.CaseRunError as error:
+        raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
+    stale = _run_stale_reasons(record, current)
+    if stale:
+        raise HTTPException(409, detail={"code": "generic_cfd_run_stale", "stale_reasons": stale})
+    mesh_run_id = str(record.get("mesh_run_id") or "")
+    mesh_run = _verify_mesh_run_for_save(
+        workspace_id, component_id, mesh_run_id,
+        current_candidate_digest=str(record.get("candidate_digest") or ""),
+        current_mesh_setup_digest=str(record.get("mesh_setup_digest") or ""),
+    )
+    mesh_setup = mesh_run.get("setup")
+    if not isinstance(mesh_setup, dict) or not isinstance(mesh_setup.get("mapping"), dict):
+        raise HTTPException(409, detail={"code": "mesh_setup_file_missing", "message": "Mesh setup evidence is missing."})
+    try:
+        return case_runs.resume_checkpoint_run(
+            workspace_id, component_id, run_id,
+            mesh_run_record=mesh_run, mesh_setup=mesh_setup,
+        )
+    except case_runs.CaseRunError as error:
+        raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
+
+
 # --- Spec 509: 3D post-process settings, bounded VTK fields-3d, and re-sampling ------------------------------------
 
 
