@@ -1407,10 +1407,7 @@ export function useJarvisSidecar(
     submit: (promptText, extras) => sendPrompt(promptText.trim(), extras ?? {}),
     sleep: () => { publishBubuFailedPrompt(null); setError(null); selectThread(null); },
     // Bubu's "Ask Claude": the same reviewed Relay escalation as the panel's Escalate, started from a bubble turn.
-    askClaude: turnId => {
-      if (selectedSimulatedRef.current !== null) return;
-      void prepareRelayEscalation(turnId);
-    }
+    askClaude: turnId => { void prepareRelayEscalation(turnId); }
   };
   useEffect(() => registerBubuHandlers({ submit: async (promptText, extras) => { await bubuHandlers.current.submit(promptText, extras); }, sleep: () => bubuHandlers.current.sleep(), askClaude: turnId => bubuHandlers.current.askClaude(turnId) }), []);
   useEffect(() => { publishBubuRelayEnabled(Boolean(relayStatus?.enabled)); }, [relayStatus?.enabled]);
@@ -2020,7 +2017,7 @@ export function useJarvisSidecar(
       )}
     </ol>
 
-    {!selectedSimulatedId ? pinnedContent : null}
+    {!selectedSimulatedId ? <>{pinnedContent}</> : null}
     {error && !relaySource && !cloudSource ? <p className="jarvis-sidecar__error" role="alert">{error}</p> : null}
     {error && (relaySource || cloudSource) && (relayDraft || cloudDraft) ? <p className="jarvis-sidecar__error" role="alert">{error}</p> : null}
     {!selectedSimulatedId && basisDiscussionBlocked && <p className="jarvis-sidecar__error" role="status">Project Basis discussion is unavailable under the current sensitivity controls. Prepare a written proposal above, or clear selected context to ask a general question.</p>}

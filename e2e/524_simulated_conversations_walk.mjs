@@ -162,7 +162,10 @@ try {
 
   const jarvis = page.getByRole('complementary', { name: 'Jarvis' });
   const openJarvisSidecar = async () => {
-    await page.getByRole('button', { name: /open jarvis/i }).click();
+    const openBtn = page.getByRole('button', { name: /open jarvis/i });
+    await openBtn.or(jarvis).waitFor();
+    if (await jarvis.isVisible()) return;
+    await openBtn.click();
     const bubble = page.getByRole('dialog', { name: 'Jarvis' });
     await bubble.or(jarvis).waitFor();
     const expandBtn = bubble.getByRole('button', { name: 'Expand' });
@@ -173,7 +176,7 @@ try {
   };
 
   // Open app at / and open Jarvis sidecar via visible control (Bubu launcher + Expand).
-  await page.goto(`${base}/`, { waitUntil: 'networkidle' });
+  await page.goto(`${base}/`, { waitUntil: 'domcontentloaded' });
   await openJarvisSidecar();
 
   // History dropdown is visible even with 0 real threads, shows explicit simulations heading + Simulazione badge, and filters via search.
@@ -181,7 +184,7 @@ try {
   await history.locator('summary').click();
   const simHeading = history.getByTestId('sim-history-heading');
   await simHeading.waitFor();
-  assert((await simHeading.innerText()).trim() === 'Simulazioni (sola lettura)', 'missing explicit simulations history heading');
+  assert(((await simHeading.textContent()) ?? '').trim() === 'Simulazioni (sola lettura)', 'missing explicit simulations history heading');
   const searchInput = history.getByRole('searchbox', { name: 'Cerca nelle conversazioni' });
   await searchInput.waitFor();
   await searchInput.fill('illuminazione-ufficio');
@@ -196,6 +199,7 @@ try {
   await simRow.click();
   const banner = jarvis.getByTestId('sim-readonly-banner');
   await banner.waitFor();
+  await banner.getByText(/illuminazione-ufficio/).waitFor();
   const bannerText = await banner.innerText();
   assert(bannerText.includes('Conversazione simulata dal supervisor — sola lettura'), 'missing read-only banner');
   assert(bannerText.includes('illuminazione-ufficio'), 'missing subject in banner');
@@ -251,7 +255,7 @@ try {
   summary.checks.push('saved feedback on supervisor_sim turn, assistant turn, and overall');
 
   // Reload and reopen to verify persistence.
-  await page.reload({ waitUntil: 'networkidle' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
   await openJarvisSidecar();
   await jarvis.locator('details.jarvis-sidecar__history summary').click();
   await jarvis.locator('details.jarvis-sidecar__history').getByRole('button', { name: /Verifica simulata illuminazione ufficio/i }).click();

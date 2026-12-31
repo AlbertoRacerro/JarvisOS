@@ -59,7 +59,7 @@ assert.match(sidecar, /const isCurrentView = \(\) =>/);
 // Regular composer, research jobs, pinned content, sensitivity notices, and live/shortcut submit paths are suppressed while a simulated conversation is selected.
 assert.match(sidecar, /\{!selectedSimulatedId \? <form/);
 assert.match(sidecar, /\{!selectedSimulatedId \? <ResearchJobsControls/);
-assert.match(sidecar, /\{!selectedSimulatedId \? pinnedContent : null\}/);
+assert.match(sidecar, /\{!selectedSimulatedId \? <>\{pinnedContent\}<\/> : null\}/);
 assert.match(sidecar, /\{!selectedSimulatedId && basisDiscussionBlocked/);
 assert.match(sidecar, /if \(selectedSimulatedRef\.current !== null\) return;/);
 
