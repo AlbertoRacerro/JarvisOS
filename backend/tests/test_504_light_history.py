@@ -16,6 +16,7 @@ from threading import Event
 
 import numpy as np
 import pytest
+
 from app.modules.bluecad.cfd_pipe import light_execution, light_settings, streamline_case
 from app.modules.bluecad.cfd_pipe.boundary_faces import boundary_of
 from app.modules.bluecad.cfd_pipe.light_exposure import (

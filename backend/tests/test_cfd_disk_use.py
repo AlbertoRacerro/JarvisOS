@@ -4,6 +4,7 @@ from collections import namedtuple
 from pathlib import Path
 
 import pytest
+
 from app.modules.bluecad.cfd_pipe import mesh_limits
 from app.modules.bluecad.cfd_pipe.solver_execution import drop_processor_copies
 
