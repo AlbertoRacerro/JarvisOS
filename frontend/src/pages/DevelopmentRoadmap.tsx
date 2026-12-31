@@ -50,6 +50,7 @@ type Props = {
   mode: "timeline" | "calendar";
   workspaceId: string | null;
   onWorkspaceChange(next: string | null): void;
+  navigate?: (href: string) => void;
 };
 
 type CalendarView = "Day" | "Week" | "Month" | "Agenda";
@@ -150,7 +151,7 @@ const EMPTY_LINK_COLLECTIONS = {
   literatureEntries: []
 } as const;
 
-export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChange }: Props) {
+export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChange, navigate }: Props) {
   const activeWorkspace = useRef(workspaceId);
   activeWorkspace.current = workspaceId;
   const workspaceEpoch = useRef(0);
@@ -724,7 +725,10 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
   return (
     <section className="operator-page roadmap-workspace" data-testid={`development-roadmap-${mode}`}>
       <div className="roadmap-navigation">
-        <nav aria-label="Roadmap views"><a aria-current={mode === "timeline" ? "page" : undefined} href="/development/roadmap/timeline">Timeline</a><a aria-current={mode === "calendar" ? "page" : undefined} href="/development/roadmap/calendar">Calendar</a></nav>
+        <nav aria-label="Roadmap views">
+          <a aria-current={mode === "timeline" ? "page" : undefined} href="/development/roadmap/timeline" onClick={navigate ? (event) => { event.preventDefault(); navigate("/development/roadmap/timeline"); } : undefined}>Timeline</a>
+          <a aria-current={mode === "calendar" ? "page" : undefined} href="/development/roadmap/calendar" onClick={navigate ? (event) => { event.preventDefault(); navigate("/development/roadmap/calendar"); } : undefined}>Calendar</a>
+        </nav>
       </div>
       {error ? <div role="alert" className="inline-notice inline-notice--error">{error}</div> : null}
       {notice ? <p role="status">{notice}</p> : null}

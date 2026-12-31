@@ -197,10 +197,10 @@ function App() {
         content = <><FinalWorkspaceHeader group="memory" active="search" navigate={navigate} /><MemorySearch workspaceId={workspaceId} onWorkspaceChange={setWorkspaceId} /></>;
         break;
       case "development-roadmap-timeline":
-        content = <><FinalWorkspaceHeader group="development" active="roadmap" navigate={navigate} /><DevelopmentRoadmap mode="timeline" workspaceId={workspaceId} onWorkspaceChange={setWorkspaceId} /></>;
+        content = <><FinalWorkspaceHeader group="development" active="roadmap" navigate={navigate} /><DevelopmentRoadmap mode="timeline" workspaceId={workspaceId} onWorkspaceChange={setWorkspaceId} navigate={navigate} /></>;
         break;
       case "development-roadmap-calendar":
-        content = <><FinalWorkspaceHeader group="development" active="roadmap" navigate={navigate} /><DevelopmentRoadmap mode="calendar" workspaceId={workspaceId} onWorkspaceChange={setWorkspaceId} /></>;
+        content = <><FinalWorkspaceHeader group="development" active="roadmap" navigate={navigate} /><DevelopmentRoadmap mode="calendar" workspaceId={workspaceId} onWorkspaceChange={setWorkspaceId} navigate={navigate} /></>;
         break;
       case "development-readiness":
         content = <><FinalWorkspaceHeader group="development" active="readiness" navigate={navigate} /><ReadinessBoard navigate={navigate} onWorkspaceChange={setWorkspaceId} /></>;
