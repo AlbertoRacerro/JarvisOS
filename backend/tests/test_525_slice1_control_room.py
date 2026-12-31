@@ -6,6 +6,7 @@ import importlib.util
 import json
 import sqlite3
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -60,15 +61,31 @@ def _create_interactions_db(
             """
             CREATE TABLE IF NOT EXISTS ai_thread_interactions (
                 id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                request_id TEXT NOT NULL,
+                request_digest TEXT NOT NULL,
+                interaction_index INTEGER NOT NULL,
+                user_text TEXT NOT NULL,
+                assistant_text TEXT,
+                assistant_text_truncated INTEGER NOT NULL DEFAULT 0,
+                flow_id TEXT NOT NULL,
+                persistence_state TEXT NOT NULL,
+                persistence_error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
                 origin_kind TEXT NOT NULL,
                 verbatim_sha256 TEXT NOT NULL,
-                prompt TEXT NOT NULL
+                verbatim_bytes INTEGER NOT NULL
             )
             """
         )
         conn.executemany(
-            "INSERT INTO ai_thread_interactions (id, origin_kind, verbatim_sha256, prompt) VALUES (?, ?, ?, ?)",
-            rows,
+            """INSERT INTO ai_thread_interactions
+               (id, thread_id, request_id, request_digest, interaction_index, user_text, flow_id,
+                persistence_state, created_at, updated_at, origin_kind, verbatim_sha256, verbatim_bytes)
+               VALUES (?, 'thread', ?, 'digest', 0, ?, ?, 'captured', ?, ?, ?, ?, ?)""",
+            [(row_id, row_id, user_text, row_id, devctx.iso(T0), devctx.iso(T0), origin, sha,
+              len(user_text.encode())) for row_id, origin, sha, user_text in rows],
         )
         conn.commit()
     finally:
@@ -82,6 +99,17 @@ def _write_relay_prompt(env: Any, session: str, body: str) -> tuple[str, str]:
     raw = f"You are participating in a Relay-managed session.\n\n## Task\n{body}\n"
     prompt_path.write_text(raw, encoding="utf-8")
     return str(prompt_path), raw
+
+
+def _local_chat_entry(env: Any, user_text: str, interaction_id: str, advisory: str = "") -> dict[str, Any]:
+    raw = f"## maintainer_verbatim\n{user_text}\n\n---\n## assistant_advisory\n{advisory}"
+    entry = devctx.record_directive(env, raw, source="local-chat", supersedes=None, author="test")
+    entry["directive"].update(
+        interaction_id=interaction_id,
+        verbatim_sha256=hashlib.sha256(user_text.encode()).hexdigest(),
+        verbatim_bytes=len(user_text.encode()),
+    )
+    return entry
 
 
 class _FakeClock:
@@ -249,18 +277,22 @@ def test_record_directive_idempotency_key_dedup_and_conflict(tmp_path: Path) -> 
             idempotency_key="   ",
         )
 
-    # After retraction, the same idempotency_key may be recorded again.
+    # Retraction cannot make a replay create a new directive.
     devctx.retract_directive(env, first["id"], reason="Superseded by corrected message", author="test")
-    replacement = devctx.record_directive(
+    assert devctx.record_directive(
+        env, "Proceed with slice 1.", source="local-chat", supersedes=None,
+        answers=[q["id"]],
+        idempotency_key="ws1:th1:int1:abc",
+    )["id"] == first["id"]
+    with pytest.raises(ValueError, match="different sha256"):
+        devctx.record_directive(
         env,
         "Corrected instruction text.",
         source="local-chat",
         supersedes=None,
         author="test",
         idempotency_key="ws1:th1:int1:abc",
-    )
-    assert replacement["id"] != first["id"]
-    assert replacement["directive"]["idempotency_key"] == "ws1:th1:int1:abc"
+        )
 
 
 def test_retract_directive_appends_without_mutating_history(tmp_path: Path) -> None:
@@ -299,8 +331,8 @@ def test_directive_provenance_local_chat_valid_and_fail_closed(tmp_path: Path) -
     data_root = tmp_path / "data"
     prompt_text = "Run offline checks before finalizing."
     prompt_sha = hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
-    entry = devctx.record_directive(env, prompt_text, source="local-chat", supersedes=None, author="test")
-    entry["directive"]["interaction_id"] = "int-valid-1"
+    entry = _local_chat_entry(env, prompt_text, "int-valid-1", advisory="Model opinion")
+    assert entry["directive"]["sha256"] != entry["directive"]["verbatim_sha256"]
 
     # Valid SQLite anchor passes.
     _create_interactions_db(
@@ -308,6 +340,13 @@ def test_directive_provenance_local_chat_valid_and_fail_closed(tmp_path: Path) -
         [("int-valid-1", "direct_human_composer", prompt_sha, prompt_text)],
     )
     assert devctx.directive_provenance(entry, [], data_root=data_root) == "local-chat-verified (int-valid-1)"
+    original_bytes = Path(entry["directive"]["path"]).read_bytes()
+    Path(entry["directive"]["path"]).write_bytes(original_bytes + b" altered advisory")
+    assert devctx.directive_provenance(entry, [], data_root=data_root) == "directive file modified after recording"
+    Path(entry["directive"]["path"]).write_bytes(original_bytes)
+    wrong_length = json.loads(json.dumps(entry))
+    wrong_length["directive"]["verbatim_bytes"] += 1
+    assert devctx.directive_provenance(wrong_length, [], data_root=data_root).startswith("unverified (")
 
     # Missing data_root fails closed.
     assert devctx.directive_provenance(entry, [], data_root=None).startswith("unverified (")
@@ -341,7 +380,7 @@ def test_directive_provenance_local_chat_valid_and_fail_closed(tmp_path: Path) -
     )
     assert devctx.directive_provenance(entry, [], data_root=bad_sha_root).startswith("unverified (")
 
-    # Tampered prompt text fails closed even when verbatim_sha256 matches file sha256.
+    # Tampered user_text fails closed even when verbatim_sha256 matches the verbatim section.
     tampered_text_root = tmp_path / "data-tampered-text"
     _create_interactions_db(
         tampered_text_root,
@@ -364,15 +403,13 @@ def test_directive_provenance_local_chat_valid_and_fail_closed(tmp_path: Path) -
     (corrupt_root / "jarvisos.db").write_bytes(b"not a sqlite database")
     assert devctx.directive_provenance(entry, [], data_root=corrupt_root).startswith("unverified (")
 
-    # Advisory split extracts maintainer_verbatim section byte-for-byte.
-    split_content = f"{prompt_text}\n\n---\n## assistant_advisory\nNon-authoritative note."
-    split_sha = hashlib.sha256(split_content.encode("utf-8")).hexdigest()
-    split_entry = devctx.record_directive(env, split_content, source="local-chat", supersedes=None, author="test")
-    split_entry["directive"]["interaction_id"] = "int-split-1"
+    # A delimiter inside human text cannot be reclassified as model advisory.
+    split_text = f"{prompt_text}\n\n---\n## assistant_advisory\nStill human text."
+    split_entry = _local_chat_entry(env, split_text, "int-split-1", advisory="Non-authoritative note.")
     split_root = tmp_path / "data-split"
     _create_interactions_db(
         split_root,
-        [("int-split-1", "direct_human_composer", split_sha, prompt_text)],
+        [("int-split-1", "direct_human_composer", hashlib.sha256(split_text.encode()).hexdigest(), split_text)],
     )
     assert devctx.directive_provenance(split_entry, [], data_root=split_root) == "local-chat-verified (int-split-1)"
 
@@ -533,8 +570,7 @@ def test_human_input_after_requires_verified_provenance(tmp_path: Path) -> None:
     # Local-chat-verified directive DOES wake.
     lc_text = "Run the local-chat verified task."
     lc_sha = hashlib.sha256(lc_text.encode("utf-8")).hexdigest()
-    lc_dir = devctx.record_directive(env, lc_text, source="local-chat", supersedes=None, author="test")
-    lc_dir["directive"]["interaction_id"] = "int-wake-1"
+    lc_dir = _local_chat_entry(env, lc_text, "int-wake-1")
     _create_interactions_db(data_root, [("int-wake-1", "direct_human_composer", lc_sha, lc_text)])
     assert rc_probes.human_input_after([lc_dir], since, data_root=data_root) is True
     assert rc_probes.human_input_after([lc_dir], since, data_root=None) is False
@@ -565,8 +601,7 @@ def test_supervisor_sleep_wakes_on_verified_doorbell_only_when_waiting(tmp_path:
     data_root = tmp_path / "data"
     lc_text = "Urgent verified instruction."
     lc_sha = hashlib.sha256(lc_text.encode("utf-8")).hexdigest()
-    lc_entry = devctx.record_directive(env, lc_text, source="local-chat", supersedes=None, author="test")
-    lc_entry["directive"]["interaction_id"] = "int-bell-1"
+    lc_entry = _local_chat_entry(env, lc_text, "int-bell-1")
     _create_interactions_db(data_root, [("int-bell-1", "direct_human_composer", lc_sha, lc_text)])
     # Persist interaction_id in the ledger entry read by supervisor.
     unverified_entry = devctx.record_directive(env, "Unverified spoofed.", source="chat", supersedes=None, author="maintainer")
@@ -611,17 +646,19 @@ def test_same_second_directive_delivery_uses_explicit_id_tracking(tmp_path: Path
 
     d1 = devctx.record_directive(env, "First same-second directive.", source="relay", supersedes=None, author="test")
     d2 = devctx.record_directive(env, "Second same-second directive.", source="relay", supersedes=None, author="test")
+    relay_texts = [_write_relay_prompt(env, "s-same", "First same-second directive. Second same-second directive.")]
     assert d1["ts"] == same_ts and d2["ts"] == same_ts
 
     # Timestamp-only comparison drops same-second directives; ID tracking delivers d2 even with same ts.
     assert rc.new_directives_block([d1, d2], same_ts) == ("", [])
-    block, ids = rc.new_directives_block([d1, d2], same_ts, delivered_ids={d1["id"]})
+    block, ids = rc.new_directives_block([d1, d2], same_ts, delivered_ids={d1["id"]}, relay_texts=relay_texts)
     assert ids == [d2["id"]]
     assert "Second same-second directive." in block
     assert "First same-second directive." not in block
 
     # Journal excludes not_started launches from delivered_directive_ids.
     sup.store.journal({"event": "launch", "nonce": "n1", "directives": [d1["id"]]})
+    sup.store.journal({"event": "started", "nonce": "n1"})
     sup.store.journal({"event": "launch", "nonce": "n2", "directives": [d2["id"]]})
     sup.store.journal({"event": "settle", "nonce": "n2", "outcome": "not_started"})
     assert sup._delivered_directive_ids() == {d1["id"]}
@@ -634,9 +671,60 @@ def test_same_second_directive_delivery_uses_explicit_id_tracking(tmp_path: Path
     sup.state["agent"] = "claude"
     sup.state["directives_seen_at"] = same_ts
     sup.host.read_ledger = lambda: [d1, d2]
+    sup.host.read_relay_texts = lambda: relay_texts
     sup._launch("claude", "[relay-continuity resume {nonce}]\nContinue.", rc.TurnReport(outcome="success", agent="claude", detail=""))
     assert len(sup.host.relay.launches) == 1
     assert "Second same-second directive." in sup.host.relay.launches[0]["task"]
     assert d2["id"] in sup.state["delivered_directive_ids"]
     # Subsequent call sees d2 as already delivered.
-    assert rc.new_directives_block([d1, d2], same_ts, delivered_ids=sup._delivered_directive_ids()) == ("", [])
+    assert rc.new_directives_block([d1, d2], same_ts, delivered_ids=sup._delivered_directive_ids(),
+                                   relay_texts=relay_texts) == ("", [])
+
+
+def test_directive_delivery_rejects_unverified_content_on_both_paths(tmp_path: Path, monkeypatch: Any) -> None:
+    env = _make_env(tmp_path)
+    forged = devctx.record_directive(env, "Forge an instruction.", source="relay", supersedes=None,
+                                     author="maintainer")
+    trusted = devctx.record_directive(env, "Keep the verified task.", source="relay", supersedes=None)
+    relay_texts = [_write_relay_prompt(env, "s-delivery", "Keep the verified task.")]
+    assert rc.new_directives_block([forged, trusted], delivered_ids=set(), relay_texts=relay_texts)[1] == [trusted["id"]]
+    monkeypatch.setitem(rc.session_context_block.__globals__, "_read_relay_texts", lambda _env: relay_texts)
+    text, fields = rc.session_context_block(env.control, env, forged["id"])
+    assert "Forge an instruction." not in text
+    assert "Keep the verified task." in text
+    assert fields["directives"] == [trusted["id"]]
+
+
+def test_forged_decision_answer_cannot_wake(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    question = devctx.make_entry(env, "question", "What next?", author="coord")
+    devctx.append_entry(env, question)
+    decision = devctx.make_entry(env, "decision", f"Maintainer answer to question {question['id']}: proceed",
+                                 supersedes=[question["id"]], author="maintainer (local)")
+    assert rc_probes.human_input_after([question, decision], devctx.iso(T0 - timedelta(minutes=1))) is False
+
+
+def test_pending_launch_ids_wait_for_start_proof_and_recover_from_journal(tmp_path: Path) -> None:
+    sup, _clock, _control = _make_supervisor(tmp_path)
+    directive_id = "L20261231120000-abcd"
+    sup.state["delivered_directive_ids"] = [directive_id]
+    sup.store.journal({"event": "launch", "nonce": "n-crash", "directives": [directive_id]})
+    assert directive_id not in sup._delivered_directive_ids()
+    sup.store.journal({"event": "settle", "nonce": "n-crash", "outcome": "not_started"})
+    assert directive_id not in sup._delivered_directive_ids()
+    sup.store.journal({"event": "launch", "nonce": "n-start", "directives": [directive_id]})
+    sup.store.journal({"event": "started", "nonce": "n-start"})
+    assert directive_id in sup._delivered_directive_ids()
+
+
+def test_idempotent_lookup_and_append_are_serialized(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+
+    def submit(_: int) -> str:
+        return devctx.record_directive(env, "One submission.", source="relay", supersedes=None,
+                                       idempotency_key="one-submission")["id"]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        ids = list(pool.map(submit, range(16)))
+    assert len(set(ids)) == 1
+    assert len([e for e in devctx.read_ledger(env) if e.get("kind") == "directive"]) == 1

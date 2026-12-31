@@ -224,6 +224,8 @@ def new_directives_block(
     since: str | None = None,
     *,
     delivered_ids: set[str] | frozenset[str] | list[str] | None = None,
+    relay_texts: list[tuple[str, str]] | None = None,
+    data_root: Path | str | None = None,
 ) -> tuple[str, list[str]]:
     """Full text of maintainer directives not yet delivered (or recorded after `since` when no ID set is given)."""
     if delivered_ids is None and not since:
@@ -242,6 +244,17 @@ def new_directives_block(
                 continue
         elif str(e.get("ts") or "") <= (since or ""):
             continue
+        info = e.get("directive")
+        source = info.get("source") if isinstance(info, dict) else None
+        verdict = devctx.directive_provenance(e, relay_texts or [], data_root=data_root)
+        if source == "local-chat":
+            if not verdict.startswith("local-chat-verified ("):
+                continue
+        elif source == "relay":
+            if not verdict.startswith("relay-verified ("):
+                continue
+        elif verdict.startswith("directive file "):
+            continue
         body = None
         try:
             raw = Path(info["path"]).read_bytes() if isinstance(info, dict) and info.get("path") else b""
@@ -250,7 +263,7 @@ def new_directives_block(
         except OSError:
             body = None
         if body is None:
-            body = "text not attached here; read it with `python3 scripts/devctx.py recover`"
+            continue
         parts.append(f"### Directive {d_id}\n{body}")
         ids.append(d_id)
     if not parts:
@@ -318,7 +331,10 @@ def session_context_block(
 
     if authority is not None:
         ledger = devctx.read_ledger(env)
+        relay_texts = _read_relay_texts(env)
+        data_root = os.environ.get("JARVISOS_DATA_ROOT")
         superseded = {ref for e in ledger for ref in e.get("supersedes", [])}
+        retracted = devctx.retracted_directive_ids(ledger)
         auth_index = next((i for i, e in enumerate(ledger) if e.get("id") == authority), None)
         if auth_index is None:
             directives_block = f"Directive {authority} not attached: not found in ledger"
@@ -330,9 +346,19 @@ def session_context_block(
                 d_id = e.get("id")
                 if not d_id:
                     continue
-                if i != auth_index and d_id in superseded:
+                if d_id in retracted or (i != auth_index and d_id in superseded):
                     continue
                 d_info = e.get("directive") if isinstance(e.get("directive"), dict) else {}
+                source = d_info.get("source")
+                verdict = devctx.directive_provenance(e, relay_texts, data_root=data_root)
+                if source == "local-chat" and not verdict.startswith("local-chat-verified ("):
+                    candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: {verdict}",
+                                       "attached": False, "index": i})
+                    continue
+                if source == "relay" and not verdict.startswith("relay-verified ("):
+                    candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: {verdict}",
+                                       "attached": False, "index": i})
+                    continue
                 raw_path = d_info.get("path")
                 expected_sha = d_info.get("sha256")
                 path = Path(raw_path) if raw_path else None
@@ -1887,17 +1913,15 @@ class Supervisor:
         return Path(env_dr) if env_dr else None
 
     def _delivered_directive_ids(self) -> set[str]:
-        """Explicit IDs of directives already delivered to launched turns."""
+        """IDs backed by a proven start or a settled session in the launch journal."""
         delivered: set[str] = set()
-        raw_state_ids = self.state.get("delivered_directive_ids")
-        if isinstance(raw_state_ids, list):
-            delivered.update(x for x in raw_state_ids if isinstance(x, str) and x)
         try:
             lines = self.store.journal_path.read_text(encoding="utf-8").splitlines()
         except OSError:
             return delivered
         by_nonce: dict[str, list[str]] = {}
         not_started: set[str] = set()
+        proven_started: set[str] = set()
         for line in lines:
             try:
                 record = json.loads(line)
@@ -1911,10 +1935,14 @@ class Supervisor:
                 dirs = record.get("directives")
                 if isinstance(dirs, list):
                     by_nonce[nonce] = [x for x in dirs if isinstance(x, str) and x]
+            elif event == "started" and isinstance(nonce, str):
+                proven_started.add(nonce)
             elif event == "settle" and isinstance(nonce, str) and record.get("outcome") == "not_started":
                 not_started.add(nonce)
+            elif event == "settle" and isinstance(nonce, str) and record.get("session"):
+                proven_started.add(nonce)
         for nonce, dirs in by_nonce.items():
-            if nonce not in not_started:
+            if nonce in proven_started and nonce not in not_started:
                 delivered.update(dirs)
         return delivered
 
@@ -2494,7 +2522,10 @@ class Supervisor:
             since = self._directives_since()
             self.state["directives_seen_at"] = since  # kept if this launch fails: its journal line must not become the mark
             delivered = self._delivered_directive_ids()
-            block, new_ids = new_directives_block(self._read_ledger(), since, delivered_ids=delivered)
+            block, new_ids = new_directives_block(
+                self._read_ledger(), since, delivered_ids=delivered,
+                relay_texts=self._read_relay_texts(), data_root=self._data_root(),
+            )
             if block:
                 text += "\n\n" + block
                 session_journal["directives"] = new_ids
@@ -2516,8 +2547,6 @@ class Supervisor:
         self.state["pending"] = pending  # intent is durable before anything is launched
         self.state["acknowledged"] = None  # the reviewed turn is now behind the chain
         self.state["agent"] = agent
-        if launched_directives:
-            self.state["delivered_directive_ids"] = sorted(set(prior_delivered) | set(launched_directives))
         self.save()
         launch_journal = {"event": "launch", **{k: v for k, v in pending.items() if k != "fingerprint"},
                           **({"resume": resume} if resume else {})}
@@ -2550,6 +2579,9 @@ class Supervisor:
             self._record_launch_error(f"{type(exc).__name__}: {exc}", attempt_id=nonce, fallback="Relay invocation failed")
             self.store.journal({"event": "settle", "nonce": nonce, "session": None, "outcome": "not_started"})
             return self.hold("relay_invocation_failed", self.attempts)
+        self.store.journal({"event": "started", "nonce": nonce, "at": iso(self.host.now())})
+        if launched_directives:
+            self.state["delivered_directive_ids"] = sorted(set(prior_delivered) | set(launched_directives))
         self.state["directives_seen_at"] = pending["started_at"]
         pending["pid"] = getattr(proc, "pid", None)
         pending["pid_start"] = devctx.pid_start(pending["pid"]) if pending["pid"] else None

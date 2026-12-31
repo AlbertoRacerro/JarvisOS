@@ -146,7 +146,6 @@ def human_input_after(
     retracted = devctx.retracted_directive_ids(entries)
     superseded = {ref for item in entries for ref in item.get("supersedes") or []}
     texts = relay_texts if relay_texts is not None else []
-    answerable_ids: set[str] = set()
     for entry in entries:
         kind = entry.get("kind")
         entry_id = entry.get("id")
@@ -160,25 +159,10 @@ def human_input_after(
             )
             if is_new_directive and _is_verified_directive(entry, texts, data_root=data_root):
                 return True
-        elif kind == "decision" and since and str(entry.get("ts") or "") > since:
-            text = str(entry.get("text") or "")
-            if (str(entry.get("author") or "").startswith("maintainer (") and
-                    text.startswith("Maintainer answer to question ")):
-                return True
-            if _human_answer_author(entry.get("author")) and any(ref in answerable_ids for ref in re.findall(
-                    r"(?<![A-Za-z0-9])L\d{14}-[0-9a-f]{4}(?![A-Za-z0-9])", text)):
-                return True
-        if kind in ("blocker", "question"):
-            answerable_ids.add(str(entry_id or ""))
+        # A decision's author and text are ledger claims, not a protected human
+        # origin. Existing answer writers need an independent origin receipt before
+        # decisions can wake a supervisor through this provenance gate.
     return False
-
-
-def _human_answer_author(author: object) -> bool:
-    name = str(author or "")
-    if name.startswith("relay-"):
-        return False
-    session = re.fullmatch(r"(\S+) pid \d+", name)
-    return session is None or session.group(1) not in devctx.AGENT_NAMES
 
 
 def _extract_usage_tokens(event: dict[str, Any]) -> int | None:

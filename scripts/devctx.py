@@ -344,17 +344,39 @@ def record_directive(env: Env, content: str, *, source: str | None, supersedes: 
     if hit := find_secret(content):
         raise ValueError(f"directive matches a credential/secret pattern ({hit}); refusing to record it")
     digest = hashlib.sha256(raw).hexdigest()
+    env.control.mkdir(parents=True, exist_ok=True)
+    # The lookup and append share the ledger lock. A retry after retraction still
+    # identifies its original submission; retraction is not permission to replay it.
+    with open(env.ledger, "a+", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            return _record_directive_locked(env, handle, content, raw, digest, source, supersedes,
+                                            author, answers, idempotency_key)
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _record_directive_locked(env: Env, handle: Any, content: str, raw: bytes, digest: str,
+                             source: str | None, supersedes: list[str] | None, author: str | None,
+                             answers: list[str] | None, idempotency_key: str | None) -> dict[str, Any]:
     ledger = read_ledger(env)
     if idempotency_key is not None:
         if not isinstance(idempotency_key, str) or not idempotency_key.strip():
             raise ValueError("idempotency_key must be a non-empty string")
-        retracted = retracted_directive_ids(ledger)
         for existing in ledger:
-            if existing.get("kind") != "directive" or existing.get("id") in retracted:
+            if existing.get("kind") != "directive":
                 continue
             d_info = existing.get("directive")
             if isinstance(d_info, dict) and d_info.get("idempotency_key") == idempotency_key:
                 if d_info.get("sha256") == digest:
+                    requested_refs = list(dict.fromkeys([*(supersedes or []), *(answers or [])]))
+                    if d_info.get("source") != source or existing.get("supersedes") != requested_refs:
+                        raise ValueError(f"idempotency_key {idempotency_key!r} conflicts with existing directive metadata")
+                    try:
+                        if Path(d_info["path"]).read_bytes() != raw:
+                            raise ValueError("idempotent directive file differs from original submission")
+                    except (OSError, KeyError, TypeError) as exc:
+                        raise ValueError("idempotent directive file unavailable") from exc
                     return existing
                 raise ValueError(
                     f"idempotency_key {idempotency_key!r} conflicts with existing directive {existing.get('id')}: "
@@ -391,7 +413,10 @@ def record_directive(env: Env, content: str, *, source: str | None, supersedes: 
         directive_meta["idempotency_key"] = idempotency_key
     entry = make_entry(env, "directive", title or "(untitled directive)", status="accepted",
                        supersedes=supersedes, author=author, directive=directive_meta)
-    recorded = append_entry(env, entry)
+    handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+    handle.flush()
+    os.fsync(handle.fileno())
+    recorded = entry
     _load_commitments().write_rules_copies(env.control)
     return recorded
 
@@ -742,23 +767,6 @@ def maintainer_prompt_text(raw_text: str) -> str | None:
     return text.strip()
 
 
-_ADVISORY_SPLIT_RE = re.compile(
-    rb"\r?\n\r?\n---\r?\n(?:##\s*assistant_advisory\b|assistant_advisory\b|Read by )"
-    rb"|\r?\n---\r?\n(?:##\s*assistant_advisory\b|assistant_advisory\b|Read by )"
-)
-_VERBATIM_HEADER_RE = re.compile(rb"^##\s*maintainer_verbatim\r?\n")
-
-
-def _extract_maintainer_verbatim_bytes(raw_bytes: bytes) -> bytes:
-    """Extract the `maintainer_verbatim` section bytes, or return `raw_bytes` when no advisory split is present."""
-    match = _ADVISORY_SPLIT_RE.search(raw_bytes)
-    verbatim = raw_bytes[:match.start()] if match else raw_bytes
-    header = _VERBATIM_HEADER_RE.match(verbatim)
-    if header:
-        verbatim = verbatim[header.end():]
-    return verbatim
-
-
 def _verify_local_chat_provenance(
     info: dict[str, Any],
     raw_bytes: bytes,
@@ -777,23 +785,37 @@ def _verify_local_chat_provenance(
         uri = f"{db_path.resolve().as_uri()}?mode=ro"
         with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
             row = conn.execute(
-                "SELECT origin_kind, verbatim_sha256, prompt FROM ai_thread_interactions WHERE id = ?",
+                "SELECT origin_kind, verbatim_sha256, verbatim_bytes, user_text "
+                "FROM ai_thread_interactions WHERE id = ?",
                 (interaction_id,),
             ).fetchone()
     except (sqlite3.Error, OSError, ValueError) as exc:
         return f"unverified (local-chat database unreadable: {type(exc).__name__})"
     if row is None:
         return f"unverified (local-chat interaction {interaction_id} not found)"
-    origin_kind, verbatim_sha256, prompt = row
+    origin_kind, verbatim_sha256, stored_bytes, user_text = row
     if origin_kind != "direct_human_composer":
         return f"unverified (local-chat origin_kind={origin_kind!r})"
-    expected_sha256 = info.get("sha256")
+    byte_count = info.get("verbatim_bytes")
+    expected_sha256 = info.get("verbatim_sha256")
+    if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count < 0:
+        return "unverified (local-chat verbatim_bytes missing)"
+    if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+        return "unverified (local-chat verbatim_sha256 missing)"
     if not isinstance(verbatim_sha256, str) or verbatim_sha256 != expected_sha256:
         return "unverified (local-chat verbatim_sha256 mismatch)"
-    if not isinstance(prompt, str):
-        return "unverified (local-chat prompt missing)"
-    verbatim_bytes = _extract_maintainer_verbatim_bytes(raw_bytes)
-    if prompt.encode("utf-8") != verbatim_bytes:
+    if stored_bytes != byte_count:
+        return "unverified (local-chat verbatim_bytes mismatch)"
+    header = b"## maintainer_verbatim\n"
+    if not raw_bytes.startswith(header):
+        return "unverified (local-chat verbatim section missing)"
+    verbatim_bytes = raw_bytes[len(header):len(header) + byte_count]
+    remainder = raw_bytes[len(header) + byte_count:]
+    if remainder and not remainder.startswith(b"\n\n---\n## assistant_advisory\n"):
+        return "unverified (local-chat advisory boundary invalid)"
+    if len(verbatim_bytes) != byte_count or hashlib.sha256(verbatim_bytes).hexdigest() != expected_sha256:
+        return "unverified (local-chat verbatim section mismatch)"
+    if not isinstance(user_text, str) or user_text.encode("utf-8") != verbatim_bytes:
         return "unverified (local-chat verbatim text mismatch)"
     return f"local-chat-verified ({interaction_id})"
 
@@ -817,6 +839,8 @@ def directive_provenance(
         return "directive file missing"
     if hashlib.sha256(raw_bytes).hexdigest() != info.get("sha256"):
         return "directive file modified after recording"
+    if info.get("bytes") != len(raw_bytes):
+        return "directive file size differs from recorded bytes"
     if info.get("source") == "local-chat":
         return _verify_local_chat_provenance(info, raw_bytes, data_root)
     body = raw_bytes.decode("utf-8", errors="replace").strip()
