@@ -280,17 +280,38 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
     return t && t.length ? t[t.length - 1] : null;
   }, [overview]);
   const failureRecap = useMemo(
-    () => (run.error ? formatFailureRecap(run.error, { lastTimeS }) : null),
-    [run.error, lastTimeS],
+    () => (run.error ? formatFailureRecap(run.error, { lastTimeS, channelUnits: units }) : null),
+    [run.error, lastTimeS, units],
   );
-  const componentChannels = useMemo(
-    () => (failureRecap?.componentId ? Object.keys(units).filter((name) => name.startsWith(`${failureRecap.componentId}_`)) : []),
-    [failureRecap, units],
+  const componentChannels = useMemo(() => {
+    const cid = failureRecap?.componentId;
+    if (!cid) return [];
+    const unitTags = manifest?.units ? manifest.units.map((u) => (typeof u === "string" ? u : "")).filter(Boolean) : [];
+    return Object.keys(units).filter((name) => {
+      if (!name.startsWith(`${cid}_`)) return false;
+      if (!unitTags.length) return true;
+      let best = "";
+      for (const tag of unitTags) {
+        if (name.startsWith(`${tag}_`) && tag.length > best.length) best = tag;
+      }
+      return best === cid;
+    });
+  }, [failureRecap, units, manifest]);
+  const canJumpToTime = Boolean(
+    failureRecap &&
+    failureRecap.timeS !== null &&
+    overview &&
+    overview.channels.t_s.length > 0 &&
+    bounds[1] > bounds[0] &&
+    failureRecap.timeS >= bounds[0] &&
+    failureRecap.timeS <= bounds[1],
   );
   const jumpToTime = useCallback((timeS: number) => {
-    const span = Math.max((bounds[1] - bounds[0]) * 0.1, 1);
-    const start = Math.max(bounds[0], timeS - span / 2);
-    const end = Math.min(bounds[1], start + span);
+    if (!(bounds[1] > bounds[0])) return;
+    const clamped = Math.min(bounds[1], Math.max(bounds[0], timeS));
+    const span = Math.min(bounds[1] - bounds[0], Math.max((bounds[1] - bounds[0]) * 0.1, 1));
+    const end = Math.min(bounds[1], Math.max(bounds[0] + span, clamped + span / 2));
+    const start = Math.max(bounds[0], end - span);
     setRange([start, end]);
   }, [bounds]);
   const exportCsv = useCallback(async () => {
@@ -335,14 +356,14 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
     {run.error && failureRecap ? (
       <div className="dyn-failure-recap" role="alert" data-failure-recap>
         <p data-failure-recap-sentence><strong>{failureRecap.sentence}</strong></p>
-        {(failureRecap.componentId && componentChannels.length > 0) || (failureRecap.timeS !== null && overview) ? (
+        {(failureRecap.componentId && componentChannels.length > 0) || canJumpToTime ? (
           <div className="dyn-actions">
             {failureRecap.componentId && componentChannels.length > 0 ? (
               <button type="button" data-jump-component={failureRecap.componentId} onClick={() => setPicked(componentChannels)}>
                 Show {failureRecap.componentId} channels
               </button>
             ) : null}
-            {failureRecap.timeS !== null && overview ? (
+            {canJumpToTime && failureRecap.timeS !== null ? (
               <button type="button" data-jump-time={failureRecap.timeS} onClick={() => jumpToTime(failureRecap.timeS!)}>
                 Jump to {fmtDuration(failureRecap.timeS)}
               </button>

@@ -377,13 +377,20 @@ const nonEmptyString = (value: unknown): string | null =>
 const finiteNumber = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
 
+const STATE_CHANNEL_UNITS: Record<string, string> = {
+  X: "kg/m3",
+  N: "kg/m3",
+  O2: "kg/m3",
+  dic: "mol/m3",
+};
+
 /**
  * Turns a recorded dynamic-run failure into one clear physical sentence using only
  * recorded data. Missing fields stay null and are never guessed.
  */
 export function formatFailureRecap(
   error: RunError,
-  options?: { lastTimeS?: number | null },
+  options?: { lastTimeS?: number | null; channelUnits?: Record<string, string> },
 ): FailureRecap {
   if (!error) {
     return { sentence: "The run failed; the cause is not recorded.", componentId: null, timeS: null };
@@ -405,14 +412,23 @@ export function formatFailureRecap(
   const lastTimeS = finiteNumber(options?.lastTimeS);
   const timeS = recordedTimeS ?? (segment?.[0] ?? null) ?? lastTimeS;
 
-  const atTime = timeS !== null ? ` at ${fmtDuration(timeS)} (${fmtNum(timeS)} s)` : "";
+  const atTime = recordedTimeS !== null
+    ? ` at ${fmtDuration(recordedTimeS)} (${fmtNum(recordedTimeS)} s)`
+    : lastTimeS !== null
+      ? ` after reaching ${fmtDuration(lastTimeS)} (${fmtNum(lastTimeS)} s)`
+      : "";
   const upToTime = timeS !== null ? ` after reaching ${fmtDuration(timeS)} (${fmtNum(timeS)} s)` : "";
   const onUnit = componentId ? ` on ${componentId}` : "";
 
   if (code === "STATE_NEGATIVE") {
     const channel = nonEmptyString(detail.channel) ?? "state";
     const value = finiteNumber(detail.value);
-    const valPart = value !== null ? ` (${fmtNum(value)})` : "";
+    const channelUnit =
+      (componentId && options?.channelUnits?.[`${componentId}_${channel}`]) ||
+      options?.channelUnits?.[channel] ||
+      STATE_CHANNEL_UNITS[channel] ||
+      "";
+    const valPart = value !== null ? ` (${fmtNum(value)}${channelUnit ? ` ${channelUnit}` : ""})` : "";
     return {
       sentence: `${channel} became negative${valPart}${onUnit}${atTime}.`,
       componentId,

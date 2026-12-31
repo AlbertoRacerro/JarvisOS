@@ -22,8 +22,25 @@ const L = await import(`data:text/javascript;base64,${Buffer.from(js).toString("
   assert.equal(recap.componentId, "PBR_1");
   assert.equal(recap.timeS, null);
   assert.match(recap.sentence, /N became negative/);
-  assert.match(recap.sentence, /-0\.025/);
+  assert.match(recap.sentence, /-0\.025 kg\/m3/);
   assert.match(recap.sentence, /on PBR_1/);
+}
+
+// 1b. STATE_NEGATIVE with lastTimeS must phrase honestly as "after reaching ..." and include unit kg/m3.
+{
+  const recap = L.formatFailureRecap(
+    {
+      code: "STATE_NEGATIVE",
+      message: "N concentration became materially negative.",
+      detail: { unit: "PBR_1", channel: "N", value: -0.025 },
+    },
+    { lastTimeS: 1800 },
+  );
+  assert.equal(recap.componentId, "PBR_1");
+  assert.equal(recap.timeS, 1800);
+  assert.match(recap.sentence, /-0\.025 kg\/m3/);
+  assert.match(recap.sentence, /after reaching 30 min \(1800 s\)/);
+  assert.doesNotMatch(recap.sentence, /\bat 30 min/);
 }
 
 // 2. STATE_NONPHYSICAL from backend/app/modules/process_stack/dynamic_engine.py (_valid_state, lines 2227-2231)
