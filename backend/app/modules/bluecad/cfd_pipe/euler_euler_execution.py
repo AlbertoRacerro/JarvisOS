@@ -1349,7 +1349,11 @@ def euler_coverage(admission: GenericFlowSettingsAdmission, mesh_run_id: str,
     if v["diameter_model"] == "IATE":
         size_clause = (
             "interfacial area transport (IATE) tracks one local Sauter-mean bubble diameter per cell "
-            "(not a bubble size distribution); bubble size validation against measured column data is unvalidated"
+            "(not a bubble size distribution); bubble size is unvalidated. Spec 507 measured column "
+            "at 0.70 m: 40 L/min does not decide (base 2.772, fine 2.788 mm; "
+            "band 2.542–2.866 mm; sparger sensitivities exceed 3%); "
+            "100 L/min miss (base 4.783, fine 4.943 mm; band 3.019–3.405 mm). "
+            "Inlet size fitted at 0.20 m; clean water, square column, upwind, breakup inactive"
         )
     else:
         size_clause = "one fixed bubble size; bubble break-up and coalescence are not modelled (Spec 507)"

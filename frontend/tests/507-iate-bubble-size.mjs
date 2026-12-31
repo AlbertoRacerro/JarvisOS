@@ -201,3 +201,8 @@ assert.ok(panel.includes("Bubble diameter histogram"));
 assert.ok(panel.includes("IATE dilatation-term floor"));
 
 console.log("507 IATE bubble size UI checks: ok");
+
+// Results expose the backend coverage validity detail, including the benchmark verdict.
+assert.match(panel, /<GenericCfdCoverageBlock coverage=\{run\.coverage\} \/>/);
+assert.match(panel, /coverage\.entries\.map/);
+assert.match(panel, /\{entry\.detail\}/);

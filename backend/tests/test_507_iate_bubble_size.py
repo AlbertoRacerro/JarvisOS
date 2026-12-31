@@ -789,6 +789,11 @@ def test_coverage_and_bubble_regime_for_iate() -> None:
     assert "one fixed bubble size" not in validity_iate["detail"]
     assert "bubble break-up and coalescence are not modelled" not in validity_iate["detail"]
     assert "IATE" in validity_iate["detail"] and "not a bubble size distribution" in validity_iate["detail"]
+    assert "bubble size is unvalidated" in validity_iate["detail"]
+    assert "40 L/min does not decide" in validity_iate["detail"]
+    assert "base 2.772, fine 2.788 mm" in validity_iate["detail"]
+    assert "100 L/min miss" in validity_iate["detail"]
+    assert "base 4.783, fine 4.943 mm" in validity_iate["detail"]
     assert any(e["id"] == "unmodelled.population_balance_polydispersity" for e in cov_iate["entries"])
 
     cov_const = euler_coverage(
