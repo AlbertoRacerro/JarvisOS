@@ -509,6 +509,8 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
             if not req or current_rev != ev["expected_revision"]:
                 continue
             snap = ev["snapshot"]
+            if req["kind"] == "rule" and snap["status"] not in ("open", "superseded"):
+                continue
             req["status"] = snap["status"]
             if "origins" in snap:
                 req["origins"] = list(snap["origins"])

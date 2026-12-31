@@ -728,3 +728,33 @@ def test_idempotent_lookup_and_append_are_serialized(tmp_path: Path) -> None:
         ids = list(pool.map(submit, range(16)))
     assert len(set(ids)) == 1
     assert len([e for e in devctx.read_ledger(env) if e.get("kind") == "directive"]) == 1
+
+
+def test_pre_since_historical_directive_and_stale_doorbell_do_not_wake_or_spin(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    sup, clock, control = _make_supervisor(tmp_path)
+    old_dir = devctx.record_directive(env, "Historical active directive.", source="relay", supersedes=None, author="test")
+    old_dir["ts"] = devctx.iso(clock.now() - timedelta(hours=2))
+    same_sec = devctx.record_directive(env, "Same-second directive.", source="relay", supersedes=None, author="test")
+    same_sec["ts"] = devctx.iso(clock.now())
+    relay_texts = [_write_relay_prompt(env, "s-hist", "Historical active directive. Same-second directive.")]
+    since = devctx.iso(clock.now())
+
+    # Pre-since directive not in delivered_ids must NOT wake or be re-delivered.
+    assert rc_probes.human_input_after([old_dir], since, relay_texts=relay_texts, delivered_ids=set()) is False
+    assert rc.new_directives_block([old_dir], since, delivered_ids=set(), relay_texts=relay_texts) == ("", [])
+
+    # Stale doorbell pointing to a pre-since directive must NOT trigger wake or busy-spin.
+    sup.state["phase"] = "waiting"
+    sup.state["directives_seen_at"] = since
+    sup.host.read_ledger = lambda: [old_dir]
+    sup.host.read_relay_texts = lambda: relay_texts
+    rc_common.touch_wake_doorbell(control, old_dir["id"], old_dir["ts"])
+    assert sup._wake_doorbell_triggered() is False
+
+    # Same-second (ts == since) undelivered directive still wakes and delivers.
+    assert rc_probes.human_input_after([old_dir, same_sec], since, relay_texts=relay_texts, delivered_ids=set()) is True
+    assert rc.new_directives_block([old_dir, same_sec], since, delivered_ids=set(), relay_texts=relay_texts)[1] == [same_sec["id"]]
+    sup.host.read_ledger = lambda: [old_dir, same_sec]
+    rc_common.touch_wake_doorbell(control, same_sec["id"], same_sec["ts"])
+    assert sup._wake_doorbell_triggered() is True

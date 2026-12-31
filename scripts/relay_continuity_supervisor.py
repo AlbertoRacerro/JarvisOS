@@ -239,10 +239,11 @@ def new_directives_block(
         d_id, info = e.get("id"), e.get("directive")
         if e.get("kind") != "directive" or not d_id or d_id in superseded or d_id in retracted:
             continue
+        entry_ts = str(e.get("ts") or "")
         if delivered is not None:
-            if d_id in delivered:
+            if d_id in delivered or (since and entry_ts < since):
                 continue
-        elif str(e.get("ts") or "") <= (since or ""):
+        elif entry_ts <= (since or ""):
             continue
         info = e.get("directive")
         source = info.get("source") if isinstance(info, dict) else None
@@ -356,6 +357,10 @@ def session_context_block(
                                        "attached": False, "index": i})
                     continue
                 if source == "relay" and not verdict.startswith("relay-verified ("):
+                    candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: {verdict}",
+                                       "attached": False, "index": i})
+                    continue
+                if verdict.startswith("directive file "):
                     candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: {verdict}",
                                        "attached": False, "index": i})
                     continue
@@ -1966,6 +1971,9 @@ class Supervisor:
             None,
         )
         if target is None or not isinstance(target.get("directive"), dict):
+            return False
+        since = self._directives_since()
+        if since and str(target.get("ts") or "") < since:
             return False
         verdict = devctx.directive_provenance(
             target, self._read_relay_texts(), data_root=self._data_root()

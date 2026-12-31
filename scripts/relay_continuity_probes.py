@@ -152,10 +152,11 @@ def human_input_after(
         if kind == "directive":
             if not isinstance(entry_id, str) or entry_id in retracted or entry_id in superseded:
                 continue
+            entry_ts = str(entry.get("ts") or "")
             is_new_directive = (
-                entry_id not in delivered_ids
+                (entry_id not in delivered_ids and (not since or entry_ts >= since))
                 if delivered_ids is not None
-                else (bool(since) and str(entry.get("ts") or "") > since)
+                else (bool(since) and entry_ts > since)
             )
             if is_new_directive and _is_verified_directive(entry, texts, data_root=data_root):
                 return True
