@@ -861,6 +861,8 @@ def resume(job: dict[str, Any], session: str, root: Path | None = None, **kw: An
     model = next((m for m in routing.all_models() if m.key == job.get("worker")), None)
     if model is None or model.kind != "claude":
         raise ValueError(f"{job['id']} cannot be resumed: worker {job.get('worker')} is not available")
+    if (until := routing.load_exclusions().get(model.pool)) is not None:
+        raise ValueError(f"{job['id']} not resumed: {model.pool} is excluded until {until:%Y-%m-%d}")
     argv = ["bash", "-c", routing.bare_command(model, job.get("resolved_model"), session)]
     return start(argv, label=job["label"], authority=job["authority"], cwd=Path(job["cwd"]), wall_hours=job["wall_s"] / 3600,
                  spec=job.get("spec"), inputs=[Path(p) for p in job["inputs"]], worker=job["worker"],

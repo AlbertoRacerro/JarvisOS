@@ -109,12 +109,8 @@ def test_transitions_pruning_cadence_and_no_duplicate_alert(tmp_path: Path) -> N
     assert len(messages) == 4
 
 
-def test_expiry_source_failure_and_exception_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_source_failure_and_exception_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     control, target = fixture(tmp_path)
-    doc = read(target)
-    doc["pools"].append({"name": "expired", "model": "old:free", "source_id": "openrouter_public",
-                         "auto_managed": True, "expires_at": (NOW - timedelta(days=1)).isoformat()})
-    target.write_text(json.dumps(doc), encoding="utf-8")
     logs: list[str] = []
 
     def opener(url: str, _headers: dict[str, str], _timeout: float) -> dict[str, Any]:
@@ -124,7 +120,6 @@ def test_expiry_source_failure_and_exception_isolation(tmp_path: Path, monkeypat
 
     result = monitor.check(control_dir=control, now=NOW, opener=opener, log=logs.append)
     assert result["sources"] == ["opencode_zen"]
-    assert "expired" not in {p["name"] for p in read(target)["pools"]}
     assert "zen-free" in {p["model"] for p in read(target)["pools"]}
     assert all("supersecret123" not in value for value in logs)
     monkeypatch.setattr(monitor, "check", lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("supersecret123")))
@@ -160,26 +155,55 @@ def test_supervisor_hook_does_not_stop_serve(tmp_path: Path, monkeypatch: pytest
     assert calls == ["serve"]
 
 
-def test_expired_pool_stays_pruned_until_listing_disappears(tmp_path: Path) -> None:
+AA_PAGE = (
+    '{\\"id\\":\\"a\\",\\"release\\":{\\"slug\\":\\"gpt-6-luna\\",\\"name\\":\\"GPT-6 Luna\\"},'
+    '\\"name\\":\\"GPT-6 Luna (Max)\\",\\"shortName\\":\\"x\\",\\"suffix\\":\\"Max\\",\\"deprecated\\":false,'
+    '\\"isReasoning\\":true,\\"intelligenceIndex\\":23.6,\\"scores\\":{\\"a\\":1}},'
+    '{\\"id\\":\\"b\\",\\"release\\":{\\"slug\\":\\"muse-ember-1-1\\",\\"name\\":\\"Muse\\"},'
+    '\\"name\\":\\"Muse Ember 1.1 (Max)\\",\\"shortName\\":\\"x\\",\\"suffix\\":\\"Max\\",\\"deprecated\\":false,'
+    '\\"intelligenceIndex\\":37.2,\\"scores\\":{}},'
+    '{\\"id\\":\\"c\\",\\"release\\":{\\"slug\\":\\"glm-5-3\\",\\"name\\":\\"GLM\\"},'
+    '\\"name\\":\\"GLM-5.3 (Max)\\",\\"shortName\\":\\"x\\",\\"suffix\\":\\"Max\\",\\"deprecated\\":false,'
+    '\\"intelligenceIndex\\":null,\\"scores\\":{}}'
+)
+
+
+def test_scores_come_from_the_leaderboard_read_now_and_unscored_models_are_not_admitted(tmp_path: Path) -> None:
     control, target = fixture(tmp_path)
     document = read(target)
-    document["pools"].append({"name": "expired", "model": "strong:free", "source_id": "openrouter_public",
-                              "auto_managed": True, "index_score": 42,
-                              "expires_at": (NOW - timedelta(hours=1)).isoformat()})
+    document.update({"reference": "luna", "reference_aa": "gpt-6-luna", "scores": {"luna": 99},
+                     "catalog_scores": {"stale:free": 99}})
     target.write_text(json.dumps(document), encoding="utf-8")
-    alerts: list[str] = []
-    state = tmp_path / "free-model-monitor-state.json"
-    state.write_text(json.dumps({"alert_hits": {"openrouter_public": ["strong:free"]}}), encoding="utf-8")
-    def present(url, *_):
-        return {"data": [{"id": "strong:free"}]} if url == monitor.OPENROUTER else {"data": []}
-    monitor.check(control_dir=control, now=NOW, opener=present,
-                  notify_fn=lambda _kind, message: alerts.append(message))
+
+    def opener(url: str, *_: Any) -> dict[str, Any]:
+        if url == monitor.OPENROUTER:
+            return {"data": [{"id": "z-ai/glm-5.3:free"}, {"id": "stale:free"}]}
+        return {"data": [{"id": "muse-ember-1.1-free"}]}
+
+    monitor.check(control_dir=control, now=NOW, opener=opener, aa_fetch=lambda _url: AA_PAGE)
+    after = read(target)
+    assert after["reference_score"] == 24  # the bar is the reference at its highest variant
+    assert after["catalog_scores"] == {"muse-ember-1.1-free": 37}
+    assert after["scores_source"]["read_at"] == "2026-11-24T12:00:00Z"
+    auto = [p for p in after["pools"] if p.get("auto_managed")]
+    assert [p["model"] for p in auto] == ["muse-ember-1.1-free"] and "expires_at" not in auto[0]
+    # delisted: the pool leaves by itself
+    monitor.check(control_dir=control, now=NOW + timedelta(days=1), opener=lambda *_: {"data": []},
+                  aa_fetch=lambda _url: AA_PAGE)
     assert not any(p.get("auto_managed") for p in read(target)["pools"])
-    assert alerts == ["Il modello gratuito strong:free su OpenRouter non è più disponibile."]
-    monitor.check(control_dir=control, now=NOW + timedelta(days=1), opener=present,
-                  notify_fn=lambda _kind, message: alerts.append(message))
-    assert len(alerts) == 1
-    assert not any(p.get("auto_managed") for p in read(target)["pools"])
+
+
+def test_unreadable_leaderboard_keeps_the_last_reading(tmp_path: Path) -> None:
+    control, target = fixture(tmp_path)
+    document = read(target)
+    document.update({"reference": "luna", "reference_aa": "gpt-6-luna", "scores": {"luna": 24}})
+    target.write_text(json.dumps(document), encoding="utf-8")
+
+    def broken(_url: str) -> str:
+        raise OSError("offline")
+
+    monitor.check(control_dir=control, now=NOW, opener=lambda *_: {"data": []}, aa_fetch=broken)
+    assert read(target)["scores"]["luna"] == 24 and read(target)["catalog_scores"]["strong:free"] == 42
 
 
 def test_failed_delivery_retries_and_atomic_replace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -279,3 +303,53 @@ def test_configured_source_must_use_free_suffix(tmp_path: Path) -> None:
 
     monitor.check(control_dir=control, now=NOW, opener=lists)
     assert not any("example.invalid" in url for url in urls)
+
+
+def test_delisted_free_model_alerts_once_and_leaves_routing(tmp_path: Path) -> None:
+    """The alert for a model that disappears is sent once, and the auto pool goes with it."""
+    control, target = fixture(tmp_path)
+    document = read(target)
+    document["pools"].append({"name": "gone", "model": "strong:free", "source_id": "openrouter_public",
+                              "auto_managed": True, "index_score": 42})
+    target.write_text(json.dumps(document), encoding="utf-8")
+    (tmp_path / "free-model-monitor-state.json").write_text(
+        json.dumps({"alert_hits": {"openrouter_public": ["strong:free"]}}), encoding="utf-8")
+    alerts: list[str] = []
+
+    def nothing_listed(url: str, *_: Any) -> dict[str, Any]:
+        return {"data": []}
+
+    for day in range(3):
+        monitor.check(control_dir=control, now=NOW + timedelta(days=day), opener=nothing_listed,
+                      notify_fn=lambda _kind, message: alerts.append(message))
+    assert alerts == ["Il modello gratuito strong:free su OpenRouter non è più disponibile."]
+    assert not any(p.get("auto_managed") for p in read(target)["pools"])
+
+
+def test_a_new_strong_openrouter_free_model_enters_by_itself(tmp_path: Path) -> None:
+    """Nothing on OpenRouter clears the bar at first; the day a strong :free model is listed, a pool appears with no edit."""
+    control, target = fixture(tmp_path)
+    document = read(target)
+    document.update({"reference": "luna", "reference_aa": "gpt-6-luna", "scores": {}, "catalog_scores": {}})
+    target.write_text(json.dumps(document), encoding="utf-8")
+    strong = (AA_PAGE.rstrip() + ',{\\"id\\":\\"s\\",\\"release\\":{\\"slug\\":\\"newco-strong-x\\",\\"name\\":\\"S\\"},'
+              '\\"name\\":\\"Strong X (High)\\",\\"shortName\\":\\"x\\",\\"suffix\\":\\"High\\",\\"deprecated\\":false,'
+              '\\"intelligenceIndex\\":52.0,\\"scores\\":{}}')
+    weak = (AA_PAGE.rstrip() + ',{\\"id\\":\\"w\\",\\"release\\":{\\"slug\\":\\"newco-weak-y\\",\\"name\\":\\"W\\"},'
+            '\\"name\\":\\"Weak Y (High)\\",\\"shortName\\":\\"x\\",\\"suffix\\":\\"High\\",\\"deprecated\\":false,'
+            '\\"intelligenceIndex\\":9.0,\\"scores\\":{}}')
+
+    def listing(*ids: str) -> Any:
+        def opener(url: str, *_: Any) -> dict[str, Any]:
+            if url == monitor.OPENROUTER:
+                return {"data": [{"id": i, "pricing": {"prompt": "0", "completion": "0"}} for i in ids]}
+            return {"data": []}
+        return opener
+
+    monitor.check(control_dir=control, now=NOW, opener=listing("newco/weak-y:free"), aa_fetch=lambda _u: weak)
+    assert not any(p.get("auto_managed") for p in read(target)["pools"])
+    monitor.check(control_dir=control, now=NOW + timedelta(days=1),
+                  opener=listing("newco/weak-y:free", "newco/strong-x:free"), aa_fetch=lambda _u: strong)
+    auto = [p for p in read(target)["pools"] if p.get("auto_managed")]
+    assert [p["model"] for p in auto] == ["newco/strong-x:free"] and auto[0]["index_score"] == 52
+    assert auto[0]["free_list"] == "openrouter_public"

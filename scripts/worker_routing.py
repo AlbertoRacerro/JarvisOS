@@ -22,14 +22,17 @@ from __future__ import annotations
 
 import argparse
 import glob
+import http.client
 import importlib.util
 import json
+import logging
 import math
 import os
 import queue
 import re
 import shlex
 import shutil
+import socket
 import statistics
 import subprocess
 import sys
@@ -127,6 +130,8 @@ class Model:
 # Capability is provisional and per effort, never per brand (spec 255, directive L20261109084309-afcd): until
 # measured, Flash and Argon at high take tier 3. Effort follows the task: the smallest adequate tier is chosen first.
 # agy keys are agy_worker.py aliases. Order comes from capability, pools and measured spend.
+_log = logging.getLogger(__name__)
+
 MODELS: tuple[Model, ...] = (
     Model("luna", "codex", "gpt-6-luna", "codex", 1),
     Model("helium-low", "agy", "gemini-helium-low", "gemini", 1),
@@ -142,6 +147,28 @@ MODELS: tuple[Model, ...] = (
     Model("agy-opus", "agy", "claude-opus-5-5-high", "agy3p", 3),
     Model("sol", "codex", "gpt-6-sol", "codex", 3),
 )
+
+
+# Where each worker sits on the Artificial Analysis Intelligence Index: worker key -> (release slug, variant). The variant
+# is the effort the worker really runs: the Gemini helium aliases are the Low / Medium / High levels, Codex runs at the
+# `model_reasoning_effort` of ~/.codex/config.toml (medium), Claude workers at CLAUDE_WORKER_EFFORT. The daily monitor
+# fills temp-pools.json `scores` from the leaderboard with these; a worker the page does not score (argon, the 5.5
+# Claude models behind agy: the page lists 5.6 only) stays out and is reported, and a free model's index start tier is
+# the highest tier of a worker whose index it reaches. copilot-auto has no fixed model, so no index.
+WORKER_INDEX: dict[str, tuple[str, str]] = {
+    "luna": ("gpt-6-luna", "medium"),
+    "helium-low": ("gemini-helium", "low"),
+    "haiku": ("claude-haiku-5-5", "medium"),
+    "helium-medium": ("gemini-helium", "medium"),
+    "argon-medium": ("gemini-4-argon", "medium"),
+    "terra": ("gpt-6-1-terra", "medium"),
+    "sonnet": ("claude-sonnet-5-6", "high"),
+    "helium-high": ("gemini-helium", "high"),
+    "argon-high": ("gemini-4-argon", "high"),
+    "agy-sonnet": ("claude-sonnet-5-5", "high"),
+    "agy-opus": ("claude-opus-5-5", "high"),
+    "sol": ("gpt-6-2-sol", "medium"),
+}
 
 
 def family(model: Model) -> str:
@@ -228,11 +255,29 @@ def _parse_iso_zone(value: Any) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
-FREE_LISTS = ("openai_models", "openrouter_public", "opencode_zen")
+# gemini_free: Google AI Studio free tier, through a key of a project WITHOUT billing, so a call cannot be charged.
+# Google publishes no list of free models; what the free tier serves is proven by the liveness probe, not by the list.
+FREE_LISTS = ("openai_models", "openrouter_public", "opencode_zen", "gemini_free")
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 ZEN_MODELS_URL = "https://opencode.ai/zen/v1/models"
-LIST_TTL = timedelta(hours=1)
+LIST_TTL = timedelta(minutes=30)  # half the proof window below, so a proof is renewed before it goes stale
 LIST_TIMEOUT = 10
+# A probe stays inside pick, which the supervisor waits for, so one wait is bounded. Measured 2026-12-30: gemini-helium
+# answers in 2-22 s, gemini-4-hydrogen on the free tier gave no answer in 180 s twice; 120 s clears the slow answer
+# and still ends the hang. A probe that times out is "timeout", the pool leaves routing and is probed again later.
+PROBE_TIMEOUT = 120
+# A proof that a pool answered stays valid this long; an error proof is retried after PROOF_RETRY. A probe is a real
+# request and the free allowances are small (OpenRouter free: 50 requests a day), so a pool is probed about once a day,
+# and a recorded successful job counts as a proof too.
+PROOF_VALID = timedelta(hours=24)
+PROOF_RETRY = timedelta(minutes=30)
+# Google serves this model only to projects with billing. If it ever answers on the free key, the project is billed and
+# the free-tier route must stop (the maintainer's rule: free models only, prepaid balances untouched).
+CANARY_MODELS = {"gemini_free": "gemini-4-neon"}
+# Free lists whose allowance is counted in requests per day (Gemini free: "limit: 20 ... requests per day", measured
+# 2026-12-30 on a real 429). A probe would spend it, so these are never probed: an earlier answer or a recorded job is the
+# proof, and a spent day comes from the 429 with its reset time.
+DAY_ALLOWANCE_LISTS = ("gemini_free",)
 SMOKE_PREFIX = "tempsmoke-"
 _lists_lock = threading.Lock()
 
@@ -297,7 +342,6 @@ def load_temp_pools(path: Path | None = None) -> list[dict[str, Any]]:
         free_list = raw.get("free_list")
         score = raw.get("index_score")
         coding = raw.get("coding_index") if raw.get("coding_index") is not None else raw.get("coding_score")
-        expires = _parse_iso_zone(raw.get("expires_at"))
         # Zen needs neither URL nor key; OpenRouter reads its list without a key but calls with one.
         needs_url = free_list != "opencode_zen"
         needs_key = free_list != "opencode_zen"
@@ -307,7 +351,6 @@ def load_temp_pools(path: Path | None = None) -> list[dict[str, Any]]:
                 or (needs_url and (not isinstance(base_url, str) or not base_url.startswith("https://")))
                 or not isinstance(model, str) or not model.strip()
                 or (needs_key and (not isinstance(key_file, str) or not Path(key_file).is_absolute()))
-                or (raw.get("expires_at") is not None and expires is None)
                 or (score is not None and (not isinstance(score, int) or isinstance(score, bool)))
                 or (coding is not None and (not isinstance(coding, int) or isinstance(coding, bool)))
                 or "rate_limits" not in raw or "data_policy" not in raw
@@ -318,19 +361,19 @@ def load_temp_pools(path: Path | None = None) -> list[dict[str, Any]]:
             continue
         seen.add(name)
         admission = None
-        if score is None or coding is None:
+        # Admission is the Artificial Analysis Intelligence Index alone: at least the reference's (Luna max), both read
+        # at the same time. The coding index is kept as information, not as a bar.
+        if score is None:
             admission = "unindexed"
-        elif reference is None or ref_coding is None:
+        elif reference is None:
             admission = "no_reference"
         elif score < reference:
             admission = "below_index"
-        elif coding < ref_coding:
-            admission = "below_coding_index"
 
         valid.append({
             "name": name, "provider": provider.strip(), "free_list": free_list,
             "base_url": base_url if needs_url else None, "model": model.strip(),
-            "key_file": Path(key_file).expanduser() if needs_key else None, "expires_at": expires,
+            "key_file": Path(key_file).expanduser() if needs_key else None,
             "index_score": score, "coding_index": coding, "admission": admission,
             "start_tier": start_tier(score, scores) if admission is None and score is not None else 0,
             "pricing": raw.get("pricing"),
@@ -463,6 +506,29 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
 
 
+class _KeepAliveHTTPSConnection(http.client.HTTPSConnection):
+    """A connection whose dead peer the kernel finds (TCP keepalive: idle 30 s, probe every 10 s, 3 misses), so a read needs
+    no time limit: a slow answer is never cut, a vanished server is noticed after about a minute."""
+
+    def connect(self) -> None:
+        super().connect()
+        sock = self.sock
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for name, value in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
+            if hasattr(socket, name):
+                sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), value)
+
+
+class _KeepAliveHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req: Any) -> Any:
+        return self.do_open(_KeepAliveHTTPSConnection, req, context=self._context)
+
+
+def keepalive_opener() -> urllib.request.OpenerDirector:
+    """No proxy, no redirect (the bearer key never follows one), dead peers found by keepalive."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(), _KeepAliveHTTPSHandler())
+
+
 def _http_get_json(url: str, headers: dict[str, str], timeout: float) -> Any:
     if not url.startswith("https://"):
         raise ValueError("free-list URL must be https")
@@ -475,7 +541,7 @@ def _http_get_json(url: str, headers: dict[str, str], timeout: float) -> Any:
 
 
 def list_source(entry: dict[str, Any]) -> str:
-    return entry["base_url"] if entry["free_list"] == "openai_models" else entry["free_list"]
+    return entry["base_url"] if entry["free_list"] in ("openai_models", "gemini_free") else entry["free_list"]
 
 
 def _is_zero(val: Any) -> bool:
@@ -539,14 +605,13 @@ def probe_pool_model(
     now: datetime,
     prober: Callable[..., Any] | None = None,
     opener: Callable[..., Any] | None = None,
-    timeout: float = LIST_TIMEOUT,
+    timeout: float = PROBE_TIMEOUT,
 ) -> dict[str, Any]:
     now_str = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     # Zen's HTTP API rate-limits direct calls, so the real probe goes through the OpenCode CLI, the only supported
     # client; an injected prober still takes the generic path below.
     if entry.get("free_list") == "opencode_zen" and (prober or _default_prober) is None:
         try:
-            cli_timeout = min(max(float(timeout), 1.0), 90.0)
             with tempfile.TemporaryDirectory(prefix="worker-routing-zen-") as directory:
                 scratch = Path(directory)
                 opencode_worker.build_config(scratch, "opencode", "OpenCode Zen", None, model_id, probe=True)
@@ -561,9 +626,9 @@ def probe_pool_model(
                     capture_output=True,
                     text=True,
                     cwd=scratch,
-                    timeout=cli_timeout,
                     check=False,
                     env=env,
+                    timeout=timeout,
                 )
             answered = result.returncode == 0 and _opencode_answered(result.stdout)
         except (OSError, ValueError, subprocess.SubprocessError, opencode_worker.Refused):
@@ -576,7 +641,7 @@ def probe_pool_model(
     if not base_url:
         return {"status": "error", "code": None, "at": now_str}
     key = _read_key(entry) if entry.get("key_file") is not None else None
-    if entry.get("free_list") == "openai_models" and key is None:
+    if entry.get("free_list") in ("openai_models", "gemini_free") and key is None:
         return {"status": "error", "code": None, "at": now_str}
 
     url = f"{base_url}/chat/completions"
@@ -591,8 +656,7 @@ def probe_pool_model(
     payload = {
         "model": model_id,
         "messages": [{"role": "user", "content": "Reply with OK."}],
-        "max_tokens": 8,
-    }
+    }  # no max_tokens: a reasoning model spends a small ceiling on thinking and returns no text
 
     custom_prober = prober or getattr(sys.modules.get(__name__), "_default_prober", None)
     if custom_prober is not None:
@@ -722,7 +786,7 @@ def fetch_free_ids(entry: dict[str, Any], opener: Callable[..., Any] | None = No
     per-id pricing is extracted and ids whose published price is nonzero are never listed as free."""
     get = opener or _http_get_json
     kind = entry["free_list"]
-    if kind == "openai_models":
+    if kind in ("openai_models", "gemini_free"):
         key = _read_key(entry)
         if key is None:
             raise OSError("no key")
@@ -732,6 +796,10 @@ def fetch_free_ids(entry: dict[str, Any], opener: Callable[..., Any] | None = No
     data = document.get("data") if isinstance(document, dict) else None
     if not isinstance(data, list):
         raise ValueError("no model list")
+
+    if kind == "gemini_free":
+        ids = sorted({str(i["id"]).removeprefix("models/") for i in data if isinstance(i, dict) and i.get("id")})
+        return FreeIds(ids, {i: {"prompt": 0, "completion": 0} for i in ids})
 
     suffix = "-free" if kind == "opencode_zen" else ":free"
     free_ids: list[str] = []
@@ -792,80 +860,278 @@ def _write_lists(document: dict[str, Any]) -> None:
         pass
 
 
+_source_locks: dict[str, threading.Lock] = {}
+
+
+def _merge_lists(update: Callable[[dict[str, Any]], None]) -> None:
+    with _lists_lock:
+        document = _load_lists()
+        update(document)
+        _write_lists(document)
+
+
+def _probe_into_cache(entry: dict[str, Any], mid: str, now: datetime, prober: Callable[..., Any] | None,
+                      opener: Callable[..., Any] | None) -> None:
+    name = f"temp-{entry['name']}"
+    with _lists_lock:
+        _inflight.add(name)
+    try:
+        result = probe_pool_model(entry, mid, now=now, prober=prober, opener=opener)
+    finally:
+        with _lists_lock:
+            _inflight.discard(name)
+
+    def put(document: dict[str, Any]) -> None:
+        probes = document.get("probes") if isinstance(document.get("probes"), dict) else {}
+        probes[mid] = result
+        document["probes"] = probes
+
+    _merge_lists(put)
+
+
+_inflight: set[str] = set()
+
+
+def _needs_probe(pool_entry: dict[str, Any], mid: str, document: dict[str, Any], now: datetime) -> bool:
+    """A pool is probed when it has no proof inside its validity: an answer or a good job within PROOF_VALID, or an
+    error within PROOF_RETRY. A spent pool with no reset date is probed again after PROOF_RETRY."""
+    name = f"temp-{pool_entry['name']}"
+    if pool_entry.get("free_list") in DAY_ALLOWANCE_LISTS:
+        return False
+    with _lists_lock:
+        if name in _inflight:
+            return False
+    probes = document.get("probes") if isinstance(document.get("probes"), dict) else {}
+    proofs = [p for p in (probes.get(mid), _job_proof(name, now)) if isinstance(p, dict)]
+    info = bridge_info(name, now)
+    exhausted_open = bool(info and info.get("state") == "exhausted" and not info.get("until"))
+    for proof in proofs:
+        at = _parse_iso_zone(proof.get("at"))
+        if at is None or not (-60 <= (now - at).total_seconds()):
+            continue
+        age = now - at
+        ok = proof.get("status") == "ok" and proof.get("answered") is True
+        if exhausted_open:
+            if age < PROOF_RETRY:
+                return False
+        elif age < (PROOF_VALID if ok else PROOF_RETRY):
+            return False
+    return True
+
+
 def listed_ids(entry: dict[str, Any], now: datetime, opener: Callable[..., Any] | None = None,
                prober: Callable[..., Any] | None = None) -> list[str] | None:
-    """The source's free ids from a cache younger than LIST_TTL, refreshed when older; None when unreadable."""
+    """The source's free ids from a cache younger than LIST_TTL, refreshed when older; None when unreadable.
+
+    A refresh reads the list, then probes every pool of the source in parallel and outside the shared lock: a probe can
+    take seconds or hang (a free Gemini model gave no answer in 180 s), and the supervisor waits for the pick. Each proof
+    is written the moment it arrives, so a slow model never holds back a fast one, and another source is never blocked.
+    With an injected opener or prober (tests) the refresh waits for its probes; live, it returns once the list is read
+    and the pool shows `missing_proof` until its own proof lands, seconds later."""
     source = list_source(entry)
-    with _lists_lock:
+
+    def fresh() -> list[str] | None:
         document = _load_lists()
         cached = (document.get("sources") or {}).get(source) if isinstance(document.get("sources"), dict) else None
         read_at = _parse_iso_zone(cached.get("read_at")) if isinstance(cached, dict) else None
         if read_at is not None and timedelta(0) <= now - read_at < LIST_TTL and isinstance(cached.get("ids"), list):
             return [i for i in cached["ids"] if isinstance(i, str)]
+        return None
+
+    with _lists_lock:
+        hit = fresh()
+    if hit is not None:
+        return hit
+    with _lists_lock:
+        source_lock = _source_locks.setdefault(source, threading.Lock())
+    with source_lock:  # one refresh per source; the second caller finds the cache fresh
+        with _lists_lock:
+            hit = fresh()
+        if hit is not None:
+            return hit
         try:
             fetched = fetch_free_ids(entry, opener)
             ids = list(fetched)
             pricing = getattr(fetched, "pricing", {})
         except Exception:  # noqa: BLE001 - an unreadable list only takes its pools out of routing
             return None
-        sources = document.get("sources") if isinstance(document.get("sources"), dict) else {}
-        sources[source] = {"ids": ids, "pricing": pricing, "read_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
-        document["sources"] = sources
 
-        probes = document.get("probes") if isinstance(document.get("probes"), dict) else {}
-        pools_to_probe: list[dict[str, Any]] = [entry]
-        try:
-            for p in load_temp_pools():
-                if list_source(p) == source and p.get("model") not in [cp.get("model") for cp in pools_to_probe]:
-                    pools_to_probe.append(p)
-        except Exception:
-            pass
+        def put(document: dict[str, Any]) -> None:
+            sources = document.get("sources") if isinstance(document.get("sources"), dict) else {}
+            sources[source] = {"ids": ids, "pricing": pricing, "read_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+            document["sources"] = sources
 
-        probed_models: set[str] = set()
-        for pool_entry in pools_to_probe:
-            mid = pool_entry.get("model")
-            if not isinstance(mid, str) or not mid:
-                continue
-            if mid not in ids:
-                continue
-            if not (mid.endswith(":free") or mid.endswith("-free")):
-                continue
-            pr = pricing.get(mid)
-            if not isinstance(pr, dict):
-                continue
-            if not _is_zero(pr.get("prompt")) or not _is_zero(pr.get("completion")):
-                continue
-            pool_pr = pool_entry.get("pricing")
-            if isinstance(pool_pr, dict):
-                p_prompt = pool_pr.get("prompt")
-                p_comp = pool_pr.get("completion")
-                if not _is_zero(p_prompt) or not _is_zero(p_comp):
-                    continue
-            if mid in probed_models:
-                continue
-            probed_models.add(mid)
+        _merge_lists(put)
 
-            probe_result = probe_pool_model(pool_entry, mid, now=now, prober=prober, opener=opener)
-            probes[mid] = probe_result
+    if entry.get("free_list") in CANARY_MODELS:
+        check_canary(entry, now)
+    document_now = _load_lists()
+    pools_to_probe: list[dict[str, Any]] = [entry]
+    try:
+        for p in load_temp_pools():
+            if list_source(p) == source and p.get("model") not in [cp.get("model") for cp in pools_to_probe]:
+                pools_to_probe.append(p)
+    except Exception:  # noqa: BLE001
+        pass
 
-        document["probes"] = probes
-        _write_lists(document)
-        return ids
+    threads: list[threading.Thread] = []
+    probed_models: set[str] = set()
+    for pool_entry in pools_to_probe:
+        mid = pool_entry.get("model")
+        if not isinstance(mid, str) or not mid or mid not in ids or mid in probed_models:
+            continue
+        if pool_entry.get("free_list") != "gemini_free" and not (mid.endswith(":free") or mid.endswith("-free")):
+            continue  # Gemini marks nothing free in its list: the probe itself is the proof
+        pr = pricing.get(mid)
+        if not isinstance(pr, dict) or not _is_zero(pr.get("prompt")) or not _is_zero(pr.get("completion")):
+            continue
+        pool_pr = pool_entry.get("pricing")
+        if isinstance(pool_pr, dict) and (not _is_zero(pool_pr.get("prompt")) or not _is_zero(pool_pr.get("completion"))):
+            continue
+        if not _needs_probe(pool_entry, mid, document_now, now):
+            continue
+        probed_models.add(mid)
+        # Not a daemon: a command (pick, summary) that exits before a slow proof arrives would lose it.
+        thread = threading.Thread(target=_probe_into_cache, args=(pool_entry, mid, now, prober, opener), daemon=False)
+        thread.start()
+        threads.append(thread)
+    if prober is not None or opener is not None:
+        for thread in threads:
+            thread.join()
+    return ids
+
+
+def bridge_info(name: str, now: datetime | None = None) -> dict[str, Any] | None:
+    bridge = _load_lists().get("bridge")
+    state = bridge.get(name) if isinstance(bridge, dict) else None
+    if not isinstance(state, dict):
+        return None
+    until = _parse_iso_zone(state.get("until"))
+    if until is not None and (now or datetime.now(UTC)) >= until:
+        return None  # the reset has passed
+    return state
 
 
 def bridge_state(name: str) -> str | None:
-    bridge = _load_lists().get("bridge")
-    state = bridge.get(name) if isinstance(bridge, dict) else None
-    return state.get("state") if isinstance(state, dict) else None
+    info = bridge_info(name)
+    return info.get("state") if info else None
 
 
-def set_bridge_state(name: str, state: str, now: datetime | None = None) -> None:
+def set_bridge_state(name: str, state: str, now: datetime | None = None, until: datetime | None = None) -> None:
     with _lists_lock:
         document = _load_lists()
         bridge = document.get("bridge") if isinstance(document.get("bridge"), dict) else {}
-        bridge[name] = {"state": state, "at": (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        entry = {"state": state, "at": (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        if until is not None:
+            entry["until"] = until.strftime("%Y-%m-%dT%H:%M:%SZ")
+        bridge[name] = entry
         document["bridge"] = bridge
         _write_lists(document)
+
+
+def set_pool_limit(name: str, per_day: int) -> None:
+    """Remember the per-day request limit a 429 stated for this pool."""
+    def put(document: dict[str, Any]) -> None:
+        limits = document.get("limits") if isinstance(document.get("limits"), dict) else {}
+        limits[name] = {"per_day": int(per_day), "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        document["limits"] = limits
+    _merge_lists(put)
+
+
+def usage_records() -> list[dict[str, Any]]:
+    path = temp_pools_file().parent / "free-usage.jsonl"
+    rows: list[dict[str, Any]] = []
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict):
+                rows.append(row)
+    except OSError:
+        pass
+    return rows
+
+
+def allowance(name: str, now: datetime) -> tuple[int, int, int] | None:
+    """(requests left in the last 24 h, per-day limit, requests an agentic job really uses) for a pool with a per-day
+    limit, from our own usage records; None when no limit is known. The job size is the median of recorded runs that
+    ended well (1 if none yet); the day is rolling 24 h, the safe side of Google's own reset."""
+    document = _load_lists()
+    limit = ((document.get("limits") or {}).get(name) or {}).get("per_day")
+    if not isinstance(limit, int) or isinstance(limit, bool):
+        return None
+    mine = [r for r in usage_records() if f"temp-{r.get('pool')}" == name]
+    used = 0
+    sizes: list[int] = []
+    for row in mine:
+        at = _parse_iso_zone(row.get("at"))
+        requests = row.get("requests")
+        if not isinstance(requests, int) or isinstance(requests, bool):
+            continue
+        if at is not None and timedelta(0) <= now - at < timedelta(hours=24):
+            used += requests
+        if row.get("status") == "succeeded" and requests > 0:
+            sizes.append(requests)
+    per_job = sorted(sizes)[len(sizes) // 2] if sizes else 1
+    return max(limit - used, 0), limit, per_job
+
+
+def _job_proof(name: str, moment: datetime) -> dict[str, Any] | None:
+    """The newest recorded job of this pool that passed: a real answer, as good a proof as a probe."""
+    try:
+        records = load_records()
+    except Exception:  # noqa: BLE001
+        return None
+    newest: datetime | None = None
+    for record_ in records:
+        if record_.get("worker") != name or record_.get("failure") != "none" or record_.get("ci_first_pass") != "pass":
+            continue
+        at = _parse_iso_zone(record_.get("at"))
+        if at is not None and at <= moment + timedelta(seconds=60) and (newest is None or at > newest):
+            newest = at
+    if newest is None:
+        return None
+    return {"status": "ok", "code": 200, "answered": True, "at": newest.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def check_canary(entry: dict[str, Any], now: datetime) -> None:
+    """One tiny request to a model the free tier does not serve. An answer means the project is billed: sticky."""
+    kind = entry.get("free_list")
+    model = CANARY_MODELS.get(str(kind))
+    base, key = pool_base_url(entry), _read_key(entry) if entry.get("key_file") is not None else None
+    if model is None or not base or key is None:
+        return
+    answered: bool | None
+    try:
+        code, _ = _http_post_json(
+            f"{base}/chat/completions",
+            {"Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": "jarvisos-worker-routing/1"},
+            {"model": model, "messages": [{"role": "user", "content": "1"}], "max_tokens": 1}, PROBE_TIMEOUT)
+        answered = code == 200
+    except urllib.error.HTTPError:
+        answered = False  # 429 / 404 / 400: not served, as expected
+    except Exception:  # noqa: BLE001 - no verdict from a network failure
+        answered = None
+    if answered is None:
+        return
+
+    def put(document: dict[str, Any]) -> None:
+        canary = document.get("canary") if isinstance(document.get("canary"), dict) else {}
+        if (canary.get(str(kind)) or {}).get("state") == "billed":
+            return
+        canary[str(kind)] = {"state": "billed" if answered else "free", "model": model,
+                             "at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+        document["canary"] = canary
+
+    _merge_lists(put)
+
+
+def canary_billed(entry: dict[str, Any]) -> bool:
+    canary = _load_lists().get("canary")
+    state = canary.get(str(entry.get("free_list"))) if isinstance(canary, dict) else None
+    return isinstance(state, dict) and state.get("state") == "billed"
 
 
 def temp_pool_read(entry: dict[str, Any], now: datetime | None = None,
@@ -875,9 +1141,6 @@ def temp_pool_read(entry: dict[str, Any], now: datetime | None = None,
     name = f"temp-{entry['name']}"
     if entry.get("invalid"):
         return unreadable(name, "invalid")
-    expires = entry.get("expires_at")
-    if expires is not None and moment >= expires:
-        return unreadable(name, "expired")
     if entry.get("admission"):
         return unreadable(name, entry["admission"])
     if entry.get("key_file") is not None:
@@ -890,6 +1153,8 @@ def temp_pool_read(entry: dict[str, Any], now: datetime | None = None,
     ids = listed_ids(entry, moment, opener=opener, prober=prober)
     if ids is None:
         return unreadable(name, "list_unreadable")
+    if entry.get("free_list") in CANARY_MODELS and canary_billed(entry):
+        return unreadable(name, "billing_detected")
     if entry["model"] not in ids:
         return unreadable(name, "not_listed")
 
@@ -929,6 +1194,9 @@ def temp_pool_read(entry: dict[str, Any], now: datetime | None = None,
             if k and isinstance(probes_map.get(k), dict):
                 candidates.append(probes_map[k])
 
+    job_proof = _job_proof(name, moment)
+    if job_proof is not None:
+        candidates.append(job_proof)
     if not candidates:
         return unreadable(name, "missing_proof")
 
@@ -966,13 +1234,16 @@ def temp_pool_read(entry: dict[str, Any], now: datetime | None = None,
             continue
         ts_raw = proof.get("at")
         proof_dt = _parse_iso_zone(ts_raw)
-        if proof_dt is None or not (-60 <= (moment - proof_dt).total_seconds() <= 3600):
+        if proof_dt is None or not (-60 <= (moment - proof_dt).total_seconds() <= PROOF_VALID.total_seconds()):
             has_stale_ok = True
             continue
         has_fresh_ok = True
         if newest_ok_dt is None or proof_dt > newest_ok_dt:
             newest_ok_dt = proof_dt
 
+    if not has_fresh_ok and has_stale_ok and entry.get("free_list") in DAY_ALLOWANCE_LISTS:
+        has_fresh_ok = True  # an earlier answer stands: asking again would spend the allowance
+        newest_ok_dt = newest_ok_dt or moment
     if not has_fresh_ok:
         if has_error_proof:
             return unreadable(name, has_error_proof if has_error_proof in ("timeout", "error", "unusable") else "unusable")
@@ -991,14 +1262,26 @@ def temp_pool_read(entry: dict[str, Any], now: datetime | None = None,
                 err_reason = p_status if p_status in ("timeout", "error", "unusable") else "unusable"
                 return unreadable(name, err_reason)
 
-    b_state = bridge_state(name)
+    info = bridge_info(name, moment)
+    b_state = info.get("state") if info else None
+    if b_state == "exhausted" and not info.get("until"):
+        # no reset was given: a proof newer than the exhaustion (a probe or a good job) ends it
+        marked = _parse_iso_zone(info.get("at"))
+        if marked is not None and newest_ok_dt is not None and newest_ok_dt > marked:
+            b_state = None
     if b_state == "suspect":
         return unreadable(name, "bridge_suspect")
     if b_state == "exhausted":
         return unreadable(name, "exhausted")
     if b_state == "throttled":
         return unreadable(name, "throttled")
-    return Pool(name, {"free": 1.0}, 1.0, None, "live", {"expires": expires} if expires is not None else {})
+    left = allowance(name, moment)
+    if left is not None:
+        remaining, limit, _per_job = left
+        if remaining <= 0:
+            return unreadable(name, "allowance_spent")
+        return Pool(name, {"free": 1.0}, remaining / limit, None, "live", {})  # the reserve rule is for subscriptions; the days left are enforced in rank
+    return Pool(name, {"free": 1.0}, 1.0, None, "live", {})
 
 
 def _fraction(value: Any) -> float | None:
@@ -2001,6 +2284,60 @@ def write_snapshot(path: Path, pools: dict[str, Pool], now: datetime | None = No
         return False
 
 
+def exclusions_file() -> Path:
+    override = os.environ.get("WORKER_EXCLUSIONS_FILE")
+    return Path(override).expanduser() if override else temp_pools_file().parent / "worker-exclusions.json"
+
+
+def _exclusion_date(value: Any) -> datetime | None:
+    """An ISO 8601 date; one without a zone is read as UTC. None when it cannot be read."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    try:
+        parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
+    except ValueError:
+        return None
+    return (parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)).astimezone(UTC)
+
+
+def load_exclusions(now: datetime | None = None) -> dict[str, datetime]:
+    """Pool name -> the moment its exclusion ends, for exclusions still running. The one setting for keeping a provider
+    out of routing until a date (the maintainer keeps a quota for himself): a JSON object in worker-exclusions.json
+    beside temp-pools.json, e.g. {"claude": "2027-01-04T00:00:00Z"}. Names are pool names (claude, codex, gemini,
+    copilot, argon, agy3p, temp-...). It fails closed: a date without a zone is UTC; an entry that cannot be read keeps
+    its pool excluded; a file that exists but cannot be read keeps claude excluded; each case is logged. A missing file
+    means no exclusions (the normal state once the dates are over). The file is read each time."""
+    moment = now or datetime.now(UTC)
+    unreadable_until = moment + timedelta(days=1)  # re-judged at every read, so it holds only while the fault does
+    path = exclusions_file()
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        _log.warning("worker exclusions: %s unreadable (%s); claude stays excluded", path, type(error).__name__)
+        return {"claude": unreadable_until}
+    if not isinstance(document, dict):
+        _log.warning("worker exclusions: %s is not a JSON object; claude stays excluded", path)
+        return {"claude": unreadable_until}
+    out: dict[str, datetime] = {}
+    for name, value in document.items():
+        until = _exclusion_date(value)
+        if until is None:
+            _log.warning("worker exclusions: %r has a date that cannot be read (%r); it stays excluded", name, value)
+            until = unreadable_until
+        if isinstance(name, str) and moment < until:
+            out[name] = until
+    return out
+
+
+def apply_exclusions(pools: dict[str, Pool], now: datetime | None = None) -> dict[str, Pool]:
+    excluded = load_exclusions(now)
+    return {name: (unreadable(name, f"excluded_until_{excluded[name].date().isoformat()}") if name in excluded else pool)
+            for name, pool in pools.items()}
+
+
 def read_pools(readers: dict[str, Callable[[], Pool]] | None = None, timeout: float = TOTAL_TIMEOUT) -> dict[str, Pool]:
     """Every pool that MODELS uses, read in parallel within one bounded wait. A reader that raises or is still
     running at the deadline leaves its pool unreadable; nothing here ever hangs or raises."""
@@ -2029,7 +2366,7 @@ def read_pools(readers: dict[str, Callable[[], Pool]] | None = None, timeout: fl
     deadline = time.monotonic() + timeout
     for thread in threads:
         thread.join(max(0.0, deadline - time.monotonic()))
-    return dict(out)
+    return apply_exclusions(dict(out))
 
 
 def resolve_pools(quota_files: list[Path] | None = None, now: datetime | None = None) -> dict[str, Pool]:
@@ -2037,7 +2374,8 @@ def resolve_pools(quota_files: list[Path] | None = None, now: datetime | None = 
     pools = read_pools()
     if all(p.free is not None for p in pools.values()):
         return pools
-    return apply_snapshot(pools, load_snapshot(quota_files or default_snapshot_paths()), now or datetime.now(UTC))
+    return apply_exclusions(
+        apply_snapshot(pools, load_snapshot(quota_files or default_snapshot_paths()), now or datetime.now(UTC)), now)
 
 
 def pct(value: float) -> str:
@@ -2198,8 +2536,9 @@ def rank(required: int, pools: dict[str, Pool], models: tuple[Model, ...] | None
     if models is None:
         models = all_models(outcomes)
     by_key = {m.key: m for m in models}
-    eligible: list[tuple[tuple[int, int, int, int, int, float, float, int], dict[str, Any]]] = []
+    eligible: list[tuple[tuple[int, ...], dict[str, Any]]] = []
     skipped: list[dict[str, Any]] = []
+    free_index = {f"temp-{e['name']}": e.get("index_score") or 0 for e in load_temp_pools() if not e.get("invalid")}
 
     failed_families: set[str] = set()
     if task is not None and outcomes:
@@ -2286,8 +2625,11 @@ def rank(required: int, pools: dict[str, Pool], models: tuple[Model, ...] | None
                                  "family": family(model), "capability": eff_cap,
                                  "free": None if pool.free is None else round(pool.free, 4), "source": pool.source,
                                  "measured_cost": cost, "record_count": count}
+        left = allowance(model.pool, now) if model.pool.startswith("temp-") and pool.free is not None else None
         if pool.free is None:
             skipped.append({**entry, "skipped": pool.reason or "unreadable"})
+        elif left is not None and kind != "review" and left[0] < left[2]:
+            skipped.append({**entry, "skipped": f"allowance_low_{left[0]}_of_{left[2]}_per_job"})
         elif below_reserve(pool, now):
             skipped.append({**entry, "skipped": "below_reserve"})
         elif model_unavailable(model):
@@ -2302,14 +2644,20 @@ def rank(required: int, pools: dict[str, Pool], models: tuple[Model, ...] | None
             local_first = 0 if model.kind == "local" else 1
             first = 0 if model.pool in FIRST_POOLS else 1
             paced = 0 if behind_pace(pool, now) else 1
-            eligible.append(((int(pool.source != "live"), same, eff_cap - required, local_first, paced, first,
-                              -expiry_score(pool, now), -pool.free,
+            # A free model whose index is sufficient comes before a subscription; among free ones a task above tier 1
+            # goes to the higher index (reliability is intelligence, not price), a tier 1 task to the smallest surplus.
+            free_rank = 0 if model.pool in free_index else 1
+            if kind == "review" and left is not None:
+                free_rank = -1  # one big request is what a per-day allowance is best spent on
+            by_index = -free_index.get(model.pool, 0) if required >= 2 else 0
+            eligible.append(((int(pool.source != "live"), same, free_rank, by_index, eff_cap - required, local_first,
+                              paced, first, -expiry_score(pool, now), -pool.free,
                               index), entry))
 
     ordered = sorted(eligible, key=lambda item: item[0])
     today_sorted = [entry for _, entry in ordered]
     if ordered:
-        unpaced = min(eligible, key=lambda item: item[0][:4] + item[0][5:])[1]
+        unpaced = min(eligible, key=lambda item: item[0][:6] + item[0][7:])[1]
         if unpaced is not ordered[0][1]:
             ordered[0][1]["pacing"] = "behind_pace"
     result_list = list(today_sorted)
@@ -2368,8 +2716,9 @@ def bare_command(model: Model, exact: str | None = None, resume: str | None = No
         return (f'python3 scripts/copilot_worker.py run --task-file "$TASK_FILE" '
                 f'--worktree "$WORKTREE" --model {model.key}')
     if model.kind == "opencode":
-        pool_name = model.pool[len("temp-"):] if model.pool.startswith("temp-") else model.pool
-        return (f'python3 scripts/opencode_worker.py run --pool {pool_name} '
+        pool_name = model.pool.removeprefix("temp-")
+        script = shlex.quote(str(Path(__file__).resolve().with_name("opencode_worker.py")))
+        return (f'python3 {script} run --pool {pool_name} '
                 f'--task-file "$TASK_FILE" --worktree "$WORKTREE"')
     if model.kind == "local":
         return (f'python3 scripts/local_worker.py run --task-file "$TASK_FILE" '
@@ -2483,6 +2832,8 @@ def decide(difficulty: str, risk: str, pools: dict[str, Pool], review_of: str | 
     chosen = eligible[0]
     low = chosen["pool"] == "claude" and chosen["free"] < CLAUDE_LOW_FREE
     command = chosen.get("_command") or launch_command(by_key[chosen["worker"]])
+    if kind == "review" and by_key[chosen["worker"]].kind == "opencode" and allowance(chosen["pool"], now or datetime.now(UTC)):
+        command = command.replace(" run --pool ", " review --pool ", 1)  # one request, no tools, answer saved as evidence
     alternatives = [{k: v for k, v in item.items() if k != "_command"} for item in eligible[1:]]
     diagnostic = chosen["source"] != "live"
     return {**decision, "status": "snapshot_only" if diagnostic else "ok", "worker": chosen["worker"],
@@ -2499,18 +2850,15 @@ def summary_line(pools: dict[str, Pool], outcomes: list[dict[str, Any]] | None =
     models = all_models(outcomes)
     for name in dict.fromkeys(m.pool for m in models):
         pool = pools.get(name) or unreadable(name, "no_reading")
-        if name.startswith("temp-") and pool.reason == "expired":
-            continue  # an expired offer leaves the summary by itself
         if pool.free is None:
             parts.append(f"{name} unavailable ({pool.reason or 'unreadable'})")
             continue
         if name.startswith("temp-"):
             entry = next((e for e in load_temp_pools() if f"temp-{e['name']}" == name), None)
             score = f", index {entry['index_score']}" if entry and entry.get("index_score") is not None else ""
-            expires = pool.resets.get("expires")
-            left = (f", {max(0.0, (expires - datetime.now(UTC)).total_seconds() / 3600):.1f}h left"
-                    if expires is not None else "")
-            parts.append(f"{name} 100% free (listed{score}{left})")
+            left = allowance(name, datetime.now(UTC))
+            day = f", {left[0]}/{left[1]} requests left today" if left else ""
+            parts.append(f"{name} 100% free (listed{score}{day})")
             continue
         short = f" (5h {pct(pool.windows['5h'])})" if "5h" in pool.windows else ""
         low = " [below reserve]" if below_reserve(pool) else ""
@@ -2519,7 +2867,6 @@ def summary_line(pools: dict[str, Pool], outcomes: list[dict[str, Any]] | None =
     tiers = ", ".join(
         f"{m.key} t{copilot_effective_capability(outcomes, m.capability) if m.key == 'copilot-auto' else m.capability}"
         for m in models
-        if not (m.pool.startswith("temp-") and (pools.get(m.pool) or unreadable(m.pool, "")).reason == "expired")
     )
     return ("worker quota: " + " · ".join(parts) + " — effort by task tier, gemini first, then quota expiring "
             "unused; tiers: " + tiers)
