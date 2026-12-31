@@ -24,6 +24,7 @@ import argparse
 import glob
 import importlib.util
 import json
+import logging
 import math
 import os
 import queue
@@ -127,6 +128,8 @@ class Model:
 # Capability is provisional and per effort, never per brand (spec 255, directive L20261109084309-afcd): until
 # measured, Flash and Argon at high take tier 3. Effort follows the task: the smallest adequate tier is chosen first.
 # agy keys are agy_worker.py aliases. Order comes from capability, pools and measured spend.
+_log = logging.getLogger(__name__)
+
 MODELS: tuple[Model, ...] = (
     Model("luna", "codex", "gpt-6-luna", "codex", 1),
     Model("helium-low", "agy", "gemini-helium-low", "gemini", 1),
@@ -2261,22 +2264,45 @@ def exclusions_file() -> Path:
     return Path(override).expanduser() if override else temp_pools_file().parent / "worker-exclusions.json"
 
 
+def _exclusion_date(value: Any) -> datetime | None:
+    """An ISO 8601 date; one without a zone is read as UTC. None when it cannot be read."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    try:
+        parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
+    except ValueError:
+        return None
+    return (parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)).astimezone(UTC)
+
+
 def load_exclusions(now: datetime | None = None) -> dict[str, datetime]:
     """Pool name -> the moment its exclusion ends, for exclusions still running. The one setting for keeping a provider
     out of routing until a date (the maintainer keeps a quota for himself): a JSON object in worker-exclusions.json
     beside temp-pools.json, e.g. {"claude": "2027-01-04T00:00:00Z"}. Names are pool names (claude, codex, gemini,
-    copilot, argon, agy3p, temp-...); the date is ISO 8601 with a zone. A bad entry is ignored; the file is read each time."""
+    copilot, argon, agy3p, temp-...). It fails closed: a date without a zone is UTC; an entry that cannot be read keeps
+    its pool excluded; a file that exists but cannot be read keeps claude excluded; each case is logged. A missing file
+    means no exclusions (the normal state once the dates are over). The file is read each time."""
     moment = now or datetime.now(UTC)
+    unreadable_until = moment + timedelta(days=1)  # re-judged at every read, so it holds only while the fault does
+    path = exclusions_file()
     try:
-        document = json.loads(exclusions_file().read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return {}
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        _log.warning("worker exclusions: %s unreadable (%s); claude stays excluded", path, type(error).__name__)
+        return {"claude": unreadable_until}
     if not isinstance(document, dict):
-        return {}
+        _log.warning("worker exclusions: %s is not a JSON object; claude stays excluded", path)
+        return {"claude": unreadable_until}
     out: dict[str, datetime] = {}
     for name, value in document.items():
-        until = _parse_iso_zone(value)
-        if isinstance(name, str) and until is not None and moment < until:
+        until = _exclusion_date(value)
+        if until is None:
+            _log.warning("worker exclusions: %r has a date that cannot be read (%r); it stays excluded", name, value)
+            until = unreadable_until
+        if isinstance(name, str) and moment < until:
             out[name] = until
     return out
 

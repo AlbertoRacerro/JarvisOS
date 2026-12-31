@@ -2504,3 +2504,20 @@ def test_gemini_free_list_is_every_listed_model_at_zero_price(tmp_path: Path) ->
     ids = wr.fetch_free_ids(entry, opener=opener)
     assert seen == ["https://example.invalid/v1beta/openai/models"]
     assert ids == ["gemini-x", "gemini-y"] and ids.pricing["gemini-x"] == {"prompt": 0, "completion": 0}
+
+
+def test_exclusions_fail_closed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    target = tmp_path / "worker-exclusions.json"
+    monkeypatch.setenv("WORKER_EXCLUSIONS_FILE", str(target))
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=UTC)
+    assert wr.load_exclusions(now) == {}  # no file: no exclusions
+    target.write_text(json.dumps({"claude": "2027-01-04T00:00:00", "codex": "not a date", "gemini": "2026-12-01T00:00:00Z"}),
+                      encoding="utf-8")
+    got = wr.load_exclusions(now)
+    assert got["claude"] == datetime(2027, 1, 4, tzinfo=UTC)  # no zone: UTC
+    assert "codex" in got  # cannot be read: stays excluded
+    assert "gemini" not in got  # a date that has passed ends it
+    target.write_text("{not json", encoding="utf-8")
+    assert set(wr.load_exclusions(now)) == {"claude"}
+    target.write_text("[1, 2]", encoding="utf-8")
+    assert set(wr.load_exclusions(now)) == {"claude"}
