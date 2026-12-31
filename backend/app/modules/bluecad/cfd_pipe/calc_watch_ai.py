@@ -628,19 +628,23 @@ def deliver_proposal_to_owner(
             "alert_sent": bool(result.get("alert_sent")),
         }
     unsupported_reason = str(result.get("pause_unsupported_reason") or "checkpoint_unsupported")
-    alert = emit_pause_unsupported_watch_alert(
-        run_id=run_id,
-        reason_code=unsupported_reason,
-        reason_it="pausa cooperativa tramite checkpoint rifiutata dal controllore deterministico",
-        timing=timing,
-        numeric_summary=fresh_signal_report.get("numeric_summary"),
-        checkpoint_available=checkpoint_available,
-        notifier=notifier,
-        notify_sender=notify_sender,
-        notify_log=notify_log,
-        bot=bot,
-        now=now,
-    )
+    if result.get("alert_sent"):
+        alert_sent = True
+    else:
+        alert = emit_pause_unsupported_watch_alert(
+            run_id=run_id,
+            reason_code=unsupported_reason,
+            reason_it="pausa cooperativa tramite checkpoint rifiutata dal controllore deterministico",
+            timing=timing,
+            numeric_summary=fresh_signal_report.get("numeric_summary"),
+            checkpoint_available=checkpoint_available,
+            notifier=notifier,
+            notify_sender=notify_sender,
+            notify_log=notify_log,
+            bot=bot,
+            now=now,
+        )
+        alert_sent = bool(alert.get("sent"))
     return {
         "decision": "refused",
         "reason": "pause_unsupported",
@@ -648,5 +652,5 @@ def deliver_proposal_to_owner(
         "corroborating_signals": corroborating,
         "pause_executed": False,
         "pause_unsupported_reason": unsupported_reason,
-        "alert_sent": bool(alert.get("sent")),
+        "alert_sent": alert_sent,
     }

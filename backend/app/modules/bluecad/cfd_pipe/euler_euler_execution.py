@@ -31,6 +31,12 @@ from app.modules.bluecad.cfd_pipe.snappy_execution import POLYMESH_FILES
 from app.modules.bluecad.cfd_pipe.solver_execution import PARALLEL_TOOLS, drop_processor_copies, mpi_solver_args
 from app.modules.bluecad.registry import ToolRegistryError, resolve_tool, run_tool
 
+# Spec 522 Slice 4: twoPhaseEulerFoam cooperative checkpoint pause remains explicitly unsupported
+# until restart-field continuity is proven.
+CHECKPOINT_PAUSE_SUPPORTED = False
+CHECKPOINT_PAUSE_UNSUPPORTED_CODE = "pause_checkpoint_unsupported"
+CHECKPOINT_PAUSE_UNSUPPORTED_REASON = "restart-field continuity not yet proven"
+
 
 def mesh_geometry(mesh: Mapping[str, Any], face_areas: np.ndarray, inlet: str,
                   gravity: tuple[float, float, float]) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:

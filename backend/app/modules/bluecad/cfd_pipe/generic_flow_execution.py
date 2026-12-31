@@ -31,6 +31,13 @@ from typing import Any, Literal
 import numpy as np
 from pydantic import BaseModel, ConfigDict
 
+from app.modules.bluecad.cfd_pipe.calc_watch_checkpoint import (
+    CHECKPOINT_UNSUPPORTED_CODE,
+    prepare_latest_time_resume,
+    request_write_now,
+    verify_checkpoint_manifest,
+    write_checkpoint_manifest,
+)
 from app.modules.bluecad.cfd_pipe.foam_dict import fmt_scalar, render
 from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
     GENERIC_FIELDS_3D_FLOW_FUNCTION,
@@ -110,7 +117,7 @@ def judged_complete(record: Mapping[str, Any]) -> bool:
 class GenericFlowExecution(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    status: Literal["finished", "refused"]
+    status: Literal["finished", "paused", "refused"]
     reasons: tuple[str, ...] = ()
     limit: dict[str, Any] | None = None
     solver_mode: str
@@ -130,6 +137,11 @@ class GenericFlowExecution(BaseModel):
     iterations: list[IterationResiduals] = []
     residual_converged: bool = False
     user_stopped_kept: bool = False
+    checkpoint_paused: bool = False
+    checkpoint_manifest_path: str | None = None
+    checkpoint_time: str | None = None
+    pause_method: str | None = None
+    pause_unsupported_reason: str | None = None
     final_time: str | None = None
     velocity: dict[str, Any] | None = None
     observables: dict[str, Any] = {}
@@ -1558,6 +1570,9 @@ def execute_generic_flow(
     registry_path: Path | None = None,
     cancel: Event | None = None,
     keep_last: Event | None = None,
+    checkpoint_pause: Event | None = None,
+    resume_from_checkpoint: bool = False,
+    manifest_dir: Path | None = None,
     on_log: Callable[[str, str], None] | None = None,
     on_residual: Callable[[IterationResiduals], None] | None = None,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
@@ -1574,6 +1589,18 @@ def execute_generic_flow(
                 mesh_run_id=mesh_run_id,
                 candidate_digest=current_candidate_digest,
                 mesh_setup_digest=current_mesh_setup_digest,
+            )
+        if resume_from_checkpoint:
+            return GenericFlowExecution(
+                status="refused",
+                reasons=("restart-field continuity not yet proven",),
+                solver_mode="twoPhaseEulerFoam",
+                settings={"values": dict(admission.values), "sources": dict(admission.sources)},
+                setup_digest=admission.setup_digest,
+                mesh_run_id=mesh_run_id,
+                candidate_digest=current_candidate_digest,
+                mesh_setup_digest=current_mesh_setup_digest,
+                pause_unsupported_reason=CHECKPOINT_UNSUPPORTED_CODE,
             )
         from app.modules.bluecad.cfd_pipe.euler_euler_execution import execute_euler_euler
 
@@ -1606,7 +1633,24 @@ def execute_generic_flow(
 
     if expected_setup_digest is not None and admission.setup_digest != expected_setup_digest:
         return refused("setup_digest mismatch: settings changed since requested")
-    if case_dir.exists() and any(case_dir.iterdir()):
+    if resume_from_checkpoint:
+        if not case_dir.is_dir():
+            return refused(
+                "case directory is missing; cannot resume from checkpoint",
+                pause_unsupported_reason="case_dir_missing",
+            )
+        verified_cp = verify_checkpoint_manifest(
+            case_dir,
+            manifest_dir=manifest_dir,
+            expected_solver_mode=solver_mode,
+        )
+        if not verified_cp["ok"]:
+            detail = "; ".join(verified_cp["details"]) or str(verified_cp["reason"])
+            return refused(
+                f"checkpoint verification failed: {verified_cp['reason']}: {detail}",
+                pause_unsupported_reason=str(verified_cp["reason"]),
+            )
+    elif case_dir.exists() and any(case_dir.iterdir()):
         return refused("case directory is not empty; execution requires a fresh case directory")
 
     try:
@@ -1667,21 +1711,34 @@ def execute_generic_flow(
     inlet_start, inlet_count = mesh["patches"][patches["inlet"]]
     inlet_area_m2 = float(np.linalg.norm(face_areas[inlet_start:inlet_start + inlet_count], axis=1).sum())
 
-    # Write ONLY the 5 verified polyMesh files -> constant/polyMesh in the fresh case directory
-    dst_polymesh = case_dir / "constant" / "polyMesh"
-    dst_polymesh.mkdir(parents=True, exist_ok=True)
-    recorded_sha = mesh_run_record["mesh"]["polymesh_sha256"]
-    for filename in POLYMESH_FILES:
-        dst_file = dst_polymesh / filename
-        dst_file.write_bytes(verified_polymesh_bytes[filename])
-        if _sha(dst_file.read_bytes()) != recorded_sha[filename]:
-            return refused(f"constant/polyMesh/{filename} digest mismatch after copy")
+    if resume_from_checkpoint:
+        prep_ok, prep_err = prepare_latest_time_resume(
+            case_dir,
+            expected_solver_mode=solver_mode,
+            end_time=int(v["endTime"]),
+        )
+        if not prep_ok:
+            return refused(
+                f"checkpoint resume preparation failed: {prep_err}",
+                patches=patches, tool_versions=tool_versions, coverage=coverage,
+                pause_unsupported_reason=str(prep_err or "control_dict_write_failed"),
+            )
+    else:
+        # Write ONLY the 5 verified polyMesh files -> constant/polyMesh in the fresh case directory
+        dst_polymesh = case_dir / "constant" / "polyMesh"
+        dst_polymesh.mkdir(parents=True, exist_ok=True)
+        recorded_sha = mesh_run_record["mesh"]["polymesh_sha256"]
+        for filename in POLYMESH_FILES:
+            dst_file = dst_polymesh / filename
+            dst_file.write_bytes(verified_polymesh_bytes[filename])
+            if _sha(dst_file.read_bytes()) != recorded_sha[filename]:
+                return refused(f"constant/polyMesh/{filename} digest mismatch after copy")
 
-    dictionaries = generic_flow_dictionaries(admission, patches, inlet_area_m2, postprocess=resolved_postprocess)
-    for relative, text in dictionaries.items():
-        path = case_dir / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        dictionaries = generic_flow_dictionaries(admission, patches, inlet_area_m2, postprocess=resolved_postprocess)
+        for relative, text in dictionaries.items():
+            path = case_dir / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
     files = {
         path.relative_to(case_dir).as_posix(): _sha(path.read_bytes())
         for path in sorted(case_dir.rglob("*"))
@@ -1705,7 +1762,8 @@ def execute_generic_flow(
         *,
         parse_residuals: bool,
         allow_keep_last: bool = False,
-    ) -> tuple[Any, list[IterationResiduals], str | None, bool]:
+        allow_checkpoint_pause: bool = False,
+    ) -> tuple[Any, list[IterationResiduals], str | None, bool, bool]:
         nonlocal wall_warned
         elapsed = time.monotonic() - started
         rem = remaining_wall()
@@ -1720,10 +1778,36 @@ def execute_generic_flow(
         auto_stop_attempted = False
         user_stop_attempted = False
         user_stopped_kept = False
+        checkpoint_pause_attempted = False
+        checkpoint_pause_written = False
         live_parse_failed = False
         stop_lock = Lock()
         step_exited = False
         step_done = Event()
+
+        def _try_checkpoint_pause() -> None:
+            nonlocal stop_rewritten, checkpoint_pause_attempted, checkpoint_pause_written
+            if not allow_checkpoint_pause or checkpoint_pause is None:
+                return
+            with stop_lock:
+                if (
+                    step_exited
+                    or (stream is not None and stream.solver_reported_end)
+                    or stop_rewritten
+                    or checkpoint_pause_attempted
+                    or not checkpoint_pause.is_set()
+                ):
+                    return
+                checkpoint_pause_attempted = True
+                wrote, err_code = request_write_now(case_dir, expected_solver_mode=solver_mode)
+                if wrote:
+                    stop_rewritten = True
+                    checkpoint_pause_written = True
+                elif on_log is not None:
+                    on_log(
+                        tool_id,
+                        f"warning: cooperative checkpoint writeNow refused ({err_code}); continuing untouched",
+                    )
 
         def _try_keep_last_stop() -> None:
             nonlocal stop_rewritten, user_stop_attempted, user_stopped_kept
@@ -1756,6 +1840,7 @@ def execute_generic_flow(
 
         def handle_stdout(chunk: str) -> None:
             nonlocal live_parse_failed
+            _try_checkpoint_pause()
             _try_keep_last_stop()
             if tool_id == "openfoam_decomposepar" and keep_last is not None and keep_last.is_set() and cancel is not None:
                 cancel.set()
@@ -1777,16 +1862,32 @@ def execute_generic_flow(
                     ):
                         _try_auto_stop()
 
-        cb = handle_stdout if (on_log is not None or parse_residuals or allow_keep_last or tool_id == "openfoam_decomposepar") else None
+        cb = (
+            handle_stdout
+            if (
+                on_log is not None
+                or parse_residuals
+                or allow_keep_last
+                or allow_checkpoint_pause
+                or tool_id == "openfoam_decomposepar"
+            )
+            else None
+        )
         watcher: Thread | None = None
-        if allow_keep_last and keep_last is not None:
-            def _watch_keep_last() -> None:
+        if (allow_keep_last and keep_last is not None) or (allow_checkpoint_pause and checkpoint_pause is not None):
+            def _watch_cooperative_requests() -> None:
                 while not step_done.is_set():
-                    if keep_last.wait(timeout=0.02):
+                    if allow_checkpoint_pause and checkpoint_pause is not None and checkpoint_pause.is_set():
+                        _try_checkpoint_pause()
+                        if checkpoint_pause_written or checkpoint_pause_attempted:
+                            if not (allow_keep_last and keep_last is not None):
+                                return
+                    if allow_keep_last and keep_last is not None and keep_last.is_set():
                         _try_keep_last_stop()
                         return
+                    step_done.wait(timeout=0.02)
 
-            watcher = Thread(target=_watch_keep_last, daemon=True)
+            watcher = Thread(target=_watch_cooperative_requests, daemon=True)
             watcher.start()
         try:
             step_kwargs: dict[str, Any] = {
@@ -1816,10 +1917,10 @@ def execute_generic_flow(
             "usage": result.usage,
             "survivors": list(result.survivors),
         })
-        return result, [], None, user_stopped_kept
+        return result, [], None, user_stopped_kept, checkpoint_pause_written
 
-    if processors > 1:
-        res_dec, _, err_dec, _ = run_step("openfoam_decomposepar", ["-case", str(case_dir)], "decomposePar.log", parse_residuals=False)
+    if processors > 1 and not resume_from_checkpoint:
+        res_dec, _, err_dec, _, _ = run_step("openfoam_decomposepar", ["-case", str(case_dir)], "decomposePar.log", parse_residuals=False)
         if err_dec is not None:
             return refused(
                 err_dec, patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
@@ -1848,8 +1949,13 @@ def execute_generic_flow(
     exec_tool = "openfoam_mpiexec" if processors > 1 else solver_tool_id
     exec_args = mpi_args if processors > 1 else ["-case", str(case_dir)]
     solver_log_name = f"{solver_mode}.log"
-    res_sol, _, err_sol, solver_user_stopped_kept = run_step(
-        exec_tool, exec_args, solver_log_name, parse_residuals=True, allow_keep_last=True,
+    res_sol, _, err_sol, solver_user_stopped_kept, solver_checkpoint_paused = run_step(
+        exec_tool,
+        exec_args,
+        solver_log_name,
+        parse_residuals=True,
+        allow_keep_last=True,
+        allow_checkpoint_pause=True,
     )
     if err_sol is not None:
         return refused(
@@ -1892,10 +1998,51 @@ def execute_generic_flow(
             tool_runs=tuple(tool_runs), files=files, iterations=rows, coverage=coverage,
         )
 
+    if solver_checkpoint_paused and max(row.iteration for row in rows) < int(v["endTime"]):
+        manifest_res = write_checkpoint_manifest(
+            case_dir,
+            solver_mode=solver_mode,
+            simulation_type=str(v.get("simulationType", "RAS")),
+            ras_model=v.get("RASModel"),
+            manifest_dir=manifest_dir,
+        )
+        if not manifest_res["ok"]:
+            detail = "; ".join(manifest_res["details"]) or str(manifest_res["reason"])
+            return refused(
+                f"checkpoint verification failed after writeNow: {manifest_res['reason']}: {detail}",
+                patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
+                files=files, iterations=rows, coverage=coverage,
+                pause_unsupported_reason=str(manifest_res["reason"]),
+            )
+        return GenericFlowExecution(
+            status="paused",
+            solver_mode=solver_mode,
+            settings=settings_payload,
+            setup_digest=admission.setup_digest,
+            postprocess_settings=postprocess_payload,
+            postprocess_setup_digest=resolved_postprocess.postprocess_setup_digest,
+            mesh_run_id=mesh_run_id,
+            candidate_digest=current_candidate_digest,
+            mesh_setup_digest=current_mesh_setup_digest,
+            patches=patches,
+            tool_versions=tool_versions,
+            tool_runs=tuple(tool_runs),
+            files=files,
+            iterations=rows,
+            residual_converged=False,
+            user_stopped_kept=False,
+            checkpoint_paused=True,
+            checkpoint_manifest_path=manifest_res["manifest_path"],
+            checkpoint_time=manifest_res["manifest"]["checkpoint_time"],
+            pause_method="checkpoint",
+            final_time=manifest_res["manifest"]["checkpoint_time"],
+            coverage=coverage,
+        )
+
     postprocess_export_valid: bool | None = None
     postprocess_export_error: str | None = None
     if processors > 1:
-        res_rec, _, err_rec, _ = run_step(
+        res_rec, _, err_rec, _, _ = run_step(
             "openfoam_reconstructpar", ["-latestTime", "-case", str(case_dir)],
             "reconstructPar.log", parse_residuals=False,
         )
@@ -1938,7 +2085,7 @@ def execute_generic_flow(
             except OSError:
                 postprocess_export_error = "openfoam_postprocess: unsafe output path or cleanup failed"
             if postprocess_export_error is None:
-                res_post, _, err_post, _ = run_step(
+                res_post, _, err_post, _, _ = run_step(
                     "openfoam_postprocess",
                     [
                         "-case", str(case_dir),

@@ -42,7 +42,14 @@ from uuid import uuid4
 import numpy as np
 
 from app.core.paths import build_paths
-from app.modules.bluecad.cfd_pipe import light_execution, light_settings, run_ownership, run_timing
+from app.modules.bluecad.cfd_pipe import (
+    calc_watch_checkpoint,
+    light_execution,
+    light_settings,
+    run_ownership,
+    run_timing,
+)
+from app.modules.bluecad.cfd_pipe.calc_watch_alerts import emit_pause_unsupported_watch_alert
 from app.modules.bluecad.cfd_pipe.case_execution import execute_pipe_case
 from app.modules.bluecad.cfd_pipe.casegen import MAX_PROCESSORS, SYMMETRY, manifest_digest
 from app.modules.bluecad.cfd_pipe.contract import PipeStudyContract, contract_digest
@@ -112,6 +119,7 @@ def _run_postprocess_lock(run_dir: Path) -> threading.Lock:
         return lock
 _active: dict[str, threading.Event] = {}  # run_id -> stop request, only for runs this process is running
 _keep_last: dict[str, threading.Event] = {}  # run_id -> cooperative stop-and-keep-last-state request
+_checkpoint_pause: dict[str, threading.Event] = {}  # run_id -> cooperative checkpoint writeNow pause request
 _run_fds: dict[str, int] = {}  # run_id -> the run's lock descriptor, inherited by every tool of the run
 _held: dict[str, Path] = {}  # run dirs holding admission (live lock survivor OR conservative legacy_unverified)
 _recovered_root: Path | None = None  # the data root recovered since this process took its ownership
@@ -356,7 +364,8 @@ def _settled(path: Path, record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _begin_timing(path: Path, run_id: str, started_at: str) -> None:
-    _start_mono[run_id] = time.monotonic()
+    start_m = time.monotonic()
+    _start_mono[run_id] = start_m
     run_timing.write_timing(
         path,
         run_id,
@@ -367,6 +376,8 @@ def _begin_timing(path: Path, run_id: str, started_at: str) -> None:
             "started_at": started_at,
             "last_observed_at": started_at,
             "ended_at": None,
+            "run_started_mono": start_m,
+            "run_boot_id": calc_watch_checkpoint._read_boot_id(),
         },
     )
 
@@ -376,11 +387,18 @@ def _touch_timing(path: Path, run_id: str, *, ended: bool = False) -> None:
     if start_m is None:
         return
     now = _now()
-    elapsed = round(max(time.monotonic() - start_m, 0.0), 3)
+    current = run_timing.read_timing(path, run_id)
+    paused_done = float(current.get("paused_elapsed_s") or 0.0)
+    run_start_m = current.get("run_started_mono")
+    if isinstance(run_start_m, (int, float)) and not isinstance(run_start_m, bool):
+        elapsed = round(max((time.monotonic() - float(run_start_m)) - paused_done, 0.0), 3)
+    else:
+        elapsed = round(max(time.monotonic() - start_m, 0.0), 3)
     run_timing.update_timing(
         path,
         run_id,
         active_elapsed_s=elapsed,
+        paused_elapsed_s=round(paused_done, 3),
         last_observed_at=now,
         ended_at=now if ended else None,
     )
@@ -417,7 +435,7 @@ def _submit(path: Path, run_id: str, perform: Callable[..., None], *args: Any, *
         raise
 
 
-def _close_run(path: Path, run_id: str) -> bool:
+def _close_run(path: Path, run_id: str, *, paused: bool = False) -> bool:
     """Before a final state: close our own run-lock fd (never ``LOCK_UN``) and check without signalling.
 
     Returns False when a descendant still holds ``run.lock`` or lock state is uncertain: the survivor is
@@ -428,7 +446,16 @@ def _close_run(path: Path, run_id: str) -> bool:
         os.close(fd)  # never LOCK_UN, which would free the lock for the descendants too
     lock = run_ownership.lock_state(path)
     if lock == "free":
-        _touch_timing(path, run_id, ended=True)
+        if paused:
+            run_timing.record_pause_started(
+                path,
+                run_id,
+                paused_at_mono=time.monotonic(),
+                boot_id=calc_watch_checkpoint._read_boot_id(),
+            )
+            _start_mono.pop(run_id, None)
+        else:
+            _touch_timing(path, run_id, ended=True)
         return True
     _touch_timing(path, run_id, ended=False)
     _start_mono.pop(run_id, None)
@@ -436,6 +463,7 @@ def _close_run(path: Path, run_id: str) -> bool:
         _held[str(path)] = path
         _active.pop(run_id, None)
         _keep_last.pop(run_id, None)
+        _checkpoint_pause.pop(run_id, None)
         try:
             record = _read(path)
             _mark_orphaned(path, record, state_kind=lock)
@@ -796,6 +824,8 @@ def _perform_generic_flow(
     pre_execute_check: Callable[[], str | None] | None = None,
     keep_last: threading.Event | None = None,
     postprocess: GenericFlowPostprocessAdmission | None = None,
+    checkpoint_pause: threading.Event | None = None,
+    resume_from_checkpoint: bool = False,
 ) -> None:
     events = _Events(path)
     execution: Any = None
@@ -810,7 +840,14 @@ def _perform_generic_flow(
             else:
                 started_at = _now()
                 _write(path / "run.json", {**record, "state": "running", "started_at": started_at})
-                _begin_timing(path, run_id, started_at)
+                if resume_from_checkpoint:
+                    current_t = run_timing.read_timing(path, run_id, record)
+                    if current_t.get("timing_source") == "monotonic_sidecar":
+                        _start_mono[run_id] = float(current_t.get("run_started_mono") or time.monotonic())
+                    else:
+                        _begin_timing(path, run_id, started_at)
+                else:
+                    _begin_timing(path, run_id, started_at)
         if not pre_stopped and pre_execute_check is not None:
             stale_reason = pre_execute_check()
             if stale_reason:
@@ -820,7 +857,8 @@ def _perform_generic_flow(
                     "message": _plain(stale_reason),
                 }
         if not pre_stopped and not final:
-            (path / "case").mkdir()
+            if not resume_from_checkpoint:
+                (path / "case").mkdir()
             execution = execute_generic_flow(
                 admission,
                 mesh_run_id=mesh_run_id,
@@ -834,6 +872,9 @@ def _perform_generic_flow(
                 postprocess=postprocess,
                 cancel=stop,
                 keep_last=keep_last,
+                checkpoint_pause=checkpoint_pause,
+                resume_from_checkpoint=resume_from_checkpoint,
+                manifest_dir=path,
                 on_log=events.log,
                 on_residual=events.residual,
                 on_progress=lambda values: events.emit("progress", **values),
@@ -843,12 +884,16 @@ def _perform_generic_flow(
         pre_stopped = False
         final = {"message": _plain(str(exc)) or type(exc).__name__}
     with _lock:
+        is_paused = False
         if not pre_stopped:
             if execution is not None:
                 payload = _finite(execution.model_dump(mode="json"))
                 kept_stop = bool(keep_last is not None and keep_last.is_set())
                 if stop.is_set():
                     state = "stopped"
+                elif execution.status == "paused" and execution.checkpoint_paused:
+                    state = "paused"
+                    is_paused = True
                 elif execution.status == "finished":
                     state = "finished"
                 elif kept_stop and "CANCELLED" in execution.reasons:
@@ -862,15 +907,26 @@ def _perform_generic_flow(
                 final = {"state": state, **payload}
                 if state in {"failed", "stopped"} and execution.reasons:
                     final["message"] = _plain("; ".join(execution.reasons))
+                elif is_paused:
+                    final["paused_at"] = _now()
+                    final["message"] = f"Paused at verified checkpoint time {execution.checkpoint_time}."
             else:
                 final["state"] = "stopped" if stop.is_set() else "failed"
-        if not _close_run(path, run_id):
+        if not _close_run(path, run_id, paused=is_paused):
             return
         record = _read(path)
-        _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
-                                   "events_truncated": events.truncated})
+        write_payload = {
+            **record,
+            **final,
+            "events": events.count,
+            "events_truncated": events.truncated,
+        }
+        if not is_paused:
+            write_payload["finished_at"] = _now()
+        _write(path / "run.json", write_payload)
         _active.pop(run_id, None)
         _keep_last.pop(run_id, None)
+        _checkpoint_pause.pop(run_id, None)
 
 
 def start_generic_flow_run(
@@ -942,10 +998,15 @@ def start_generic_flow_run(
             queued_at=record["queued_at"] if isinstance(record["queued_at"], str) else None,
         )
         stop = threading.Event()
-        keep_last = None if admission.values["solver_mode"] == "twoPhaseEulerFoam" else threading.Event()
+        solver_mode = admission.values["solver_mode"]
+        cp_supported, _cp_code, _cp_en, _cp_it = calc_watch_checkpoint.checkpoint_support(solver_mode)
+        keep_last = None if solver_mode == "twoPhaseEulerFoam" else threading.Event()
+        checkpoint_pause = threading.Event() if cp_supported else None
         _active[run_id] = stop
         if keep_last is not None:
             _keep_last[run_id] = keep_last
+        if checkpoint_pause is not None:
+            _checkpoint_pause[run_id] = checkpoint_pause
         try:
             _submit(
                 path,
@@ -964,10 +1025,12 @@ def start_generic_flow_run(
                 pre_execute_check,
                 keep_last,
                 resolved_post,
+                checkpoint_pause,
             )
         except (OSError, RuntimeError) as exc:
             _active.pop(run_id, None)
             _keep_last.pop(run_id, None)
+            _checkpoint_pause.pop(run_id, None)
             _fail_submission(path, record, exc)
             raise
     return {**record, "live": True}
@@ -2034,6 +2097,286 @@ def read_run_contract(workspace_id: str, component_id: str, run_id: str) -> Pipe
         return PipeStudyContract.model_validate_json((path / "contract.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise CaseRunError("cfd_run_contract_missing", "CFD run has no readable contract", 404) from exc
+
+
+def _run_solver_mode_for_checkpoint(record: dict[str, Any]) -> str:
+    kind = str(record.get("kind") or "pipe")
+    if kind == "generic_flow":
+        return str(record.get("solver_mode") or "")
+    if kind == "pipe":
+        return "simpleFoam"
+    return kind
+
+
+def request_checkpoint_pause(
+    workspace_id: str,
+    component_id: str,
+    run_id: str,
+    *,
+    notifier: Any | None = None,
+    notify_sender: Callable[[str], str | None] | None = None,
+    notify_log: Callable[[str], None] | None = None,
+    bot: dict[str, str] | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Request cooperative ``writeNow`` checkpoint pause through the deterministic owner.
+
+    Independent of delegated cgroup v2 availability. For unsupported solvers/tools
+    (``twoPhaseEulerFoam``, ``mesh``, static FEM), leaves the run completely untouched (never
+    signalling or cancelling) and emits the explicit safe Italian unsupported alert.
+    """
+    require_owner()
+    path = _run_dir(workspace_id, component_id, run_id)
+    with _lock:
+        record = _settled(path, _read(path))
+        solver_mode = _run_solver_mode_for_checkpoint(record)
+        supported, reason_code, detail_en, detail_it = calc_watch_checkpoint.checkpoint_support(solver_mode)
+        timing_snapshot = run_timing.read_timing(path, run_id, record)
+        if not supported:
+            alert = emit_pause_unsupported_watch_alert(
+                run_id=run_id,
+                reason_code=reason_code or calc_watch_checkpoint.CHECKPOINT_UNSUPPORTED_CODE,
+                reason_it=detail_it,
+                timing=timing_snapshot,
+                checkpoint_available=False,
+                notifier=notifier,
+                notify_sender=notify_sender,
+                notify_log=notify_log,
+                bot=bot,
+                now=now,
+            )
+            return {
+                **record,
+                "live": record["state"] in ACTIVE_STATES,
+                "paused": False,
+                "pause": "refused",
+                "pause_method": None,
+                "pause_unsupported_reason": reason_code or calc_watch_checkpoint.CHECKPOINT_UNSUPPORTED_CODE,
+                "reason": detail_en,
+                "alert_sent": bool(alert.get("sent")),
+                "alert_text": alert.get("text"),
+            }
+        if record["state"] == "running" and run_id in _checkpoint_pause:
+            _checkpoint_pause[run_id].set()
+            updated = {
+                **record,
+                "pause_requested_at": _now(),
+                "pause_method": "checkpoint",
+                "stop_mode": "checkpoint_pause",
+            }
+            _write(path / "run.json", updated)
+            return {
+                **updated,
+                "live": True,
+                "paused": True,
+                "pause": "requested",
+                "pause_method": "checkpoint",
+                "pause_unsupported_reason": None,
+                "alert_sent": False,
+            }
+        alert = emit_pause_unsupported_watch_alert(
+            run_id=run_id,
+            reason_code="checkpoint_pause_unavailable",
+            reason_it="il calcolo non è attualmente gestito con pausa cooperativa attiva in questo processo",
+            timing=timing_snapshot,
+            checkpoint_available=True,
+            notifier=notifier,
+            notify_sender=notify_sender,
+            notify_log=notify_log,
+            bot=bot,
+            now=now,
+        )
+        return {
+            **record,
+            "live": record["state"] in ACTIVE_STATES,
+            "paused": False,
+            "pause": "refused",
+            "pause_method": None,
+            "pause_unsupported_reason": "checkpoint_pause_unavailable",
+            "reason": "run is not an active checkpoint-pausable run owned by this process",
+            "alert_sent": bool(alert.get("sent")),
+            "alert_text": alert.get("text"),
+        }
+
+
+def resume_checkpoint_run(
+    workspace_id: str,
+    component_id: str,
+    run_id: str,
+    *,
+    mesh_run_record: dict[str, Any] | None = None,
+    mesh_setup: dict[str, Any] | None = None,
+    mesh_case_dir: Path | None = None,
+    postprocess: GenericFlowPostprocessAdmission | None = None,
+    end_time: int | float | None = None,
+    resumed_at_mono: float | None = None,
+    restart_worker: bool = True,
+) -> dict[str, Any]:
+    """Verify ``checkpoint_manifest.json`` fail-closed, switch to ``latestTime``, and preserve timing."""
+    require_owner()
+    path = _run_dir(workspace_id, component_id, run_id)
+    with _lock:
+        record = _settled(path, _read(path))
+        solver_mode = _run_solver_mode_for_checkpoint(record)
+        if record.get("state") != "paused":
+            raise CaseRunError(
+                "cfd_checkpoint_not_paused",
+                f"Run is {record.get('state')}; checkpoint resume requires a paused run.",
+                409,
+            )
+        case_dir = path / "case"
+        res = calc_watch_checkpoint.resume_from_checkpoint(
+            case_dir,
+            solver_mode=solver_mode,
+            manifest_dir=path,
+            end_time=end_time,
+            timing_dir=path,
+            timing_id=run_id,
+            resumed_at_mono=resumed_at_mono,
+        )
+        if not res["resumed"]:
+            raise CaseRunError(
+                "cfd_checkpoint_invalid",
+                f"Checkpoint resume refused: {res['reason']}",
+                409,
+            )
+        timing_snapshot = res["timing"] or run_timing.read_timing(path, run_id, record)
+        updated = {
+            **record,
+            "resumed_at": _now(),
+            "checkpoint_time": res["checkpoint_time"],
+            "pause_method": "checkpoint",
+            "timing": {
+                "active_elapsed_s": timing_snapshot.get("active_elapsed_s"),
+                "paused_elapsed_s": timing_snapshot.get("paused_elapsed_s"),
+                "unobserved_gap_s": timing_snapshot.get("unobserved_gap_s"),
+            },
+        }
+        if not restart_worker:
+            updated["state"] = "resumed"
+            _write(path / "run.json", updated)
+            return {**updated, "live": False, "resumed": True, "manifest": res["manifest"]}
+
+        if record.get("kind") != "generic_flow" or mesh_run_record is None or mesh_setup is None:
+            updated["state"] = "resumed"
+            _write(path / "run.json", updated)
+            return {**updated, "live": False, "resumed": True, "manifest": res["manifest"]}
+
+        _admit_start(workspace_id, component_id)
+        settings_obj = record.get("settings") or {}
+        admission = GenericFlowSettingsAdmission(
+            values=dict(settings_obj.get("values") or {}),
+            sources=dict(settings_obj.get("sources") or {}),
+            setup_digest=str(record.get("setup_digest") or ""),
+        )
+        resolved_post = (
+            admit_generic_flow_postprocess_settings(
+                (record.get("postprocess_settings") or {}).get("values"),
+                (record.get("postprocess_settings") or {}).get("sources"),
+            )
+            if postprocess is None
+            else postprocess
+        )
+        mesh_run_id = str(record.get("mesh_run_id") or "")
+        resolved_mesh_case_dir = (
+            mesh_case_dir if mesh_case_dir is not None else (_run_dir(workspace_id, component_id, mesh_run_id) / "case")
+        )
+        updated["state"] = "queued"
+        _write(path / "run.json", updated)
+        stop = threading.Event()
+        keep_last = threading.Event()
+        checkpoint_pause = threading.Event()
+        _active[run_id] = stop
+        _keep_last[run_id] = keep_last
+        _checkpoint_pause[run_id] = checkpoint_pause
+        try:
+            _submit(
+                path,
+                run_id,
+                _perform_generic_flow,
+                path,
+                run_id,
+                admission,
+                mesh_run_id,
+                mesh_run_record,
+                mesh_setup,
+                resolved_mesh_case_dir,
+                str(record.get("candidate_digest") or ""),
+                str(record.get("mesh_setup_digest") or ""),
+                stop,
+                None,
+                keep_last,
+                resolved_post,
+                checkpoint_pause,
+                True,
+            )
+        except (OSError, RuntimeError) as exc:
+            _active.pop(run_id, None)
+            _keep_last.pop(run_id, None)
+            _checkpoint_pause.pop(run_id, None)
+            _fail_submission(path, updated, exc)
+            raise
+    return {**updated, "live": True, "resumed": True, "manifest": res["manifest"]}
+
+
+def deliver_ai_pause_proposal(
+    workspace_id: str,
+    component_id: str,
+    run_id: str,
+    proposal: dict[str, Any],
+    *,
+    fresh_signal_report: dict[str, Any],
+    ai_pause_policy: str = "off",
+    cooldown_elapsed: bool = True,
+    whole_job_pauser: Callable[[], dict[str, Any]] | None = None,
+    notifier: Any | None = None,
+    notify_sender: Callable[[str], str | None] | None = None,
+    notify_log: Callable[[str], None] | None = None,
+    bot: dict[str, str] | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Route a validated advisory AI pause proposal through the deterministic owner gate.
+
+    Works independently of delegated cgroup v2 availability for supported cooperative checkpoint
+    solvers (``simpleFoam``, ``buoyantBoussinesqSimpleFoam``). Never grants cancel/kill/stop authority.
+    """
+    path = _run_dir(workspace_id, component_id, run_id)
+    record = _settled(path, _read(path))
+    solver_mode = _run_solver_mode_for_checkpoint(record)
+    cp_supported, _code, _en, _it = calc_watch_checkpoint.checkpoint_support(solver_mode)
+    timing_snapshot = run_timing.read_timing(path, run_id, record)
+
+    def _checkpoint_pauser() -> dict[str, Any]:
+        return request_checkpoint_pause(
+            workspace_id,
+            component_id,
+            run_id,
+            notifier=notifier,
+            notify_sender=notify_sender,
+            notify_log=notify_log,
+            bot=bot,
+            now=now,
+        )
+
+    from app.modules.bluecad.cfd_pipe import calc_watch_ai
+
+    return calc_watch_ai.deliver_proposal_to_owner(
+        proposal,
+        run_id=run_id,
+        run_state=str(record.get("state") or "unknown"),
+        fresh_signal_report=fresh_signal_report,
+        ai_pause_policy=ai_pause_policy,
+        cooldown_elapsed=cooldown_elapsed,
+        whole_job_pauser=whole_job_pauser,
+        checkpoint_pauser=_checkpoint_pauser if cp_supported else None,
+        checkpoint_available=cp_supported,
+        timing=timing_snapshot,
+        notifier=notifier,
+        notify_sender=notify_sender,
+        notify_log=notify_log,
+        bot=bot,
+        now=now,
+    )
 
 
 def request_stop(
