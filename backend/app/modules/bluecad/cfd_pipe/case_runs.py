@@ -2,10 +2,12 @@
 
 A run executes one bounded pipe case (``execute_pipe_case``) off the request thread. Tool log lines and solver
 residual rows are appended to ``events.jsonl`` at the moment they are produced, stamped with their emission time;
-readers follow it by cursor. ``run.json`` holds the state. A stop is cooperative: the pinned tools see the
-cancel event and end their process safely, and a stopped run is never reported as finished. ``live`` is true only
-while this process runs the case; a record that claims to run but is not owned by this process was cut off by a
-restart and is reported ``interrupted``. A retry is a new versioned run linked by ``retry_of``.
+One backend per data root owns the runs and writes their directories; the others only read. Every tool of a run
+inherits the run's lock (``run_ownership``, specs 518 & 522), so loss of a wrapper/backend never kills a surviving
+process: lock-holding survivors stay ``orphaned`` and hold the run slot; active legacy records without a readable
+``run.lock`` stay conservatively uncertain (``legacy_unverified``) until explicit operator verification. Only a
+demonstrably free ``run.lock`` transitions to ``interrupted``. Explicit user Stop uses race-resistant identity and
+refuses uncertain targets without signalling.
 
 A mesh run (``kind`` "mesh", spec 478) shares this store, lock, events, stop and restart handling: it runs
 ``run_snappy_mesh`` from a saved Design mesh setup pinned into the run directory as ``setup.json`` with the
@@ -27,8 +29,11 @@ import os
 import re
 import shutil
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -37,7 +42,7 @@ from uuid import uuid4
 import numpy as np
 
 from app.core.paths import build_paths
-from app.modules.bluecad.cfd_pipe import light_execution, light_settings
+from app.modules.bluecad.cfd_pipe import light_execution, light_settings, run_ownership, run_timing
 from app.modules.bluecad.cfd_pipe.case_execution import execute_pipe_case
 from app.modules.bluecad.cfd_pipe.casegen import MAX_PROCESSORS, SYMMETRY, manifest_digest
 from app.modules.bluecad.cfd_pipe.contract import PipeStudyContract, contract_digest
@@ -67,6 +72,7 @@ from app.modules.bluecad.cfd_pipe.run_quality import run_quality
 from app.modules.bluecad.cfd_pipe.snappy_execution import run_snappy_mesh
 from app.modules.bluecad.cfd_pipe.snappy_settings import MeshSettingError
 from app.modules.bluecad.cfd_pipe.streamline_case import VelocityError, read_source_velocity
+from app.modules.bluecad.registry import TOOL_FD
 
 MAX_ACTIVE_GLOBAL = 1
 MAX_EVENTS = 20000
@@ -75,7 +81,11 @@ MAX_EVENTS_PER_READ = 500
 MAX_LINE_CHARS = 1000
 RUN_RE = re.compile(r"[a-f0-9]{32}")
 ACTIVE_STATES = {"queued", "running", "stopping"}
+UNCERTAIN_STATES = {"orphaned"}
+BLOCKING_STATES = ACTIVE_STATES | UNCERTAIN_STATES
 _INTERRUPTED = "The backend stopped while this case was running; no result was recorded."
+OWNED_ELSEWHERE = ("Another Jarvis is running the calculations of this data: they can be read here, "
+                   "not started, stopped or re-sampled.")
 _PATH_TEXT = re.compile(
     r"(?:[A-Za-z]:[\\/][^\s'\"]+|\\\\[^\s'\"]+|"
     r"(?<![A-Za-z0-9._-])/(?:[^\s'\"/]+/)+[^\s'\"]*|"
@@ -102,6 +112,13 @@ def _run_postprocess_lock(run_dir: Path) -> threading.Lock:
         return lock
 _active: dict[str, threading.Event] = {}  # run_id -> stop request, only for runs this process is running
 _keep_last: dict[str, threading.Event] = {}  # run_id -> cooperative stop-and-keep-last-state request
+_run_fds: dict[str, int] = {}  # run_id -> the run's lock descriptor, inherited by every tool of the run
+_held: dict[str, Path] = {}  # run dirs holding admission (live lock survivor OR conservative legacy_unverified)
+_recovered_root: Path | None = None  # the data root recovered since this process took its ownership
+_refused_roots: set[Path] = set()
+_reserved: dict[tuple[str, str], object] = {}  # (workspace_id, component_id) -> holder of the slot between runs
+_holder: ContextVar[object | None] = ContextVar("cfd_slot_holder", default=None)
+_start_mono: dict[str, float] = {}  # run_id -> monotonic start timestamp for honest timing sidecars
 
 
 class CaseRunError(Exception):
@@ -161,34 +178,302 @@ def _read(path: Path) -> dict[str, Any]:
 
 
 def _interrupt(path: Path, record: dict[str, Any]) -> dict[str, Any]:
-    record = {**record, "state": "interrupted", "finished_at": _now(), "message": _INTERRUPTED}
+    now = _now()
+    record = {**record, "state": "interrupted", "finished_at": now, "message": _INTERRUPTED,
+              "ownership_status": "freed", "liveness_certainty": "confirmed_free"}
     _write(path / "run.json", record)
+    run_timing.record_unobserved_gap(path, path.name, record)
+    if run_timing.timing_path(path, path.name).is_file():
+        run_timing.update_timing(path, path.name, last_observed_at=now, ended_at=now)
     return record
 
 
-def _settled(path: Path, record: dict[str, Any]) -> dict[str, Any]:
-    """A record claiming to run that this process does not run was cut off by a restart: say so, invent nothing."""
-    with _lock:
-        if record.get("state") in ACTIVE_STATES and record["run_id"] not in _active:
-            record = _read(path)  # the worker may have finished between the caller's read and this lock
-            if record.get("state") in ACTIVE_STATES and record["run_id"] not in _active:
-                record = _interrupt(path, record)
-    return record
+def _mark_orphaned(path: Path, record: dict[str, Any], *, state_kind: str) -> dict[str, Any]:
+    """Preserve a surviving run (or uncertain legacy record) without signalling it."""
+    if state_kind == "held":
+        pids = run_ownership.holders(path)
+        numbers = ", ".join(map(str, pids)) or "unknown"
+        if record.get("state") in ACTIVE_STATES:
+            updated = {
+                **record,
+                "state": "orphaned",
+                "ownership_status": "orphaned",
+                "liveness_certainty": "live_lock_held",
+                "holder_pids": pids,
+                "message": (
+                    f"Processes of this run are still alive (process numbers: {numbers}); "
+                    "survivor preserved as orphaned and keeps the run slot until verified free or stopped."
+                ),
+            }
+            _write(path / "run.json", updated)
+            run_timing.record_unobserved_gap(path, path.name, updated)
+            return updated
+        # Finished run whose orphan resampling tool still holds run.lock: preserve solve state!
+        updated = {
+            **record,
+            "ownership_status": "orphaned",
+            "liveness_certainty": "live_lock_held",
+            "holder_pids": pids,
+            "postprocess_export_valid": False,
+            "postprocess_export_error": (
+                f"Orphaned post-process tool still holds the run lock (process numbers: {numbers}); "
+                "the finished solve state is preserved and the run slot stays held."
+            ),
+        }
+        _write(path / "run.json", updated)
+        return updated
+    # Missing, unreadable, or unsupported lock state on an active record: conservatively uncertain!
+    updated = {
+        **record,
+        "state": "orphaned",
+        "ownership_status": "legacy_unverified",
+        "liveness_certainty": "uncertain",
+        "lock_state": state_kind,
+        "message": (
+            f"Run lock state is {state_kind}; liveness is uncertain. "
+            "Not signalled and not marked interrupted; admission stays held until explicit operator verification."
+        ),
+    }
+    _write(path / "run.json", updated)
+    run_timing.record_unobserved_gap(path, path.name, updated)
+    return updated
+
+
+def _fail_submission(path: Path, record: dict[str, Any], exc: BaseException) -> None:
+    """Record a submission failure so run.json is never left as a stale queued record."""
+    message = _plain(f"Failed to submit run worker: {exc}") or type(exc).__name__
+    _write(path / "run.json", {**record, "state": "failed", "finished_at": _now(), "message": message})
+
+
+def _recover() -> int:
+    """Scan runs without ever signalling survivors; reserve ``_held`` before admitting anything new."""
+    recovered = 0
+    data_root = build_paths().workspaces_dir
+    for key, held_path in list(_held.items()):
+        if not held_path.exists() or not held_path.resolve().is_relative_to(data_root.resolve()):
+            del _held[key]
+    for found in data_root.glob("*/design_cfd_runs/*/*/run.json"):
+        path = found.parent
+        if path.name in _active:
+            continue
+        try:
+            record = _read(path)
+        except CaseRunError:
+            continue
+        lock = run_ownership.lock_state(path)
+        if lock == "held":
+            _held[str(path)] = path
+            _mark_orphaned(path, record, state_kind="held")
+            recovered += 1
+        elif lock in ("missing", "unreadable", "unsupported"):
+            if record.get("state") in BLOCKING_STATES:
+                _held[str(path)] = path
+                _mark_orphaned(path, record, state_kind=lock)
+                recovered += 1
+            else:
+                _held.pop(str(path), None)
+        else:  # demonstrably "free" on a supported host
+            _held.pop(str(path), None)
+            if record.get("state") in BLOCKING_STATES:
+                _interrupt(path, record)
+                recovered += 1
+    return recovered
 
 
 def recover_interrupted() -> int:
-    """Mark unfinished runs interrupted when the backend starts, without creating a result."""
-    recovered = 0
+    """At backend start (or late reacquisition): acquire owner lock and scan survivors without signalling."""
+    global _recovered_root
     with _lock:
-        for path in build_paths().workspaces_dir.glob("*/design_cfd_runs/*/*/run.json"):
-            try:
-                record = _read(path.parent)
-            except CaseRunError:
-                continue
-            if record.get("state") in ACTIVE_STATES:
-                _interrupt(path.parent, record)
-                recovered += 1
+        root = build_paths().data_root.resolve()
+        if not run_ownership.acquire_owner(root):
+            _refused_roots.add(root)
+            return 0
+        _refused_roots.discard(root)
+        recovered = _recover()
+        _recovered_root = root
     return recovered
+
+
+def _owns(*, retry: bool = True) -> bool:
+    """Whether this process owns the data root's runs; every acquisition scans survivors first."""
+    with _lock:
+        root = build_paths().data_root.resolve()
+        if not retry and root in _refused_roots:
+            return False
+        if root != _recovered_root:
+            recover_interrupted()
+        return root == _recovered_root
+
+
+def require_owner() -> None:
+    if not _owns():
+        raise CaseRunError("cfd_runs_owned_elsewhere", OWNED_ELSEWHERE, 409)
+
+
+def owned_elsewhere() -> str | None:
+    """The message for readers while another backend owns the runs."""
+    return OWNED_ELSEWHERE if run_ownership.owned_elsewhere(build_paths().data_root) else None
+
+
+def _retest_held() -> None:
+    """Release the slot of every held run whose lock is now demonstrably free; call under ``_lock`` as owner."""
+    for key, path in list(_held.items()):
+        lock = run_ownership.lock_state(path)
+        if lock == "held" or lock in ("missing", "unreadable", "unsupported"):
+            continue
+        del _held[key]
+        try:
+            record = _read(path)
+        except CaseRunError:
+            continue
+        if record.get("state") in BLOCKING_STATES:
+            _interrupt(path, record)
+
+
+def _settled(path: Path, record: dict[str, Any]) -> dict[str, Any]:
+    """Never kill or fabricate results; only a demonstrably free ``run.lock`` becomes ``interrupted``."""
+    with _lock:
+        if record.get("state") in ACTIVE_STATES and record["run_id"] not in _active and _owns(retry=False):
+            record = _read(path)  # the worker may have finished between the caller's read and this lock
+            if record.get("state") in ACTIVE_STATES and record["run_id"] not in _active:
+                lock = run_ownership.lock_state(path)
+                if lock == "held":
+                    _held[str(path)] = path
+                    return _mark_orphaned(path, record, state_kind="held")
+                if lock in ("missing", "unreadable", "unsupported"):
+                    _held[str(path)] = path
+                    return _mark_orphaned(path, record, state_kind=lock)
+                _held.pop(str(path), None)
+                record = _interrupt(path, record)
+        elif record.get("state") in UNCERTAIN_STATES and record["run_id"] not in _active and _owns(retry=False):
+            lock = run_ownership.lock_state(path)
+            if lock == "free":
+                _held.pop(str(path), None)
+                record = _interrupt(path, record)
+            elif lock == "held" or lock in ("missing", "unreadable", "unsupported"):
+                _held[str(path)] = path
+    return record
+
+
+def _begin_timing(path: Path, run_id: str, started_at: str) -> None:
+    _start_mono[run_id] = time.monotonic()
+    run_timing.write_timing(
+        path,
+        run_id,
+        {
+            "active_elapsed_s": 0.0,
+            "paused_elapsed_s": 0.0,
+            "unobserved_gap_s": 0.0,
+            "started_at": started_at,
+            "last_observed_at": started_at,
+            "ended_at": None,
+        },
+    )
+
+
+def _touch_timing(path: Path, run_id: str, *, ended: bool = False) -> None:
+    start_m = _start_mono.get(run_id)
+    if start_m is None:
+        return
+    now = _now()
+    elapsed = round(max(time.monotonic() - start_m, 0.0), 3)
+    run_timing.update_timing(
+        path,
+        run_id,
+        active_elapsed_s=elapsed,
+        last_observed_at=now,
+        ended_at=now if ended else None,
+    )
+    if ended:
+        _start_mono.pop(run_id, None)
+
+
+def read_run_timing(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:
+    path = _run_dir(workspace_id, component_id, run_id)
+    record = _read(path)
+    return run_timing.read_timing(path, run_id, record)
+
+
+def _with_run_lock(run_id: str, perform: Callable[..., None], *args: Any, **kwargs: Any) -> None:
+    token = TOOL_FD.set(_run_fds.get(run_id))
+    try:
+        perform(*args, **kwargs)
+    finally:
+        TOOL_FD.reset(token)
+        if (fd := _run_fds.pop(run_id, None)) is not None:
+            os.close(fd)
+
+
+def _submit(path: Path, run_id: str, perform: Callable[..., None], *args: Any, **kwargs: Any) -> None:
+    """Queue one run worker holding the run's lock."""
+    fd = run_ownership.lock_run(path)
+    if fd is not None:
+        _run_fds[run_id] = fd
+    try:
+        _executor.submit(_with_run_lock, run_id, perform, *args, **kwargs)
+    except RuntimeError:
+        if (fd := _run_fds.pop(run_id, None)) is not None:
+            os.close(fd)
+        raise
+
+
+def _close_run(path: Path, run_id: str) -> bool:
+    """Before a final state: close our own run-lock fd (never ``LOCK_UN``) and check without signalling.
+
+    Returns False when a descendant still holds ``run.lock`` or lock state is uncertain: the survivor is
+    preserved as ``orphaned`` (never killed), writes no final state, and keeps the run slot.
+    """
+    TOOL_FD.set(None)  # the number may be reused once closed
+    if (fd := _run_fds.pop(run_id, None)) is not None:
+        os.close(fd)  # never LOCK_UN, which would free the lock for the descendants too
+    lock = run_ownership.lock_state(path)
+    if lock == "free":
+        _touch_timing(path, run_id, ended=True)
+        return True
+    _touch_timing(path, run_id, ended=False)
+    _start_mono.pop(run_id, None)
+    with _lock:
+        _held[str(path)] = path
+        _active.pop(run_id, None)
+        _keep_last.pop(run_id, None)
+        try:
+            record = _read(path)
+            _mark_orphaned(path, record, state_kind=lock)
+        except CaseRunError:
+            pass
+    return False
+
+
+def resolve_legacy_run(
+    workspace_id: str,
+    component_id: str,
+    run_id: str,
+    *,
+    verified_not_running: bool,
+    operator_note: str = "",
+) -> dict[str, Any]:
+    """Explicit operator resolution for a ``legacy_unverified`` active record (never signals any process)."""
+    require_owner()
+    if not verified_not_running:
+        raise CaseRunError("cfd_legacy_unverified", "Operator must confirm the run is not running before resolving.", 409)
+    path = _run_dir(workspace_id, component_id, run_id)
+    with _lock:
+        record = _read(path)
+        if record.get("ownership_status") != "legacy_unverified":
+            raise CaseRunError("cfd_legacy_resolution_invalid", "Run is not in legacy_unverified state.", 409)
+        now = _now()
+        note = _plain(operator_note) or "Operator confirmed process is no longer running."
+        updated = {
+            **record,
+            "state": "interrupted",
+            "ownership_status": "operator_resolved",
+            "liveness_certainty": "operator_verified_stopped",
+            "finished_at": now,
+            "message": f"Resolved by operator verification: {note}",
+        }
+        _write(path / "run.json", updated)
+        _held.pop(str(path), None)
+        return {**updated, "live": False}
 
 
 class _Events:
@@ -297,7 +582,9 @@ def _perform(path: Path, run_id: str, contract: PipeStudyContract, stop: threadi
                 final = {"state": "stopped", "message": "Stopped before the case started."}
                 pre_stopped = True
             else:
-                _write(path / "run.json", {**record, "state": "running", "started_at": _now()})
+                started_at = _now()
+                _write(path / "run.json", {**record, "state": "running", "started_at": started_at})
+                _begin_timing(path, run_id, started_at)
         if not pre_stopped:
             execution = execute_pipe_case(contract, path / "case", cancel=stop, keep_last=keep_last,
                                           on_log=events.log, on_residual=events.residual, processors=processors)
@@ -344,6 +631,8 @@ def _perform(path: Path, run_id: str, contract: PipeStudyContract, stop: threadi
                     final["measurement"] = measurement
             else:
                 final["state"] = "stopped" if stop.is_set() else "failed"
+        if not _close_run(path, run_id):
+            return
         final.setdefault("measurement", _unmeasured(f"the run is {final['state']}; it produced no measurement"))
         record = _read(path)
         _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
@@ -353,9 +642,12 @@ def _perform(path: Path, run_id: str, contract: PipeStudyContract, stop: threadi
 
 
 def _admit_start(workspace_id: str, component_id: str) -> None:
-    """One active run of any kind per component, and the global capacity; call under ``_lock``."""
+    """One active/orphaned/uncertain run per component, and the global capacity; call under ``_lock``."""
+    require_owner()
+    _retest_held()
+    others = {key: owner for key, owner in _reserved.items() if owner is not _holder.get()}
     for record in _records(workspace_id, component_id):
-        if record["state"] in ACTIVE_STATES:
+        if record["state"] in BLOCKING_STATES:
             kind = record.get("kind")
             what = (
                 "mesh run"
@@ -366,10 +658,42 @@ def _admit_start(workspace_id: str, component_id: str) -> None:
                 if kind == "light_history"
                 else "CFD case"
             )
-            raise CaseRunError("cfd_run_active", f"A {what} of this component is already running "
-                               f"({record['run_id']}); stop it or wait for it to end", 409)
-    if len(_active) >= MAX_ACTIVE_GLOBAL:
+            detail = f"; {record['message']}" if record.get("state") in UNCERTAIN_STATES and record.get("message") else ""
+            raise CaseRunError("cfd_run_active", f"A {what} of this component is already running or held "
+                               f"({record['run_id']}); stop or verify it before starting another{detail}", 409)
+    comp_prefix = _component_dir(workspace_id, component_id).resolve()
+    if any(p.resolve().is_relative_to(comp_prefix) for p in _held.values()):
+        raise CaseRunError("cfd_run_active", "An orphaned or unverified run of this component still holds the slot; "
+                           "verify or stop it before starting another", 409)
+    if (workspace_id, component_id) in others:
+        raise CaseRunError("cfd_run_active", "A CFD operation or Fluid start of this component is in progress; "
+                           "stop it or wait for it to end", 409)
+    active_and_held = set(_active) | {p.name for p in _held.values()}
+    if len(active_and_held) + len(others) >= MAX_ACTIVE_GLOBAL:
         raise CaseRunError("cfd_run_capacity", "Too many CFD cases are running; try again shortly", 429)
+
+
+def reserve_slot(workspace_id: str, component_id: str, holder: object) -> None:
+    """Admit ``holder`` and keep the run slot for it, so that nothing it writes before a run can be refused one."""
+    with _lock:
+        _admit_start(workspace_id, component_id)
+        _reserved[(workspace_id, component_id)] = holder
+
+
+def release_slot(holder: object) -> None:
+    with _lock:
+        for key in [key for key, owner in _reserved.items() if owner is holder]:
+            del _reserved[key]
+
+
+@contextmanager
+def holding_slot(holder: object) -> Iterator[None]:
+    """Starts made inside are admitted into the slot ``holder`` reserved."""
+    token = _holder.set(holder)
+    try:
+        yield
+    finally:
+        _holder.reset(token)
 
 
 def _perform_mesh(path: Path, run_id: str, setup: dict[str, Any], geometry_spec: dict[str, Any],
@@ -381,7 +705,9 @@ def _perform_mesh(path: Path, run_id: str, setup: dict[str, Any], geometry_spec:
             if stop.is_set():
                 final: dict[str, Any] = {"state": "stopped", "message": "Stopped before the mesh run started."}
             else:
-                _write(path / "run.json", {**record, "state": "running", "started_at": _now()})
+                started_at = _now()
+                _write(path / "run.json", {**record, "state": "running", "started_at": started_at})
+                _begin_timing(path, run_id, started_at)
                 final = {}
         if not final:
             try:
@@ -401,6 +727,8 @@ def _perform_mesh(path: Path, run_id: str, setup: dict[str, Any], geometry_spec:
     except Exception as exc:  # noqa: BLE001 - an unexpected failure ends the run truthfully, without a traceback
         final = {"state": "stopped" if stop.is_set() else "failed",
                  "message": _plain(str(exc)) or type(exc).__name__}
+    if not _close_run(path, run_id):
+        return
     with _lock:
         record = _read(path)
         _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
@@ -428,9 +756,10 @@ def start_mesh_run(workspace_id: str, component_id: str, setup: dict[str, Any], 
         stop = threading.Event()
         _active[run_id] = stop
         try:
-            _executor.submit(_perform_mesh, path, run_id, setup, geometry_spec, stop)
-        except RuntimeError:
+            _submit(path, run_id, _perform_mesh, path, run_id, setup, geometry_spec, stop)
+        except (OSError, RuntimeError) as exc:
             _active.pop(run_id, None)
+            _fail_submission(path, record, exc)
             raise
     return {**record, "live": True}
 
@@ -479,7 +808,9 @@ def _perform_generic_flow(
                 final = {"state": "stopped", "message": "Stopped before the generic flow run started."}
                 pre_stopped = True
             else:
-                _write(path / "run.json", {**record, "state": "running", "started_at": _now()})
+                started_at = _now()
+                _write(path / "run.json", {**record, "state": "running", "started_at": started_at})
+                _begin_timing(path, run_id, started_at)
         if not pre_stopped and pre_execute_check is not None:
             stale_reason = pre_execute_check()
             if stale_reason:
@@ -533,6 +864,8 @@ def _perform_generic_flow(
                     final["message"] = _plain("; ".join(execution.reasons))
             else:
                 final["state"] = "stopped" if stop.is_set() else "failed"
+        if not _close_run(path, run_id):
+            return
         record = _read(path)
         _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
                                    "events_truncated": events.truncated})
@@ -614,7 +947,9 @@ def start_generic_flow_run(
         if keep_last is not None:
             _keep_last[run_id] = keep_last
         try:
-            _executor.submit(
+            _submit(
+                path,
+                run_id,
                 _perform_generic_flow,
                 path,
                 run_id,
@@ -630,9 +965,10 @@ def start_generic_flow_run(
                 keep_last,
                 resolved_post,
             )
-        except RuntimeError:
+        except (OSError, RuntimeError) as exc:
             _active.pop(run_id, None)
             _keep_last.pop(run_id, None)
+            _fail_submission(path, record, exc)
             raise
     return {**record, "live": True}
 
@@ -768,8 +1104,15 @@ def repostprocess_generic_flow_run(
     postprocess: GenericFlowPostprocessAdmission,
 ) -> dict[str, Any]:
     """Re-sample 3D surfaces on a finished steady generic CFD run without re-running the solver."""
+    require_owner()
     path = _run_dir(workspace_id, component_id, run_id)
     with _run_postprocess_lock(path):
+        if run_ownership.is_held(path) or str(path) in _held:
+            raise CaseRunError(
+                "cfd_run_active",
+                "Processes of this run still hold its lock; wait for them to end or stop them explicitly before re-sampling.",
+                409,
+            )
         record = _settled(path, _read(path))
         if record.get("kind") != "generic_flow":
             raise CaseRunError("cfd_run_not_found", "Generic CFD run was not found", 404)
@@ -805,53 +1148,75 @@ def repostprocess_generic_flow_run(
         def _invalidate_export() -> None:
             nonlocal invalidated
             with _lock:
-                _write(path / "run.json", {**record, "postprocess_export_valid": False})
+                fresh = _read(path)
+                _write(path / "run.json", {**fresh, "postprocess_export_valid": False})
             invalidated = True
 
+        slot_holder = object()
+        reserve_slot(workspace_id, component_id, slot_holder)
         try:
-            res = repostprocess_generic_flow(
-                admission,
-                postprocess,
-                patches=patches,
-                case_dir=path / "case",
-                final_time=record.get("final_time"),
-                before_run=_invalidate_export,
-            )
-        except ValueError as exc:
-            raise CaseRunError("cfd_postprocess_invalid_patches", _plain(str(exc)), 409) from exc
+            fd = run_ownership.lock_run(path)
+            token = TOOL_FD.set(fd)
+            try:
+                res = repostprocess_generic_flow(
+                    admission,
+                    postprocess,
+                    patches=patches,
+                    case_dir=path / "case",
+                    final_time=record.get("final_time"),
+                    before_run=_invalidate_export,
+                )
+            except ValueError as exc:
+                raise CaseRunError("cfd_postprocess_invalid_patches", _plain(str(exc)), 409) from exc
+            finally:
+                TOOL_FD.reset(token)
+                if fd is not None:
+                    os.close(fd)
+                # Spec 522: never call run_ownership.stop() on post-close; preserve survivors as orphaned.
+                lock = run_ownership.lock_state(path)
+                freed = lock == "free"
+                if not freed:
+                    with _lock:
+                        _held[str(path)] = path
+                        fresh = _read(path)
+                        _mark_orphaned(path, fresh, state_kind=lock)
+            if not freed:
+                res = {**res, "status": "refused", "reason": "Orphaned post-process tool still holds the run lock; finished solve state preserved."}
 
-        if res.get("status") != "finished":
-            reason = _plain(str(res.get("reason") or "3D post-process re-sampling failed"))
-            precondition_failed = bool(res.get("precondition_failed")) and not invalidated
-            if not precondition_failed or res.get("tool_runs") or res.get("tool_versions"):
-                with _lock:
-                    fresh = _read(path)
-                    merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
-                    merged_tool_runs = [*(fresh.get("tool_runs") or []), *(res.get("tool_runs") or [])]
-                    update: dict[str, Any] = {
-                        **fresh,
-                        "tool_versions": merged_versions,
-                        "tool_runs": merged_tool_runs,
-                    }
-                    if not precondition_failed:
-                        update["postprocess_export_valid"] = False
-                        update["postprocess_export_error"] = reason
-                    _write(path / "run.json", update)
-            raise CaseRunError("cfd_postprocess_failed", reason, 409)
-        with _lock:
-            fresh = _read(path)
-            merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
-            merged_tool_runs = [*(fresh.get("tool_runs") or []), *(res.get("tool_runs") or [])]
-            updated = {
-                **fresh,
-                "postprocess_settings": _finite(res["postprocess_settings"]),
-                "postprocess_setup_digest": res["postprocess_setup_digest"],
-                "postprocess_export_valid": True,
-                "postprocess_export_error": None,
-                "tool_versions": merged_versions,
-                "tool_runs": merged_tool_runs,
-            }
-            _write(path / "run.json", updated)
+            if res.get("status") != "finished":
+                reason = _plain(str(res.get("reason") or "3D post-process re-sampling failed"))
+                precondition_failed = bool(res.get("precondition_failed")) and not invalidated
+                if not precondition_failed or res.get("tool_runs") or res.get("tool_versions"):
+                    with _lock:
+                        fresh = _read(path)
+                        merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
+                        merged_tool_runs = [*(fresh.get("tool_runs") or []), *(res.get("tool_runs") or [])]
+                        update: dict[str, Any] = {
+                            **fresh,
+                            "tool_versions": merged_versions,
+                            "tool_runs": merged_tool_runs,
+                        }
+                        if not precondition_failed:
+                            update["postprocess_export_valid"] = False
+                            update["postprocess_export_error"] = reason
+                        _write(path / "run.json", update)
+                raise CaseRunError("cfd_postprocess_failed", reason, 409)
+            with _lock:
+                fresh = _read(path)
+                merged_versions = {**(fresh.get("tool_versions") or {}), **(res.get("tool_versions") or {})}
+                merged_tool_runs = [*(fresh.get("tool_runs") or []), *(res.get("tool_runs") or [])]
+                updated = {
+                    **fresh,
+                    "postprocess_settings": _finite(res["postprocess_settings"]),
+                    "postprocess_setup_digest": res["postprocess_setup_digest"],
+                    "postprocess_export_valid": True,
+                    "postprocess_export_error": None,
+                    "tool_versions": merged_versions,
+                    "tool_runs": merged_tool_runs,
+                }
+                _write(path / "run.json", updated)
+        finally:
+            release_slot(slot_holder)
     return {**updated, "live": False}
 
 
@@ -1097,7 +1462,9 @@ def _perform_light_history(
                 final: dict[str, Any] = {"state": "stopped", "status": "refused",
                                           "message": "Stopped before the light history run started."}
             else:
-                _write(path / "run.json", {**record, "state": "running", "started_at": _now()})
+                started_at = _now()
+                _write(path / "run.json", {**record, "state": "running", "started_at": started_at})
+                _begin_timing(path, run_id, started_at)
                 final = {}
         if not final and pre_execute_check is not None:
             stale_reason = pre_execute_check()
@@ -1256,6 +1623,8 @@ def _perform_light_history(
             "message": _plain(str(exc)) or type(exc).__name__,
         }
     with _lock:
+        if not _close_run(path, run_id):
+            return
         record = _read(path)
         _write(path / "run.json", {
             **record, **final, "finished_at": _now(), "events": events.count, "events_truncated": events.truncated,
@@ -1337,7 +1706,9 @@ def start_light_history_run(
         stop = threading.Event()
         _active[run_id] = stop
         try:
-            _executor.submit(
+            _submit(
+                path,
+                run_id,
                 _perform_light_history,
                 path,
                 run_id,
@@ -1360,8 +1731,9 @@ def start_light_history_run(
                 stop=stop,
                 pre_execute_check=pre_execute_check,
             )
-        except RuntimeError:
+        except (OSError, RuntimeError) as exc:
             _active.pop(run_id, None)
+            _fail_submission(path, record, exc)
             raise
     return {**record, "live": True}
 
@@ -1571,10 +1943,11 @@ def start_run(workspace_id: str, component_id: str, regime: str, contract: PipeS
         _active[run_id] = stop
         _keep_last[run_id] = keep_last
         try:
-            _executor.submit(_perform, path, run_id, contract, stop, processors, keep_last)
-        except RuntimeError:
+            _submit(path, run_id, _perform, path, run_id, contract, stop, processors, keep_last)
+        except (OSError, RuntimeError) as exc:
             _active.pop(run_id, None)
             _keep_last.pop(run_id, None)
+            _fail_submission(path, record, exc)
             raise
     return {**record, "live": True}
 
@@ -1670,6 +2043,7 @@ def request_stop(
     *,
     keep_last_state: bool = False,
 ) -> dict[str, Any]:
+    require_owner()
     path = _run_dir(workspace_id, component_id, run_id)
     with _lock:
         record = _settled(path, _read(path))
@@ -1698,6 +2072,21 @@ def request_stop(
             record = {**record, "state": "stopping", "stop_requested_at": _now(), "stop_mode": "discard"}
             _write(path / "run.json", record)
             return {**record, "live": True, "stop": "requested"}
+        left_over = str(path) in _held or record.get("state") in UNCERTAIN_STATES
+    if left_over:
+        outcome = run_ownership.stop_verified(path)
+        with _lock:
+            _retest_held()
+            fresh = _read(path)
+        if not outcome["stopped"]:
+            return {
+                **fresh,
+                "live": True,
+                "stop": "refused",
+                "reason": outcome["reason"],
+                "stop_verification": outcome,
+            }
+        return {**fresh, "live": False, "stop": "stopped", "stop_verification": outcome}
     return {**record, "live": record["state"] in ACTIVE_STATES, "stop": "noop"}
 
 

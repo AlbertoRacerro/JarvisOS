@@ -76,6 +76,10 @@ def prepare_checked_mesh(
                 if on_log is not None:
                     on_log(tool_id, line)
         kwargs: dict[str, Any] = {"on_stdout": live} if live is not None else {}
+        if on_log is not None:
+            kwargs["on_wall_warning"] = lambda threshold, elapsed, tool_id=tool_id: on_log(
+                tool_id, f"warning: elapsed {elapsed:.1f}s reached {threshold:g}s (continuing; no clock-triggered stop)"
+            )
         result = run_tool(tool_id, args, case_dir, timeout=120, registry_path=registry_path, cancel=cancel, **kwargs)
         (case_dir / log_name).write_text(result.stdout + result.stderr, encoding="utf-8")
         if result.returncode != 0:

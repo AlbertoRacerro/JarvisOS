@@ -862,11 +862,17 @@ def execute_euler_euler(
              for path in sorted(case_dir.rglob("*")) if path.is_file()}
     wall = float(v["wall_seconds"])
     started = time.monotonic()
+    wall_warned = False
     tool_runs: list[dict[str, Any]] = []
     def run_step(tool_id: str, args: list[str], log_name: str) -> tuple[Any, str]:
-        remaining = wall - (time.monotonic() - started)
-        if remaining <= 0:
-            raise TimeoutError("wall_seconds: run limit reached between tools")
+        nonlocal wall_warned
+        elapsed = time.monotonic() - started
+        remaining = wall - elapsed
+        if remaining <= 0 and not wall_warned:
+            wall_warned = True
+            if on_log is not None:
+                on_log(tool_id, f"warning: elapsed {elapsed:.1f}s reached {wall:g}s (continuing; no clock-triggered stop)")
+        warn_after = remaining if remaining > 0 else wall
         pending = ""
         current_block = ""
         live_step = 0
@@ -893,9 +899,16 @@ def execute_euler_euler(
                 if line.strip() == "End":
                     emit_block()
 
-        result = run_tool(tool_id, args, case_dir, remaining, registry_path, cancel=cancel,
-                          on_stdout=forward,
-                          limits=generic_flow_run_limits(admission, case_dir, remaining))
+        step_kwargs: dict[str, Any] = {
+            "cancel": cancel,
+            "on_stdout": forward,
+            "limits": generic_flow_run_limits(admission, case_dir, warn_after),
+        }
+        if on_log is not None:
+            step_kwargs["on_wall_warning"] = lambda threshold, measured, tool_id=tool_id: on_log(
+                tool_id, f"warning: elapsed {measured:.1f}s reached {threshold:g}s (continuing; no clock-triggered stop)"
+            )
+        result = run_tool(tool_id, args, case_dir, warn_after, registry_path, **step_kwargs)
         if pending:
             current_block += pending
         if current_block:

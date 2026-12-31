@@ -175,10 +175,17 @@ def test_interrupted_recovery_and_settling_do_not_invent_a_result(setup) -> None
     for state, run_id in (("running", "1" * 32), ("stopping", "2" * 32), ("finished", "3" * 32)):
         run = case_runs._component_dir(_ws(client, url), component_id) / run_id
         run.mkdir(parents=True)
+        (run / "run.lock").touch()  # demonstrably free lock on supported host
         case_runs._write(run / "run.json", {"run_id": run_id, "state": state, "queued_at": "2020-01-01T00:00:00Z"})
-    # read-time settling: an unowned running record is reported interrupted
+    # legacy active record lacking run.lock stays conservatively uncertain (never silently interrupted)
+    legacy = case_runs._component_dir(_ws(client, url), component_id) / ("4" * 32)
+    legacy.mkdir(parents=True)
+    case_runs._write(legacy / "run.json", {"run_id": "4" * 32, "state": "running", "queued_at": "2020-01-01T00:00:00Z"})
+    legacy_row = client.get(f"{url}/{'4' * 32}").json()
+    assert legacy_row["state"] == "orphaned" and legacy_row["ownership_status"] == "legacy_unverified"
+    # read-time settling: a record with a demonstrably free run.lock is reported interrupted
     assert client.get(f"{url}/{'1' * 32}").json()["state"] == "interrupted"
-    assert case_runs.recover_interrupted() == 1  # the stopping one; the other was already settled
+    assert case_runs.recover_interrupted() == 2  # the stopping one + the legacy_unverified one held conservatively
     assert client.get(f"{url}/{'2' * 32}").json()["state"] == "interrupted"
     assert client.get(f"{url}/{'3' * 32}").json()["state"] == "finished"
     assert "no result was recorded" in client.get(f"{url}/{'2' * 32}").json()["message"]

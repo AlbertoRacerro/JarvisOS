@@ -13,6 +13,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
@@ -51,6 +52,16 @@ _MINIMAL_ENV = {
 }
 
 
+# A descriptor every tool launched in this context inherits: the lock of the CFD run in progress (spec 518).
+# A context variable, so the launch sites between a run and its tools need not pass it on and cannot forget it.
+TOOL_FD: ContextVar[int | None] = ContextVar("bluecad_tool_fd", default=None)
+
+
+def _inherited() -> dict[str, Any]:
+    fd = TOOL_FD.get()
+    return {} if fd is None else {"pass_fds": (fd,)}
+
+
 @dataclass(frozen=True)
 class ToolRegistryError(Exception):
     """Structured error raised for fail-closed registry failures."""
@@ -79,13 +90,17 @@ class ToolRunResult:
 
 @dataclass(frozen=True)
 class RunLimits:
-    """Application limits for one bounded tool run (spec 478); the caller owns their contract."""
+    """Application resource limits for one tool run (spec 478, updated by spec 522).
 
-    wall_seconds: float
+    ``memory_bytes``, ``disk_bytes``/``RLIMIT_FSIZE``, and ``output_bytes`` remain hard safety limits.
+    ``wall_seconds`` is optional and warning-only (never triggers a destructive stop).
+    """
+
     memory_bytes: int
     disk_bytes: int
     output_bytes: int
     disk_path: Path
+    wall_seconds: float | None = None
     memory_poll_seconds: float = 0.5
     disk_poll_seconds: float = 1.0
     term_grace_seconds: float = 5.0
@@ -363,19 +378,29 @@ def _stop_tool(process: subprocess.Popen, processes: _ToolProcesses, grace: floa
     return tuple(left)
 
 
-def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limits: RunLimits, cancel: Event | None, on_stdout: Callable[[str], None] | None, lifeline: bool = False) -> ToolRunResult:
-    """Run one tool in its own session under wall, memory, disk and output limits.
+def _emit_wall_warning(callback: Callable[[float, float], None] | None, threshold: float, elapsed: float) -> None:
+    if callback is not None:
+        with contextlib.suppress(Exception):
+            callback(threshold, round(elapsed, 3))
 
-    Memory is the resident total of the tool and all its descendants, MPI ranks included, with pages they
-    share counted once before the limit may fire; disk is the size of
+
+def _run_limited(
+    command: list[str],
+    cwd: str | Path,
+    env: dict[str, str],
+    limits: RunLimits,
+    cancel: Event | None,
+    on_stdout: Callable[[str], None] | None,
+    lifeline: bool = False,
+    on_wall_warning: Callable[[float, float], None] | None = None,
+) -> ToolRunResult:
+    """Run one tool in its own session under memory, disk, output limits and explicit cancellation.
+
+    ``limits.wall_seconds`` (when set) emits a soft warning only via ``on_wall_warning`` and never kills
+    the tool (spec 522). Memory is the resident total of the tool and all its descendants, MPI ranks
+    included, with pages they share counted once before the limit may fire; disk is the size of
     ``limits.disk_path`` with ``RLIMIT_FSIZE`` as a per-file backstop; output is the byte
-    total of stdout and stderr, whose capture stops at the limit. A case directory that
-    reaches the disk limit counts as hit, while running and after: the backstop stops a
-    file exactly there and the tool may then exit on its own write error. The first limit
-    that fires, or a cancellation, stops all of them and is reported with its
-    measurement. ``usage["output_open"]`` is true when a process
-    out of reach still held the output pipes after the stop. With ``lifeline`` the tool's stdin is a pipe
-    nothing is written to: it closes when this process dies, and a tool that watches it can stop.
+    total of stdout and stderr, whose capture stops at the limit.
     """
     if not Path("/proc/self/stat").exists() or not hasattr(os, "killpg"):
         raise ToolRegistryError("RUN_MONITOR_UNAVAILABLE", "Bounded tool runs need /proc and process groups")
@@ -383,7 +408,7 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
     started = time.monotonic()
     process = subprocess.Popen(  # noqa: S603 - registry-pinned and hash-verified.
         command, cwd=Path(cwd), env=env, shell=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        stdin=subprocess.PIPE if lifeline else None, start_new_session=True,
+        stdin=subprocess.PIPE if lifeline else None, start_new_session=True, **_inherited(),
     )
     # Set from outside rather than with preexec_fn, which can deadlock in a threaded server;
     # the polled directory size stays the primary disk check.
@@ -432,14 +457,15 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
     processes = _ToolProcesses(process.pid)
     peak_memory = peak_disk = 0
     next_memory = next_disk = started
+    wall_warned = False
     while process.poll() is None and state["limit"] is None and state["callback_error"] is None:
         now = time.monotonic()
         if cancel is not None and cancel.is_set():
             fire("cancelled", None, None)
             break
-        if now - started >= limits.wall_seconds:
-            fire("wall_seconds", limits.wall_seconds, round(now - started, 3))
-            break
+        if limits.wall_seconds is not None and not wall_warned and now - started >= limits.wall_seconds:
+            wall_warned = True
+            _emit_wall_warning(on_wall_warning, limits.wall_seconds, now - started)
         if now >= next_memory:
             running = processes.read()
             used = sum(rss for _state, rss in running.values())
@@ -477,6 +503,7 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
         "peak_disk_bytes": peak_disk,
         "output_bytes": state["output"],
         "output_open": any(reader.is_alive() for reader in readers),
+        "wall_warning_emitted": wall_warned,
     }
     with lock:
         stdout = captured["stdout"].decode(errors="replace")
@@ -484,17 +511,28 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
     if limit is not None and limit["name"] == "cancelled":
         return ToolRunResult(130, stdout, stderr, code="CANCELLED", usage=usage, survivors=survivors)
     if limit is not None:
-        wall = limit["name"] == "wall_seconds"
-        return ToolRunResult(124 if wall else 137, stdout, stderr, timed_out=wall, code="TIMEOUT" if wall else "LIMIT",
+        return ToolRunResult(137, stdout, stderr, timed_out=False, code="LIMIT",
                              limit=limit, usage=usage, survivors=survivors)
     return ToolRunResult(process.returncode, stdout, stderr, usage=usage, survivors=survivors)
 
 
-def run_tool(tool_id: str, args: list[str], cwd: str | Path, timeout: float, registry_path: str | Path | None = None, *, cancel: Event | None = None, on_stdout: Callable[[str], None] | None = None, limits: RunLimits | None = None) -> ToolRunResult:
-    """Run a pinned tool with captured output and optional live stdout lines.
+def run_tool(
+    tool_id: str,
+    args: list[str],
+    cwd: str | Path,
+    timeout: float | None = None,
+    registry_path: str | Path | None = None,
+    *,
+    cancel: Event | None = None,
+    on_stdout: Callable[[str], None] | None = None,
+    limits: RunLimits | None = None,
+    on_wall_warning: Callable[[float, float], None] | None = None,
+) -> ToolRunResult:
+    """Run a pinned tool with captured output, monotonic elapsed usage, and optional live stdout lines.
 
-    With ``limits`` the run is bounded by ``_run_limited``; ``timeout`` then still caps the
-    wall time, whichever is shorter.
+    No clock-triggered destructive stop is performed, even when ``timeout`` or ``limits.wall_seconds``
+    is provided (spec 522): those values only fire ``on_wall_warning`` once when reached. Explicit
+    ``cancel``, ``memory_bytes``, ``disk_bytes``/``RLIMIT_FSIZE``, and ``output_bytes`` remain enforced.
     """
     tool = resolve_tool(tool_id, registry_path)
     if tool["integration_mode"] not in _HASH_MODES:
@@ -512,13 +550,17 @@ def run_tool(tool_id: str, args: list[str], cwd: str | Path, timeout: float, reg
             "PWD": str(Path(cwd).resolve()),
         })
     if limits is not None:
-        if timeout < limits.wall_seconds:
-            limits = replace(limits, wall_seconds=timeout)
-        return _run_limited(command, cwd, env, limits, cancel, on_stdout)
+        warn_candidates = [v for v in (timeout, limits.wall_seconds) if v is not None]
+        warn_after = min(warn_candidates) if warn_candidates else None
+        if warn_after != limits.wall_seconds:
+            limits = replace(limits, wall_seconds=warn_after)
+        return _run_limited(command, cwd, env, limits, cancel, on_stdout, on_wall_warning=on_wall_warning)
+    started = time.monotonic()
+    wall_warned = False
     if on_stdout is not None:
         process = subprocess.Popen(  # noqa: S603 - registry-pinned and hash-verified.
             command, cwd=Path(cwd), env=env, shell=False, text=True,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1, start_new_session=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1, start_new_session=True, **_inherited(),
         )
         output: list[str] = []
         errors: list[str] = []
@@ -546,47 +588,52 @@ def run_tool(tool_id: str, args: list[str], cwd: str | Path, timeout: float, reg
         )
         for reader in readers:
             reader.start()
-        deadline = time.monotonic() + timeout
         code = None
         while process.poll() is None:
             if callback_errors or (cancel is not None and cancel.is_set()):
                 code = "CANCELLED" if not callback_errors else None
                 kill_running()
                 break
-            if time.monotonic() >= deadline:
-                code = "TIMEOUT"
-                kill_running()
-                break
+            elapsed = time.monotonic() - started
+            if timeout is not None and not wall_warned and elapsed >= timeout:
+                wall_warned = True
+                _emit_wall_warning(on_wall_warning, timeout, elapsed)
             try:
-                process.wait(timeout=min(0.1, max(0.001, deadline - time.monotonic())))
+                process.wait(timeout=0.1)
             except subprocess.TimeoutExpired:
                 pass
         process.wait()
-        _kill_group(process)  # a descendant still holding the pipes would block the readers; the group is ours alone
+        if code == "CANCELLED" or callback_errors:
+            _kill_group(process)  # only on explicit cancel or callback failure
         for reader in readers:
             reader.join()
         if callback_errors:
             raise callback_errors[0]
-        return ToolRunResult(130 if code == "CANCELLED" else 124 if code == "TIMEOUT" else process.returncode,
-                             "".join(output), "".join(errors), timed_out=code == "TIMEOUT", code=code)
+        usage = {"elapsed_seconds": round(time.monotonic() - started, 3), "wall_warning_emitted": wall_warned}
+        return ToolRunResult(130 if code == "CANCELLED" else process.returncode,
+                             "".join(output), "".join(errors), timed_out=False, code=code, usage=usage)
     if cancel is not None:
         process = subprocess.Popen(  # noqa: S603 - registry-pinned and hash-verified.
             command, cwd=Path(cwd), env=env, shell=False, text=True,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, **_inherited(),
         )
-        deadline = time.monotonic() + timeout
         while True:
-            if cancel.is_set() or time.monotonic() >= deadline:
+            if cancel.is_set():
                 _kill_group(process)
                 stdout, stderr = process.communicate()
-                return ToolRunResult(130 if cancel.is_set() else 124, stdout, stderr,
-                                     timed_out=not cancel.is_set(), code="CANCELLED" if cancel.is_set() else "TIMEOUT")
+                usage = {"elapsed_seconds": round(time.monotonic() - started, 3), "wall_warning_emitted": wall_warned}
+                return ToolRunResult(130, stdout, stderr, timed_out=False, code="CANCELLED", usage=usage)
+            elapsed = time.monotonic() - started
+            if timeout is not None and not wall_warned and elapsed >= timeout:
+                wall_warned = True
+                _emit_wall_warning(on_wall_warning, timeout, elapsed)
             try:
-                stdout, stderr = process.communicate(timeout=min(0.1, max(0.001, deadline - time.monotonic())))
-                return ToolRunResult(process.returncode, stdout, stderr)
+                stdout, stderr = process.communicate(timeout=0.1)
+                usage = {"elapsed_seconds": round(time.monotonic() - started, 3), "wall_warning_emitted": wall_warned}
+                return ToolRunResult(process.returncode, stdout, stderr, usage=usage)
             except subprocess.TimeoutExpired:
                 continue
-    try:
+    if timeout is None or on_wall_warning is None:
         completed = subprocess.run(  # noqa: S603 - command is registry-pinned and hash-verified.
             command,
             cwd=Path(cwd),
@@ -594,18 +641,34 @@ def run_tool(tool_id: str, args: list[str], cwd: str | Path, timeout: float, reg
             shell=False,
             text=True,
             capture_output=True,
-            timeout=timeout,
+            timeout=None,
             check=False,
+            **_inherited(),
         )
-    except subprocess.TimeoutExpired as exc:
-        return ToolRunResult(
-            returncode=124,
-            stdout=(exc.stdout or b"").decode(errors="replace") if isinstance(exc.stdout, bytes) else exc.stdout or "",
-            stderr=(exc.stderr or b"").decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr or "",
-            timed_out=True,
-            code="TIMEOUT",
-        )
-    return ToolRunResult(returncode=completed.returncode, stdout=completed.stdout, stderr=completed.stderr)
+        usage = {"elapsed_seconds": round(time.monotonic() - started, 3), "wall_warning_emitted": False}
+        return ToolRunResult(returncode=completed.returncode, stdout=completed.stdout, stderr=completed.stderr, usage=usage)
+    process = subprocess.Popen(  # noqa: S603 - command is registry-pinned and hash-verified.
+        command,
+        cwd=Path(cwd),
+        env=env,
+        shell=False,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+        **_inherited(),
+    )
+    while True:
+        elapsed = time.monotonic() - started
+        if not wall_warned and elapsed >= timeout:
+            wall_warned = True
+            _emit_wall_warning(on_wall_warning, timeout, elapsed)
+        try:
+            stdout, stderr = process.communicate(timeout=0.1)
+            usage = {"elapsed_seconds": round(time.monotonic() - started, 3), "wall_warning_emitted": wall_warned}
+            return ToolRunResult(returncode=process.returncode, stdout=stdout, stderr=stderr, usage=usage)
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def _health_check_args(tool: ToolEntry) -> list[str]:

@@ -178,6 +178,7 @@ def run_snappy_mesh(
                "checkMesh.log")]
     wall = float(limits.values["wall_seconds"])
     started: float | None = None
+    wall_warned = False
     ran: list[str] = []
     runs: list[dict[str, Any]] = []
     for tool_id, args, log_name in steps:
@@ -188,14 +189,25 @@ def run_snappy_mesh(
             if selection:
                 return refused(*selection, tools_run=tuple(ran), tool_runs=tuple(runs))
         started = time.monotonic() if started is None else started
-        remaining = wall - (time.monotonic() - started)
-        if remaining <= 0:
-            return refused("wall_seconds: the run limit was reached between tools", tools_run=tuple(ran),
-                           tool_runs=tuple(runs),
-                           limit={"name": "wall_seconds", "value": wall, "measured": round(time.monotonic() - started, 3)})
+        elapsed = time.monotonic() - started
+        warn_remaining = wall - elapsed
+        if warn_remaining <= 0 and not wall_warned:
+            wall_warned = True
+            if on_log is not None:
+                on_log(tool_id, f"warning: elapsed {elapsed:.1f}s reached {wall:g}s (continuing; no clock-triggered stop)")
+        warn_after = warn_remaining if warn_remaining > 0 else wall
         live = (lambda line, tool_id=tool_id: on_log(tool_id, line)) if on_log is not None else None
-        result = run_tool(tool_id, args, case_dir, remaining, registry_path, cancel=cancel, on_stdout=live,
-                          limits=run_limits(limits, case_dir, remaining))
+        warn_cb = (
+            (lambda threshold, measured, tool_id=tool_id: on_log(
+                tool_id, f"warning: elapsed {measured:.1f}s reached {threshold:g}s (continuing; no clock-triggered stop)"
+            ))
+            if on_log is not None
+            else None
+        )
+        run_kwargs: dict[str, Any] = {"cancel": cancel, "on_stdout": live, "limits": run_limits(limits, case_dir, warn_after)}
+        if warn_cb is not None:
+            run_kwargs["on_wall_warning"] = warn_cb
+        result = run_tool(tool_id, args, case_dir, warn_after, registry_path, **run_kwargs)
         ran.append(tool_id)
         output = result.stdout + result.stderr
         (case_dir / log_name).write_text(output, encoding="utf-8")

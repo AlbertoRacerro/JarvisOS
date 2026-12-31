@@ -96,6 +96,11 @@ def drop_processor_copies(case_dir: Path) -> None:
             shutil.rmtree(part, ignore_errors=True)
 
 
+def _warn_elapsed(on_log: Callable[[str, str], None] | None, tool_id: str, threshold: float, elapsed: float) -> None:
+    if on_log is not None:
+        on_log(tool_id, f"warning: elapsed {elapsed:.1f}s reached {threshold:g}s (continuing; no clock-triggered stop)")
+
+
 def _parallel_step(case_dir: Path, tool_id: str, args: list[str], registry_path: Path | None, cancel: Event | None,
                    on_log: Callable[[str, str], None] | None, version: str,
                    keep_last: Event | None = None) -> SolverExecution | None:
@@ -108,6 +113,8 @@ def _parallel_step(case_dir: Path, tool_id: str, args: list[str], registry_path:
             if on_log is not None:
                 on_log(tool_id, line)
     kwargs: dict[str, Any] = {"on_stdout": live} if live is not None else {}
+    if on_log is not None:
+        kwargs["on_wall_warning"] = lambda threshold, elapsed: _warn_elapsed(on_log, tool_id, threshold, elapsed)
     result = run_tool(tool_id, args, case_dir, timeout=PARALLEL_STEP_TIMEOUT_S, registry_path=registry_path,
                       cancel=cancel, **kwargs)
     (case_dir / f"{tool_id.removeprefix('openfoam_')}.log").write_text(result.stdout + result.stderr, encoding="utf-8")
@@ -254,9 +261,12 @@ def execute_solver(
         watcher = Thread(target=_watch_keep_last, daemon=True)
         watcher.start()
     try:
+        solver_kwargs: dict[str, Any] = {}
+        if on_log is not None:
+            solver_kwargs["on_wall_warning"] = lambda threshold, elapsed: _warn_elapsed(on_log, solver_tool, threshold, elapsed)
         result = run_tool(solver_tool, solver_args, case_dir,
                           timeout=contract.solver.wall_time_limit_s, registry_path=registry_path, cancel=cancel,
-                          on_stdout=forward)
+                          on_stdout=forward, **solver_kwargs)
     finally:
         with stop_lock:
             solver_exited = True

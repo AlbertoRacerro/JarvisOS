@@ -252,15 +252,16 @@ def test_duplicate_live_and_completed_work_requires_evidence_and_retry_reason(
     assert second["retry_reason"] == "independent reproducibility measurement"
 
 
-def test_sigterm_wrapper_preserves_exit_log_and_stops_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sigterm_wrapper_preserves_exit_log_and_preserves_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import signal
 
     root = tmp_path / "control"
     monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
     monkeypatch.setattr(jobs, "ledger", lambda *args: None)
     job = jobs.start([sys.executable, "-c", "import time; print('evidence retained', flush=True); time.sleep(30)"],
-                     label="isolated termination", authority="spec 218 regression", cwd=tmp_path,
+                     label="isolated termination", authority="spec 522 regression", cwd=tmp_path,
                      wall_hours=1, root=root)
+    saved = job
     try:
         end = time.monotonic() + 5
         while time.monotonic() < end:
@@ -272,31 +273,35 @@ def test_sigterm_wrapper_preserves_exit_log_and_stops_child(tmp_path: Path, monk
         end = time.monotonic() + 10
         while time.monotonic() < end:
             saved = jobs.load(job["id"], root)
-            if saved["status"] == "interrupted":
+            if saved["status"] == "orphaned":
                 break
             time.sleep(.02)
-        assert saved["status"] == "interrupted" and saved["exit_code"] == -signal.SIGTERM
+        assert saved["status"] == "orphaned"
         assert "evidence retained" in Path(saved["log"]).read_text()
-        assert not jobs._alive(saved["child"]["pid"], Path("/proc"))
+        assert jobs._alive(saved["child"]["pid"], Path("/proc"))
     finally:
-        (jobs.jobs_dir(root) / f"{job['id']}.cancel").touch()
+        child_pid = (saved.get("child") or {}).get("pid")
+        if child_pid and jobs._alive(child_pid, Path("/proc")):
+            os.kill(child_pid, signal.SIGKILL)
 
 
-def test_wrapper_observation_error_cleans_up_before_persisting_diagnosis(
+def test_wrapper_observation_error_preserves_child_and_diagnosis(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "control"
     monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
     monkeypatch.setattr(jobs, "ledger", lambda *args: None)
-    job = jobs.start(["unused"], label="isolated error", authority="spec 218 regression", cwd=tmp_path,
+    job = jobs.start(["unused"], label="isolated error", authority="spec 522 regression", cwd=tmp_path,
                      wall_hours=1, root=root, spawn=lambda cmd: None, wait=0)
 
     class Child:
         pid = 987654321
 
+        def poll(self):
+            return None
+
         def wait(self):
             return -15
 
-    events = []
     real_write = jobs.write_json_atomic
     failed = False
 
@@ -305,24 +310,22 @@ def test_wrapper_observation_error_cleans_up_before_persisting_diagnosis(
         if data.get("child") and not failed:
             failed = True
             raise OSError("injected temporary persistence failure")
-        if data["status"] == "interrupted":
-            assert events == ["cleanup"]
         real_write(path, data)
 
     monkeypatch.setattr(jobs, "write_json_atomic", write)
     monkeypatch.setattr(jobs, "become_subreaper", lambda: True)
     monkeypatch.setattr(jobs.signal, "signal", lambda *args: None)
     monkeypatch.setattr(jobs.subprocess, "Popen", lambda *args, **kwargs: Child())
-    monkeypatch.setattr(jobs, "_stop_tree", lambda child, grace: events.append("cleanup") or 0)
+    monkeypatch.setattr(jobs, "_stop_tree", lambda child, grace: (_ for _ in ()).throw(AssertionError("must not kill")))
     assert jobs.run_wrapper(job["id"], root) == 0
     saved = jobs.load(job["id"], root)
-    assert saved["status"] == "interrupted" and saved["exit_code"] == -15
+    assert saved["status"] == "orphaned"
     assert saved["reason"] == "wrapper error: OSError"
     assert "wrapper error: OSError" in Path(saved["log"]).read_text()
 
 
 @pytest.mark.parametrize(("status", "minutes_ago", "should_succeed"), [
-    ("unknown", 20, True),
+    ("unknown", 20, False),  # Spec 522: expired legacy deadline never frees an unknown slot
     ("unknown", 5, False),
     ("running", 20, False),
 ])

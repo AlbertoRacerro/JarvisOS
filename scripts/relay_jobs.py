@@ -3,8 +3,9 @@
 
 The mission owner's reaper stops everything a finished turn left running (spec 195). A job registered here is the
 one exception: its wrapper process records who asked for it, under which authority, from which commit and inputs,
-with which limits, and the reaper leaves that process tree alone while the record proves it is still that wrapper.
-The wrapper itself enforces the wall-time limit and cancellation and records the exit, so no turn and no owner tick
+and optional soft warning thresholds, and the reaper leaves that process tree alone while the record proves it is
+still that wrapper or its surviving child. The wrapper tracks honest monotonic elapsed time and explicit user
+cancellation (no clock-triggered destructive stops, even opt-in) and records the exit, so no turn and no owner tick
 has to watch it. A later turn reads the result with `list`/`show`/`log`.
 
 Compute jobs are launched by the job service (`serve`, its own systemd unit in the same sandbox) when it is up, so they
@@ -117,6 +118,73 @@ def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def timing_path(job_id: str, root: Path | None = None) -> Path:
+    if not ID_RE.fullmatch(job_id):
+        raise ValueError(f"not a job id: {job_id!r}")
+    return jobs_dir(root) / f"{job_id}.timing.json"
+
+
+def read_timing(job_id: str, root: Path | None = None) -> dict[str, Any]:
+    """Read the monotonic timing sidecar, or report legacy wall-clock uncertainty without fabricating elapsed time."""
+    path = timing_path(job_id, root)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("clock_basis") == "CLOCK_MONOTONIC":
+            return {**data, "timing_source": "monotonic_sidecar"}
+    except (OSError, ValueError):
+        pass
+    job = load(job_id, root) or {}
+    return {
+        "timing_source": "legacy_wall_clock_estimate",
+        "clock_basis": None,
+        "active_elapsed_s": None,
+        "paused_elapsed_s": 0.0,
+        "unobserved_gap_s": 0.0,
+        "started_at": job.get("started_at") or job.get("created_at"),
+        "last_observed_at": job.get("ended_at") or job.get("started_at") or job.get("created_at"),
+        "ended_at": job.get("ended_at"),
+    }
+
+
+def write_timing(job_id: str, timing: dict[str, Any], root: Path | None = None) -> None:
+    """Atomically persist the honest timing sidecar (temp + fsync + os.replace)."""
+    payload = {
+        "clock_basis": "CLOCK_MONOTONIC",
+        "active_elapsed_s": timing.get("active_elapsed_s"),
+        "paused_elapsed_s": float(timing.get("paused_elapsed_s") or 0.0),
+        "unobserved_gap_s": float(timing.get("unobserved_gap_s") or 0.0),
+        "started_at": timing.get("started_at"),
+        "last_observed_at": timing.get("last_observed_at"),
+        "ended_at": timing.get("ended_at"),
+    }
+    write_json_atomic(timing_path(job_id, root), payload)
+
+
+def _update_timing(job_id: str, root: Path | None = None, **updates: Any) -> dict[str, Any]:
+    path = timing_path(job_id, root)
+    try:
+        current = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(current, dict):
+            current = {}
+    except (OSError, ValueError):
+        current = {}
+    merged = {
+        "clock_basis": "CLOCK_MONOTONIC",
+        "active_elapsed_s": current.get("active_elapsed_s", 0.0),
+        "paused_elapsed_s": float(current.get("paused_elapsed_s") or 0.0),
+        "unobserved_gap_s": float(current.get("unobserved_gap_s") or 0.0),
+        "started_at": current.get("started_at"),
+        "last_observed_at": current.get("last_observed_at"),
+        "ended_at": current.get("ended_at"),
+        **updates,
+    }
+    try:
+        write_timing(job_id, merged, root)
+    except OSError:
+        pass
+    return merged
 
 
 def job_path(job_id: str, root: Path | None = None) -> Path:
@@ -342,11 +410,9 @@ def parse_iso(ts: str | None) -> datetime | None:
 
 
 def _is_stale_unknown(job: dict[str, Any], status: str, now: datetime) -> bool:
-    """An `unknown` record past its deadline by more than LOST_GRACE: its wrapper would have ended it (spec 254)."""
-    if status != "unknown":
-        return False
-    deadline = parse_iso(job.get("deadline"))
-    return deadline is not None and (now - deadline > LOST_GRACE)
+    """No clock-triggered deadline ends a job (spec 522), so an `unknown` record is never presumed dead on expiry."""
+    del job, status, now
+    return False
 
 
 def live_roots(root: Path | None = None, proc_root: Path = Path("/proc")) -> set[int]:
@@ -417,7 +483,8 @@ def ledger(kind: str, text: str, refs: dict[str, Any]) -> None:
         pass
 
 
-def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours: float, spec: str | None = None,
+def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours: float | None = None,
+          warn_after_s: float | None = None, spec: str | None = None,
           inputs: list[Path] | None = None, cores: int | None = None, root: Path | None = None,
           spawn: Callable[[list[str]], Any] | None = None, wait: float = 10.0, retry_reason: str | None = None,
           job_type: str | None = None, worker: str | None = None, resolved_model: str | None = None,
@@ -436,8 +503,13 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
         raise ValueError("label must be 1-80 characters of letters, digits, space and _.:/+-")
     if not authority.strip() or len(authority) > 300:
         raise ValueError("authority must name the spec/directive/ledger entry that authorizes this job (<= 300 chars)")
-    if not (0 < wall_hours <= MAX_WALL_HOURS):
-        raise ValueError(f"wall-hours must be in (0, {MAX_WALL_HOURS:g}]")
+    if wall_hours is not None and (not (wall_hours > 0) or wall_hours == float("inf")):
+        raise ValueError("wall-hours must be a positive finite number (warning threshold only; never kills)")
+    if warn_after_s is not None and (not (warn_after_s > 0) or warn_after_s == float("inf")):
+        raise ValueError("warn-after-s must be a positive finite number (warning threshold only; never kills)")
+    effective_warn_s: float | None = (
+        float(warn_after_s) if warn_after_s is not None else (float(wall_hours) * 3600.0 if wall_hours is not None else None)
+    )
     if job_type not in (None, "compute") or (worker is not None and job_type is not None):
         raise ValueError("invalid job type")
     if resolved_model is not None and (not worker or not resolved_model.strip()):
@@ -477,8 +549,10 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
         "cores": None if worker else cores if cores is not None else MAX_CORES,
         "job_type": "worker" if worker else "compute", "worker": worker, "resolved_model": resolved_model,
         "gpus": None if worker else gpus if gpus is not None else (0 if job_type == "compute" else MAX_GPUS),
-        "wall_s": int(wall_hours * 3600), "created_at": iso(created),
-        "deadline": iso(created + timedelta(seconds=int(wall_hours * 3600))),
+        "wall_s": int(wall_hours * 3600) if wall_hours is not None else None,
+        "warn_after_s": effective_warn_s,
+        "created_at": iso(created),
+        "deadline": None,
         "requester": f"pid {os.getppid()}", "log": str(log), "status": "starting",
         "pid": None, "pid_start": None, "exit_code": None, "ended_at": None, "retry_reason": retry_reason,
     }
@@ -560,34 +634,79 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
             job = current
             break
         time.sleep(0.1)
+    warn_desc = f"warn after {effective_warn_s:g} s (no clock kill)" if effective_warn_s is not None else "no clock kill"
     ledger("attempt", f"Durable job {job_id} ({label}) started under {authority.strip()[:160]}: "
-           f"{len(argv)}-arg command in {cwd}, wall limit {wall_hours:g} h, log {log}.",
+           f"{len(argv)}-arg command in {cwd}, {warn_desc}, log {log}.",
            {"spec": spec, "sha": job["git"].get("head"), "cwd": str(cwd), "evidence": str(log)})
     return job
 
 
+def _signal_pid_verified(pid: int, identity: dict[str, Any], sig: int, proc_root: Path = Path("/proc")) -> bool:
+    """Signal one process only via pinned pidfd with descriptor-checked starttime/pid_namespace/boot_id.
+
+    Refuses uncertain targets without signalling (never falls back to bare numeric os.kill).
+    """
+    expected_start = identity.get("pid_start")
+    expected_ns = identity.get("pid_namespace")
+    expected_boot = identity.get("boot_id")
+    if (not isinstance(expected_start, int) or not expected_ns or not expected_boot
+            or not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal")):
+        return False
+    try:
+        pidfd = os.pidfd_open(pid, 0)
+    except OSError:
+        return False
+    try:
+        base = proc_root / str(pid)
+        actual_start = pid_start(pid, proc_root)
+        actual_ns = os.readlink(base / "ns/pid")
+        actual_boot = (proc_root / "sys/kernel/random/boot_id").read_text().strip()
+        if actual_start != expected_start or actual_ns != expected_ns or actual_boot != expected_boot:
+            return False
+        signal.pidfd_send_signal(pidfd, sig)
+        return True
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(pidfd)
+
+
 def run_wrapper(job_id: str, root: Path | None = None, *, poll: float = POLL, grace: float = STOP_GRACE) -> int:
-    """The job's own process: launch the command, enforce deadline and cancellation, record the outcome."""
+    """The job's own process: launch the command, track monotonic elapsed time and warnings, and handle explicit cancel.
+
+    No clock-triggered destructive stops occur (even opt-in). Wrapper interruption leaves surviving children alive.
+    """
     job = load(job_id, root)
     if job is None or job.get("status") != "starting":
         return 2
     if not become_subreaper():
-        # Without it a detached descendant would escape the wall-time limit; refuse rather than run unbounded.
+        # Subreaper is used for reaping/containment only, never pause coverage.
         job.update(status="failed", ended_at=iso(now_utc()), reason="cannot own descendants (PR_SET_CHILD_SUBREAPER)")
         write_json_atomic(job_path(job_id, root), job)
         return 1
     cancel_marker = jobs_dir(root) / f"{job_id}.cancel"
     stopping = {"why": None}
-    signal.signal(signal.SIGTERM, lambda *_: stopping.update(why="interrupted"))
-    signal.signal(signal.SIGINT, lambda *_: stopping.update(why="interrupted"))
-    job.update(**process_identity(os.getpid()), status="running", started_at=iso(now_utc()))
+    signal.signal(signal.SIGTERM, lambda *_: stopping.update(why="wrapper_signal"))
+    signal.signal(signal.SIGINT, lambda *_: stopping.update(why="wrapper_signal"))
+    started_at = iso(now_utc())
+    start_mono = time.monotonic()
+    job.update(**process_identity(os.getpid()), status="running", started_at=started_at)
     write_json_atomic(job_path(job_id, root), job)
-    deadline = datetime.strptime(job["deadline"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    _update_timing(job_id, root, started_at=started_at, active_elapsed_s=0.0, paused_elapsed_s=0.0,
+                   unobserved_gap_s=0.0, last_observed_at=started_at, ended_at=None)
+    raw_warn = job.get("warn_after_s")
+    if raw_warn is None and job.get("wall_s") is not None:
+        raw_warn = job.get("wall_s")
+    warn_after_s = float(raw_warn) if isinstance(raw_warn, (int, float)) and raw_warn > 0 else None
+    warned = bool(job.get("wall_warning_emitted"))
     child_env = dict(os.environ)
     if job.get("job_type") == "worker":
         if _validated_worker_pool(job) is None or len(job.get("inputs", {})) != 1:
             job.update(status="failed", ended_at=iso(now_utc()), reason="invalid worker binding")
             write_json_atomic(job_path(job_id, root), job)
+            _update_timing(job_id, root, active_elapsed_s=0.0, last_observed_at=iso(now_utc()), ended_at=iso(now_utc()))
             return 1
         child_env["TASK_FILE"] = next(iter(job["inputs"]))
         child_env["WORKTREE"] = job["cwd"]
@@ -597,47 +716,93 @@ def run_wrapper(job_id: str, root: Path | None = None, *, poll: float = POLL, gr
                                      stderr=subprocess.STDOUT, start_new_session=True, env=child_env,
                                      preexec_fn=lambda: os.nice(10))
         except OSError as exc:
+            now_s = iso(now_utc())
             log.write(f"[relay-jobs] cannot start: {type(exc).__name__}: {exc}\n".encode())
-            job.update(status="failed", exit_code=None, ended_at=iso(now_utc()), reason="cannot start")
+            job.update(status="failed", exit_code=None, ended_at=now_s, reason="cannot start")
             write_json_atomic(job_path(job_id, root), job)
+            _update_timing(job_id, root, active_elapsed_s=0.0, last_observed_at=now_s, ended_at=now_s)
             return 1
-        why = None
+        why: str | None = None
+        leftovers = 0
         ended = threading.Event()
+        last_timing_flush = start_mono
         try:
             job["child"] = process_identity(child.pid)
             write_json_atomic(job_path(job_id, root), job)
             _write_beat(beat_path(job))
             threading.Thread(target=_beat_until, args=(beat_path(job), ended), daemon=True).start()
             while child.poll() is None:
+                elapsed = time.monotonic() - start_mono
                 if stopping["why"]:
                     why = stopping["why"]
-                elif cancel_marker.exists():
-                    why = "cancelled"
-                elif now_utc() >= deadline:
-                    why = "timeout"
-                if why:
                     break
+                if cancel_marker.exists():
+                    why = "cancelled"
+                    break
+                if warn_after_s is not None and not warned and elapsed >= warn_after_s:
+                    warned = True
+                    warn_iso = iso(now_utc())
+                    log.write(
+                        f"[relay-jobs] warning: elapsed {elapsed:.1f}s reached warn_after_s {warn_after_s:g}s "
+                        "(continuing; no clock-triggered stop)\n".encode()
+                    )
+                    log.flush()
+                    job.update(wall_warning_emitted=True, warned_at=warn_iso, elapsed_s=round(elapsed, 3))
+                    write_json_atomic(job_path(job_id, root), job)
+                    _update_timing(job_id, root, active_elapsed_s=round(elapsed, 3), last_observed_at=warn_iso)
+                    last_timing_flush = time.monotonic()
+                elif time.monotonic() - last_timing_flush >= BEAT_EVERY:
+                    _update_timing(job_id, root, active_elapsed_s=round(elapsed, 3), last_observed_at=iso(now_utc()))
+                    last_timing_flush = time.monotonic()
                 time.sleep(poll)
-        except Exception as exc:  # cleanup still owns every descendant if observation/persistence fails
-            why = "interrupted"
+        except Exception as exc:  # noqa: BLE001 - preserve surviving child on wrapper observation error
+            why = "wrapper_error"
             job["reason"] = f"wrapper error: {type(exc).__name__}"
             log.write(f"[relay-jobs] {job['reason']}\n".encode())
-        finally:
-            # Cleanup precedes every terminal publication, also on wrapper errors.
-            leftovers = _stop_tree(child, grace if why else min(grace, 10.0))
+        elapsed_final = round(time.monotonic() - start_mono, 3)
+        now_s = iso(now_utc())
+        if why == "cancelled":
+            # Only explicit user cancellation stops the process tree.
+            leftovers = _stop_tree(child, grace)
+            code = child.wait()
+            status = "cancelled"
+            if leftovers:
+                log.write(f"[relay-jobs] stopped {leftovers} leftover process(es)\n".encode())
+            log.write(f"[relay-jobs] {status} (exit {code})\n".encode())
+            job.update(status=status, exit_code=code, ended_at=now_s, elapsed_s=elapsed_final, leftovers_stopped=leftovers)
+            write_json_atomic(job_path(job_id, root), job)
+            _update_timing(job_id, root, active_elapsed_s=elapsed_final, last_observed_at=now_s, ended_at=now_s)
+            cancel_marker.unlink(missing_ok=True)
+            ended.set()
+            ledger("finding", f"Durable job {job_id} ({job['label']}) ended {status} (exit {code}); log {job['log']}.",
+                   {"spec": job.get("spec"), "sha": (job.get("git") or {}).get("head"), "cwd": job["cwd"],
+                    "evidence": job["log"]})
+            return 0
+        if why in ("wrapper_signal", "wrapper_error"):
+            # Loss of the wrapper never destroys a surviving calculation.
+            child_live = child.poll() is None or bool(_descendants(child.pid))
+            status = "orphaned" if child_live else "interrupted"
+            reason = job.get("reason") or ("wrapper received signal; surviving child preserved" if child_live else "wrapper interrupted")
+            log.write(f"[relay-jobs] {status}: {reason}\n".encode())
+            job.update(status=status, elapsed_s=elapsed_final, reason=reason,
+                       ended_at=None if child_live else now_s)
+            write_json_atomic(job_path(job_id, root), job)
+            _update_timing(job_id, root, active_elapsed_s=elapsed_final, last_observed_at=now_s,
+                           ended_at=None if child_live else now_s)
+            ended.set()
+            return 0
         code = child.wait()
-        status = why or ("succeeded" if code == 0 else "failed")
-        if leftovers:
-            log.write(f"[relay-jobs] stopped {leftovers} leftover process(es)\n".encode())
+        status = "succeeded" if code == 0 else "failed"
         log.write(f"[relay-jobs] {status} (exit {code})\n".encode())
-    job.update(status=status, exit_code=code, ended_at=iso(now_utc()), leftovers_stopped=leftovers)
-    write_json_atomic(job_path(job_id, root), job)
-    cancel_marker.unlink(missing_ok=True)
-    ended.set()
-    ledger("finding", f"Durable job {job_id} ({job['label']}) ended {status} (exit {code}); log {job['log']}.",
-           {"spec": job.get("spec"), "sha": (job.get("git") or {}).get("head"), "cwd": job["cwd"],
-            "evidence": job["log"]})
-    return 0
+        job.update(status=status, exit_code=code, ended_at=now_s, elapsed_s=elapsed_final, leftovers_stopped=0)
+        write_json_atomic(job_path(job_id, root), job)
+        _update_timing(job_id, root, active_elapsed_s=elapsed_final, last_observed_at=now_s, ended_at=now_s)
+        cancel_marker.unlink(missing_ok=True)
+        ended.set()
+        ledger("finding", f"Durable job {job_id} ({job['label']}) ended {status} (exit {code}); log {job['log']}.",
+               {"spec": job.get("spec"), "sha": (job.get("git") or {}).get("head"), "cwd": job["cwd"],
+                "evidence": job["log"]})
+        return 0
 
 
 def _beat_until(path: Path, ended: threading.Event) -> None:
@@ -658,19 +823,34 @@ def runner_alive(root: Path | None = None) -> bool:
 
 
 def _settle_dead_wrapper(job_id: str, root: Path | None) -> None:
-    """The wrapper normally publishes the outcome. If it was killed, stop its command and say so."""
+    """Loss of a wrapper never terminates a surviving child (spec 522).
+
+    A live identified child stays `orphaned` with its slot reserved, `active_elapsed_s` frozen, and
+    `unobserved_gap_s` accumulated. Only when no surviving child remains does the record become `interrupted`.
+    """
     job = load(job_id, root)
     if job is None or job.get("status") not in ACTIVE:
         return
+    now = now_utc()
+    now_s = iso(now)
+    timing = read_timing(job_id, root)
+    gap = float(timing.get("unobserved_gap_s") or 0.0)
+    last_obs = parse_iso(timing.get("last_observed_at") or job.get("started_at") or job.get("created_at"))
+    if last_obs is not None:
+        gap += max((now - last_obs).total_seconds(), 0.0)
     child = observed_pid(job, child=True)
-    if child is not None:
-        for pid in (*_descendants(child), child):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-    job.update(status="interrupted", ended_at=iso(now_utc()), reason="the job wrapper died")
+    if child is not None and (_alive(child, Path("/proc")) or _descendants(child)):
+        job.update(status="orphaned", reason="the job wrapper died; surviving child preserved")
+        write_json_atomic(job_path(job_id, root), job)
+        if timing.get("timing_source") == "monotonic_sidecar":
+            _update_timing(job_id, root, unobserved_gap_s=round(gap, 3), ended_at=None)
+        ledger("finding", f"Durable job {job_id} ({job['label']}) marked orphaned: its wrapper died, surviving child preserved; log {job['log']}.",
+               {"spec": job.get("spec"), "cwd": job["cwd"], "evidence": job["log"]})
+        return
+    job.update(status="interrupted", ended_at=now_s, reason="the job wrapper died")
     write_json_atomic(job_path(job_id, root), job)
+    if timing.get("timing_source") == "monotonic_sidecar":
+        _update_timing(job_id, root, unobserved_gap_s=round(gap, 3), last_observed_at=now_s, ended_at=now_s)
     beat_path(job).unlink(missing_ok=True)
     ledger("finding", f"Durable job {job_id} ({job['label']}) ended interrupted: its wrapper died; log {job['log']}.",
            {"spec": job.get("spec"), "cwd": job["cwd"], "evidence": job["log"]})
@@ -782,12 +962,13 @@ def _descendants(pid: int, proc_root: Path = Path("/proc")) -> set[int]:
 
 
 def _stop_tree(child: subprocess.Popen[bytes], grace: float) -> int:
-    """Stop every process below the wrapper (the command and anything it left behind): SIGTERM, then SIGKILL once
-    `grace` has passed, until none is left. The command's own exit status is collected by polling it, never by a
-    blind wait, so it is not lost. Does not return while any descendant survives (one stuck in uninterruptible
-    I/O, say): the job stays `running` until it has gone. Returns how many processes other than the command had
-    to be stopped."""
+    """Explicit user cancellation only: stop every process below the wrapper with race-resistant pidfd identity.
+
+    Uses pinned `os.pidfd_open` + `signal.pidfd_send_signal` with descriptor-checked `starttime`/`pid_namespace`/
+    `boot_id` instead of bare numeric `os.kill`. Uncertain targets are refused without signalling.
+    """
     others: set[int] = set()
+    identities: dict[int, dict[str, Any]] = {}
     end, sig = time.monotonic() + grace, signal.SIGTERM
     for _ in range(int(grace * 10) + 300):
         child.poll()
@@ -795,23 +976,19 @@ def _stop_tree(child: subprocess.Popen[bytes], grace: float) -> int:
         if not live:
             break
         others |= live - {child.pid}
+        any_sent = False
         for pid in live:
-            try:
-                os.kill(pid, sig)
-            except (ProcessLookupError, PermissionError):
-                pass
+            ident = identities.get(pid)
+            if ident is None:
+                ident = process_identity(pid)
+                identities[pid] = ident
+            if _signal_pid_verified(pid, ident, sig):
+                any_sent = True
+        if not any_sent:
+            break
         time.sleep(0.1)
         if time.monotonic() >= end:
             sig = signal.SIGKILL
-    while live := _descendants(os.getpid()):
-        child.poll()
-        others |= live - {child.pid}
-        for pid in live:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-        time.sleep(1.0)
     return len(others)
 
 
@@ -864,7 +1041,9 @@ def resume(job: dict[str, Any], session: str, root: Path | None = None, **kw: An
     if (until := routing.load_exclusions().get(model.pool)) is not None:
         raise ValueError(f"{job['id']} not resumed: {model.pool} is excluded until {until:%Y-%m-%d}")
     argv = ["bash", "-c", routing.bare_command(model, job.get("resolved_model"), session)]
-    return start(argv, label=job["label"], authority=job["authority"], cwd=Path(job["cwd"]), wall_hours=job["wall_s"] / 3600,
+    return start(argv, label=job["label"], authority=job["authority"], cwd=Path(job["cwd"]),
+                 wall_hours=(job["wall_s"] / 3600) if job.get("wall_s") else None,
+                 warn_after_s=job.get("warn_after_s"),
                  spec=job.get("spec"), inputs=[Path(p) for p in job["inputs"]], worker=job["worker"],
                  resolved_model=job.get("resolved_model"), root=root, retry_reason=RESUMED + job["id"], **kw)
 
@@ -885,17 +1064,33 @@ def cancel(job_id: str, root: Path | None = None) -> str:
     if job is None:
         raise ValueError(f"unknown job {job_id}")
     status = effective_status(job)
+    if status == "orphaned":
+        child_pid = observed_pid(job, child=True)
+        child_ident = job.get("child") or {}
+        if child_pid is None or not _signal_pid_verified(child_pid, child_ident, signal.SIGTERM):
+            return "refused_uncertain"
+        return "cancelling"
     if status not in ACTIVE:
         return status
     (jobs_dir(root) / f"{job_id}.cancel").write_text(iso(now_utc()) + "\n")
     return "cancelling"
 
 
-def summary(job: dict[str, Any]) -> str:
+def summary(job: dict[str, Any], root: Path | None = None) -> str:
     status = effective_status(job)
     code = "" if job.get("exit_code") is None else f" exit {job['exit_code']}"
-    when = job.get("ended_at") or f"deadline {job.get('deadline')}"
-    return f"{job['id']} {status}{code} [{job.get('label')}] spec {job.get('spec') or '-'} {when} log {job.get('log')}"
+    timing = read_timing(job["id"], root)
+    elapsed = timing.get("active_elapsed_s")
+    elapsed_txt = f" elapsed {elapsed:g}s" if isinstance(elapsed, (int, float)) else ""
+    if job.get("ended_at"):
+        when = job["ended_at"]
+    elif job.get("warn_after_s") is not None:
+        when = f"warn_after {job['warn_after_s']:g}s"
+    elif job.get("deadline"):
+        when = f"deadline {job['deadline']}"
+    else:
+        when = "no-clock-limit"
+    return f"{job['id']} {status}{code}{elapsed_txt} [{job.get('label')}] spec {job.get('spec') or '-'} {when} log {job.get('log')}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -905,7 +1100,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--label", required=True)
     p.add_argument("--authority", required=True, help="spec / directive / ledger id that authorizes this job")
     p.add_argument("--spec")
-    p.add_argument("--wall-hours", type=float, required=True)
+    p.add_argument("--wall-hours", type=float, default=None, help="optional warning threshold in hours (never kills)")
+    p.add_argument("--warn-after-s", type=float, default=None, help="optional warning threshold in seconds (never kills)")
     p.add_argument("--cwd", type=Path, default=Path.cwd())
     p.add_argument("--input", type=Path, action="append", default=[], help="input file to digest (repeatable)")
     p.add_argument("--output", action="append", help="expected local document alias/path (repeatable, metadata only)")
@@ -936,7 +1132,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "start":
             command = args.command[1:] if args.command[:1] == ["--"] else args.command
             job = start(command, label=args.label, authority=args.authority, cwd=args.cwd,
-                        wall_hours=args.wall_hours, spec=args.spec, inputs=args.input, cores=args.cores,
+                        wall_hours=args.wall_hours, warn_after_s=args.warn_after_s, spec=args.spec, inputs=args.input, cores=args.cores,
                         retry_reason=args.retry_reason, job_type=args.job_type, worker=args.worker,
                         resolved_model=args.resolved_model, gpus=args.gpus, outputs=args.output)
             print(summary(job))
@@ -951,7 +1147,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "list":
             jobs = [j for j in all_jobs() if not args.active or effective_status(j) in ACTIVE + UNRESOLVED]
             if args.json:
-                print(json.dumps([{**j, "effective_status": effective_status(j)} for j in jobs], indent=1))
+                print(json.dumps([{**j, "effective_status": effective_status(j), "timing": read_timing(j["id"])} for j in jobs], indent=1))
             else:
                 print("\n".join(summary(j) for j in jobs) or "no jobs")
             return 0
@@ -959,7 +1155,7 @@ def main(argv: list[str] | None = None) -> int:
             job = load(args.id)
             if job is None:
                 raise ValueError(f"unknown job {args.id}")
-            print(json.dumps({**job, "effective_status": effective_status(job)}, indent=1, sort_keys=True))
+            print(json.dumps({**job, "effective_status": effective_status(job), "timing": read_timing(job["id"])}, indent=1, sort_keys=True))
             return 0
         if args.cmd == "log":
             job = load(args.id)

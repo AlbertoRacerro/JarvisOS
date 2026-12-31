@@ -116,16 +116,26 @@ class _Runner:
             raise _Refused(f"{exc.code}: {exc}") from exc
         wall = float(self.limits.values["wall_seconds"])
         self.started = time.monotonic() if self.started is None else self.started
-        remaining = wall - (time.monotonic() - self.started)
-        if remaining <= 0:
-            raise _Refused("wall_seconds: the run limit was reached between tools",
-                           {"name": "wall_seconds", "value": wall,
-                            "measured": round(time.monotonic() - self.started, 3)})
+        elapsed = time.monotonic() - self.started
+        warn_remaining = wall - elapsed
         on_log = self.on_log
+        if warn_remaining <= 0 and not getattr(self, "_wall_warned", False):
+            self._wall_warned = True
+            if on_log is not None:
+                on_log(TOOL_ID, f"warning: elapsed {elapsed:.1f}s reached {wall:g}s (continuing; no clock-triggered stop)")
+        warn_after = warn_remaining if warn_remaining > 0 else wall
         live = (lambda line: on_log(TOOL_ID, line)) if on_log is not None else None
-        result = run_tool(TOOL_ID, ["-case", str(case_dir), "-latestTime", "-fields", "(U)"], case_dir, remaining,
-                          self.registry_path, cancel=self.cancel, on_stdout=live,
-                          limits=run_limits(self.limits, case_dir, remaining))
+        run_kwargs: dict[str, Any] = {
+            "cancel": self.cancel,
+            "on_stdout": live,
+            "limits": run_limits(self.limits, case_dir, warn_after),
+        }
+        if on_log is not None:
+            run_kwargs["on_wall_warning"] = lambda threshold, measured: on_log(
+                TOOL_ID, f"warning: elapsed {measured:.1f}s reached {threshold:g}s (continuing; no clock-triggered stop)"
+            )
+        result = run_tool(TOOL_ID, ["-case", str(case_dir), "-latestTime", "-fields", "(U)"], case_dir, warn_after,
+                          self.registry_path, **run_kwargs)
         output = result.stdout + result.stderr
         (case_dir / LOG_NAME).write_text(output, encoding="utf-8")
         self.runs.append({"tool": TOOL_ID, "log": f"{case_dir.name}/{LOG_NAME}",

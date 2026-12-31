@@ -53,14 +53,18 @@ def test_the_service_runs_a_registered_job_to_its_outcome(runner) -> None:
     assert until(lambda: not jobs.beat_path(job).exists())
 
 
-def test_a_killed_wrapper_is_settled_and_its_command_stopped(runner) -> None:
+def test_a_killed_wrapper_preserves_its_command_as_orphaned(runner) -> None:
     root, work = runner
     job = launch(root, work, "import time; time.sleep(60)")
     assert until(lambda: jobs.load(job["id"], root).get("child"))
     live = jobs.load(job["id"], root)
-    os.kill(live["pid"], signal.SIGKILL)
-    assert until(lambda: jobs.load(job["id"], root)["status"] == "interrupted")
-    assert until(lambda: not jobs._alive(live["child"]["pid"], Path("/proc")))
+    try:
+        os.kill(live["pid"], signal.SIGKILL)
+        assert until(lambda: jobs.load(job["id"], root)["status"] == "orphaned")
+        assert jobs._alive(live["child"]["pid"], Path("/proc"))
+    finally:
+        if jobs._alive(live["child"]["pid"], Path("/proc")):
+            os.kill(live["child"]["pid"], signal.SIGKILL)
 
 
 def test_trouble_with_one_job_never_ends_the_service_or_another_job(runner, monkeypatch) -> None:
@@ -84,11 +88,16 @@ def test_trouble_with_one_job_never_ends_the_service_or_another_job(runner, monk
     monkeypatch.setattr(jobs, "_settle_dead_wrapper", full_disk_once)
     killed = launch(root, work, "import time; time.sleep(61)")
     assert until(lambda: real_load(killed["id"], root).get("child"))
-    os.kill(real_load(killed["id"], root)["pid"], signal.SIGKILL)
-    assert until(lambda: real_load(killed["id"], root)["status"] == "interrupted") and failures == [killed["id"]]
-    assert jobs.runner_alive(root) and jobs.effective_status(real_load(healthy["id"], root)) == "running"
-    jobs.cancel(healthy["id"], root)
-    assert until(lambda: real_load(healthy["id"], root)["status"] == "cancelled")
+    killed_live = real_load(killed["id"], root)
+    try:
+        os.kill(killed_live["pid"], signal.SIGKILL)
+        assert until(lambda: real_load(killed["id"], root)["status"] == "orphaned") and failures == [killed["id"]]
+        assert jobs.runner_alive(root) and jobs.effective_status(real_load(healthy["id"], root)) == "running"
+        jobs.cancel(healthy["id"], root)
+        assert until(lambda: real_load(healthy["id"], root)["status"] == "cancelled")
+    finally:
+        if jobs._alive(killed_live["child"]["pid"], Path("/proc")):
+            os.kill(killed_live["child"]["pid"], signal.SIGKILL)
 
 
 def test_a_full_disk_never_makes_a_live_job_look_lost(tmp_path: Path, monkeypatch) -> None:

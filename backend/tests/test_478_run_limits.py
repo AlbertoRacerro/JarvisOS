@@ -88,16 +88,21 @@ def test_normal_run_reports_usage_and_no_limit(tmp_path: Path) -> None:
     assert result.usage["peak_disk_bytes"] == 1000 and result.usage["output_bytes"] == len("done\nerr\nlast")
 
 
-def test_wall_limit_escalates_to_sigkill_and_leaves_no_descendant(tmp_path: Path) -> None:
+def test_cancel_escalates_to_sigkill_and_leaves_no_descendant(tmp_path: Path) -> None:
     pidfile = tmp_path / "child.pid"
     registry = _tool(tmp_path, _STUBBORN_CHILD + "time.sleep(120)")
-    result = run_tool("fake", [str(pidfile)], tmp_path, 30, registry, limits=_limits(tmp_path, wall_seconds=3.0))
-    assert (result.returncode, result.code, result.timed_out) == (124, "TIMEOUT", True)
-    assert result.limit["name"] == "wall_seconds" and result.limit["measured"] >= 3.0
+    cancel = Event()
+    timer = Timer(0.5, cancel.set)
+    timer.start()
+    try:
+        result = run_tool("fake", [str(pidfile)], tmp_path, 30, registry, cancel=cancel, limits=_limits(tmp_path, wall_seconds=3.0))
+    finally:
+        timer.cancel()
+    assert (result.returncode, result.code, result.timed_out) == (130, "CANCELLED", False)
     assert result.survivors == () and not _alive(_wait_pid(pidfile))
 
 
-def test_a_session_member_that_left_the_group_is_stopped(tmp_path: Path) -> None:
+def test_a_session_member_that_left_the_group_is_stopped_on_cancel(tmp_path: Path) -> None:
     pidfile = tmp_path / "child.pid"
     body = (
         "import subprocess\n"
@@ -108,16 +113,29 @@ def test_a_session_member_that_left_the_group_is_stopped(tmp_path: Path) -> None
         "time.sleep(120)"
     )
     registry = _tool(tmp_path, body)
+    cancel = Event()
+    timer = Timer(0.5, cancel.set)
+    timer.start()
     started = time.monotonic()
-    result = run_tool("fake", [str(pidfile)], tmp_path, 30, registry, limits=_limits(tmp_path, wall_seconds=3.0))
-    assert result.code == "TIMEOUT" and result.survivors == () and not _alive(_wait_pid(pidfile))
+    try:
+        result = run_tool("fake", [str(pidfile)], tmp_path, 30, registry, cancel=cancel, limits=_limits(tmp_path, wall_seconds=3.0))
+    finally:
+        timer.cancel()
+    assert result.code == "CANCELLED" and result.survivors == () and not _alive(_wait_pid(pidfile))
     assert result.usage["output_open"] is False and time.monotonic() - started < 10
 
 
-def test_timeout_argument_caps_the_wall_limit(tmp_path: Path) -> None:
-    registry = _tool(tmp_path, "time.sleep(120)")
-    result = run_tool("fake", [], tmp_path, 0.5, registry, limits=_limits(tmp_path))
-    assert result.limit == {"name": "wall_seconds", "value": 0.5, "measured": result.limit["measured"]}
+def test_timeout_argument_warns_without_killing(tmp_path: Path) -> None:
+    registry = _tool(tmp_path, "time.sleep(0.6)\nprint('alive')")
+    warnings: list[tuple[float, float]] = []
+    result = run_tool(
+        "fake", [], tmp_path, 0.2, registry, limits=_limits(tmp_path),
+        on_wall_warning=lambda threshold, elapsed: warnings.append((threshold, elapsed)),
+    )
+    assert result.returncode == 0 and result.timed_out is False and result.limit is None
+    assert "alive" in result.stdout
+    assert len(warnings) == 1 and warnings[0][0] == 0.2 and warnings[0][1] >= 0.2
+    assert result.usage["wall_warning_emitted"] is True
 
 
 def test_memory_limit_sums_the_whole_session(tmp_path: Path) -> None:

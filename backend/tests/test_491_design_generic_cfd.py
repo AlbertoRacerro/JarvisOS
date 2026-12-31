@@ -430,6 +430,7 @@ def test_stop_and_restart_recovery_for_generic_flow_runs(monkeypatch: pytest.Mon
         orphan_id = "f" * 32
         orphan_dir = case_runs._component_dir(project_id, component_id) / orphan_id
         orphan_dir.mkdir(parents=True)
+        (orphan_dir / "run.lock").touch()  # demonstrably free lock on supported host
         (orphan_dir / "run.json").write_text(
             json.dumps({
                 "run_id": orphan_id,
