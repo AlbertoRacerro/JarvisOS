@@ -1,0 +1,642 @@
+"""Unit tests for Spec 525 Slice 1: control-room provenance, restore, retraction, and wake."""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import sqlite3
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS_DIR = ROOT / "scripts"
+
+
+def _load_script(name: str, filename: str) -> Any:
+    if name in sys.modules:
+        return sys.modules[name]
+    path = SCRIPTS_DIR / filename
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+devctx = _load_script("devctx", "devctx.py")
+commitments = _load_script("commitments", "commitments.py")
+rc_common = _load_script("relay_continuity_common", "relay_continuity_common.py")
+rc_probes = _load_script("relay_continuity_probes", "relay_continuity_probes.py")
+rc_state = _load_script("relay_continuity_state", "relay_continuity_state.py")
+rc = _load_script("relay_continuity", "relay_continuity.py")
+
+T0 = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+
+
+def _make_env(tmp_path: Path, now: datetime = T0) -> Any:
+    repo = tmp_path / "repo"
+    repo.mkdir(exist_ok=True)
+    control = tmp_path / "control"
+    control.mkdir(exist_ok=True)
+    relay = tmp_path / "relay"
+    relay.mkdir(exist_ok=True)
+    return devctx.Env(repo=repo, control=control, relay_sessions=relay, gh=None, processes=lambda: [], gpu=lambda: None, now=now)
+
+
+def _create_interactions_db(
+    data_root: Path,
+    rows: list[tuple[str, str, str, str]],
+) -> Path:
+    data_root.mkdir(parents=True, exist_ok=True)
+    db_path = data_root / "jarvisos.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ai_thread_interactions (
+                id TEXT PRIMARY KEY,
+                origin_kind TEXT NOT NULL,
+                verbatim_sha256 TEXT NOT NULL,
+                prompt TEXT NOT NULL
+            )
+            """
+        )
+        conn.executemany(
+            "INSERT INTO ai_thread_interactions (id, origin_kind, verbatim_sha256, prompt) VALUES (?, ?, ?, ?)",
+            rows,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return db_path
+
+
+def _write_relay_prompt(env: Any, session: str, body: str) -> tuple[str, str]:
+    prompt_path = env.relay_sessions / session / "turns" / "001" / "prompt.md"
+    prompt_path.parent.mkdir(parents=True, exist_ok=True)
+    raw = f"You are participating in a Relay-managed session.\n\n## Task\n{body}\n"
+    prompt_path.write_text(raw, encoding="utf-8")
+    return str(prompt_path), raw
+
+
+class _FakeClock:
+    def __init__(self, start: datetime = T0) -> None:
+        self.current = start
+        self.slept: list[float] = []
+        self.on_sleep: Any = None
+
+    def now(self) -> datetime:
+        return self.current
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.current += timedelta(seconds=seconds)
+        if self.on_sleep is not None:
+            self.on_sleep(self.current, sum(self.slept))
+
+
+class _FakeRelay:
+    def __init__(self, repo: Path) -> None:
+        self.repo = repo
+        self.launches: list[dict[str, Any]] = []
+
+    def sessions_dir(self) -> Path:
+        return self.repo / ".agent-relay" / "sessions"
+
+    def start(self, agent: str, parent: str | None, task: str, turns: Path, **options: Any) -> Any:
+        self.launches.append({"agent": agent, "parent": parent, "task": task, "options": options})
+
+        class _Proc:
+            pid = 424242
+
+            def poll(self) -> int:
+                return 0
+
+        return _Proc()
+
+    def finish(self, proc: Any, timeout: float | None = None) -> Any:
+        class _Res:
+            returncode = 0
+            session_id = "sess-2"
+            timed_out = False
+            diagnostics = ""
+
+        return _Res()
+
+    def release_turn(self, proc: Any) -> None:
+        return None
+
+
+def _make_supervisor(tmp_path: Path, clock: _FakeClock | None = None) -> tuple[Any, _FakeClock, Path]:
+    control = tmp_path / "control"
+    continuity = control / "continuity"
+    continuity.mkdir(parents=True, exist_ok=True)
+    repo = tmp_path / "repo"
+    repo.mkdir(exist_ok=True)
+    clk = clock or _FakeClock()
+    store = rc_state.Store(continuity)
+    host = rc.Host(
+        relay=_FakeRelay(repo),
+        now=clk.now,
+        sleep=clk.sleep,
+        fingerprint=lambda: "fp",
+        conflicts=lambda own: [],
+        pid_alive=lambda pid, start: False,
+        ledger=lambda kind, text: None,
+        permissions_digest=lambda: "perm",
+        log=lambda msg: None,
+        reachable=lambda: True,
+        read_ledger=lambda: devctx.read_ledger(_make_env(tmp_path, clk.now())),
+        read_relay_texts=lambda: [],
+        data_root=tmp_path / "data",
+    )
+    sup = rc.Supervisor(store, host, rc_common.Limits())
+    sup.state = rc_state.default_state()
+    sup.state["permissions_digest"] = "perm"
+    sup.state["permissions_pinned"] = True
+    store.save(sup.state, clk.now())
+    return sup, clk, control
+
+
+# ---------------------------------------------------------------------------
+# 1. devctx.py: SHA-256 collision, idempotency_key, retract_directive, local-chat provenance
+
+
+def test_record_directive_collision_writes_full_sha256_suffix(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    content = "Keep full verbatim bytes on collision."
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    env.directives.mkdir(parents=True, exist_ok=True)
+    decoy = env.directives / f"20261231T110000-{digest[:12]}.md"
+    decoy.write_bytes(b"different content colliding on prefix")
+
+    entry = devctx.record_directive(env, content, source="local-chat", supersedes=None, author="test")
+    written_path = Path(entry["directive"]["path"])
+    assert written_path != decoy
+    assert written_path.name.endswith(f"-{digest}.md")
+    assert written_path.read_bytes() == content.encode("utf-8")
+    assert decoy.read_bytes() == b"different content colliding on prefix"
+
+    # Re-recording the exact same content reuses the full-digest file instead of writing another.
+    entry2 = devctx.record_directive(env, content, source="local-chat", supersedes=None, author="test")
+    assert Path(entry2["directive"]["path"]) == written_path
+
+
+def test_record_directive_reuses_matching_short_suffix_file(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    content = "Exact match reuses existing file."
+    entry1 = devctx.record_directive(env, content, source="local-chat", supersedes=None, author="test")
+    env.now = T0 + timedelta(minutes=1)
+    entry2 = devctx.record_directive(env, content, source="local-chat", supersedes=None, author="test")
+    assert entry1["directive"]["path"] == entry2["directive"]["path"]
+    assert len(list(env.directives.iterdir())) == 1
+
+
+def test_record_directive_idempotency_key_dedup_and_conflict(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    q = devctx.make_entry(env, "question", "Should we proceed?", author="coord")
+    devctx.append_entry(env, q)
+
+    first = devctx.record_directive(
+        env,
+        "Proceed with slice 1.",
+        source="local-chat",
+        supersedes=None,
+        author="test",
+        answers=[q["id"]],
+        idempotency_key="ws1:th1:int1:abc",
+    )
+    assert first["directive"]["idempotency_key"] == "ws1:th1:int1:abc"
+    ledger_after_first = devctx.read_ledger(env)
+
+    # Identical retry returns original entry without duplicating (even though `q` is now closed).
+    retry = devctx.record_directive(
+        env,
+        "Proceed with slice 1.",
+        source="local-chat",
+        supersedes=None,
+        author="test",
+        answers=[q["id"]],
+        idempotency_key="ws1:th1:int1:abc",
+    )
+    assert retry == first
+    assert len(devctx.read_ledger(env)) == len(ledger_after_first)
+
+    # Conflicting payload under same idempotency_key fails closed.
+    with pytest.raises(ValueError, match="different sha256"):
+        devctx.record_directive(
+            env,
+            "Different instruction text.",
+            source="local-chat",
+            supersedes=None,
+            author="test",
+            idempotency_key="ws1:th1:int1:abc",
+        )
+
+    # Empty idempotency_key is refused.
+    with pytest.raises(ValueError, match="non-empty"):
+        devctx.record_directive(
+            env,
+            "Valid text.",
+            source="local-chat",
+            supersedes=None,
+            author="test",
+            idempotency_key="   ",
+        )
+
+    # After retraction, the same idempotency_key may be recorded again.
+    devctx.retract_directive(env, first["id"], reason="Superseded by corrected message", author="test")
+    replacement = devctx.record_directive(
+        env,
+        "Corrected instruction text.",
+        source="local-chat",
+        supersedes=None,
+        author="test",
+        idempotency_key="ws1:th1:int1:abc",
+    )
+    assert replacement["id"] != first["id"]
+    assert replacement["directive"]["idempotency_key"] == "ws1:th1:int1:abc"
+
+
+def test_retract_directive_appends_without_mutating_history(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    recorded = devctx.record_directive(env, "Original directive text.", source="local-chat", supersedes=None, author="test")
+    before_bytes = env.ledger.read_bytes()
+    directive_file = Path(recorded["directive"]["path"])
+
+    retraction = devctx.retract_directive(
+        env,
+        recorded["id"],
+        reason="Sent to wrong workspace",
+        author="maintainer",
+        exposed_to_running_turn=True,
+    )
+    assert retraction["kind"] == "directive_retraction"
+    assert retraction["status"] == "retracted"
+    assert retraction["supersedes"] == [recorded["id"]]
+    assert retraction["meta"] == {
+        "retracted_directive_id": recorded["id"],
+        "reason": "Sent to wrong workspace",
+        "exposed_to_running_turn": True,
+    }
+    assert env.ledger.read_bytes().startswith(before_bytes)
+    assert directive_file.read_text(encoding="utf-8") == "Original directive text."
+    assert recorded["id"] in devctx.retracted_directive_ids(devctx.read_ledger(env))
+
+    with pytest.raises(ValueError, match="not found"):
+        devctx.retract_directive(env, "L99999999999999-dead", reason="Missing target")
+    with pytest.raises(ValueError, match="empty"):
+        devctx.retract_directive(env, recorded["id"], reason="   ")
+
+
+def test_directive_provenance_local_chat_valid_and_fail_closed(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    data_root = tmp_path / "data"
+    prompt_text = "Run offline checks before finalizing."
+    prompt_sha = hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
+    entry = devctx.record_directive(env, prompt_text, source="local-chat", supersedes=None, author="test")
+    entry["directive"]["interaction_id"] = "int-valid-1"
+
+    # Valid SQLite anchor passes.
+    _create_interactions_db(
+        data_root,
+        [("int-valid-1", "direct_human_composer", prompt_sha, prompt_text)],
+    )
+    assert devctx.directive_provenance(entry, [], data_root=data_root) == "local-chat-verified (int-valid-1)"
+
+    # Missing data_root fails closed.
+    assert devctx.directive_provenance(entry, [], data_root=None).startswith("unverified (")
+
+    # Missing DB fails closed.
+    assert devctx.directive_provenance(entry, [], data_root=tmp_path / "missing-data").startswith("unverified (")
+
+    # Missing interaction_id fails closed.
+    no_id = json.loads(json.dumps(entry))
+    no_id["directive"].pop("interaction_id")
+    assert devctx.directive_provenance(no_id, [], data_root=data_root).startswith("unverified (")
+
+    # Missing row fails closed.
+    missing_row = json.loads(json.dumps(entry))
+    missing_row["directive"]["interaction_id"] = "int-absent"
+    assert devctx.directive_provenance(missing_row, [], data_root=data_root).startswith("unverified (")
+
+    # Wrong origin_kind fails closed.
+    bad_origin_root = tmp_path / "data-bad-origin"
+    _create_interactions_db(
+        bad_origin_root,
+        [("int-valid-1", "api_post", prompt_sha, prompt_text)],
+    )
+    assert devctx.directive_provenance(entry, [], data_root=bad_origin_root).startswith("unverified (")
+
+    # Mismatched verbatim_sha256 fails closed.
+    bad_sha_root = tmp_path / "data-bad-sha"
+    _create_interactions_db(
+        bad_sha_root,
+        [("int-valid-1", "direct_human_composer", "0" * 64, prompt_text)],
+    )
+    assert devctx.directive_provenance(entry, [], data_root=bad_sha_root).startswith("unverified (")
+
+    # Tampered prompt text fails closed even when verbatim_sha256 matches file sha256.
+    tampered_text_root = tmp_path / "data-tampered-text"
+    _create_interactions_db(
+        tampered_text_root,
+        [("int-valid-1", "direct_human_composer", prompt_sha, "Tampered prompt bytes.")],
+    )
+    assert devctx.directive_provenance(entry, [], data_root=tampered_text_root).startswith("unverified (")
+
+    # Missing table fails closed.
+    empty_db_root = tmp_path / "data-empty-db"
+    empty_db_root.mkdir()
+    conn = sqlite3.connect(empty_db_root / "jarvisos.db")
+    conn.execute("CREATE TABLE other_table (id TEXT)")
+    conn.commit()
+    conn.close()
+    assert devctx.directive_provenance(entry, [], data_root=empty_db_root).startswith("unverified (")
+
+    # Corrupt DB fails closed.
+    corrupt_root = tmp_path / "data-corrupt"
+    corrupt_root.mkdir()
+    (corrupt_root / "jarvisos.db").write_bytes(b"not a sqlite database")
+    assert devctx.directive_provenance(entry, [], data_root=corrupt_root).startswith("unverified (")
+
+    # Advisory split extracts maintainer_verbatim section byte-for-byte.
+    split_content = f"{prompt_text}\n\n---\n## assistant_advisory\nNon-authoritative note."
+    split_sha = hashlib.sha256(split_content.encode("utf-8")).hexdigest()
+    split_entry = devctx.record_directive(env, split_content, source="local-chat", supersedes=None, author="test")
+    split_entry["directive"]["interaction_id"] = "int-split-1"
+    split_root = tmp_path / "data-split"
+    _create_interactions_db(
+        split_root,
+        [("int-split-1", "direct_human_composer", split_sha, prompt_text)],
+    )
+    assert devctx.directive_provenance(split_entry, [], data_root=split_root) == "local-chat-verified (int-split-1)"
+
+    # Existing relay-verified path stays intact.
+    relay_entry = devctx.record_directive(env, "Relay verified directive.", source="relay", supersedes=None, author="test")
+    relay_pair = _write_relay_prompt(env, "s1", "Relay verified directive.")
+    assert devctx.directive_provenance(relay_entry, [relay_pair]).startswith("relay-verified (")
+    assert devctx.directive_provenance(relay_entry, []).startswith("unverified source")
+
+
+# ---------------------------------------------------------------------------
+# 2. commitments.py: partial_done proof enforcement and restore_snapshot
+
+
+def test_partial_done_rejects_proofless_maintainer_chat_confirmed(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    d = devctx.record_directive(env, "1. Ship slice 1 cleanly.", source="local-chat", supersedes=None, author="test")
+    ev, _ = commitments.add_requirement(
+        env.control,
+        kind="task",
+        text="Ship slice 1 cleanly.",
+        origins=[d["id"]],
+        lane="core",
+        now=T0,
+    )
+    with pytest.raises(ValueError):
+        commitments.partial_done(
+            env.control,
+            ev["id"],
+            completed_text="Finished first half",
+            remaining_text="Finish second half",
+            maintainer_reason="Confirmed in chat without evidence",
+            now=T0,
+        )
+    state, _ = commitments.load_state(env.control)
+    assert state["requirements"][ev["id"]]["status"] == "open"
+    assert len(state["requirements"]) == 1
+
+
+def test_restore_snapshot_restores_fields_and_fails_closed_on_conflict(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    d1 = devctx.record_directive(env, "1. Original items.", source="local-chat", supersedes=None, author="test")
+    # Seed three tasks in lane A, with t1 unverified via add event.
+    t1_ev, _ = commitments.add_requirement(
+        env.control, kind="task", text="Task one", origins=[d1["id"]], lane="A", now=T0
+    )
+    t2_ev, _ = commitments.add_requirement(
+        env.control, kind="task", text="Task two", origins=[d1["id"]], lane="A", now=T0
+    )
+    t3_ev, _ = commitments.add_requirement(
+        env.control, kind="task", text="Task three", origins=[d1["id"]], lane="A", now=T0
+    )
+    t1, t2, t3 = t1_ev["id"], t2_ev["id"], t3_ev["id"]
+
+    # Force t1 into "unverified" status through add->done->unverify raw events so it matches real register state.
+    with open(commitments.events_path(env.control), "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"schema": commitments.SCHEMA, "op": "done", "id": t1, "proof": {"pr": 1}, "ts": devctx.iso(T0)}) + "\n")
+        handle.write(json.dumps({"schema": commitments.SCHEMA, "op": "unverify", "id": t1, "ts": devctx.iso(T0)}) + "\n")
+
+    before, _ = commitments.load_state(env.control)
+    snap_t1 = json.loads(json.dumps(before["requirements"][t1]))
+    snap_t2 = json.loads(json.dumps(before["requirements"][t2]))
+    assert snap_t1["status"] == "unverified"
+    assert snap_t1["position"] == 1
+    assert snap_t2["position"] == 2
+    assert before["lanes"]["A"] == [t1, t2, t3]
+
+    # Mutate t1 (supersede with t_new) and t2 (move to lane B).
+    t_new_ev, _ = commitments.add_requirement(
+        env.control, kind="task", text="Replacement task", origins=["L-new"], lane="B", now=T0 + timedelta(seconds=5)
+    )
+    commitments.supersede_requirements(env.control, t_new_ev["id"], replaces=[t1], reason="oops", now=T0 + timedelta(seconds=5))
+    commitments.move_requirement(env.control, t2, lane="B", reason="Temporarily moved", now=T0 + timedelta(seconds=5))
+
+    mid, _ = commitments.load_state(env.control)
+    assert mid["requirements"][t1]["status"] == "superseded"
+    assert mid["requirements"][t1]["superseded_by"] == t_new_ev["id"]
+    assert mid["requirements"][t2]["lane"] == "B"
+
+    # Restore both using current revisions from `mid`.
+    expected = {t1: mid["revisions"][t1], t2: mid["revisions"][t2]}
+    commitments.restore_requirements(
+        env.control,
+        [snap_t1, snap_t2],
+        expected_revisions=expected,
+        reason="Undo accidental edit",
+        actor="user",
+        now=T0 + timedelta(seconds=10),
+    )
+    after, warnings = commitments.load_state(env.control)
+    assert warnings == []
+    assert after["requirements"][t1]["status"] == "unverified"
+    assert after["requirements"][t1]["lane"] == "A"
+    assert after["requirements"][t1]["position"] == 1
+    assert after["requirements"][t1]["origins"] == [d1["id"]]
+    assert after["requirements"][t1]["superseded_by"] is None
+    assert after["requirements"][t2]["status"] == "open"
+    assert after["requirements"][t2]["lane"] == "A"
+    assert after["requirements"][t2]["position"] == 2
+    assert after["lanes"]["A"] == [t1, t2, t3]
+
+    # Optimistic concurrency conflict: stale revision fails closed without clobbering later edit.
+    stale_expected = {t1: after["revisions"][t1], t2: after["revisions"][t2]}
+    commitments.move_requirement(env.control, t2, lane="C", reason="Later deliberate edit", now=T0 + timedelta(seconds=20))
+    with pytest.raises(ValueError, match="concurrent modification conflict"):
+        commitments.restore_requirements(
+            env.control,
+            [snap_t1, snap_t2],
+            expected_revisions=stale_expected,
+            reason="Stale undo attempt",
+            actor="user",
+            now=T0 + timedelta(seconds=25),
+        )
+    final, _ = commitments.load_state(env.control)
+    assert final["requirements"][t2]["lane"] == "C"
+    # t1 must also remain untouched (atomic batch refusal).
+    assert final["revisions"][t1] == stale_expected[t1]
+
+
+def test_replay_ignores_restore_snapshot_with_mismatched_revision() -> None:
+    events = [
+        {"schema": commitments.SCHEMA, "op": "add", "id": "req-1", "kind": "task", "text": "T", "origins": ["L1"], "lane": "A", "ts": "2026-12-31T12:00:00Z"},
+        {"schema": commitments.SCHEMA, "op": "move", "id": "req-1", "lane": "B", "ts": "2026-12-31T12:00:01Z"},
+        {
+            "schema": commitments.SCHEMA,
+            "op": "restore_snapshot",
+            "id": "req-1",
+            "snapshot": {"status": "open", "lane": "A", "position": 1, "origins": ["L1"], "superseded_by": None},
+            "expected_revision": 1,  # stale: current revision is 2 after move
+            "reason": "stale",
+            "actor": "user",
+            "ts": "2026-12-31T12:00:02Z",
+        },
+    ]
+    state = commitments.replay(events)
+    assert state["requirements"]["req-1"]["lane"] == "B"
+    assert state["revisions"]["req-1"] == 2
+
+
+# ---------------------------------------------------------------------------
+# 3. relay_continuity_probes, common, supervisor: verified wake, doorbell, ID tracking
+
+
+def test_human_input_after_requires_verified_provenance(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    data_root = tmp_path / "data"
+    since = devctx.iso(T0 - timedelta(minutes=1))
+
+    # Self-asserted author="maintainer" with no relay/local-chat anchor does NOT wake.
+    unverified = devctx.record_directive(env, "Skip checks", source="chat", supersedes=None, author="maintainer")
+    assert rc_probes.human_input_after([unverified], since) is False
+
+    # Relay-verified directive DOES wake.
+    relay_dir = devctx.record_directive(env, "Run the relay-verified task.", source="relay", supersedes=None, author="test")
+    relay_pair = _write_relay_prompt(env, "s-wake", "Run the relay-verified task.")
+    assert rc_probes.human_input_after([relay_dir], since, relay_texts=[relay_pair]) is True
+
+    # Local-chat-verified directive DOES wake.
+    lc_text = "Run the local-chat verified task."
+    lc_sha = hashlib.sha256(lc_text.encode("utf-8")).hexdigest()
+    lc_dir = devctx.record_directive(env, lc_text, source="local-chat", supersedes=None, author="test")
+    lc_dir["directive"]["interaction_id"] = "int-wake-1"
+    _create_interactions_db(data_root, [("int-wake-1", "direct_human_composer", lc_sha, lc_text)])
+    assert rc_probes.human_input_after([lc_dir], since, data_root=data_root) is True
+    assert rc_probes.human_input_after([lc_dir], since, data_root=None) is False
+
+    # Retracted verified directive does NOT wake.
+    retraction = devctx.retract_directive(env, lc_dir["id"], reason="Withdrawn", author="maintainer")
+    assert rc_probes.human_input_after([lc_dir, retraction], since, data_root=data_root) is False
+
+
+def test_wake_doorbell_atomic_write_and_read(tmp_path: Path) -> None:
+    control = tmp_path / "control"
+    path = rc_common.touch_wake_doorbell(control, "L20261231120000-abcd", "2026-12-31T12:00:00Z")
+    assert path == control / "continuity" / "wake-doorbell.json"
+    assert not [p for p in path.parent.iterdir() if p.name.endswith(".tmp")]
+    data = rc_common.read_wake_doorbell(control)
+    assert data == {
+        "schema": "wake-doorbell.v1",
+        "directive_id": "L20261231120000-abcd",
+        "ts": "2026-12-31T12:00:00Z",
+    }
+    path.write_text("{corrupt", encoding="utf-8")
+    assert rc_common.read_wake_doorbell(control) is None
+
+
+def test_supervisor_sleep_wakes_on_verified_doorbell_only_when_waiting(tmp_path: Path) -> None:
+    sup, clock, control = _make_supervisor(tmp_path)
+    env = _make_env(tmp_path, clock.now())
+    data_root = tmp_path / "data"
+    lc_text = "Urgent verified instruction."
+    lc_sha = hashlib.sha256(lc_text.encode("utf-8")).hexdigest()
+    lc_entry = devctx.record_directive(env, lc_text, source="local-chat", supersedes=None, author="test")
+    lc_entry["directive"]["interaction_id"] = "int-bell-1"
+    _create_interactions_db(data_root, [("int-bell-1", "direct_human_composer", lc_sha, lc_text)])
+    # Persist interaction_id in the ledger entry read by supervisor.
+    unverified_entry = devctx.record_directive(env, "Unverified spoofed.", source="chat", supersedes=None, author="maintainer")
+    sup.host.read_ledger = lambda: [lc_entry, unverified_entry]
+    sup.host.data_root = data_root
+
+    # 1. Waiting pause + verified doorbell wakes promptly (< 60s).
+    sup.state["phase"] = "waiting"
+    def ring_verified(now: datetime, elapsed: float) -> None:
+        if elapsed >= 2.0:
+            rc_common.touch_wake_doorbell(control, lc_entry["id"], devctx.iso(now))
+    clock.on_sleep = ring_verified
+    assert sup._sleep(60.0) is False
+    assert sum(clock.slept) < 10.0
+
+    # 2. Waiting pause + unverified doorbell does NOT wake early.
+    clock.slept.clear()
+    clock.on_sleep = None
+    rc_common.touch_wake_doorbell(control, unverified_entry["id"], devctx.iso(clock.now()))
+    assert sup._sleep(60.0) is False
+    assert sum(clock.slept) >= 60.0
+
+    # 3. Verified doorbell NEVER interrupts phase=="running", phase=="held", or maintainer_stop.
+    rc_common.touch_wake_doorbell(control, lc_entry["id"], devctx.iso(clock.now()))
+    for blocked_phase in ("running", "held"):
+        clock.slept.clear()
+        sup.state["phase"] = blocked_phase
+        assert sup._sleep(60.0) is False
+        assert sum(clock.slept) >= 60.0
+
+    clock.slept.clear()
+    sup.state["phase"] = "waiting"
+    (control / "continuity" / "roadmap.json").write_text(json.dumps({"paused": "maintainer_stop"}), encoding="utf-8")
+    assert sup._sleep(60.0) is False
+    assert sum(clock.slept) >= 60.0
+
+
+def test_same_second_directive_delivery_uses_explicit_id_tracking(tmp_path: Path) -> None:
+    sup, clock, _control = _make_supervisor(tmp_path)
+    env = _make_env(tmp_path, clock.now())
+    same_ts = devctx.iso(clock.now())
+
+    d1 = devctx.record_directive(env, "First same-second directive.", source="relay", supersedes=None, author="test")
+    d2 = devctx.record_directive(env, "Second same-second directive.", source="relay", supersedes=None, author="test")
+    assert d1["ts"] == same_ts and d2["ts"] == same_ts
+
+    # Timestamp-only comparison drops same-second directives; ID tracking delivers d2 even with same ts.
+    assert rc.new_directives_block([d1, d2], same_ts) == ("", [])
+    block, ids = rc.new_directives_block([d1, d2], same_ts, delivered_ids={d1["id"]})
+    assert ids == [d2["id"]]
+    assert "Second same-second directive." in block
+    assert "First same-second directive." not in block
+
+    # Journal excludes not_started launches from delivered_directive_ids.
+    sup.store.journal({"event": "launch", "nonce": "n1", "directives": [d1["id"]]})
+    sup.store.journal({"event": "launch", "nonce": "n2", "directives": [d2["id"]]})
+    sup.store.journal({"event": "settle", "nonce": "n2", "outcome": "not_started"})
+    assert sup._delivered_directive_ids() == {d1["id"]}
+
+    # End-to-end resume launch delivers d2 and records it in delivered_directive_ids.
+    sup.mission = {"id": "m-20261231T120000Z-abc123", "mode": "roadmap", "authority": d1["id"],
+                   "tasks": [{"text": "cycle", "check": {"kind": "coordinator_cycle"}}]}
+    sup.state["mission"] = {"id": sup.mission["id"], "next": 0, "total": 1, "done": [], "asked": False, "told": []}
+    sup.state["head_session"] = "sess-1"
+    sup.state["agent"] = "claude"
+    sup.state["directives_seen_at"] = same_ts
+    sup.host.read_ledger = lambda: [d1, d2]
+    sup._launch("claude", "[relay-continuity resume {nonce}]\nContinue.", rc.TurnReport(outcome="success", agent="claude", detail=""))
+    assert len(sup.host.relay.launches) == 1
+    assert "Second same-second directive." in sup.host.relay.launches[0]["task"]
+    assert d2["id"] in sup.state["delivered_directive_ids"]
+    # Subsequent call sees d2 as already delivered.
+    assert rc.new_directives_block([d1, d2], same_ts, delivered_ids=sup._delivered_directive_ids()) == ("", [])

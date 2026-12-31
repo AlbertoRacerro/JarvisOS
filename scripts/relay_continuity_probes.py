@@ -120,28 +120,56 @@ def parse_nothing_else(text: str) -> str | None:
     return None
 
 
-def human_input_after(entries: list[dict[str, Any]], since: str | None) -> bool:
-    """Whether the ledger holds a maintainer directive or answer recorded after `since`."""
-    if not since:
+def _is_verified_directive(
+    entry: dict[str, Any],
+    relay_texts: list[tuple[str, str]],
+    *,
+    data_root: Path | str | None = None,
+) -> bool:
+    if entry.get("kind") != "directive" or not isinstance(entry.get("directive"), dict):
         return False
+    verdict = devctx.directive_provenance(entry, relay_texts, data_root=data_root)
+    return verdict.startswith(("relay-verified (", "local-chat-verified ("))
+
+
+def human_input_after(
+    entries: list[dict[str, Any]],
+    since: str | None,
+    *,
+    relay_texts: list[tuple[str, str]] | None = None,
+    data_root: Path | str | None = None,
+    delivered_ids: set[str] | frozenset[str] | None = None,
+) -> bool:
+    """Whether the ledger holds a provenance-verified maintainer directive or answer after `since`."""
+    if not since and delivered_ids is None:
+        return False
+    retracted = devctx.retracted_directive_ids(entries)
+    superseded = {ref for item in entries for ref in item.get("supersedes") or []}
+    texts = relay_texts if relay_texts is not None else []
     answerable_ids: set[str] = set()
     for entry in entries:
         kind = entry.get("kind")
-        if str(entry.get("ts") or "") > since:
-            if (kind == "directive" and
-                    (str(entry.get("author") or "").startswith("maintainer") or
-                     isinstance(entry.get("directive"), dict))):
+        entry_id = entry.get("id")
+        if kind == "directive":
+            if not isinstance(entry_id, str) or entry_id in retracted or entry_id in superseded:
+                continue
+            is_new_directive = (
+                entry_id not in delivered_ids
+                if delivered_ids is not None
+                else (bool(since) and str(entry.get("ts") or "") > since)
+            )
+            if is_new_directive and _is_verified_directive(entry, texts, data_root=data_root):
                 return True
-            if kind == "decision":
-                text = str(entry.get("text") or "")
-                if (str(entry.get("author") or "").startswith("maintainer (") and
-                        text.startswith("Maintainer answer to question ")):
-                    return True
-                if _human_answer_author(entry.get("author")) and any(ref in answerable_ids for ref in re.findall(
-                        r"(?<![A-Za-z0-9])L\d{14}-[0-9a-f]{4}(?![A-Za-z0-9])", text)):
-                    return True
+        elif kind == "decision" and since and str(entry.get("ts") or "") > since:
+            text = str(entry.get("text") or "")
+            if (str(entry.get("author") or "").startswith("maintainer (") and
+                    text.startswith("Maintainer answer to question ")):
+                return True
+            if _human_answer_author(entry.get("author")) and any(ref in answerable_ids for ref in re.findall(
+                    r"(?<![A-Za-z0-9])L\d{14}-[0-9a-f]{4}(?![A-Za-z0-9])", text)):
+                return True
         if kind in ("blocker", "question"):
-            answerable_ids.add(str(entry.get("id") or ""))
+            answerable_ids.add(str(entry_id or ""))
     return False
 
 

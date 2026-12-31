@@ -225,6 +225,64 @@ def _validate_event(item: Any) -> str | None:
         if not isinstance(count, int) or isinstance(count, bool) or count < 1:
             return "commit has invalid 'count'"
         return None
+    if op == "restore_snapshot":
+        if not _is_nonempty_str(item.get("id")):
+            return "restore_snapshot missing 'id'"
+        snapshot = item.get("snapshot")
+        if not isinstance(snapshot, dict):
+            return "restore_snapshot missing 'snapshot' object"
+        if snapshot.get("status") not in STATUSES:
+            return f"restore_snapshot has invalid status {snapshot.get('status')!r}"
+        if "lane" in snapshot and snapshot["lane"] is not None and not _is_nonempty_str(snapshot["lane"]):
+            return f"restore_snapshot has invalid lane {snapshot['lane']!r}"
+        if "position" in snapshot and snapshot["position"] is not None:
+            pos = snapshot["position"]
+            if isinstance(pos, bool) or not isinstance(pos, int) or pos < 1:
+                return f"restore_snapshot has invalid position {pos!r}"
+        if "origins" in snapshot and not _is_str_list(snapshot["origins"]):
+            return "restore_snapshot has invalid 'origins'"
+        if (
+            "superseded_by" in snapshot
+            and snapshot["superseded_by"] is not None
+            and not _is_nonempty_str(snapshot["superseded_by"])
+        ):
+            return f"restore_snapshot has invalid superseded_by {snapshot['superseded_by']!r}"
+        if (
+            "superseded_reason" in snapshot
+            and snapshot["superseded_reason"] is not None
+            and not isinstance(snapshot["superseded_reason"], str)
+        ):
+            return "restore_snapshot has invalid 'superseded_reason'"
+        if (
+            "queue_state" in snapshot
+            and snapshot["queue_state"] is not None
+            and snapshot["queue_state"] not in QUEUE_STATES
+        ):
+            return f"restore_snapshot has invalid queue_state {snapshot['queue_state']!r}"
+        if (
+            "queue_state_reason" in snapshot
+            and snapshot["queue_state_reason"] is not None
+            and not isinstance(snapshot["queue_state_reason"], str)
+        ):
+            return "restore_snapshot has invalid 'queue_state_reason'"
+        if "proof" in snapshot and snapshot["proof"] is not None and not isinstance(snapshot["proof"], dict):
+            return "restore_snapshot has invalid 'proof'"
+        if "done_at" in snapshot and snapshot["done_at"] is not None and not isinstance(snapshot["done_at"], str):
+            return "restore_snapshot has invalid 'done_at'"
+        if (
+            "reopen_reason" in snapshot
+            and snapshot["reopen_reason"] is not None
+            and not isinstance(snapshot["reopen_reason"], str)
+        ):
+            return "restore_snapshot has invalid 'reopen_reason'"
+        expected_rev = item.get("expected_revision")
+        if isinstance(expected_rev, bool) or not isinstance(expected_rev, int) or expected_rev < 1:
+            return "restore_snapshot has invalid 'expected_revision'"
+        if not _is_nonempty_str(item.get("reason")):
+            return "restore_snapshot missing 'reason'"
+        if not _is_nonempty_str(item.get("actor")):
+            return "restore_snapshot missing 'actor'"
+        return None
     return f"unknown op {op!r}"
 
 
@@ -292,6 +350,7 @@ def read_events(control: Path) -> tuple[list[dict[str, Any]], list[str]]:
 def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
     """Pure state derivation from an ordered list of commitment events."""
     requirements: dict[str, dict[str, Any]] = {}
+    revisions: dict[str, int] = {}
     lanes: dict[str, list[str]] = {}
     intakes: dict[str, dict[str, Any]] = {}
     reviews: list[dict[str, Any]] = []
@@ -335,11 +394,13 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 "superseded_by": None,
                 "superseded_reason": None,
                 "reopen_reason": None,
+                "revision": 1,
             }
             for prov_key in ("group", "migration_batch", "mapping_digest", "evidence_hint", "claimed_done"):
                 if ev.get(prov_key) is not None:
                     req[prov_key] = copy.deepcopy(ev[prov_key])
             requirements[req_id] = req
+            revisions[req_id] = 1
             if kind == "task" and lane_key is not None:
                 lane_list = lanes.setdefault(lane_key, [])
                 after = ev.get("after")
@@ -349,25 +410,34 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                     lane_list.append(req_id)
 
         elif op == "done":
-            req = requirements.get(ev.get("id", ""))
+            req_id = ev.get("id", "")
+            req = requirements.get(req_id)
             if req and req["kind"] == "task" and req["status"] in ("open", "unverified"):
                 req["status"] = "done"
                 req["proof"] = dict(ev.get("proof") or {})
                 req["done_at"] = ev.get("ts")
                 req["touched_at"] = ev.get("ts", req["touched_at"])
+                revisions[req_id] = revisions.get(req_id, 0) + 1
+                req["revision"] = revisions[req_id]
 
         elif op == "reopen":
-            req = requirements.get(ev.get("id", ""))
+            req_id = ev.get("id", "")
+            req = requirements.get(req_id)
             if req and req["kind"] == "task" and req["status"] in ("done", "unverified"):
                 req["status"] = "open"
                 req["reopen_reason"] = ev.get("reason", "")
                 req["touched_at"] = ev.get("ts", req["touched_at"])
+                revisions[req_id] = revisions.get(req_id, 0) + 1
+                req["revision"] = revisions[req_id]
 
         elif op == "unverify":
-            req = requirements.get(ev.get("id", ""))
+            req_id = ev.get("id", "")
+            req = requirements.get(req_id)
             if req and req["kind"] == "task" and req["status"] == "done":
                 req["status"] = "unverified"
                 req["touched_at"] = ev.get("ts", req["touched_at"])
+                revisions[req_id] = revisions.get(req_id, 0) + 1
+                req["revision"] = revisions[req_id]
 
         elif op == "supersede":
             new_id = ev.get("new_id")
@@ -380,6 +450,8 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 old["superseded_by"] = new_id
                 old["superseded_reason"] = reason
                 old["touched_at"] = ev.get("ts", old["touched_at"])
+                revisions[old_id] = revisions.get(old_id, 0) + 1
+                old["revision"] = revisions[old_id]
                 if old["kind"] == "task":
                     lane_list = lanes.get(old.get("lane") or "")
                     if lane_list and old_id in lane_list:
@@ -408,19 +480,76 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                     lane_list.append(req_id)
                 if ev.get("reason"):
                     moves.append({"id": req_id, "ts": ev.get("ts", ""), "reason": ev["reason"]})
+                revisions[req_id] = revisions.get(req_id, 0) + 1
+                req["revision"] = revisions[req_id]
 
         elif op == "queue_state":
-            req = requirements.get(ev.get("id", ""))
+            req_id = ev.get("id", "")
+            req = requirements.get(req_id)
             if req and req["kind"] == "task" and req["status"] != "superseded":
                 req["queue_state"] = ev["queue_state"]
                 req["queue_state_reason"] = str(ev.get("reason") or "").strip()
                 req["touched_at"] = ev.get("ts", req["touched_at"])
+                revisions[req_id] = revisions.get(req_id, 0) + 1
+                req["revision"] = revisions[req_id]
 
         elif op == "link_origin":
-            req = requirements.get(ev.get("id", ""))
+            req_id = ev.get("id", "")
+            req = requirements.get(req_id)
             origin = ev.get("origin")
             if req and origin and origin not in req["origins"]:
                 req["origins"].append(origin)
+                revisions[req_id] = revisions.get(req_id, 0) + 1
+                req["revision"] = revisions[req_id]
+
+        elif op == "restore_snapshot":
+            req_id = ev["id"]
+            req = requirements.get(req_id)
+            current_rev = revisions.get(req_id, 0)
+            if not req or current_rev != ev["expected_revision"]:
+                continue
+            snap = ev["snapshot"]
+            req["status"] = snap["status"]
+            if "origins" in snap:
+                req["origins"] = list(snap["origins"])
+            if "superseded_by" in snap:
+                req["superseded_by"] = snap["superseded_by"]
+            else:
+                req["superseded_by"] = None
+            if "superseded_reason" in snap:
+                req["superseded_reason"] = snap["superseded_reason"]
+            elif snap["status"] != "superseded":
+                req["superseded_reason"] = None
+            if "proof" in snap:
+                req["proof"] = copy.deepcopy(snap["proof"])
+            if "done_at" in snap:
+                req["done_at"] = snap["done_at"]
+            if "reopen_reason" in snap:
+                req["reopen_reason"] = snap["reopen_reason"]
+            req["touched_at"] = ev.get("ts", req["touched_at"])
+            if req["kind"] == "task":
+                if "queue_state" in snap:
+                    req["queue_state"] = snap["queue_state"]
+                if "queue_state_reason" in snap:
+                    req["queue_state_reason"] = snap["queue_state_reason"] or ""
+                old_lane = req.get("lane")
+                if old_lane and old_lane in lanes and req_id in lanes[old_lane]:
+                    lanes[old_lane].remove(req_id)
+                if snap["status"] == "superseded":
+                    if "lane" in snap:
+                        req["lane"] = snap["lane"]
+                    req["position"] = None
+                else:
+                    target_lane = snap.get("lane") if snap.get("lane") is not None else (old_lane or DEFAULT_LANE)
+                    req["lane"] = target_lane
+                    lane_list = lanes.setdefault(target_lane, [])
+                    pos = snap.get("position")
+                    if isinstance(pos, int) and pos >= 1:
+                        lane_list.insert(min(pos - 1, len(lane_list)), req_id)
+                    else:
+                        lane_list.append(req_id)
+            revisions[req_id] = current_rev + 1
+            req["revision"] = revisions[req_id]
 
         elif op == "intake":
             did = ev.get("directive_id", "")
@@ -464,6 +593,7 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
 
     return {
         "requirements": requirements,
+        "revisions": revisions,
         "lanes": lanes,
         "intakes": intakes,
         "reviews": reviews,
@@ -1868,6 +1998,96 @@ def set_queue_state(
     return events[0], warnings
 
 
+def restore_requirements(
+    control_dir: Path,
+    snapshots: list[dict[str, Any]],
+    *,
+    expected_revisions: dict[str, int],
+    reason: str,
+    actor: str,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Restore prior requirement state only when every target revision still matches `expected_revisions`."""
+    clean_reason = _reject_secret((reason or "").strip(), "restore reason")
+    if not clean_reason:
+        raise ValueError("restore_requirements requires a non-empty reason")
+    clean_actor = _reject_secret((actor or "").strip(), "restore actor")
+    if not clean_actor:
+        raise ValueError("restore_requirements requires a non-empty actor")
+    if not isinstance(snapshots, list) or not snapshots:
+        raise ValueError("restore_requirements requires at least one snapshot")
+    if not isinstance(expected_revisions, dict):
+        raise TypeError("expected_revisions must be a dict mapping requirement id to revision")
+
+    seen_ids: set[str] = set()
+    normalized: list[tuple[str, dict[str, Any]]] = []
+    for raw_snap in snapshots:
+        if not isinstance(raw_snap, dict) or not _is_nonempty_str(raw_snap.get("id")):
+            raise ValueError("each snapshot must be a dict with a non-empty 'id'")
+        req_id = raw_snap["id"]
+        if req_id in seen_ids:
+            raise ValueError(f"duplicate snapshot for requirement {req_id!r}")
+        seen_ids.add(req_id)
+        snap_out: dict[str, Any] = {
+            "status": raw_snap.get("status"),
+            "lane": raw_snap.get("lane"),
+            "position": raw_snap.get("position"),
+            "origins": list(raw_snap.get("origins") or []),
+            "superseded_by": raw_snap.get("superseded_by"),
+        }
+        for origin in snap_out["origins"]:
+            _reject_secret(str(origin), "origin")
+        for opt_key in ("superseded_reason", "queue_state", "queue_state_reason", "proof", "done_at", "reopen_reason"):
+            if opt_key in raw_snap:
+                snap_out[opt_key] = copy.deepcopy(raw_snap[opt_key])
+        normalized.append((req_id, snap_out))
+
+    normalized.sort(key=lambda pair: (
+        str(pair[1].get("lane") or ""),
+        pair[1].get("position") is None,
+        pair[1].get("position") if isinstance(pair[1].get("position"), int) else 0,
+    ))
+    ts = iso(now or now_utc())
+
+    def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
+        reqs = state["requirements"]
+        revs = state["revisions"]
+        events: list[dict[str, Any]] = []
+        for req_id, snap_out in normalized:
+            req = reqs.get(req_id)
+            if not req:
+                raise ValueError(f"unknown requirement {req_id!r}")
+            if req_id not in expected_revisions:
+                raise ValueError(f"missing expected revision for {req_id!r}")
+            expected_rev = expected_revisions[req_id]
+            if isinstance(expected_rev, bool) or not isinstance(expected_rev, int) or expected_rev < 1:
+                raise ValueError(f"invalid expected revision for {req_id!r}: {expected_rev!r}")
+            current_rev = revs.get(req_id, 0)
+            if current_rev != expected_rev:
+                raise ValueError(
+                    f"concurrent modification conflict for {req_id!r}: "
+                    f"expected revision {expected_rev}, current revision {current_rev}"
+                )
+            if req["kind"] == "rule" and snap_out["status"] not in ("open", "superseded"):
+                raise ValueError(f"rule {req_id!r} cannot be restored to status {snap_out['status']!r}")
+            ev: dict[str, Any] = {
+                "schema": SCHEMA,
+                "op": "restore_snapshot",
+                "id": req_id,
+                "snapshot": snap_out,
+                "expected_revision": expected_rev,
+                "reason": clean_reason,
+                "actor": clean_actor,
+                "ts": ts,
+            }
+            if err := _validate_event(ev):
+                raise ValueError(f"invalid restore_snapshot event for {req_id!r}: {err}")
+            events.append(ev)
+        return events
+
+    return _locked_mutate(control_dir, _op)
+
+
 def partial_done(
     control: Path,
     req_id: str,
@@ -1899,23 +2119,17 @@ def partial_done(
         raise ValueError(f"requirement {req_id!r} is a rule; rules never become partially done")
     if req_snapshot["status"] not in ("open", "unverified"):
         raise ValueError(f"requirement {req_id!r} has status {req_snapshot['status']!r}, cannot partial-done")
-    if maintainer_reason is not None and pr is None:
-        proof: dict[str, Any] = {
-            "kind": "maintainer_chat_confirmed",
-            "reason": maintainer_reason.strip() or "Conferma parziale da chat",
-        }
-    else:
-        proof = _validate_done_proof(
-            repo_root,
-            req_snapshot,
-            pr=pr,
-            test_ref=test_ref,
-            guard=guard,
-            ui_evidence=ui_evidence,
-            ai_evidence=ai_evidence,
-            ui=ui,
-            gh=gh,
-        )
+    proof = _validate_done_proof(
+        repo_root,
+        req_snapshot,
+        pr=pr,
+        test_ref=test_ref,
+        guard=guard,
+        ui_evidence=ui_evidence,
+        ai_evidence=ai_evidence,
+        ui=ui,
+        gh=gh,
+    )
     ts = iso(now or now_utc())
 
     def _op(state: dict[str, Any]) -> list[dict[str, Any]]:

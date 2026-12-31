@@ -20,6 +20,7 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -30,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA = "devctx.v1"
-KINDS = ("directive", "decision", "finding", "proof", "attempt", "blocker", "question", "claim", "note")
+KINDS = ("directive", "directive_retraction", "decision", "finding", "proof", "attempt", "blocker", "question", "claim", "note")
 ALL_PRS = "100000"  # gh needs a number; this one is above any repository
 PARTS_DIR = "recovery"  # under the control root: the complete files a packet names
 PACKET_END = "END OF PACKET:"  # last line of the packet: a reader that does not see it has not read everything
@@ -250,7 +251,7 @@ def dirty_digest(env: Env, tree: Path, paths: list[str]) -> str | None:
 def make_entry(env: Env, kind: str, text: str, *, status: str | None = None, refs: dict[str, Any] | None = None,
                supersedes: list[str] | None = None, conflicts: list[str] | None = None,
                claim: dict[str, Any] | None = None, directive: dict[str, Any] | None = None,
-               author: str | None = None) -> dict[str, Any]:
+               meta: dict[str, Any] | None = None, author: str | None = None) -> dict[str, Any]:
     if kind not in KINDS:
         raise ValueError(f"unknown kind {kind!r}; expected one of {', '.join(KINDS)}")
     text = text.strip()
@@ -258,8 +259,13 @@ def make_entry(env: Env, kind: str, text: str, *, status: str | None = None, ref
         raise ValueError("text must not be empty")
     if hit := find_secret(text):
         raise ValueError(f"text matches a credential/secret pattern ({hit}); refusing to record it")
-    if status not in (None, "accepted", "proposed"):
-        raise ValueError("status must be accepted or proposed")
+    allowed_statuses = (None, "retracted") if kind == "directive_retraction" else (None, "accepted", "proposed")
+    if status not in allowed_statuses:
+        raise ValueError(
+            "status must be retracted for directive_retraction"
+            if kind == "directive_retraction"
+            else "status must be accepted or proposed"
+        )
     known = {item["id"] for item in read_ledger(env)}
     for ref in (supersedes or []) + (conflicts or []):
         if ref not in known:
@@ -284,7 +290,25 @@ def make_entry(env: Env, kind: str, text: str, *, status: str | None = None, ref
         "author": author or detect_author(), "refs": clean_refs,
         "supersedes": supersedes or [], "conflicts": conflicts or [],
         **({"claim": claim} if claim else {}), **({"directive": directive} if directive else {}),
+        **({"meta": meta} if meta is not None else {}),
     }
+
+
+def retracted_directive_ids(entries: list[dict[str, Any]]) -> set[str]:
+    """IDs of directives retracted by an additive `directive_retraction` ledger entry."""
+    retracted: set[str] = set()
+    for item in entries:
+        if item.get("kind") == "directive" and item.get("status") == "retracted":
+            if isinstance(did := item.get("id"), str):
+                retracted.add(did)
+        elif item.get("kind") == "directive_retraction":
+            for ref in item.get("supersedes") or []:
+                if isinstance(ref, str) and ref:
+                    retracted.add(ref)
+            meta = item.get("meta")
+            if isinstance(meta, dict) and isinstance(ref := meta.get("retracted_directive_id"), str) and ref:
+                retracted.add(ref)
+    return retracted
 
 
 def open_question_ids(entries: list[dict[str, Any]]) -> list[str]:
@@ -296,34 +320,108 @@ def open_question_ids(entries: list[dict[str, Any]]) -> list[str]:
                         for item in entries[pos + 1:])]
 
 
+def _matching_directive_file(directives_dir: Path, suffix: str, raw: bytes, digest: str) -> Path | None:
+    """Return an existing file ending with `suffix` only if its full SHA-256 and bytes equal `raw`."""
+    for candidate in sorted(directives_dir.iterdir()):
+        if not candidate.name.endswith(suffix) or not candidate.is_file():
+            continue
+        try:
+            existing_bytes = candidate.read_bytes()
+        except OSError:
+            continue
+        if hashlib.sha256(existing_bytes).hexdigest() == digest and existing_bytes == raw:
+            return candidate
+    return None
+
+
 def record_directive(env: Env, content: str, *, source: str | None, supersedes: list[str] | None,
-                     author: str | None = None, answers: list[str] | None = None) -> dict[str, Any]:
+                     author: str | None = None, answers: list[str] | None = None,
+                     idempotency_key: str | None = None) -> dict[str, Any]:
     """Record a directive verbatim. `answers` names open questions it settles: they are closed by superseding."""
-    if answers:
-        still_open = set(open_question_ids(read_ledger(env)))
-        if stray := [qid for qid in answers if qid not in still_open]:
-            raise ValueError(f"not an open question: {', '.join(stray)}")
-        supersedes = list(dict.fromkeys([*(supersedes or []), *answers]))
     raw = content.encode("utf-8")
     if not raw.strip():
         raise ValueError("directive must not be empty")
     if hit := find_secret(content):
         raise ValueError(f"directive matches a credential/secret pattern ({hit}); refusing to record it")
     digest = hashlib.sha256(raw).hexdigest()
+    ledger = read_ledger(env)
+    if idempotency_key is not None:
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+            raise ValueError("idempotency_key must be a non-empty string")
+        retracted = retracted_directive_ids(ledger)
+        for existing in ledger:
+            if existing.get("kind") != "directive" or existing.get("id") in retracted:
+                continue
+            d_info = existing.get("directive")
+            if isinstance(d_info, dict) and d_info.get("idempotency_key") == idempotency_key:
+                if d_info.get("sha256") == digest:
+                    return existing
+                raise ValueError(
+                    f"idempotency_key {idempotency_key!r} conflicts with existing directive {existing.get('id')}: "
+                    "different sha256"
+                )
+    if answers:
+        still_open = set(open_question_ids(ledger))
+        if stray := [qid for qid in answers if qid not in still_open]:
+            raise ValueError(f"not an open question: {', '.join(stray)}")
+        supersedes = list(dict.fromkeys([*(supersedes or []), *answers]))
     title = " / ".join([line.strip() for line in content.splitlines() if line.strip()][:2])
     env.directives.mkdir(parents=True, exist_ok=True)
-    path = env.directives / f"{env.now.strftime('%Y%m%dT%H%M%S')}-{digest[:12]}.md"
-    if not any(p.name.endswith(f"-{digest[:12]}.md") for p in env.directives.iterdir()):
+    short_suffix = f"-{digest[:12]}.md"
+    full_suffix = f"-{digest}.md"
+    existing_short = [p for p in env.directives.iterdir() if p.name.endswith(short_suffix)]
+    matched = _matching_directive_file(env.directives, short_suffix, raw, digest)
+    if matched is not None:
+        path = matched
+    elif existing_short:
+        # Prefix collision on digest[:12]: reuse an exact full-digest file if present, else write with full SHA-256.
+        matched_full = _matching_directive_file(env.directives, full_suffix, raw, digest)
+        if matched_full is not None:
+            path = matched_full
+        else:
+            path = env.directives / f"{env.now.strftime('%Y%m%dT%H%M%S')}{full_suffix}"
+            path.write_bytes(raw)
+            path.chmod(0o600)
+    else:
+        path = env.directives / f"{env.now.strftime('%Y%m%dT%H%M%S')}{short_suffix}"
         path.write_bytes(raw)
         path.chmod(0o600)
-    else:
-        path = next(p for p in env.directives.iterdir() if p.name.endswith(f"-{digest[:12]}.md"))
+    directive_meta: dict[str, Any] = {"path": str(path), "sha256": digest, "bytes": len(raw), "source": source}
+    if idempotency_key is not None:
+        directive_meta["idempotency_key"] = idempotency_key
     entry = make_entry(env, "directive", title or "(untitled directive)", status="accepted",
-                       supersedes=supersedes, author=author,
-                       directive={"path": str(path), "sha256": digest, "bytes": len(raw), "source": source})
+                       supersedes=supersedes, author=author, directive=directive_meta)
     recorded = append_entry(env, entry)
     _load_commitments().write_rules_copies(env.control)
     return recorded
+
+
+def retract_directive(env: Env, directive_id: str, *, reason: str, author: str | None = None,
+                      exposed_to_running_turn: bool = False) -> dict[str, Any]:
+    """Append a `directive_retraction` ledger entry while preserving append-only history."""
+    clean_reason = (reason or "").strip()
+    if not clean_reason:
+        raise ValueError("retraction reason must not be empty")
+    if hit := find_secret(clean_reason):
+        raise ValueError(f"retraction reason matches a credential/secret pattern ({hit}); refusing to record it")
+    ledger = read_ledger(env)
+    target = next((item for item in ledger if item.get("id") == directive_id), None)
+    if target is None or target.get("kind") != "directive":
+        raise ValueError(f"directive {directive_id!r} not found in ledger")
+    entry = make_entry(
+        env,
+        "directive_retraction",
+        f"Retracted directive {directive_id}: {clean_reason}",
+        status="retracted",
+        supersedes=[directive_id],
+        author=author,
+        meta={
+            "retracted_directive_id": directive_id,
+            "reason": clean_reason,
+            "exposed_to_running_turn": bool(exposed_to_running_turn),
+        },
+    )
+    return append_entry(env, entry)
 
 
 # ---------------------------------------------------------------------------
@@ -644,19 +742,89 @@ def maintainer_prompt_text(raw_text: str) -> str | None:
     return text.strip()
 
 
-def directive_provenance(entry: dict[str, Any], relay_texts: list[tuple[str, str]]) -> str:
-    """A directive is maintainer-verified only when Relay's verbatim prompt store contains it."""
-    path = Path(entry["directive"]["path"])
+_ADVISORY_SPLIT_RE = re.compile(
+    rb"\r?\n\r?\n---\r?\n(?:##\s*assistant_advisory\b|assistant_advisory\b|Read by )"
+    rb"|\r?\n---\r?\n(?:##\s*assistant_advisory\b|assistant_advisory\b|Read by )"
+)
+_VERBATIM_HEADER_RE = re.compile(rb"^##\s*maintainer_verbatim\r?\n")
+
+
+def _extract_maintainer_verbatim_bytes(raw_bytes: bytes) -> bytes:
+    """Extract the `maintainer_verbatim` section bytes, or return `raw_bytes` when no advisory split is present."""
+    match = _ADVISORY_SPLIT_RE.search(raw_bytes)
+    verbatim = raw_bytes[:match.start()] if match else raw_bytes
+    header = _VERBATIM_HEADER_RE.match(verbatim)
+    if header:
+        verbatim = verbatim[header.end():]
+    return verbatim
+
+
+def _verify_local_chat_provenance(
+    info: dict[str, Any],
+    raw_bytes: bytes,
+    data_root: Path | str | None,
+) -> str:
+    """Verify a `local-chat` directive against `<data_root>/jarvisos.db` opened read-only."""
+    interaction_id = info.get("interaction_id")
+    if not isinstance(interaction_id, str) or not interaction_id.strip():
+        return "unverified (local-chat missing interaction_id)"
+    if data_root is None or not str(data_root).strip():
+        return "unverified (local-chat data_root missing)"
+    db_path = Path(data_root) / "jarvisos.db"
+    if not db_path.is_file():
+        return "unverified (local-chat database missing)"
+    try:
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+            row = conn.execute(
+                "SELECT origin_kind, verbatim_sha256, prompt FROM ai_thread_interactions WHERE id = ?",
+                (interaction_id,),
+            ).fetchone()
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        return f"unverified (local-chat database unreadable: {type(exc).__name__})"
+    if row is None:
+        return f"unverified (local-chat interaction {interaction_id} not found)"
+    origin_kind, verbatim_sha256, prompt = row
+    if origin_kind != "direct_human_composer":
+        return f"unverified (local-chat origin_kind={origin_kind!r})"
+    expected_sha256 = info.get("sha256")
+    if not isinstance(verbatim_sha256, str) or verbatim_sha256 != expected_sha256:
+        return "unverified (local-chat verbatim_sha256 mismatch)"
+    if not isinstance(prompt, str):
+        return "unverified (local-chat prompt missing)"
+    verbatim_bytes = _extract_maintainer_verbatim_bytes(raw_bytes)
+    if prompt.encode("utf-8") != verbatim_bytes:
+        return "unverified (local-chat verbatim text mismatch)"
+    return f"local-chat-verified ({interaction_id})"
+
+
+def directive_provenance(
+    entry: dict[str, Any],
+    relay_texts: list[tuple[str, str]],
+    *,
+    data_root: Path | str | None = None,
+) -> str:
+    """Verify a directive against Relay's verbatim prompt store or local-chat's read-only SQLite anchor."""
+    info = entry.get("directive")
+    if not isinstance(info, dict) or not info.get("path"):
+        return "directive file missing"
+    path = Path(info["path"])
     if not path.exists():
         return "directive file missing"
-    body = path.read_text(encoding="utf-8", errors="replace").strip()
-    if hashlib.sha256(path.read_bytes()).hexdigest() != entry["directive"]["sha256"]:
+    try:
+        raw_bytes = path.read_bytes()
+    except OSError:
+        return "directive file missing"
+    if hashlib.sha256(raw_bytes).hexdigest() != info.get("sha256"):
         return "directive file modified after recording"
+    if info.get("source") == "local-chat":
+        return _verify_local_chat_provenance(info, raw_bytes, data_root)
+    body = raw_bytes.decode("utf-8", errors="replace").strip()
     for name, raw_text in relay_texts:
         cleaned = maintainer_prompt_text(raw_text)
         if cleaned is not None and body and body in cleaned:
             return f"relay-verified ({name})"
-    return f"unverified source (recorded by {entry['author']}; source {entry['directive'].get('source') or 'unstated'})"
+    return f"unverified source (recorded by {entry.get('author', 'unknown')}; source {info.get('source') or 'unstated'})"
 
 
 # ---------------------------------------------------------------------------
@@ -805,7 +973,9 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
             if relay_texts is None:
                 relay_texts = [(str(p), p.read_text(encoding="utf-8", errors="replace"))
                                for p in env.relay_sessions.glob("*/turns/*/prompt.md")] if env.relay_sessions else []
-            item["provenance"] = directive_provenance(item, relay_texts)
+            item["provenance"] = directive_provenance(
+                item, relay_texts, data_root=os.environ.get("JARVISOS_DATA_ROOT") or None
+            )
     active_ids = {item["id"] for item in active}
     conflicts = [(item["id"], ref) for item in active for ref in item.get("conflicts", []) if ref in active_ids]
     last_ledger_ts = parse_ts(ledger[-1]["ts"]) if ledger else None
@@ -1257,7 +1427,7 @@ def main(argv: list[str] | None = None) -> int:
     rec.add_argument("--json", action="store_true")
     rec.add_argument("--no-fetch", action="store_true", help="do not git fetch (packet marks authority unverified)")
     note = sub.add_parser("note", help="append a typed ledger entry")
-    note.add_argument("kind", choices=[k for k in KINDS if k != "directive"])
+    note.add_argument("kind", choices=[k for k in KINDS if k not in ("directive", "directive_retraction")])
     note.add_argument("text")
     note.add_argument("--status", choices=("accepted", "proposed"))
     note.add_argument("--pr", type=int)
