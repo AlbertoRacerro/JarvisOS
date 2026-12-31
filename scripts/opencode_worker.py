@@ -653,14 +653,26 @@ def execute_smoke(args: argparse.Namespace) -> int:
     return 0
 
 
+def next_pacific_midnight(now: datetime) -> datetime:
+    """The next midnight in America/Los_Angeles (DST aware), where Google's free-tier daily quotas reset."""
+    from zoneinfo import ZoneInfo
+    pacific = ZoneInfo("America/Los_Angeles")
+    local = now.astimezone(pacific)
+    following = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return following.astimezone(UTC)
+
+
 def _mark_exhausted(pool: str, reset_seconds: float | None, per_day: int | None = None) -> None:
     """Take a spent pool out of routing until its reset (or until a later proof answers when no reset is given)."""
     try:
         sys.path.insert(0, str(repo_root() / "scripts"))
         import worker_routing as routing
-        until = None if reset_seconds is None else datetime.now(UTC) + timedelta(seconds=float(reset_seconds))
-        names = [pool]
         mine = next((e for e in load_pools() if e.get("name") == pool), {})
+        if reset_seconds is None and mine.get("free_list") == "gemini_free":
+            until = next_pacific_midnight(datetime.now(UTC))  # Google's daily quota resets then; nothing else would clear it
+        else:
+            until = None if reset_seconds is None else datetime.now(UTC) + timedelta(seconds=float(reset_seconds))
+        names = [pool]
         if mine.get("free_list") == ZEN:
             # Measured 2026-12-30: after DeepSeek was refused ("Free usage limit reached"), Muse was refused on its first
             # request minutes later: Zen's free allowance is shared by every free model, not kept per model.
@@ -834,6 +846,9 @@ def execute_run(args: argparse.Namespace,
     return path, result
 
 
+REVIEW_IDLE_SECONDS = 120.0  # a dead socket is dropped after this long without a byte; a slow answer is not cut
+
+
 def execute_review(args: argparse.Namespace, post: Callable[..., tuple[int, Any]] | None = None) -> tuple[Path, dict[str, Any]]:
     """One request, no tools: the task file (the whole diff and files inline) goes to the model as the prompt and its
     answer is saved as evidence. Made for allowances counted in requests (Gemini free: 20 a day), where an agentic job
@@ -861,7 +876,7 @@ def execute_review(args: argparse.Namespace, post: Callable[..., tuple[int, Any]
             request = urllib.request.Request(f"{base_url.rstrip('/')}/chat/completions", data=json.dumps(payload).encode("utf-8"),
                                              headers=headers, method="POST")
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(request, timeout=args.timeout or None) as response:  # no total limit; idle only
+            with opener.open(request, timeout=args.timeout or REVIEW_IDLE_SECONDS) as response:  # socket idle time, not total
                 code, body = response.status, json.loads(response.read().decode("utf-8"))
         answer = ((body.get("choices") or [{}])[0].get("message") or {}).get("content") if isinstance(body, dict) else None
         if code == 200 and isinstance(answer, str) and answer.strip():

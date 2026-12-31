@@ -256,3 +256,33 @@ def test_zen_refusal_is_spent_with_no_reset_and_spends_every_zen_pool(
     assert worker.classify_429(json.dumps({"error": {"type": "provider.quota", "message": ZEN_429}}), "") == ("spent", None)
     worker._mark_exhausted("d", None)
     assert wr.bridge_info("temp-d")["state"] == "exhausted" and wr.bridge_info("temp-m2")["state"] == "exhausted"
+
+
+def test_a_day_allowance_pool_spent_without_a_reset_comes_back_at_the_next_pacific_midnight(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("TEMP_POOLS_FILE", str(_pools_file(tmp_path, "gemini_free")))
+    worker = _load_worker()
+    assert worker.next_pacific_midnight(datetime(2026, 12, 30, 22, 0, tzinfo=UTC)) == datetime(2026, 12, 31, 8, 0, tzinfo=UTC)
+    assert worker.next_pacific_midnight(datetime(2026, 7, 1, 3, 0, tzinfo=UTC)) == datetime(2026, 7, 1, 7, 0, tzinfo=UTC)  # PDT
+    worker._mark_exhausted("a", None)
+    info = wr.bridge_info("temp-a", datetime.now(UTC))
+    assert info["state"] == "exhausted" and info.get("until")
+    assert wr.bridge_info("temp-a", datetime.now(UTC) + timedelta(days=2)) is None  # the reset clears it
+
+
+def test_review_without_a_timeout_still_has_an_idle_timeout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("TEMP_POOLS_FILE", str(_pools_file(tmp_path, "gemini_free")))
+    worker = _load_worker()
+    seen: list[Any] = []
+
+    class Opener:
+        def open(self, request: object, timeout: float | None = None) -> object:
+            seen.append(timeout)
+            raise OSError("dead socket")
+
+    monkeypatch.setattr(worker.urllib_request_holder if hasattr(worker, "urllib_request_holder") else __import__("urllib.request").request,
+                        "build_opener", lambda *a, **k: Opener())
+    task = tmp_path / "t.md"
+    task.write_text("x", encoding="utf-8")
+    worker.execute_review(worker.argparse.Namespace(pool="a", task_file=str(task), timeout=None, evidence_dir=str(tmp_path / "ev")))
+    assert seen == [worker.REVIEW_IDLE_SECONDS]
