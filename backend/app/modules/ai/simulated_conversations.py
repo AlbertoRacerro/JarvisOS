@@ -548,7 +548,7 @@ def import_simulated_conversation(payload: SimulatedConversationImport) -> Simul
                     (external_id,),
                 ).fetchone()
 
-            if existing_row is not None:
+            if existing_row is not None and external_id is not None:
                 conversation_id = str(existing_row["id"])
                 existing_turns = connection.execute(
                     """
@@ -608,7 +608,7 @@ def import_simulated_conversation(payload: SimulatedConversationImport) -> Simul
                 ),
             )
 
-            for turn in normalized_turns:
+            for normalized_turn in normalized_turns:
                 turn_id = f"simturn_{uuid4().hex}"
                 connection.execute(
                     """
@@ -621,16 +621,16 @@ def import_simulated_conversation(payload: SimulatedConversationImport) -> Simul
                     (
                         turn_id,
                         conversation_id,
-                        turn.turn_index,
-                        turn.speaker,
-                        turn.content,
-                        turn.elapsed_ms,
-                        turn.input_tokens,
-                        turn.output_tokens,
-                        turn.tokens_per_second,
-                        turn.tools_used_json,
-                        turn.raw_usage_json,
-                        turn.created_at or now,
+                        normalized_turn.turn_index,
+                        normalized_turn.speaker,
+                        normalized_turn.content,
+                        normalized_turn.elapsed_ms,
+                        normalized_turn.input_tokens,
+                        normalized_turn.output_tokens,
+                        normalized_turn.tokens_per_second,
+                        normalized_turn.tools_used_json,
+                        normalized_turn.raw_usage_json,
+                        normalized_turn.created_at or now,
                     ),
                 )
 
