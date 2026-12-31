@@ -14,6 +14,7 @@ from typing import Any
 from app.modules.process_stack import dwsim, mixed, mixed_runtime
 
 DWSIM_TIMEOUT_S = 120.0
+# cap: per-sample tear-solver iteration ceiling; each iteration invokes DWSIM within DWSIM_TIMEOUT_S=120.0
 DWSIM_ITERATION_CAP = 12
 _SOLVED_STREAM_FIELDS = (
     "mass_flow_kg_s", "molar_flow_mol_s", "mass_fractions", "temperature_K",
@@ -273,7 +274,7 @@ def build_sampler(
                 "failed_units": solve_detail.get("failed_units") or [
                     item.get("tag") for item in (result.get("solve") or {}).get("failed_objects", [])] or None,
                 "message": str(solve_detail.get("message") or result.get("error")
-                               or "; ".join(map(str, (result.get("solve") or {}).get("errors", []))) or "")[:500]
+                               or "; ".join(map(str, (result.get("solve") or {}).get("errors", []))) or "")
                 or None,
             }.items() if value is not None}
             return {"status": "downstream_unconverged", "reason": reason,

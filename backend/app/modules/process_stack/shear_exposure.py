@@ -43,10 +43,10 @@ class CfdShearSummaryV1(BaseModel):
 
     schema_version: Literal["cfd_shear_summary_v1"] = "cfd_shear_summary_v1"
     summary_kind: Literal["field_summary", "mrf_impeller", "trajectory_exposure"]
-    component_id: str = Field(min_length=1, max_length=128)
-    run_id: str = Field(min_length=1, max_length=128)
-    geometry_digest: str = Field(min_length=1, max_length=128)
-    solver_id: str = Field(min_length=1, max_length=128)
+    component_id: str = Field(min_length=1)
+    run_id: str = Field(min_length=1)
+    geometry_digest: str = Field(min_length=1)
+    solver_id: str = Field(min_length=1)
     tool_versions: dict[str, str] = Field(default_factory=dict)
     wall_shear_mean_pa: float | None = None
     wall_shear_max_pa: float | None = None
@@ -55,7 +55,7 @@ class CfdShearSummaryV1(BaseModel):
     trajectory_pass_shear_p95_pa: float | None = None
     coverage_verdict: Literal["usable", "usable_with_warnings", "unchecked", "not_usable"]
     unmodeled_effects: list[str] = Field(default_factory=list)
-    summary_digest: str = Field(min_length=1, max_length=128)
+    summary_digest: str = Field(min_length=1)
 
 
 def compute_cfd_summary_digest(payload: dict[str, Any]) -> str:

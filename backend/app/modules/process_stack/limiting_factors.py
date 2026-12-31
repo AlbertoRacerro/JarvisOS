@@ -388,6 +388,7 @@ def analyse_run(
     snapshot_payload: dict[str, Any],
     series: dict[str, np.ndarray],
     *,
+    # cap: chart downsampling target for plot payload; statistics integrate over all t_s samples
     max_points: int = 240,
 ) -> dict[str, Any]:
     """Compute a read-only limiting-factor map for every PhotobioreactorT1 unit in a run."""

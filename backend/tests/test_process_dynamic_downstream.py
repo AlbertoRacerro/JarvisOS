@@ -114,11 +114,17 @@ def test_double_nonconvergence_records_residual_and_timestamp(monkeypatch: pytes
 
 def test_segment_failure_is_not_reported_as_nonconvergence_and_keeps_its_cause(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(dynamic_downstream.mixed_runtime, "_seed", lambda *_args, **_kwargs: None)
+    message = (
+        "head-cause: "
+        + "".join(f"seg{i:03d}-detail-" for i in range(65))
+        + "tail-root-cause"
+    )
+    assert len(message) > 800
 
     def run(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         return {"status": "segment_failed", "mixed_solve": {
             "status": "segment_failed", "reason": "segment_failed", "failed_segment": "mixed-1-0",
-            "failed_units": ["Mixer", "Split"], "message": "x" * 900, "history": []}}
+            "failed_units": ["Mixer", "Split"], "message": message, "history": []}}
 
     sampler = dynamic_downstream.build_sampler(_snapshot(), client_factory=lambda: object(), runner=run)
     assert sampler is not None
@@ -127,7 +133,7 @@ def test_segment_failure_is_not_reported_as_nonconvergence_and_keeps_its_cause(m
     assert result["residual"] is None and result["retry_skipped"] == {"reason": "no_retry_guess"}
     diagnostics = result["diagnostics"]
     assert diagnostics["failed_segment"] == "mixed-1-0" and diagnostics["failed_units"] == ["Mixer", "Split"]
-    assert diagnostics["solve_status"] == "segment_failed" and len(diagnostics["message"]) == 500
+    assert diagnostics["solve_status"] == "segment_failed" and diagnostics["message"] == message
 
 
 def test_successful_sampler_flags_assumed_density() -> None:

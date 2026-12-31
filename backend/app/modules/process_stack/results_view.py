@@ -123,7 +123,7 @@ def run_outcome(run: dict[str, Any], document: dict[str, Any] | None = None) -> 
     if not failing:
         failing = [{"tag": item.get("tag"), "stage": "dwsim_solve",
                     "error": _text(item.get("error")) or "not calculated"}
-                   for item in ((solve or {}).get("failed_objects") or [])[:20] if isinstance(item, dict)]
+                   for item in ((solve or {}).get("failed_objects") or []) if isinstance(item, dict)]
         segment_error = _text(mixed_solve.get("message")) or _mixed_error_text(mixed_solve.get("errors"))
         failing += [{"tag": tag, "stage": mixed_solve.get("failed_segment"), "error": segment_error}
                     for tag in mixed_solve.get("failed_units") or []]
@@ -132,7 +132,7 @@ def run_outcome(run: dict[str, Any], document: dict[str, Any] | None = None) -> 
         if status == "check_failed":
             failing += [{"tag": item.get("object"), "stage": "dwsim_check", "error": _text(item.get("message"))}
                         for item in (run.get("dwsim_check") or {}).get("findings") or []
-                        if item.get("severity") in {"blocker", "error"}][:20]
+                        if item.get("severity") in {"blocker", "error"}]
         if detail.get("step") and not failing:
             failing.append({"tag": None, "stage": detail["step"],
                             "error": _text(detail.get("dwsim_message") or run.get("error"))})

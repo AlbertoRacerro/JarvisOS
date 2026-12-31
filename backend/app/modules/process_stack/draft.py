@@ -1625,11 +1625,10 @@ LAYOUT_OPS = frozenset({
 _PATH_TEXT = re.compile(r"(?<![\w.])(?:[A-Za-z]:\\|/)[^\s'\"]*[/\\][^\s'\"]*")
 
 
-def plain_text(value: Any, limit: int = 300) -> str:
-    """Bounded, path-free plain text of a DWSIM/runtime message for the UI and the agent view."""
+def plain_text(value: Any) -> str:
+    """Path-free plain text of a DWSIM/runtime message for the UI and the agent view."""
     text = value if isinstance(value, str) else json.dumps(value, sort_keys=True, default=str)
-    text = " ".join(_PATH_TEXT.sub("<path>", text).split())
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+    return " ".join(_PATH_TEXT.sub("<path>", text).split())
 
 
 def dwsim_feedback(run: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -1645,12 +1644,12 @@ def dwsim_feedback(run: dict[str, Any] | None) -> dict[str, Any] | None:
         "outcome": {key: outcome.get(key) for key in ("state", "label", "reason", "message", "residual",
                                                       "iterations", "worst_tear", "results_available")},
         "check_findings": [{key: item.get(key) for key in ("severity", "code", "object", "message", "fix")}
-                           for item in (run.get("dwsim_check") or {}).get("findings", [])][:20],
-        "solve_errors": list(dict.fromkeys(plain_text(item) for item in solve.get("errors", [])))[:20],
+                           for item in (run.get("dwsim_check") or {}).get("findings", [])],
+        "solve_errors": list(dict.fromkeys(plain_text(item) for item in solve.get("errors", []))),
         "failed_objects": list({(item.get("tag"), plain_text(item.get("error") or "not calculated")):
                                  {"tag": item.get("tag"),
                                   "error": plain_text(item.get("error") or "not calculated")}
-                                 for item in solve.get("failed_objects", [])}.values())[:20],
+                                 for item in solve.get("failed_objects", [])}.values()),
         "error": plain_text(run["error"]) if run.get("error") else None,
         "error_step": detail.get("step"),
         "dwsim_message": plain_text(detail["dwsim_message"]) if detail.get("dwsim_message") else None,
@@ -1679,7 +1678,7 @@ def result_findings(document: dict[str, Any], solved: dict[str, Any] | None,
                                  "message": f"DWSIM computed zero flow for this product (run on revision "
                                             f"{solved['draft_revision'].split(':', 1)[0]}).", "source": "dwsim_result"})
     if last is not None and last.get("status") == "failed":
-        for item in (last.get("solve") or {}).get("failed_objects", [])[:20]:
+        for item in (last.get("solve") or {}).get("failed_objects", []):
             if str(item.get("code") or "").startswith("KINETICS_"):
                 # A failed attempt has no accepted result, but cannot prevent the operator from retrying
                 # after repairing the draft. Pre-Run blockers come only from validate_document.
@@ -2094,9 +2093,9 @@ def agent_view(workspace_id: str, draft_id: str | None) -> dict[str, Any]:
             "property_package": view["property_package"], "objects": objects, "groups": groups_summary,
             "guidance": ("blockers stop Run; warnings mean DWSIM can run but the result may lack physical "
                          "meaning; dwsim lists what DWSIM itself reported on the last attempt"),
-            "blockers": blockers[:20], "warnings": warnings[:20],
+            "blockers": blockers, "warnings": warnings,
             "blocker_count": len(blockers), "warning_count": len(warnings),
-            "findings": [f"{item['object']}: {item['message']}" for item in deduped_findings][:20],
+            "findings": [f"{item['object']}: {item['message']}" for item in deduped_findings],
             "dwsim": view["dwsim"],
             "results": view["results"],
             "current_results": _key_results(solved_run, view["results"], solved_doc),
@@ -2122,10 +2121,10 @@ def _key_results(run: dict[str, Any] | None, results: dict[str, Any],
     streams = {tag: {key: f"{value['value']} {value['unit']}" for key, value in (result.get("display") or {}).items()}
                | ({"vapor_fraction": round(result["vapor_fraction"], 4)}
                   if isinstance(result.get("vapor_fraction"), (int, float)) else {})
-               for tag, result in sorted((run.get("streams") or {}).items())[:24]}
+               for tag, result in sorted((run.get("streams") or {}).items())}
     units = {tag: {"calculated": result.get("calculated"),
-                   **({"error": plain_text(result["error"], 160)} if result.get("error") else {})}
-             for tag, result in sorted((run.get("units") or {}).items())[:24]}
+                   **({"error": plain_text(result["error"])} if result.get("error") else {})}
+             for tag, result in sorted((run.get("units") or {}).items())}
     balance = run.get("mass_balance") or {}
     payload: dict[str, Any] = {
         "state": results["state"], "run_id": run["run_id"], "draft_revision": run["draft_revision"],

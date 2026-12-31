@@ -202,7 +202,7 @@ def evaluate(unit: dict[str, Any], inlets: dict[str, dict[str, Any]], *, compoun
             stats["runtime_classifications"].append(record.classification)
         if record.classification != "ok":
             raise StudioUnitError(classification_code(record.classification),
-                                  f"{unit['tag']}: runtime {record.classification}: {record.stderr.strip()[:300]}",
+                                  f"{unit['tag']}: runtime {record.classification}: {record.stderr.strip()}",
                                   {"classification": record.classification})
         try:
             checked = check_result(record.result, inlets=streams, outlet_names=list(spec.outlets),

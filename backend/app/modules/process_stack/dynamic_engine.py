@@ -17,11 +17,10 @@ import numpy as np
 from app.modules.bio_models import forms, slab
 from app.modules.process_stack import carbonate, draft, dynamic_state_layout, optics_t2, pbr_unit
 from app.modules.process_stack.dynamic_models import (
-    MAX_CONTROLLERS,
     MAX_DURATION_S,
+    MAX_DWSIM_SAMPLES,
     MAX_EVENTS,
     MAX_OUTPUT_POINTS,
-    MAX_PARTICIPATING_PBRS,
     Controller,
     Scenario,
     Schedule,
@@ -30,7 +29,6 @@ from app.modules.process_stack.dynamic_state_layout import StateLayout
 from app.modules.process_stack.state_triggers import Trigger
 
 EVALUATOR_VERSION = "process_dynamic_t1/2"
-MAX_DWSIM_SAMPLES = 200
 FLOW_BALANCE_RTOL = 1e-9  # relative volumetric conservation residual accepted from the flow solve
 
 
@@ -48,8 +46,8 @@ def _unit_type(item: dict[str, Any]) -> str:
 
 class DynamicError(ValueError):
     def __init__(self, code: str, message: str, detail: dict[str, Any] | None = None) -> None:
-        super().__init__(message[:600])
-        self.code, self.message, self.detail = code, message[:600], detail or {}
+        super().__init__(message)
+        self.code, self.message, self.detail = code, message, detail or {}
 
 
 @dataclass(frozen=True)
@@ -813,8 +811,6 @@ def prepare(workspace_id: str, draft_id: str, scenario_id: str) -> Snapshot:
         scenario_raw = document.get("scenarios", {}).get(scenario_id)
         if not scenario_raw:
             raise DynamicError("SCENARIO_NOT_FOUND", "Dynamic scenario was not found.")
-        if len(scenario_raw.get("controllers", [])) > MAX_CONTROLLERS:
-            raise DynamicError("CONTROLLER_LIMIT", "At most 16 controllers may participate.")
         scenario = Scenario.model_validate(scenario_raw)
         for tag, ua in scenario.thermal_ua.items():
             if not math.isfinite(ua) or ua < 0:
@@ -877,8 +873,6 @@ def prepare(workspace_id: str, draft_id: str, scenario_id: str) -> Snapshot:
                                                int(item["repeat_k"])))
         controllers_raw = document.get("controllers", {})
         controller_ids = scenario_raw.get("controllers", [])
-        if len(controller_ids) > MAX_CONTROLLERS:
-            raise DynamicError("CONTROLLER_LIMIT", "At most 16 controllers may participate.")
         controller_items = []
         known_tags = {item.get("tag"): item for item in document["objects"].values()}
         for controller_id in controller_ids:
@@ -1021,9 +1015,6 @@ def prepare(workspace_id: str, draft_id: str, scenario_id: str) -> Snapshot:
                     "card_qualification": model.get("card", {}).get("qualification_status", "unknown") if model else "shared",
                 }
             )
-        pbr_count = sum(item["unit"]["type"] == "PhotobioreactorT1" for item in units)
-        if pbr_count > MAX_PARTICIPATING_PBRS:
-            raise DynamicError("UNIT_LIMIT", "At most 8 T1 PBRs may participate.")
         # Reject unsupported connected equipment rather than silently dropping its physics.
         selected = {u["unit"]["id"] for u in units}
         objects = document["objects"]
@@ -2177,7 +2168,7 @@ def run(
     except DynamicError as exc:
         return diagnostic("failed", {"code": exc.code, "message": exc.message, "detail": exc.detail})
     except Exception as exc:
-        error = {"code": "DYNAMIC_FAILED", "message": str(exc)[:600], "detail": {}}
+        error = {"code": "DYNAMIC_FAILED", "message": str(exc), "detail": {}}
         return diagnostic("failed", error)
 
 
@@ -2373,6 +2364,7 @@ PERIODIC_RTOL = 0.01
 _EVENT_BALANCE_TEST_PERTURBATION = 0.0  # test hook: added to the post-event biomass inventory before the check
 
 
+# cap: ODE root-finding restart ceiling to prevent infinite event loops
 MAX_SEGMENT_RESTARTS = 10_000
 
 
@@ -2659,7 +2651,9 @@ def _campaign_kpis(event_log: list[dict[str, Any]], units: list[dict[str, Any]],
         if not cycles:
             continue
         regular = [cycle for cycle in cycles if not cycle["startup"]]
+        # cap: trailing K-cycle statistical window for campaign summary
         last = regular[-CAMPAIGN_LAST_K:]
+        # cap: 3-cycle sliding window required by periodicity check below
         pre_x = [cycle["x_mean_before_draw_kg_m3"] for cycle in cycles][-3:]
         changes = [abs(b - a) / a for a, b in zip(pre_x, pre_x[1:], strict=False) if a > 0]
         if len(pre_x) < 3:
