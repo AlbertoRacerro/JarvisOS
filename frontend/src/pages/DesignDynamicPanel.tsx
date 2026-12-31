@@ -15,7 +15,7 @@ function TimeDock({ workspaceId, draft, onUpdated, onValues, setup, axialAsk }: 
   const read = useDynamicRuns(workspaceId, draft.draft_id, draft.revision);
   const [sharedTimeCursor, setSharedTimeCursor] = useState<{ runId: string; timeS: number } | null>(null);
   const moveCursor = useCallback((runId: string, timeS: number) => setSharedTimeCursor({ runId, timeS }), []);
-  const selectCursorRun = useCallback((runId: string) => setSharedTimeCursor((current) => ({ runId, timeS: current?.timeS ?? 0 })), []);
+  const selectCursorRun = useCallback((runId: string) => setSharedTimeCursor((current) => current?.runId === runId ? current : { runId, timeS: 0 }), []);
   const [choice, setChoice] = useState<boolean | null>(axialAsk > 0 || null);
   // The full settings are read only once asked for.
   const [all, setAll] = useState(axialAsk > 0);

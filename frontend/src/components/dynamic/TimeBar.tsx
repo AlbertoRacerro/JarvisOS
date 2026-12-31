@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DraftProjection } from "../../api/processDraft";
 import { failureText, getDynamicManifest, getDynamicSeries } from "./dynamicApi";
 import { contentOf, type DynRun, type Manifest } from "./dynamicLogic";
@@ -54,6 +54,8 @@ export default function TimeBar({ workspaceId, draft, runs, onValues, selectedRu
   const shown = data?.key === key ? data : null;
   const last = shown ? shown.times.length - 1 : 0;
   const at = Math.min(cursor, last);
+  const atRef = useRef(at);
+  atRef.current = at;
   useEffect(() => {
     if (shown && cursorTimeS !== null) setCursor(sampleAt(shown.times, cursorTimeS));
   }, [shown, cursorTimeS]);
@@ -66,14 +68,15 @@ export default function TimeBar({ workspaceId, draft, runs, onValues, selectedRu
   useEffect(() => {
     if (!playing || !last) return;
     const step = Math.max(1, Math.round(last / 240));
-    const timer = window.setInterval(() => setCursor((value) => {
-      const next = value + step >= last ? last : value + step;
+    const timer = window.setInterval(() => {
+      const next = Math.min(last, atRef.current + step);
+      atRef.current = next;
+      setCursor(next);
       if (shown && run) onCursorChange(run.job_id, shown.times[next]!);
       if (next === last) setPlaying(false);
-      return next;
-    }), 50);
+    }, 50);
     return () => window.clearInterval(timer);
-  }, [playing, last, shown, run?.job_id]);
+  }, [playing, last, shown, run?.job_id, onCursorChange]);
   useEffect(() => {
     onValues(shown && quantity ? new Map(tags.map((tag) => [tag, shownText(shown.channels[`${tag}_${quantity.id}`]![at]!, quantity)])) : null);
   }, [shown, at]); // eslint-disable-line react-hooks/exhaustive-deps

@@ -53,6 +53,7 @@ export function ChartPanel({ title, unit, x, lines, range, bounds, onRange, curs
   const onCursorTimeRef = useRef(onCursorTimeS); onCursorTimeRef.current = onCursorTimeS;
   const boundsRef = useRef(bounds); boundsRef.current = bounds;
   const quiet = useRef(false);
+  const quietCursor = useRef(false);
   const [problem, setProblem] = useState("");
   const appearance = useChartAppearance();
   const keyed = useMemo(() => lines.map((line) => line.key).join("|"), [lines]);
@@ -76,8 +77,10 @@ export function ChartPanel({ title, unit, x, lines, range, bounds, onRange, curs
             if (Math.abs(min - current[0]) > 1e-6 || Math.abs(max - current[1]) > 1e-6) onRangeRef.current([min, max]);
           }],
           setCursor: [(chart) => {
+            if (quietCursor.current) return;
             const left = chart.cursor.left;
-            if (typeof left !== "number" || left < 0 || left > chart.width) return;
+            const plotWidth = chart.bbox.width / (window.devicePixelRatio || 1);
+            if (typeof left !== "number" || !Number.isFinite(left) || left < 0 || left > plotWidth) return;
             const timeS = chart.posToVal(left, "x");
             if (Number.isFinite(timeS)) onCursorTimeRef.current?.(timeS);
           }],
@@ -106,7 +109,10 @@ export function ChartPanel({ title, unit, x, lines, range, bounds, onRange, curs
   useEffect(() => {
     const chart = plot.current;
     if (!chart || cursorTimeS === null || !Number.isFinite(cursorTimeS)) return;
-    chart.setCursor({ left: chart.valToPos(cursorTimeS, "x"), top: height / 2 });
+    const left = chart.valToPos(cursorTimeS, "x");
+    if (!Number.isFinite(left)) return;
+    quietCursor.current = true;
+    try { chart.setCursor({ left, top: height / 2 }); } finally { quietCursor.current = false; }
   }, [cursorTimeS, height, x]);
 
   const rows = useMemo(() => tableWindow(x, range), [x, range]);

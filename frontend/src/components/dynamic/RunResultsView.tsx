@@ -165,7 +165,7 @@ const FACTOR_ROWS: readonly { key: "light" | "temperature" | "nitrogen" | "co2" 
 // Spec 401: deterministic read-only limiting-factor map over the dynamic solver's exact growth terms; fetched only on click.
 function LimitingFactorsSection({ workspaceId, draftId, jobId, objects, selectedWarningKey, onWarningJump }: {
   workspaceId: string; draftId: string; jobId: string; objects: readonly DraftObject[]; selectedWarningKey: string | null;
-  onWarningJump(target: WarningJump, key: string): void;
+  onWarningJump?: (target: WarningJump, key: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<LimitingFactorResult | null>(null);
@@ -204,7 +204,7 @@ function LimitingFactorsSection({ workspaceId, draftId, jobId, objects, selected
             Quote diurne: {SHARE_ROWS.map((item) => `${item.label} ${fmtNum((unit.daytime_shares[item.key] ?? 0) * 100)} %`).join(" · ")}
           </p>
           {unit.o2_diagnostic.supersaturated ? <p className="dyn-warning" role="status" data-o2-supersaturated>
-            {warningTarget.equipmentId !== null ? <button type="button" className="dyn-warning-jump" aria-label={`Go to warning for ${unit.tag}: ${warningText}`}
+            {onWarningJump && warningTarget.equipmentId !== null ? <button type="button" className="dyn-warning-jump" aria-label={`Go to warning for ${unit.tag}: ${warningText}`}
               aria-pressed={selectedWarningKey === warningKey} onClick={() => onWarningJump(warningTarget, warningKey)}>{warningText}</button> : warningText}
           </p> : null}
           <div className="dyn-table-scroll"><table aria-label={`Fattori limitanti ${unit.tag}`}>
@@ -353,7 +353,7 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
     {overview && overview.stride > 1 ? <p className="dyn-hint">Mean biomass is computed from the {overview.returned_points} sampled points of {overview.total_points}.</p> : null}
     {limitChecks && limitChecks.checks.length > 0 ? (
       <QuantityLimitsPanel checks={limitChecks.checks} title="Limiti di tolleranza e processo" testId="dynamic-limit-checks"
-        warningTargetFor={(check) => dynamicWarningJump(check, objects)} onWarningJump={jumpTo}
+        warningTargetFor={(check) => dynamicWarningJump(check, objects)} onWarningJump={onWarningJump ? jumpTo : undefined}
         selectedWarningKey={selectedWarningRunId === run.job_id ? selectedWarningKey : null} />
     ) : null}
     {limitChecksError && <p role="alert" data-testid="dynamic-limit-checks-error">Limit checks unavailable: {limitChecksError}</p>}
@@ -393,7 +393,7 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
         <DiscriminatingSection key={`discriminate-${run.job_id}`} workspaceId={workspaceId} draftId={draftId} run={run} units={units} />
         <LimitingFactorsSection key={`limiting-${run.job_id}`} workspaceId={workspaceId} draftId={draftId} jobId={run.job_id} objects={objects}
           selectedWarningKey={selectedWarningRunId === run.job_id ? selectedWarningKey ?? null : null}
-          onWarningJump={(target, key) => jumpTo(target, key)} />
+          onWarningJump={onWarningJump ? (target, key) => jumpTo(target, key) : undefined} />
       </> : null}
     </> : null}
 
