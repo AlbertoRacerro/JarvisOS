@@ -100,7 +100,7 @@ def _has_secret(text: str) -> bool:
     return bool(devctx.find_secret(text))
 
 
-def _object(text: str) -> dict[str, Any] | None:
+def _object(text: str, *, prefer_reply: bool = False) -> dict[str, Any] | None:
     """Extract a JSON object from text, tolerating braces in surrounding prose or multiple JSON blocks."""
     if not isinstance(text, str) or "{" not in text:
         return None
@@ -123,9 +123,10 @@ def _object(text: str) -> dict[str, Any] | None:
             pos = idx + 1
     if not found:
         return None
-    for item in reversed(found):
-        if "reply" in item:
-            return item
+    if prefer_reply:
+        for item in reversed(found):
+            if "reply" in item:
+                return item
     return found[-1]
 
 
@@ -152,11 +153,21 @@ def _load_exclusions(now: datetime) -> dict[str, datetime] | None:
         path = worker_routing.exclusions_file()
     except Exception:  # noqa: BLE001 - unreadable exclusion configuration fails closed
         return None
-    if not os.path.lexists(path):
-        return {}
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            return None
+        return None  # broken symlink (lstat succeeded, open failed) fails closed
+    except (OSError, UnicodeDecodeError):
+        return None
+    try:
+        document = json.loads(raw)
+    except (json.JSONDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(document, dict) or not all(isinstance(k, str) for k in document):
         return None
@@ -380,12 +391,12 @@ def _parse_answer(kind: str, stdout: str) -> tuple[dict[str, Any] | None, bool]:
     if not isinstance(stdout, str) or not stdout.strip():
         return None, False
     if kind == "claude":
-        outer = _object(stdout)
+        outer = _object(stdout, prefer_reply=False)
         if not outer or outer.get("is_error") or not isinstance(outer.get("result"), str):
             return None, False
-        answer = _object(outer["result"])
+        answer = _object(outer["result"], prefer_reply=True)
     elif kind == "agy":
-        outer = _object(stdout)
+        outer = _object(stdout, prefer_reply=False)
         if not outer or outer.get("is_error") or outer.get("error"):
             return None, False
         if outer.get("status") != "SUCCESS":
@@ -393,9 +404,9 @@ def _parse_answer(kind: str, stdout: str) -> tuple[dict[str, Any] | None, bool]:
         text = outer.get("response") if isinstance(outer.get("response"), str) else outer.get("result")
         if not isinstance(text, str):
             return None, False
-        answer = _object(text)
+        answer = _object(text, prefer_reply=True)
     elif kind == "codex":
-        answer = _object(stdout)
+        answer = _object(stdout, prefer_reply=False)
         if not answer or answer.get("is_error") or answer.get("error"):
             return None, False
     else:
