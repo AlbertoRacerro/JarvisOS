@@ -189,6 +189,10 @@ def test_simulated_conversations_crud_idempotent_import_feedback_and_isolation(t
         past_chat_matches = search_past_chats("UNIQUE_SIM_TOKEN_9876", workspace_id=ws_a)
         assert past_chat_matches == []
 
+        # Seed one real ordinary thread so canonical_owner_documents() is non-empty and exercises every assertion.
+        real_thread = client.post("/ai/threads", json={"workspace_id": ws_a, "title": "Ordinary user thread"})
+        assert real_thread.status_code == 200
         owner_docs = list(canonical_owner_documents())
+        assert len(owner_docs) >= 1
         assert all("UNIQUE_SIM_TOKEN_9876" not in doc.text for doc in owner_docs)
-        assert all(doc.source_ref.owner != "simulated_conversations" for doc in owner_docs)
+        assert all(doc.source_ref.authority_owner != "simulated_conversations" for doc in owner_docs)
