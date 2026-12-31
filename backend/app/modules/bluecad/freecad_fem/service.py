@@ -523,6 +523,7 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
         _write_json(run_dir / "run.json", record)
         inspected = execution.run_worker("inspect", run_dir, execution.build_job("inspect", object_name=name, overrides=overrides), limits, runtime)
         record["log"] += str(inspected.pop("_log", ""))
+        record["inspect_usage"] = inspected.pop("_usage", None)
         if not inspected["ok"]:
             raise _worker_error(inspected, run_dir)
         stale = _stale_faces(values, inspected.get("faces", []))
@@ -539,7 +540,7 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
                                   material=material, tools=tools)
         result = execution.run_worker("run", run_dir, job, limits, runtime)
         record["log"] += str(result.pop("_log", ""))
-        result.pop("_usage", None)
+        record["usage"] = result.pop("_usage", None)
         if not result["ok"]:
             raise _worker_error(result, run_dir)
         record["freecad_version"] = result.get("freecad_version")

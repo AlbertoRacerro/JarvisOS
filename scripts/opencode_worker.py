@@ -10,7 +10,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -21,7 +20,6 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA = "opencode-worker.v1"
-KILL_MARGIN = 60  # grace after a timeout the caller chose; there is no default timeout and no ceiling
 KEY_ENV = "TEMP_POOL_API_KEY"
 ZEN = "opencode_zen"
 ZEN_PROVIDER = "opencode"  # OpenCode's built-in Zen provider id
@@ -619,11 +617,11 @@ def execute_smoke(args: argparse.Namespace) -> int:
             _, run_result = execute_run(task_args)
             check = subprocess.run([sys.executable, "-B", task["check"]], cwd=worktree,
                                    env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONPATH": str(worktree)},
-                                   capture_output=True, text=True, timeout=args.timeout, check=False)
+                                   capture_output=True, text=True, check=False)
             outcome = {"task": task["id"], "passed": run_result["status"] == "succeeded" and check.returncode == 0,
                        "run_status": run_result["status"], "check_exit": check.returncode,
                        "throttled": run_result["status"] == "throttled"}
-        except (Refused, OSError, subprocess.TimeoutExpired) as error:
+        except (Refused, OSError) as error:
             outcome = {"task": task["id"], "passed": False, "run_status": "failed",
                        "check_exit": getattr(error, "returncode", None), "throttled": False}
         finally:
@@ -762,7 +760,8 @@ def execute_run(args: argparse.Namespace,
         argv = sandbox + [binary, "run", "--standalone", "--print-logs", "--log-level", "info",
                           "--model", model_ref, "--agent", "jarvis_worker", "--format", "json", task]
         result["model"] = model
-        proc_started = datetime.now(UTC)
+        started_monotonic = time.monotonic()
+        warned = False
         sleep_fn = sleep or time.sleep
         attempt = 0
         last_signature: str | None = None
@@ -778,46 +777,44 @@ def execute_run(args: argparse.Namespace,
                     result.update(status="failed", reason=f"spawn_failed: {error}", exit_code=None)
                     break
                 spawned = True
+                remaining = None if args.timeout is None or warned else args.timeout - (time.monotonic() - started_monotonic)
+                if remaining is not None and remaining <= 0:
+                    warned = True
+                    result["wall_warning_emitted"] = True
+                    print(f"warning: worker elapsed {time.monotonic() - started_monotonic:.1f}s (threshold {args.timeout}s)", file=sys.stderr)
+                    remaining = None
                 try:
-                    elapsed = (datetime.now(UTC) - proc_started).total_seconds()
-                    comm_timeout = None if args.timeout is None else max(1.0, args.timeout - elapsed) + KILL_MARGIN
-                    stdout, stderr = proc.communicate(timeout=comm_timeout)
-                    result["exit_code"] = proc.returncode
-                    if proc.returncode == 0:
-                        result["status"] = "succeeded"
-                        result["reason"] = None
-                        break
-                    kind, wait_seconds = classify_429(stdout or "", stderr or "")
-                    if kind == "spent":
-                        result.update(status="throttled", reason="quota_exhausted", quota_reset_seconds=wait_seconds,
-                                      quota_per_day=daily_limit(stdout or "", stderr or ""))
-                        break
-                    if kind != "unknown" or detect_rate_limit(stdout or "", stderr or "")[0]:
-                        signature = _failure_signature(stdout or "", stderr or "")
-                        progressed = compute_steps(stdout or "")["finished"] > 0
-                        if signature == last_signature and not progressed:
-                            result.update(status="throttled", reason="same_failure_repeating")
-                            break
-                        last_signature = signature
-                        delay = max(1.0, float(wait_seconds if wait_seconds is not None else DEFAULT_RETRY_AFTER_SECONDS))
-                        result["retry_after_seconds"] = delay
-                        remaining = (float("inf") if args.timeout is None
-                                     else args.timeout - (datetime.now(UTC) - proc_started).total_seconds())
-                        if remaining > delay + 10:
-                            attempt += 1
-                            result["throttle_retries"] = attempt
-                            _wait(delay, attempt, sleep_fn)
-                            continue
-                        result.update(status="throttled", reason="rate_limited_429")
-                        break
-                    result.update(status="failed", reason=f"exit_code_{proc.returncode}")
-                    break
+                    stdout, stderr = proc.communicate(timeout=remaining)
                 except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
+                    warned = True
+                    result["wall_warning_emitted"] = True
+                    print(f"warning: worker elapsed {time.monotonic() - started_monotonic:.1f}s (threshold {args.timeout}s)", file=sys.stderr)
                     stdout, stderr = proc.communicate()
-                    result.update(status="timeout", reason=f"exceeded {args.timeout + KILL_MARGIN}s")
-                    result["exit_code"] = None
+                result["exit_code"] = proc.returncode
+                if proc.returncode == 0:
+                    result["status"] = "succeeded"
+                    result["reason"] = None
                     break
+                kind, wait_seconds = classify_429(stdout or "", stderr or "")
+                if kind == "spent":
+                    result.update(status="throttled", reason="quota_exhausted", quota_reset_seconds=wait_seconds,
+                                  quota_per_day=daily_limit(stdout or "", stderr or ""))
+                    break
+                if kind != "unknown" or detect_rate_limit(stdout or "", stderr or "")[0]:
+                    signature = _failure_signature(stdout or "", stderr or "")
+                    progressed = compute_steps(stdout or "")["finished"] > 0
+                    if signature == last_signature and not progressed:
+                        result.update(status="throttled", reason="same_failure_repeating")
+                        break
+                    last_signature = signature
+                    delay = max(1.0, float(wait_seconds if wait_seconds is not None else DEFAULT_RETRY_AFTER_SECONDS))
+                    result["retry_after_seconds"] = delay
+                    attempt += 1
+                    result["throttle_retries"] = attempt
+                    _wait(delay, attempt, sleep_fn)
+                    continue
+                result.update(status="failed", reason=f"exit_code_{proc.returncode}")
+                break
             if result.get("reason") == "quota_exhausted":
                 _mark_exhausted(args.pool, result.get("quota_reset_seconds"), result.get("quota_per_day"))
             if spawned:
@@ -826,7 +823,11 @@ def execute_run(args: argparse.Namespace,
                 result["steps"] = compute_steps(stdout or "")
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
-        result["duration_seconds"] = round((datetime.now(UTC) - proc_started).total_seconds(), 3)
+        result["duration_seconds"] = round(time.monotonic() - started_monotonic, 3)
+        result["elapsed_s"] = result["duration_seconds"]
+        if args.timeout is not None and result["elapsed_s"] >= args.timeout and not warned:
+            result["wall_warning_emitted"] = True
+            print(f"warning: worker elapsed {result['elapsed_s']:.1f}s (threshold {args.timeout}s)", file=sys.stderr)
         try:
             end_head = git(worktree, "rev-parse", "HEAD").strip()
             if end_head != start_head:

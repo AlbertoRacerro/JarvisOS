@@ -93,13 +93,15 @@ def test_missing_binary_is_not_installed(tmp_path: Path) -> None:
     assert (outcome.status, outcome.failure.category) == ("refused", "not_available")
 
 
-def test_cancel_and_deadline() -> None:
+def test_cancel_and_expired_deadline_does_not_stop() -> None:
     cancellation = Event()
     cancellation.set()
     assert OpenFoamEvaluator(cancellation=cancellation).evaluate(request()).status == "cancelled"
     now = datetime.now(UTC)
     expired = request(requested_at=now-timedelta(minutes=2), deadline_at=now-timedelta(minutes=1))
-    assert OpenFoamEvaluator().evaluate(expired).status == "deadline_exceeded"
+    outcome = OpenFoamEvaluator().evaluate(expired)
+    assert outcome.status != "deadline_exceeded"
+    assert outcome.usage is not None and outcome.usage["elapsed_seconds"] >= 0
 
 
 def test_real_captured_parser_and_hostile_fields(tmp_path: Path) -> None:
@@ -126,7 +128,7 @@ def test_registry_timeout_and_cancel(tmp_path: Path) -> None:
     import yaml
 
     script = tmp_path / "sleep_tool"
-    script.write_text("#!/bin/sh\nexec /bin/sleep 2\n")
+    script.write_text("#!/bin/sh\nexec /bin/sleep .2\n")
     script.chmod(0o755)
     config = yaml.safe_load((Path(__file__).resolve().parents[2] / "configs/bluecad_tools.yaml").read_text())
     for tool in config["tools"]:
@@ -134,7 +136,9 @@ def test_registry_timeout_and_cancel(tmp_path: Path) -> None:
             tool.update(enabled=True, entrypoint=str(script), binary_sha256=hashlib.sha256(script.read_bytes()).hexdigest(), provenance_url="https://www.openfoam.com/")
     registry = tmp_path / "registry.yaml"
     registry.write_text(yaml.safe_dump(config))
-    assert run_tool("openfoam", [], tmp_path, 0.01, registry, cancel=Event()).code == "TIMEOUT"
+    completed = run_tool("openfoam", [], tmp_path, 0.01, registry, cancel=Event())
+    assert completed.code is None and completed.returncode == 0
+    assert completed.usage is not None and completed.usage["wall_warning_emitted"]
     event = Event()
     timer = Timer(0.02, event.set)
     timer.start()
@@ -145,9 +149,9 @@ def test_registry_timeout_and_cancel(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("streaming", [True, False])
-@pytest.mark.parametrize("mode", ["cancel", "timeout", "exit"])
+@pytest.mark.parametrize("mode", ["cancel", "elapsed", "exit"])
 def test_run_tool_kills_descendants_holding_the_pipes(tmp_path: Path, streaming: bool, mode: str) -> None:
-    """A grandchild (an MPI rank) must not outlive cancel/timeout nor block the run from ending."""
+    """Explicit cancel stops a grandchild; elapsed warning leaves a short run to finish."""
     import hashlib
     import os
     import time
@@ -156,8 +160,9 @@ def test_run_tool_kills_descendants_holding_the_pipes(tmp_path: Path, streaming:
 
     pidfile = tmp_path / "grandchild.pid"
     script = tmp_path / "mpi_like_tool"
-    tail = "" if mode == "exit" else "/bin/sleep 60\n"
-    script.write_text(f"#!/bin/sh\n/bin/sleep 60 &\necho $! > {pidfile}\necho started\n{tail}")
+    sleep_s = 60 if mode == "cancel" else .2
+    tail = "" if mode == "exit" else f"/bin/sleep {sleep_s}\n"
+    script.write_text(f"#!/bin/sh\n/bin/sleep {sleep_s} &\necho $! > {pidfile}\necho started\n{tail}")
     script.chmod(0o755)
     config = yaml.safe_load((Path(__file__).resolve().parents[2] / "configs/bluecad_tools.yaml").read_text())
     for tool in config["tools"]:
@@ -174,7 +179,7 @@ def test_run_tool_kills_descendants_holding_the_pipes(tmp_path: Path, streaming:
         pytest.skip("the plain capture branch has no cancel handling to exercise")
     started = time.monotonic()
     try:
-        result = run_tool("openfoam", [], tmp_path, 1 if mode == "timeout" else 30, registry, cancel=event, **kwargs)
+        result = run_tool("openfoam", [], tmp_path, .01 if mode == "elapsed" else 30, registry, cancel=event, **kwargs)
     finally:
         timer.cancel()
         if pidfile.exists():
@@ -183,7 +188,9 @@ def test_run_tool_kills_descendants_holding_the_pipes(tmp_path: Path, streaming:
             except (ProcessLookupError, ValueError):
                 pass
     assert time.monotonic() - started < 5
-    assert result.code == {"cancel": "CANCELLED", "timeout": "TIMEOUT", "exit": None}[mode]
+    assert result.code == {"cancel": "CANCELLED", "elapsed": None, "exit": None}[mode]
+    if mode == "elapsed":
+        assert result.usage is not None and result.usage["wall_warning_emitted"]
     pid = int(pidfile.read_text())
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:

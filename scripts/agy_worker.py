@@ -19,10 +19,10 @@ import math
 import os
 import secrets
 import shutil
-import signal
 import socket
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -53,9 +53,7 @@ FAMILY_BUCKETS = {"flash": GEMINI_BUCKETS, "helium": GEMINI_BUCKETS, "hydrogen":
                   "argon": (*GEMINI_BUCKETS, "gemini-argon-wtu-weekly"),
                   "agy": ("3p-5h", "3p-weekly")}
 DEFAULT_TIMEOUT = 1800
-MAX_TIMEOUT = 6 * 3600
 QUOTA_TIMEOUT = 60
-KILL_MARGIN = 60
 MAX_TASK_BYTES = 200 * 1024
 STRIPPED_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "GIT_CONFIG_GLOBAL", "SSH_AUTH_SOCK",
                 "GH_ENTERPRISE_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN")
@@ -356,9 +354,7 @@ def check_overlap(path: Path, run_id: str, this_start: float, this_end: float) -
         if "end" in info:
             e2 = max(info["end"], s2 + 1e-6)
         else:
-            e2 = s2 + MAX_TIMEOUT + KILL_MARGIN
-            if s1 >= e2:
-                continue
+            e2 = float("inf")
         if max(s1, s2) < min(e1, e2):
             return True
 
@@ -366,8 +362,9 @@ def check_overlap(path: Path, run_id: str, this_start: float, this_end: float) -
 
 
 def run_argv(agy: str, task: str, model: str, timeout: int, resume: str | None = None) -> list[str]:
+    del timeout  # legacy CLI argument is a warning threshold, never passed to the provider as a stop timer
     argv = [agy, "-p", task, "--model", model, "--output-format", "json", "--mode", "accept-edits",
-            "--dangerously-skip-permissions", "--sandbox", "--print-timeout", f"{timeout}s"]
+            "--dangerously-skip-permissions", "--sandbox"]
     if resume is not None:
         # Retry the same model in its own interrupted conversation (full context and scratch artifacts).
         if not relay_argon.CONVERSATION_RE.fullmatch(resume):
@@ -431,8 +428,8 @@ def execute(args: argparse.Namespace, sandbox_check: Callable[[], bool] | None =
         result.update(alias=alias, model=model)
         task, digest = read_task(Path(args.task_file))
         result["start_head"], git_dir, common = check_worktree(worktree)
-        if not 0 < args.timeout <= MAX_TIMEOUT:
-            raise Refused("timeout_out_of_range", f"{args.timeout} not in 1..{MAX_TIMEOUT}")
+        if args.timeout <= 0:
+            raise Refused("timeout_out_of_range")
         started = now_utc()
         started_ts = datetime.now(UTC).timestamp()
         result["started_at"] = iso(started)
@@ -463,8 +460,8 @@ def _run(args: argparse.Namespace, result: dict[str, Any], evidence: Path, sandb
         result.update(alias=alias, model=model)
         task, digest = read_task(Path(args.task_file))
         result["start_head"], git_dir, common = check_worktree(worktree)
-        if not 0 < args.timeout <= MAX_TIMEOUT:
-            raise Refused("timeout_out_of_range", f"{args.timeout} not in 1..{MAX_TIMEOUT}")
+        if args.timeout <= 0:
+            raise Refused("timeout_out_of_range")
     assert model is not None and task is not None and digest is not None and git_dir is not None and common is not None
     agy = agy_binary()
     gh_config = evidence / "gh-config-empty"
@@ -485,18 +482,20 @@ def _run(args: argparse.Namespace, result: dict[str, Any], evidence: Path, sandb
     except OSError as error:
         stdout, stderr, status, reason = "", str(error), "failed", f"spawn_failed: {error}"
     else:
+        started_monotonic = time.monotonic()
         try:
-            stdout, stderr = proc.communicate(timeout=args.timeout + KILL_MARGIN)
-            result["exit_code"] = proc.returncode
-            if proc.returncode != 0:
-                status, reason = "failed", f"exit_code_{proc.returncode}"
+            stdout, stderr = proc.communicate(timeout=args.timeout)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            result["wall_warning_emitted"] = True
+            print(f"warning: worker elapsed {time.monotonic() - started_monotonic:.1f}s (threshold {args.timeout}s)", file=sys.stderr)
             stdout, stderr = proc.communicate()
-            status, reason = "timeout", f"exceeded {args.timeout + KILL_MARGIN}s"
+        result["elapsed_s"] = round(time.monotonic() - started_monotonic, 3)
+        if result["elapsed_s"] >= args.timeout and not result.get("wall_warning_emitted"):
+            result["wall_warning_emitted"] = True
+            print(f"warning: worker elapsed {result['elapsed_s']:.1f}s (threshold {args.timeout}s)", file=sys.stderr)
+        result["exit_code"] = proc.returncode
+        if proc.returncode != 0:
+            status, reason = "failed", f"exit_code_{proc.returncode}"
     after = git_fingerprint(git_dir, common)
     if after != before:
         status, reason = "failed", "git_metadata_modified"

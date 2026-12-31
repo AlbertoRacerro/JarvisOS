@@ -721,13 +721,12 @@ def main() -> int:
         write_summary()
 
     def wait(poll, what: str) -> dict[str, Any]:
-        deadline = time.time() + args.timeout_s + 600
+        started = time.monotonic()
         while True:
             detail = poll()
             if detail["state"] not in ("queued", "running"):
                 return detail
-            if time.time() > deadline:
-                raise HarnessError(f"{what} timed out")
+            print(f"{what}: {detail['state']}, elapsed_s={time.monotonic() - started:.1f}", flush=True)
             time.sleep(5)
 
     try:

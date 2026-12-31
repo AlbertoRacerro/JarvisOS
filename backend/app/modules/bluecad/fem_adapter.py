@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -32,9 +33,16 @@ def solve_static_analysis(
     timeout_s: float | None = None,
 ) -> dict[str, Any]:
     """Assemble a static CalculiX deck, run registered ccx, and summarize results."""
+    started = time.monotonic()
+    usage: dict[str, Any] | None = None
+
+    def fail(*args: Any) -> dict[str, Any]:
+        value = _error(*args)
+        value["usage"] = usage or {"elapsed_seconds": round(time.monotonic() - started, 3)}
+        return value
 
     if analysis_spec.get("analysis_type") != "static":
-        return _error(
+        return fail(
             "SOLVE_ERROR",
             {"message": "only static analysis is supported"},
             {},
@@ -79,13 +87,14 @@ def solve_static_analysis(
             timeout_s or float(analysis_spec.get("timeout_s", 60)),
             registry_path,
         )
+        usage = run.usage
         log_path.write_text(
             (run.stdout or "") + (run.stderr or ""),
             encoding="utf-8",
         )
         artifacts.update(_artifact_map({"log": log_path}))
         if run.timed_out:
-            return _error(
+            return fail(
                 "TIMEOUT",
                 {"returncode": run.returncode},
                 artifacts,
@@ -99,7 +108,7 @@ def solve_static_analysis(
                 if _DIVERGED_PATTERN.search(log_text)
                 else "SOLVE_ERROR"
             )
-            return _error(
+            return fail(
                 code,
                 {"returncode": run.returncode},
                 artifacts,
@@ -113,21 +122,21 @@ def solve_static_analysis(
     except ToolRegistryError as exc:
         log_path.write_text(str(exc), encoding="utf-8")
         artifacts.update(_artifact_map({"log": log_path}))
-        return _error(
+        return fail(
             "SOLVE_ERROR",
             {"registry_code": exc.code, **(exc.detail or {})},
             artifacts,
         )
     except PressureMappingError as exc:
         artifacts.update(_artifact_map({"log": log_path}))
-        return _error(
+        return fail(
             "PARSE_ERROR",
             {"mapping_code": exc.code, **exc.detail},
             artifacts,
         )
     except (OSError, KeyError, ValueError) as exc:
         artifacts.update(_artifact_map({"log": log_path}))
-        return _error("PARSE_ERROR", {"message": str(exc)}, artifacts)
+        return fail("PARSE_ERROR", {"message": str(exc)}, artifacts)
     return {
         "schema_version": "bluecad_result_summary_v0_1",
         "verdict": "pass",
@@ -140,6 +149,7 @@ def solve_static_analysis(
         "analysis_type": "static",
         **parsed,
         "artifacts": artifacts,
+        "usage": usage or {"elapsed_seconds": round(time.monotonic() - started, 3)},
     }
 
 

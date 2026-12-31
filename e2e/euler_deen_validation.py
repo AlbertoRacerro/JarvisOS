@@ -297,13 +297,12 @@ def main(case=None) -> int:
                          if item.id == component["id"])
         mesh_run = start_component_mesh_run(ws["id"], version_id, component["id"])
         mesh_id = mesh_run["run_id"]
-        deadline = time.time() + 1800
+        mesh_started = time.monotonic()
         while True:
             mesh = get_component_mesh_run(ws["id"], version_id, component["id"], mesh_id)
             if mesh["state"] not in ("queued", "running"):
                 break
-            if time.time() > deadline:
-                raise RuntimeError("mesh run timed out")
+            print(f"mesh {mesh_id}: {mesh['state']}, elapsed_s={time.monotonic() - mesh_started:.1f}", flush=True)
             time.sleep(5)
         record("mesh_run", run_id=mesh_id, state=mesh["state"], mesh=mesh.get("mesh"), message=mesh.get("message"))
         if mesh["state"] != "finished" or (mesh.get("mesh") or {}).get("status") != "meshed":
@@ -342,13 +341,12 @@ def main(case=None) -> int:
         record("euler_setup", values=values, settings=cfd.get("settings"))
         run = start_component_generic_cfd_run(ws["id"], version_id, component["id"])
         run_id = run["run_id"]
-        deadline = time.time() + args.timeout_s + 600
+        run_started = time.monotonic()
         while True:
             detail = get_component_generic_cfd_run(ws["id"], version_id, component["id"], run_id)
             if detail["state"] not in ("queued", "running"):
                 break
-            if time.time() > deadline:
-                raise RuntimeError("Euler-Euler run timed out")
+            print(f"Euler-Euler {run_id}: {detail['state']}, elapsed_s={time.monotonic() - run_started:.1f}", flush=True)
             time.sleep(15)
         (evidence / "run_detail.json").write_text(json.dumps(detail, indent=2, sort_keys=True))
         logs = list(data_root.rglob("twoPhaseEulerFoam.log"))

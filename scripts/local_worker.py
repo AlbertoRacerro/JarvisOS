@@ -19,6 +19,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -29,7 +30,6 @@ from typing import Any
 SCHEMA = "local-worker.v1"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 DEFAULT_TIMEOUT = 1800
-MAX_TIMEOUT = 4 * 3600
 DEFAULT_MAX_STEPS = 18
 MAX_TASK_BYTES = 200 * 1024
 MAX_READ_BYTES = 48 * 1024
@@ -639,7 +639,9 @@ def run_worker(
 
     started_at = now_utc()
     t0 = time.monotonic()
-    deadline = t0 + min(MAX_TIMEOUT, max(60, int(timeout_s)))
+    if timeout_s <= 0:
+        raise Refused("timeout_out_of_range")
+    wall_warned = False
     origin = _loopback_origin(cfg["host"], int(cfg["port"]))
     start_head = _git_head(worktree)
 
@@ -690,10 +692,10 @@ def run_worker(
                     failure_reason = "operator_paused"
                     tlog.write(json.dumps({"step": step, "event": "operator_paused_checkpoint"}) + "\n")
                     break
-                if time.monotonic() >= deadline:
-                    status_code = "timeout"
-                    failure_reason = "wall_timeout"
-                    break
+                elapsed = time.monotonic() - t0
+                if not wall_warned and elapsed >= timeout_s:
+                    wall_warned = True
+                    print(f"warning: worker elapsed {elapsed:.1f}s (threshold {timeout_s}s)", file=sys.stderr)
                 busy_check = _wait_if_chat_busy(cfg, max_wait_s=15.0, http_fn=http_fn)
                 if not busy_check["ready"]:
                     if busy_check.get("reason") == "operator_paused":
@@ -719,9 +721,8 @@ def run_worker(
                 effort = cfg.get("reasoning_effort")
                 if effort:
                     payload["reasoning_effort"] = effort
-                remaining = max(10.0, deadline - time.monotonic())
                 try:
-                    resp = http_fn(f"{origin}/v1/chat/completions", payload=payload, timeout=remaining)
+                    resp = http_fn(f"{origin}/v1/chat/completions", payload=payload, timeout=30.0)
                 except Exception as exc:  # noqa: BLE001
                     if is_operator_paused():  # the user came back and took the card: the work so far stays
                         status_code, failure_reason = "paused_checkpoint", "operator_paused"
@@ -778,6 +779,9 @@ def run_worker(
         running.close()
 
     elapsed_s = round(time.monotonic() - t0, 2)
+    if elapsed_s >= timeout_s and not wall_warned:
+        wall_warned = True
+        print(f"warning: worker elapsed {elapsed_s:.1f}s (threshold {timeout_s}s)", file=sys.stderr)
     diff_text = _git_diff(worktree)
     (ev_dir / "diff.patch").write_text(diff_text, encoding="utf-8")
     result = {
@@ -790,6 +794,7 @@ def run_worker(
         "started_at": iso(started_at),
         "ended_at": iso(now_utc()),
         "elapsed_s": elapsed_s,
+        "wall_warning_emitted": wall_warned or elapsed_s >= timeout_s,
         "steps": steps,
         "prompt_tokens": total_prompt_tokens,
         "completion_tokens": total_completion_tokens,

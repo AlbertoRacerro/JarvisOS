@@ -835,6 +835,10 @@ def run_tool(
                 _emit_wall_warning(on_wall_warning, timeout, elapsed)
             try:
                 stdout, stderr = process.communicate(timeout=0.1)
+                elapsed = time.monotonic() - started
+                if timeout is not None and not wall_warned and elapsed >= timeout:
+                    wall_warned = True
+                    _emit_wall_warning(on_wall_warning, timeout, elapsed)
                 usage = {"elapsed_seconds": round(time.monotonic() - started, 3), "wall_warning_emitted": wall_warned}
                 return ToolRunResult(process.returncode, stdout, stderr, usage=usage)
             except subprocess.TimeoutExpired:
@@ -871,6 +875,10 @@ def run_tool(
             _emit_wall_warning(on_wall_warning, timeout, elapsed)
         try:
             stdout, stderr = process.communicate(timeout=0.1)
+            elapsed = time.monotonic() - started
+            if not wall_warned and elapsed >= timeout:
+                wall_warned = True
+                _emit_wall_warning(on_wall_warning, timeout, elapsed)
             usage = {"elapsed_seconds": round(time.monotonic() - started, 3), "wall_warning_emitted": wall_warned}
             return ToolRunResult(returncode=process.returncode, stdout=stdout, stderr=stderr, usage=usage)
         except subprocess.TimeoutExpired:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,7 @@ def mesh_analysis_spec(
     timeout_s: float = 60.0,
 ) -> dict[str, Any]:
     """Mesh an AnalysisSpec geometry with Gmsh and return a MeshResult payload."""
+    started = time.monotonic()
     out_path = Path(out_dir)
     geometry = analysis_spec["geometry"]
     step_path = Path(geometry["step_path"])
@@ -87,22 +89,23 @@ def mesh_analysis_spec(
         except ToolRegistryError as exc:
             final_errors = [{"code": exc.code, "detail": exc.detail or {"message": exc.message}}]
             attempts.append(_attempt(attempt_no, size, geo_path, inp_path, msh_path, log_path, None, final_errors))
-            return _result("error", final_errors, attempts, _artifacts(attempt_dir, artifacts))
+            return _result("error", final_errors, attempts, _artifacts(attempt_dir, artifacts), started)
         log_path.write_text((run.stdout or "") + (run.stderr or ""), encoding="utf-8")
         if not msh_path.exists():
             msh_path.write_text("", encoding="utf-8")
         errors, counts, warnings = _post_check(run.returncode, inp_path, refs, log_path, element_order)
         attempt = _attempt(attempt_no, size, geo_path, inp_path, msh_path, log_path, run.returncode, errors, counts, warnings)
+        attempt["usage"] = run.usage
         attempts.append(attempt)
         artifacts = _artifacts(attempt_dir, artifacts)
         if not errors:
-            return _result("pass", [], attempts, artifacts)
+            return _result("pass", [], attempts, artifacts, started)
         final_errors = errors
         if not any(error["code"] == "MESH_FAIL" for error in errors):
             break
         if attempt_no == 2:
             break
-    return _result("fail", final_errors, attempts, artifacts)
+    return _result("fail", final_errors, attempts, artifacts, started)
 
 
 def _element_order(mesh_config: dict[str, Any]) -> int:
@@ -396,11 +399,12 @@ def _artifacts(attempt_dir: Path, previous: dict[str, Any]) -> dict[str, Any]:
     return current or previous
 
 
-def _result(verdict: str, errors: list[dict[str, Any]], attempts: list[dict[str, Any]], artifacts: dict[str, Any]) -> dict[str, Any]:
+def _result(verdict: str, errors: list[dict[str, Any]], attempts: list[dict[str, Any]], artifacts: dict[str, Any], started: float | None = None) -> dict[str, Any]:
     return {
         "schema_version": "bluecad_mesh_result_v0_1",
         "verdict": verdict,
         "errors": errors,
         "attempts": attempts,
         "artifacts": artifacts,
+        "usage": {"elapsed_seconds": round(time.monotonic() - started, 3)} if started is not None else None,
     }

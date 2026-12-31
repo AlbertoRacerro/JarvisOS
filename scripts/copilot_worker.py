@@ -15,10 +15,10 @@ import json
 import math
 import os
 import shutil
-import signal
 import socket
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,9 +28,7 @@ SCHEMA = "copilot-worker.v1"
 SANDBOX_HOSTNAME = "jarvis-sandbox"
 AUTO_MODEL = "auto"
 DEFAULT_TIMEOUT = 1800
-MAX_TIMEOUT = 6 * 3600
 QUOTA_TIMEOUT = 30
-KILL_MARGIN = 60
 MAX_TASK_BYTES = 200 * 1024
 STRIPPED_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "GIT_CONFIG_GLOBAL", "SSH_AUTH_SOCK",
                 "GH_ENTERPRISE_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN", "COPILOT_GITHUB_TOKEN",
@@ -543,8 +541,8 @@ def _run(args: argparse.Namespace, result: dict[str, Any], evidence: Path, sandb
     task, digest = read_task(Path(args.task_file))
     worktree = Path(args.worktree).expanduser()
     result["start_head"], git_dir, common = check_worktree(worktree)
-    if not 0 < args.timeout <= MAX_TIMEOUT:
-        raise Refused("timeout_out_of_range", f"{args.timeout} not in 1..{MAX_TIMEOUT}")
+    if args.timeout <= 0:
+        raise Refused("timeout_out_of_range")
     copilot = copilot_binary()
     gh = gh_binary()
     token = prepare_copilot_auth()
@@ -564,18 +562,20 @@ def _run(args: argparse.Namespace, result: dict[str, Any], evidence: Path, sandb
     except OSError as error:
         stdout, stderr, status, reason = "", str(error), "failed", f"spawn_failed: {error}"
     else:
+        started_monotonic = time.monotonic()
         try:
-            stdout, stderr = proc.communicate(timeout=args.timeout + KILL_MARGIN)
-            result["exit_code"] = proc.returncode
-            if proc.returncode != 0:
-                status, reason = "failed", f"exit_code_{proc.returncode}"
+            stdout, stderr = proc.communicate(timeout=args.timeout)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            result["wall_warning_emitted"] = True
+            print(f"warning: worker elapsed {time.monotonic() - started_monotonic:.1f}s (threshold {args.timeout}s)", file=sys.stderr)
             stdout, stderr = proc.communicate()
-            status, reason = "timeout", f"exceeded {args.timeout + KILL_MARGIN}s"
+        result["elapsed_s"] = round(time.monotonic() - started_monotonic, 3)
+        if result["elapsed_s"] >= args.timeout and not result.get("wall_warning_emitted"):
+            result["wall_warning_emitted"] = True
+            print(f"warning: worker elapsed {result['elapsed_s']:.1f}s (threshold {args.timeout}s)", file=sys.stderr)
+        result["exit_code"] = proc.returncode
+        if proc.returncode != 0:
+            status, reason = "failed", f"exit_code_{proc.returncode}"
     after = git_fingerprint(git_dir, common)
     if after != before:
         status, reason = "failed", "git_metadata_modified"

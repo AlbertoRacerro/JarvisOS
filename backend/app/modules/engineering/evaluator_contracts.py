@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime
-from typing import Annotated, Final, Literal, Protocol
+from typing import Annotated, Any, Final, Literal, Protocol
 
 from pydantic import Field, StringConstraints, field_validator, model_validator
 
@@ -330,6 +330,7 @@ class EvaluationResult(FrozenContract):
     evidence_refs: tuple[SourceRef, ...] = Field(default=(), max_length=MAX_ITEMS)
     started_at: UtcDatetime | None = None
     completed_at: UtcDatetime
+    usage: dict[str, Any] | None = None
 
     @field_validator("outputs")
     @classmethod

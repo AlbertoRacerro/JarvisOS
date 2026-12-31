@@ -211,7 +211,7 @@ def done(payload, code=0):
 if MODE == "garbage":
     open(result_path, "w").write("not json"); sys.exit(0)
 if MODE == "hang":
-    import time; time.sleep(60)
+    import time; time.sleep(.2)
 if op == "probe":
     done({{"operation": op, "ok": True, "contract_ok": True, "property_drift": {{}}}})
 faces = [{{"face": 1, "surface": "Plane", "area_mm2": 100.0, "centroid_mm": [0.0, 5.0, 5.0], "normal": [-1.0, 0.0, 0.0]}},
@@ -586,17 +586,18 @@ def test_worker_failures_become_typed_failed_records(tmp_path: Path, monkeypatch
     assert record["status"] == "failed" and record["errors"][0]["code"] == code and record["results"] is None
 
 
-def test_timeout_kills_the_whole_session_and_is_typed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_wall_warning_preserves_the_fem_run_and_usage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     initialize_storage(seed_default=True)
     _install_fake(tmp_path, monkeypatch, mode="hang")
     digest = _register_part(tmp_path)
     with _client() as client:
         _ready_setup(client, digest, solver_timeout_s=10)
         monkeypatch.setattr(execution, "make_limits", lambda run_dir, timeout: execution.RunLimits(
-            wall_seconds=1.0, memory_bytes=2**33, disk_bytes=2**30, output_bytes=2**20, disk_path=run_dir, term_grace_seconds=0.2))
+            wall_seconds=.01, memory_bytes=2**33, disk_bytes=2**30, output_bytes=2**20, disk_path=run_dir, term_grace_seconds=0.2))
         record = client.post(f"{BASE}/runs", json={"file_sha256": digest}).json()
-    assert record["status"] == "failed" and record["errors"][0]["code"] == "FREECAD_FEM_TIMEOUT"
-    assert record["errors"][0]["detail"]["survivors"] == []
+    assert record["status"] == "completed"
+    assert record["usage"]["elapsed_seconds"] >= .01
+    assert record["usage"]["wall_warning_emitted"]
 
 
 def test_run_fails_closed_before_creating_anything_when_runtime_or_tool_is_bad(env, monkeypatch: pytest.MonkeyPatch) -> None:

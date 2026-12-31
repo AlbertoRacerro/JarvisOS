@@ -1,7 +1,7 @@
 """Fail-closed execution of the FreeCAD FEM worker (spec 503).
 
 The worker runs under the one hash-pinned FreeCAD runtime of Spec 327/492 (`_configured_runtime`), in its own
-Linux process session under `RunLimits`, so a timeout kills the worker and the solver and mesher it started;
+Linux process session under resource `RunLimits`; wall time only warns while the worker and its solver continue;
 the worker does the same itself when the backend dies (its stdin pipe closes).
 `ccx` and `gmsh` come from the existing hash-pinned registry entries. Nothing here accepts free text for
 the worker: the job is data built from validated settings.
@@ -166,8 +166,6 @@ def run_worker(operation: str, run_dir: Path, job: dict[str, Any], limits: RunLi
     with (run_dir / LOG_FILE).open("a", encoding="utf-8") as handle:
         handle.write(f"--- {operation} ---\n{log}\n")
     detail = {"limit": done.limit, "usage": done.usage, "survivors": list(done.survivors)}
-    if done.timed_out:
-        raise FemExecutionError("FREECAD_FEM_TIMEOUT", "L'analisi ha superato il tempo massimo ed è stata interrotta.", 504, detail)
     if done.code == "LIMIT":
         raise FemExecutionError("FREECAD_FEM_LIMIT", "L'analisi ha superato un limite di risorse ed è stata interrotta.", 507, detail)
     result = _read_result(result_path)

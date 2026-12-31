@@ -7,6 +7,7 @@ import math
 import re
 import shutil
 import tempfile
+import time
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -175,7 +176,8 @@ class OpenFoamEvaluator:
         return EvaluatorDescriptor(evaluator_id=EVALUATOR_ID, backend_kind="cfd_solver", backend_name="OpenFOAM", backend_version=version, tool_registry_id="openfoam", fidelity="field_resolved", capabilities=("laminar_channel_flow",))
 
     def evaluate(self, request: EvaluationRequest) -> EvaluationResult:
-        now = datetime.now(UTC)
+        started = time.monotonic()
+        tool_usage: list[dict[str, object]] = []
         version = self.descriptor().backend_version
 
         def result(status: EvaluationStatus, code: str | None = None, *, numerical: NumericalDiagnostics | None = None, outputs: tuple[NamedQuantity, ...] = (), artifacts: tuple[SourceRef, ...] = ()) -> EvaluationResult:
@@ -192,16 +194,15 @@ class OpenFoamEvaluator:
                 "outputs": [item.model_dump(mode="json") for item in outputs],
                 "output_artifacts": [item.model_dump(mode="json") for item in artifacts],
                 "numerical": diagnostics.model_dump(mode="json"), "completed_at": completed.isoformat(),
+                "usage": {"elapsed_seconds": round(time.monotonic() - started, 3), "tools": tool_usage},
             }
             digest = "sha256:" + hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
             result_ref = EvaluationResultRef(authority_owner="bluecad", object_id=request.request_ref.object_id, workspace_id=request.request_ref.workspace_id, content_digest=digest)
-            return EvaluationResult(result_ref=result_ref, request_ref=request.request_ref, evaluator_id=EVALUATOR_ID, backend_version=version, status=status, failure=failure, fidelity="field_resolved", outputs=outputs, output_artifacts=artifacts, numerical=diagnostics, completed_at=completed)
+            return EvaluationResult(result_ref=result_ref, request_ref=request.request_ref, evaluator_id=EVALUATOR_ID, backend_version=version, status=status, failure=failure, fidelity="field_resolved", outputs=outputs, output_artifacts=artifacts, numerical=diagnostics, completed_at=completed, usage=content["usage"])
         if request.evaluator_id != EVALUATOR_ID:
             return result("refused", "input_invalid")
         if self.cancellation.is_set():
             return result("cancelled", "CANCELLED")
-        if request.is_expired(now):
-            return result("deadline_exceeded", "TIMEOUT")
         try:
             parameters = case_parameters(request)
         except (ValueError, KeyError):
@@ -211,9 +212,6 @@ class OpenFoamEvaluator:
         available = self.availability()
         if available.state != "available":
             return result("refused", available.reason_code or "TOOL_UNKNOWN")
-        remaining = (request.deadline_at - datetime.now(UTC)).total_seconds()
-        if remaining <= 0:
-            return result("deadline_exceeded", "TIMEOUT")
         paths = build_paths()
         work = paths.artifacts_dir / request.request_ref.workspace_id / "cfd_work"
         work.mkdir(parents=True, exist_ok=True)
@@ -221,11 +219,10 @@ class OpenFoamEvaluator:
             case = Path(temporary)
             generate_case(case, parameters)
             for tool_id, logname in (("openfoam_blockmesh", "blockMesh.log"), ("openfoam", "icoFoam.log")):
-                remaining = (request.deadline_at - datetime.now(UTC)).total_seconds()
-                if remaining <= 0:
-                    return result("deadline_exceeded", "TIMEOUT")
+                warn_after = max(0.0, (request.deadline_at - datetime.now(UTC)).total_seconds())
                 try:
-                    run = run_tool(tool_id, [], case, remaining, self.registry_path, cancel=self.cancellation)
+                    run = run_tool(tool_id, [], case, warn_after, self.registry_path, cancel=self.cancellation)
+                    tool_usage.append({"tool_id": tool_id, **(run.usage or {})})
                 except ToolRegistryError as exc:
                     return result("refused", exc.code)
                 except OSError:
@@ -233,8 +230,6 @@ class OpenFoamEvaluator:
                 (case / logname).write_text(run.stdout + run.stderr)
                 if run.code == "CANCELLED":
                     return result("cancelled", "CANCELLED")
-                if run.timed_out:
-                    return result("deadline_exceeded", "TIMEOUT")
                 if run.returncode != 0:
                     return result("failed", "SOLVE_ERROR")
             try:
@@ -266,6 +261,4 @@ class OpenFoamEvaluator:
             artifact_ref = SourceRef(authority_owner="artifacts", object_type="artifact", object_id=record.id, workspace_id=request.request_ref.workspace_id, content_digest=digest)
             # icoFoam solves kinematic pressure (p/rho); density is not a case input, so no Pa value is claimed.
             outputs = (NamedQuantity(name="kinematic_pressure_drop", value=Quantity(value=p0 - p1, unit="m**2/s**2")), NamedQuantity(name="centreline_velocity", value=Quantity(value=centerline, unit="m/s")))
-            if datetime.now(UTC) >= request.deadline_at:
-                return result("deadline_exceeded", "TIMEOUT")
             return result("succeeded", numerical=diagnostics, outputs=outputs, artifacts=(artifact_ref,))
