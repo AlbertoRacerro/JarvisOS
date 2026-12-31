@@ -235,10 +235,15 @@ def _converse(obs: dict[str, Any], config: dict[str, str], root: Path, repo: Pat
     obs.setdefault("slack_threads", {})[thread] = iso(now)
 
     def say(text: str) -> None:
-        if post(config, text, thread_ts=thread, api=api) is None:
-            pending = obs.setdefault("slack_pending_confirmations", [])
-            pending.append({"thread_ts": thread, "attempts": 1, "first_failed_at": iso(now), "text": text})
-            del pending[:-100]
+        parts = _reply_parts(text)
+        pending = obs.setdefault("slack_pending_confirmations", [])
+        if any(item.get("thread_ts") == thread for item in pending):
+            pending.append({"thread_ts": thread, "attempts": 0, "first_failed_at": iso(now), "parts": parts})
+            return
+        for index, part in enumerate(parts):
+            if post(config, part, thread_ts=thread, api=api) is None:
+                pending.append({"thread_ts": thread, "attempts": 1, "first_failed_at": iso(now), "parts": parts[index:]})
+                return
 
     if not words:
         if message.get("files"):
@@ -308,15 +313,29 @@ def poll_slack_questions(obs: dict[str, Any], config: dict[str, str], root: Path
     pending = obs.setdefault("slack_pending_confirmations", [])
     confirmation = "Ricevuto, l'ho registrato come tua risposta."
     remaining = []
+    blocked_threads: set[str] = set()
     talked: list[str] = []
     for item in pending:
-        first_failed = parse_ts(item["first_failed_at"])
-        if (item["attempts"] >= 5 or first_failed is None or now - first_failed >= timedelta(hours=24)):
+        thread_ts = item["thread_ts"]
+        if thread_ts in blocked_threads:
+            remaining.append(item)
             continue
-        if post(config, item.get("text") or confirmation, thread_ts=item["thread_ts"], api=api) is None:
-            item["attempts"] += 1
-            if item["attempts"] < 5:
+        raw_parts = item.get("parts")
+        if isinstance(raw_parts, list):
+            parts = [chunk for p in raw_parts if isinstance(p, str) for chunk in _reply_parts(p)]
+        else:
+            parts = _reply_parts(item.get("text") or confirmation)
+        for index, part in enumerate(parts):
+            if post(config, part, thread_ts=thread_ts, api=api) is None:
+                if index > 0 or isinstance(raw_parts, list) or len(parts) > 1:
+                    item["parts"] = parts[index:]
+                    item.pop("text", None)
+                if not item.get("attempts"):
+                    item["first_failed_at"] = iso(now)
+                item["attempts"] = int(item.get("attempts") or 0) + 1
                 remaining.append(item)
+                blocked_threads.add(thread_ts)
+                break
     pending[:] = remaining
 
     def handle(message: dict[str, Any], root_ts: str | None) -> bool:
@@ -356,9 +375,10 @@ def poll_slack_questions(obs: dict[str, Any], config: dict[str, str], root: Path
         if result["state"] != "ok":
             return result.get("reason") == "question_not_open"
         reply_ts = root_ts or ts
-        if post(config, confirmation, thread_ts=reply_ts, api=api) is None:
-            pending.append({"qid": qid, "thread_ts": reply_ts, "attempts": 1, "first_failed_at": iso(now)})
-            del pending[:-100]
+        queued = any(item.get("thread_ts") == reply_ts for item in pending)
+        if queued or post(config, confirmation, thread_ts=reply_ts, api=api) is None:
+            pending.append({"qid": qid, "thread_ts": reply_ts, "attempts": 0 if queued else 1,
+                            "first_failed_at": iso(now)})
         return True
 
     streams = [("history", None, min(sent.values(), default=start_ts))] + [
@@ -440,6 +460,29 @@ def post_webhook(text: str, *, webhook_file: Path = WEBHOOK_FILE, timeout: float
 # cap: Slack cuts a message longer than 40,000 characters (docs.slack.dev/changelog/2018-truncating-really-long-messages): a longer
 # text goes out in several messages.
 SLACK_MESSAGE_LIMIT = 40_000
+# cap: Slack chat.postMessage recommends at most 4,000 characters in `text` (https://docs.slack.dev/reference/methods/chat.postMessage):
+# longer conversational replies go out in several ordered thread messages.
+SLACK_POST_MESSAGE_LIMIT = 4_000
+
+
+def _reply_parts(text: str, limit: int = SLACK_POST_MESSAGE_LIMIT) -> list[str]:
+    """Split text into ordered parts of at most `limit` characters without dropping or altering a character."""
+    if len(text) <= limit:
+        return [text]
+    parts: list[str] = []
+    rest = text
+    while len(rest) > limit:
+        at = rest.rfind("\n", 1, limit)
+        if at <= 0 or not rest[:at].strip() or not rest[at + 1:].strip():
+            at = rest.rfind(" ", 1, limit)
+        if at <= 0 or not rest[:at].strip() or not rest[at + 1:].strip():
+            at = limit
+        else:
+            at += 1
+        parts.append(rest[:at])
+        rest = rest[at:]
+    parts.append(rest)
+    return parts
 
 
 def message_parts(text: str) -> list[str]:

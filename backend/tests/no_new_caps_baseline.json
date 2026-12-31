@@ -379,7 +379,7 @@
  "scripts/relay_continuity.py": 1,
  "scripts/relay_continuity_adapters.py": 4,
  "scripts/relay_continuity_common.py": 5,
- "scripts/relay_continuity_notify.py": 6,
+ "scripts/relay_continuity_notify.py": 4,
  "scripts/relay_continuity_probes.py": 4,
  "scripts/relay_continuity_roadmap.py": 2,
  "scripts/relay_continuity_supervisor.py": 5,
@@ -389,7 +389,6 @@
  "scripts/relay_observe.py": 3,
  "scripts/relay_safe.py": 1,
  "scripts/search_guard.py": 4,
- "scripts/slack_talk.py": 2,
  "scripts/worker_routing.py": 2,
  "scripts/zone_c_leak_bench.py": 2
 }
