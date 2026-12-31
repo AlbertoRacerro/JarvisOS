@@ -51,7 +51,9 @@ const metricText = (metric: PlantMetric | undefined) => metric ? fmtKpi(metric) 
 const qualification = (run: DynRun, data: Loaded | undefined, metric: PlantMetric | undefined, headSeq: number) =>
   `${runTitle(run, staleness(run, headSeq))} · ${run.status === "succeeded" ? "complete" : `${run.status}, partial or unavailable`} · revision ${run.identity?.draft_revision ?? "unknown"} · ${data?.manifest?.fidelity ?? "fidelity unrecorded"} · ${metric?.qualification ?? "metric unavailable"}${data?.series && data.series.stride > 1 ? ` · sampled series, stride ${data.series.stride}` : ""}`;
 
-export default function PlantView({ workspaceId, draft, runs }: { workspaceId: string; draft: DraftProjection; runs: DynRun[] }) {
+export default function PlantView({ workspaceId, draft, runs, equipmentJump }: {
+  workspaceId: string; draft: DraftProjection; runs: DynRun[]; equipmentJump: { id: string; serial: number } | null;
+}) {
   const key = plantChoiceKey(workspaceId, draft.draft_id);
   const [choices, setChoices] = useState<PlantChoices>(() => readChoices(key));
   const [loaded, setLoaded] = useState<Record<string, Loaded>>({});
@@ -100,6 +102,11 @@ export default function PlantView({ workspaceId, draft, runs }: { workspaceId: s
     setReady(true);
   }, [activeKey, loaded, completed, catalog, equipment, choices, activeIds]);
   useEffect(() => { if (ready) window.localStorage.setItem(key, JSON.stringify(choices)); }, [key, choices, ready]);
+  useEffect(() => {
+    const id = equipmentJump?.id;
+    if (!id || !equipment.some((item) => item.id === id)) return;
+    setChoices((old) => old.equipmentId === id ? old : { ...old, equipmentId: id });
+  }, [equipmentJump, equipment]);
 
   const metricFor = (id: string, runId: string) => byRun[runId]?.find((metric) => metric.id === id);
   const toggleMetric = (id: string) => setChoices((old) => ({ ...old, metricIds: old.metricIds.includes(id) ? old.metricIds.filter((item) => item !== id) : [...old.metricIds, id] }));

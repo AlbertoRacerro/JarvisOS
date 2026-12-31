@@ -1,5 +1,6 @@
 // Spec 173: pure logic of the Process dynamic studio. No React, no network. Every function depends only on its arguments.
 // The backend (172 engine, draft ops) stays the authority; nothing here clips or corrects a value.
+import type { DraftObject } from "../../api/processDraft";
 
 export const NOTICE = "Tier 1 lumped model. Unqualified. Simulation only. This does not command any equipment.";
 export const LIMITS = {
@@ -434,6 +435,38 @@ export type Manifest = {
   productivity?: { harvest_kg?: number; volumetric_kg_m3_day?: number | null; areal_kg_m2_day?: number | null; areal_unavailable_reason?: string | null; energy_per_kg?: number | null; energy_per_kg_unavailable_reason?: string | null } | null;
 };
 export type SeriesData = { channels: Record<string, number[]>; returned_points: number; total_points: number; stride: number };
+
+export type WarningJump = { equipmentId: string | null; timeS: number | null };
+/** Match the dynamic limit-check, manifest-finding and event-log records to the draft equipment they name. */
+export function dynamicWarningJump(warning: unknown, objects: readonly DraftObject[]): WarningJump {
+  const record = warning && typeof warning === "object" ? warning as Record<string, unknown> : {};
+  const units = objects.filter((item) => item.kind === "unit");
+  const id = typeof record.object_id === "string" ? units.find((item) => item.id === record.object_id) : undefined;
+  const tag = typeof record.unit === "string" ? record.unit
+    : typeof record.object_tag === "string" && (record.scope === "unit" || record.scope === "organism_card") ? record.object_tag
+      : typeof record.target === "string" ? record.target : null;
+  const equipment = id ?? (tag === null ? undefined : units.find((item) => item.tag === tag));
+  const peak = record.peak_time_s;
+  const eventTime = record.time_s;
+  const time = typeof peak === "number" && Number.isFinite(peak) ? peak
+    : typeof eventTime === "number" && Number.isFinite(eventTime) ? eventTime : null;
+  return { equipmentId: equipment?.id ?? null, timeS: time };
+}
+
+/** Move an existing window just far enough to reveal an out-of-range time while preserving its width. */
+export function rangeContainingTime(
+  range: [number, number] | null,
+  bounds: [number, number],
+  timeS: number,
+): [number, number] | null {
+  if (!Number.isFinite(timeS)) return range;
+  if (range && range[0] <= timeS && timeS <= range[1]) return range;
+  if (!range && bounds[0] <= timeS && timeS <= bounds[1]) return null;
+  const width = range ? range[1] - range[0] : bounds[1] - bounds[0];
+  if (!(width > 0)) return [timeS, timeS];
+  if (!range) return [timeS - width / 2, timeS + width / 2];
+  return timeS < range[0] ? [timeS, timeS + width] : [timeS - width, timeS];
+}
 
 export type Chip = { id: string; label: string; tone: "ok" | "warn" | "danger" | "neutral"; text: string };
 export function balanceTolerance(manifest: Manifest): number { return Math.max(1e-6, 100 * (manifest.solver?.rtol ?? 1e-6)); }
@@ -885,6 +918,26 @@ export function alignOnTime(traces: { t: number[]; y: number[] }[]): { x: number
   const keys = [...all.entries()].sort(([, a], [, b]) => a.time - b.time || a.k - b.k);
   const lookups = keyed.map((rows) => new Map(rows.map((row) => [`${row.time}#${row.k}`, row.value])));
   return { x: keys.map(([, key]) => key.time), ys: lookups.map((lookup) => keys.map(([key]) => lookup.get(key) ?? null)) };
+}
+export const KPI_GOALS = ["none", "higher", "lower"] as const;
+export type KpiGoal = (typeof KPI_GOALS)[number];
+export const KPI_GOAL_LABELS: Record<KpiGoal, string> = { none: "no goal", higher: "higher is better", lower: "lower is better" };
+export type KpiVerdict = "better" | "worse" | "neutral";
+/** Sign of the difference against the user's goal; missing, zero and no goal are neutral. */
+export function kpiVerdict(delta: number | null, goal: KpiGoal): KpiVerdict {
+  if (delta === null || !Number.isFinite(delta) || delta === 0 || goal === "none") return "neutral";
+  return (delta > 0) === (goal === "higher") ? "better" : "worse";
+}
+export const fmtSigned = (value: number): string => `${value > 0 ? "+" : value < 0 ? "−" : ""}${fmtNum(Math.abs(value))}`;
+export function fmtKpiDelta(delta: number, relative: number | null, unit: string): string {
+  return `${fmtSigned(delta)} ${unit} (${relative === null ? "relative n/a" : `${fmtSigned(relative * 100)} %`})`;
+}
+export const kpiGoalKey = (workspaceId: string) => `jarvis.dynamic.kpi-goal.v1:${workspaceId}`;
+export function restoreKpiGoals(raw: unknown): Record<string, KpiGoal> {
+  const saved = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  const out: Record<string, KpiGoal> = {};
+  for (const [id, value] of Object.entries(saved)) if (KPI_GOALS.includes(value as KpiGoal)) out[id] = value as KpiGoal;
+  return out;
 }
 export type KpiDelta = { id: string; group: string; label: string; unit: string; baseline: number | null; values: { jobId: string; value: number | null; delta: number | null; relative: number | null; reason?: string }[] };
 export function kpiDeltas(baselineId: string, runs: { jobId: string; kpis: Kpi[] }[]): KpiDelta[] {

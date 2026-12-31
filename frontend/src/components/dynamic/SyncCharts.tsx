@@ -39,9 +39,10 @@ export function RangeControls({ range, bounds, onRange }: { range: Range | null;
   </div>;
 }
 
-type PanelProps = { title: string; unit: string; x: number[]; lines: Line[]; range: Range | null; bounds: Range; onRange(next: Range | null): void; height?: number };
+type PanelProps = { title: string; unit: string; x: number[]; lines: Line[]; range: Range | null; bounds: Range; onRange(next: Range | null): void;
+  cursorTimeS?: number | null; onCursorTimeS?(timeS: number): void; height?: number };
 
-export function ChartPanel({ title, unit, x, lines, range, bounds, onRange, height: baseHeight = 220 }: PanelProps) {
+export function ChartPanel({ title, unit, x, lines, range, bounds, onRange, cursorTimeS = null, onCursorTimeS, height: baseHeight = 220 }: PanelProps) {
   // Spec 230: an expanded chart takes the full row and most of the viewport height; data and scales are unchanged.
   const [expanded, setExpanded] = useState(false);
   const height = expanded ? Math.max(baseHeight, Math.round(window.innerHeight * 0.6)) : baseHeight;
@@ -49,6 +50,7 @@ export function ChartPanel({ title, unit, x, lines, range, bounds, onRange, heig
   const plot = useRef<InstanceType<typeof uPlot> | null>(null);
   const rangeRef = useRef(range); rangeRef.current = range;
   const onRangeRef = useRef(onRange); onRangeRef.current = onRange;
+  const onCursorTimeRef = useRef(onCursorTimeS); onCursorTimeRef.current = onCursorTimeS;
   const boundsRef = useRef(bounds); boundsRef.current = bounds;
   const quiet = useRef(false);
   const [problem, setProblem] = useState("");
@@ -65,13 +67,21 @@ export function ChartPanel({ title, unit, x, lines, range, bounds, onRange, heig
         width: Math.max(320, host.current.clientWidth), height, legend: { show: false },
         scales: { x: { time: false } },
         cursor: { drag: { x: true, y: false, setScale: true }, sync: { key: SYNC_KEY, scales: ["x", null] } },
-        hooks: { setScale: [(chart, key) => {
-          if (key !== "x" || quiet.current) return;
-          const min = chart.scales.x.min, max = chart.scales.x.max;
-          if (min === undefined || max === undefined) return;
-          const current = rangeRef.current ?? boundsRef.current;
-          if (Math.abs(min - current[0]) > 1e-6 || Math.abs(max - current[1]) > 1e-6) onRangeRef.current([min, max]);
-        }] },
+        hooks: {
+          setScale: [(chart, key) => {
+            if (key !== "x" || quiet.current) return;
+            const min = chart.scales.x.min, max = chart.scales.x.max;
+            if (min === undefined || max === undefined) return;
+            const current = rangeRef.current ?? boundsRef.current;
+            if (Math.abs(min - current[0]) > 1e-6 || Math.abs(max - current[1]) > 1e-6) onRangeRef.current([min, max]);
+          }],
+          setCursor: [(chart) => {
+            const left = chart.cursor.left;
+            if (typeof left !== "number" || left < 0 || left > chart.width) return;
+            const timeS = chart.posToVal(left, "x");
+            if (Number.isFinite(timeS)) onCursorTimeRef.current?.(timeS);
+          }],
+        },
         series: [{}, ...lines.map((line, index) => ({ label: line.label, stroke: chartSeriesColor(index), width: 1.5, spanGaps: true, dash: line.dash ? [6, 4] : undefined }))],
         axes: [
           { label: "Elapsed time [d]", space: 70, values: (_u, values) => values.map((value) => fmtNum(value / 86400)) },
@@ -92,6 +102,12 @@ export function ChartPanel({ title, unit, x, lines, range, bounds, onRange, heig
     quiet.current = true;
     try { chart.setScale("x", { min: target[0], max: target[1] }); } finally { quiet.current = false; }
   }, [range, x]);
+
+  useEffect(() => {
+    const chart = plot.current;
+    if (!chart || cursorTimeS === null || !Number.isFinite(cursorTimeS)) return;
+    chart.setCursor({ left: chart.valToPos(cursorTimeS, "x"), top: height / 2 });
+  }, [cursorTimeS, height, x]);
 
   const rows = useMemo(() => tableWindow(x, range), [x, range]);
   return <figure className={expanded ? "dyn-chart dyn-chart--expanded" : "dyn-chart"} aria-label={`${title} [${unit}]`}>
@@ -121,17 +137,25 @@ export function RangeKeys({ children, range, bounds, onRange, label }: { childre
 }
 
 /** Panels of one run, one per physical unit, all on the same x-range. */
-export function SyncCharts({ series, units, names, range, onRange, bounds }: { series: SeriesData; units: Record<string, string>; names: string[]; range: Range | null; onRange(next: Range | null): void; bounds: Range }) {
+export function SyncCharts({ series, units, names, range, onRange, bounds, cursorTimeS, onCursorTimeS }: {
+  series: SeriesData; units: Record<string, string>; names: string[]; range: Range | null; onRange(next: Range | null): void; bounds: Range;
+  cursorTimeS: number | null; onCursorTimeS?(timeS: number): void;
+}) {
   const x = series.channels.t_s ?? [];
   const groups = useMemo(() => groupChannelsByUnit(Object.fromEntries(names.filter((name) => series.channels[name]).map((name) => [name, units[name] ?? "unit not recorded"]))), [names, series, units]);
   return <RangeKeys label="Time-series charts" range={range} bounds={bounds} onRange={onRange}>
     <RangeControls range={range} bounds={bounds} onRange={onRange} />
-    {groups.map((group) => <ChartPanelFor key={group.unit} unit={group.unit} names={group.names} series={series} x={x} range={range} bounds={bounds} onRange={onRange} />)}
+    {groups.map((group) => <ChartPanelFor key={group.unit} unit={group.unit} names={group.names} series={series} x={x} range={range} bounds={bounds} onRange={onRange}
+      cursorTimeS={cursorTimeS} onCursorTimeS={onCursorTimeS} />)}
     {!groups.length ? <p>No channel is selected.</p> : null}
   </RangeKeys>;
 }
 
-function ChartPanelFor({ unit, names, series, x, range, bounds, onRange }: { unit: string; names: string[]; series: SeriesData; x: number[]; range: Range | null; bounds: Range; onRange(next: Range | null): void }) {
+function ChartPanelFor({ unit, names, series, x, range, bounds, onRange, cursorTimeS, onCursorTimeS }: {
+  unit: string; names: string[]; series: SeriesData; x: number[]; range: Range | null; bounds: Range; onRange(next: Range | null): void;
+  cursorTimeS: number | null; onCursorTimeS?(timeS: number): void;
+}) {
   const lines = useMemo<Line[]>(() => names.map((name) => ({ key: name, label: channelLabel(name, unit), values: series.channels[name] })), [names, series, unit]);
-  return <ChartPanel title={`Channels in ${unit}`} unit={unit} x={x} lines={lines} range={range} bounds={bounds} onRange={onRange} />;
+  return <ChartPanel title={`Channels in ${unit}`} unit={unit} x={x} lines={lines} range={range} bounds={bounds} onRange={onRange}
+    cursorTimeS={cursorTimeS} onCursorTimeS={onCursorTimeS} />;
 }

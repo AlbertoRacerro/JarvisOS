@@ -1,4 +1,5 @@
 import type { LimitCheckRead } from "../../api/processDraft";
+import type { WarningJump } from "../dynamic/dynamicLogic";
 
 function badgeLabel(check: LimitCheckRead): { text: string; bg: string; color: string; border: string } {
   if (check.verdict === "within") {
@@ -27,10 +28,16 @@ export default function QuantityLimitsPanel({
   checks,
   title = "Limiti di grandezza",
   testId = "quantity-limit-checks",
+  warningTargetFor,
+  onWarningJump,
+  selectedWarningKey,
 }: {
   checks: LimitCheckRead[];
   title?: string;
   testId?: string;
+  warningTargetFor?: (check: LimitCheckRead) => WarningJump;
+  onWarningJump?: (target: WarningJump, key: string) => void;
+  selectedWarningKey?: string | null;
 }) {
   if (!checks.length) return null;
   return (
@@ -63,9 +70,14 @@ export default function QuantityLimitsPanel({
             if (check.reason) details.push(check.reason);
             if (check.limit?.source) details.push(`fonte: ${check.limit.source}`);
             if (check.limit?.conditions) details.push(check.limit.conditions);
+            const detailText = details.join(" · ") || check.message;
+            const key = `${check.scope}-${check.object_id}-${check.quantity}-${idx}`;
+            const target = warningTargetFor?.(check);
+            const actionable = (check.ui_tone === "warning" || check.ui_tone === "danger")
+              && target && (target.equipmentId !== null || target.timeS !== null) && onWarningJump;
 
             return (
-              <tr key={`${check.scope}-${check.object_id}-${check.quantity}-${idx}`} data-verdict={check.verdict}>
+              <tr key={key} data-verdict={check.verdict} data-selected={selectedWarningKey === key}>
                 <td>{check.object_tag}</td>
                 <td>{check.quantity}</td>
                 <td>
@@ -85,7 +97,8 @@ export default function QuantityLimitsPanel({
                   </span>
                 </td>
                 <td>{observed}</td>
-                <td>{details.join(" · ") || check.message}</td>
+                <td>{actionable ? <button type="button" className="dyn-warning-jump" aria-label={`Go to warning for ${check.object_tag}, ${check.quantity}: ${detailText}`}
+                  aria-pressed={selectedWarningKey === key} onClick={() => onWarningJump(target, key)}>{detailText}</button> : detailText}</td>
               </tr>
             );
           })}

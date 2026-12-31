@@ -9,14 +9,16 @@ const W = 1000, H = 60;
 type Loaded = Readonly<{ key: string; times: number[]; channels: Record<string, number[]> }>;
 
 /** The time line under the flowsheet: weather behind, the chosen quantity of every unit in front, one cursor for both. */
-export default function TimeBar({ workspaceId, draft, runs, onValues }: Readonly<{
+export default function TimeBar({ workspaceId, draft, runs, onValues, selectedRunId, cursorTimeS, onCursorChange, onRunChange }: Readonly<{
   workspaceId: string; draft: DraftProjection; runs: readonly DynRun[];
   /** What each unit of the flowsheet shows at the cursor (by tag); null when there is nothing to show. */
   onValues(values: ReadonlyMap<string, string> | null): void;
+  selectedRunId: string | null; cursorTimeS: number | null;
+  onCursorChange(runId: string, timeS: number): void; onRunChange(runId: string): void;
 }>) {
   const finished = useMemo(() => runs.filter((run) => run.status === "succeeded"), [runs]);
   const [runId, setRunId] = useState<string | null>(null);
-  const run = finished.find((item) => item.job_id === runId) ?? finished[0];
+  const run = finished.find((item) => item.job_id === selectedRunId) ?? finished.find((item) => item.job_id === runId) ?? finished[0];
   const [manifest, setManifest] = useState<{ id: string; value: Manifest } | null>(null);
   const [wanted, setWanted] = useState<string | null>(null);
   const [data, setData] = useState<Loaded | null>(null);
@@ -53,11 +55,25 @@ export default function TimeBar({ workspaceId, draft, runs, onValues }: Readonly
   const last = shown ? shown.times.length - 1 : 0;
   const at = Math.min(cursor, last);
   useEffect(() => {
+    if (shown && cursorTimeS !== null) setCursor(sampleAt(shown.times, cursorTimeS));
+  }, [shown, cursorTimeS]);
+  const moveCursor = (index: number) => {
+    const next = Math.min(last, Math.max(0, index));
+    setPlaying(false);
+    setCursor(next);
+    if (shown && run) onCursorChange(run.job_id, shown.times[next]!);
+  };
+  useEffect(() => {
     if (!playing || !last) return;
     const step = Math.max(1, Math.round(last / 240));
-    const timer = window.setInterval(() => setCursor((value) => { if (value + step >= last) { setPlaying(false); return last; } return value + step; }), 50);
+    const timer = window.setInterval(() => setCursor((value) => {
+      const next = value + step >= last ? last : value + step;
+      if (shown && run) onCursorChange(run.job_id, shown.times[next]!);
+      if (next === last) setPlaying(false);
+      return next;
+    }), 50);
     return () => window.clearInterval(timer);
-  }, [playing, last]);
+  }, [playing, last, shown, run?.job_id]);
   useEffect(() => {
     onValues(shown && quantity ? new Map(tags.map((tag) => [tag, shownText(shown.channels[`${tag}_${quantity.id}`]![at]!, quantity)])) : null);
   }, [shown, at]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -66,18 +82,20 @@ export default function TimeBar({ workspaceId, draft, runs, onValues }: Readonly
   if (!run) return null;
   const start = contentOf(draft.dynamic as Parameters<typeof contentOf>[0]).scenarios[run.scenario_id]?.start_utc;
   const total = shown ? shown.times[last]! - shown.times[0]! || 1 : 1;
+  const cursorSeconds = shown ? cursorTimeS ?? shown.times[at]! : null;
   const x = (index: number) => ((shown!.times[index]! - shown!.times[0]!) / total) * W;
+  const cursorX = shown && cursorSeconds !== null ? Math.min(W, Math.max(0, ((cursorSeconds - shown.times[0]!) / total) * W)) : 0;
   const lines = shown && quantity ? tags.map((tag) => shown.channels[`${tag}_${quantity.id}`]!.map((value) => shownValue(value, quantity))) : [];
   const flat = lines.flat().filter(Number.isFinite), low = Math.min(...flat), high = Math.max(...flat), span = high - low || 1;
   const path = (values: readonly number[]) => values.map((value, index) => `${index ? "L" : "M"}${x(index).toFixed(1)} ${(H - 6 - ((value - low) / span) * (H - 12)).toFixed(1)}`).join("");
   const light = shown?.channels.par, brightest = light ? Math.max(...light, 1) : 1;
   return <section className="time-bar" aria-label="Linea del tempo">
     <div className="time-bar__controls">
-      <button type="button" className="time-bar__play" disabled={!shown} aria-label={playing ? "Ferma" : "Scorri nel tempo"} onClick={() => { if (at >= last) setCursor(0); setPlaying((value) => !value); }}>{playing ? "❚❚" : "▶"}</button>
-      <output aria-label="Istante mostrato">{shown ? instantText(shown.times[at]!, start) : "Apro la prova…"}</output>
+      <button type="button" className="time-bar__play" disabled={!shown} aria-label={playing ? "Ferma" : "Scorri nel tempo"} onClick={() => { if (at >= last) moveCursor(0); setPlaying((value) => !value); }}>{playing ? "❚❚" : "▶"}</button>
+      <output aria-label="Istante mostrato">{cursorSeconds !== null ? instantText(cursorSeconds, start) : "Apro la prova…"}</output>
       <label>Sul flowsheet<select value={quantity?.id ?? ""} onChange={(event) => setWanted(event.target.value)}>
         {quantities.map((item) => <option key={item.id} value={item.id}>{item.unit ? `${item.label} [${item.unit}]` : item.label}</option>)}</select></label>
-      {finished.length > 1 ? <label>Prova<select value={run.job_id} onChange={(event) => setRunId(event.target.value)}>{finished.map((item) =>
+      {finished.length > 1 ? <label>Prova<select value={run.job_id} onChange={(event) => { setRunId(event.target.value); onRunChange(event.target.value); }}>{finished.map((item) =>
         <option key={item.job_id} value={item.job_id}>{item.scenario_id} · {item.finished_at ? new Date(item.finished_at).toLocaleString("it-IT", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""}</option>)}</select></label> : null}
       {run.current === false ? <span className="time-bar__stale">Il flowsheet è cambiato dopo questa prova</span> : null}
       {problem ? <span role="alert" className="time-bar__stale">{problem}</span> : null}
@@ -86,16 +104,16 @@ export default function TimeBar({ workspaceId, draft, runs, onValues }: Readonly
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
         {light ? <path className="time-bar__light" d={`M0 ${H}${light.map((value, index) => `L${x(index).toFixed(1)} ${(H - (value / brightest) * H).toFixed(1)}`).join("")}L${W} ${H}Z`} /> : null}
         {lines.map((values, index) => <path key={tags[index]} className={`time-bar__line time-bar__line--${index % 4}`} d={path(values)} />)}
-        {shown ? <line className="time-bar__cursor" x1={x(at)} x2={x(at)} y1={0} y2={H} /> : null}
+        {shown ? <line className="time-bar__cursor" x1={cursorX} x2={cursorX} y1={0} y2={H} /> : null}
       </svg>
-      <input type="range" aria-label="Istante della prova" min={0} max={Math.round(total)} step="any" disabled={!shown} value={shown ? shown.times[at]! - shown.times[0]! : 0}
-        aria-valuetext={shown ? instantText(shown.times[at]!, start) : undefined}
+      <input type="range" aria-label="Istante della prova" min={0} max={Math.round(total)} step="any" disabled={!shown} value={shown && cursorSeconds !== null ? Math.min(total, Math.max(0, cursorSeconds - shown.times[0]!)) : 0}
+        aria-valuetext={cursorSeconds !== null ? instantText(cursorSeconds, start) : undefined}
         onKeyDown={(event) => {
           const step = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: Math.ceil(last / 10), PageDown: -Math.ceil(last / 10) }[event.key];
           if (!step) return;
-          event.preventDefault(); setPlaying(false); setCursor(Math.min(last, Math.max(0, at + step)));
+          event.preventDefault(); moveCursor(at + step);
         }}
-        onChange={(event) => { setPlaying(false); setCursor(sampleAt(shown!.times, Number(event.target.value) + shown!.times[0]!)); }} />
+        onChange={(event) => moveCursor(sampleAt(shown!.times, Number(event.target.value) + shown!.times[0]!))} />
     </div>
     <ul className="time-bar__names">{tags.map((tag, index) => <li key={tag} className={`time-bar__name--${index % 4}`}>{tag}</li>)}{light ? <li className="time-bar__name--light">luce</li> : null}</ul>
   </section>;
