@@ -6,3 +6,15 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "meets"
 note = "Deterministic TEA (CAPEX, OPEX, annualized allowances, and cost hotspots)."
+
+[origin]
+slot = "calculation-engines"
+implementation = "economics"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "economics"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

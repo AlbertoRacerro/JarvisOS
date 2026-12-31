@@ -6,3 +6,15 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "meets"
 note = "Coding workspace backend for repo/CI truth, relay monitor, quota, and governed coding actions."
+
+[origin]
+slot = "coordinator-workers"
+implementation = "coding-control-room"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "coding-control-room"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

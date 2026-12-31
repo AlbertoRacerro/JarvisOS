@@ -12,3 +12,16 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "meets"
 note = "Governed runs of sandboxed coding agents and AI threads under egress rules."
+
+[origin]
+slot = "coordinator-workers"
+implementation = "relay_gateway"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "relay_gateway"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"
+program_sources = ["backend/app/modules/relay_gateway/service.py"]

@@ -9,3 +9,15 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "meets"
 note = "Audit event log with redaction of secret-bearing keys."
+
+[origin]
+slot = "platform"
+implementation = "backend-app-modules-events"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "backend-app-modules-events"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

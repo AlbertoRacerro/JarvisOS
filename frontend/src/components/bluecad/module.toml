@@ -2,3 +2,15 @@ purpose = "BLUECAD workbench: project tree, 3D scene binding and selection."
 status = "live"
 entrypoints = ["BluecadWorkbench.tsx", "sceneBinding.ts"]
 owner = "maintainer"
+
+[origin]
+slot = "ui"
+implementation = "frontend-src-components-bluecad"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "frontend-src-components-bluecad"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

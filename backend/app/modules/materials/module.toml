@@ -6,3 +6,15 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "meets"
 note = "Extensible materials library (mechanical, optical, permeability, cost, custom properties, assistant undo, and typed adapters)."
+
+[origin]
+slot = "calculation-engines"
+implementation = "materials"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "materials"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

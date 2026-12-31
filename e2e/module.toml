@@ -2,3 +2,15 @@ purpose = "End-to-end browser walks (Playwright) over the built frontend; the re
 status = "in-development"
 entrypoints = ["README.md", "design_discovery_walk.mjs", "case_walk.mjs"]
 owner = "maintainer"
+
+[origin]
+slot = "testing"
+implementation = "e2e"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "e2e"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

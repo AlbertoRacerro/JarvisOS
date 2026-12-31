@@ -6,3 +6,15 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "meets"
 note = "Artifact records and artifact registry."
+
+[origin]
+slot = "platform"
+implementation = "backend-app-modules-files"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "backend-app-modules-files"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

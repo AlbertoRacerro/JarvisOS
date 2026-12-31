@@ -2,3 +2,15 @@ purpose = "Typed API client wrappers per backend area, plus the generated contra
 status = "live"
 entrypoints = ["client.ts", "generated/"]
 owner = "maintainer"
+
+[origin]
+slot = "ui"
+implementation = "frontend-src-api"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "frontend-src-api"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

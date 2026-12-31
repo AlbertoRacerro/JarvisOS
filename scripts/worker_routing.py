@@ -2727,7 +2727,356 @@ def bare_command(model: Model, exact: str | None = None, resume: str | None = No
     return command + (f' --resolved-model {shlex.quote(exact)}' if exact else '')
 
 
-def launch_command(model: Model, exact: str | None = None) -> str:
+def assert_single_target(targets: list[Any] | tuple[Any, ...], *, boundary: str) -> Any:
+    """Enforce exactly one selected target at runtime selection/launch boundaries (Spec 523)."""
+    if len(targets) == 0:
+        raise ValueError(f"{boundary}: zero_targets selected")
+    if len(targets) > 1:
+        raise ValueError(f"{boundary}: multiple_targets selected ({len(targets)})")
+    return targets[0]
+
+
+UNKNOWN_EVIDENCE_MARKERS = frozenset(
+    {"", "unknown", "missing", "unverified", "stale", "ambiguous", "pending", "n/a", "none"}
+)
+NOISE_RUN_MINIMUM = 3
+PROOF_FRESHNESS_DAYS = 90
+
+
+def _is_unknown_evidence(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in UNKNOWN_EVIDENCE_MARKERS
+    return False
+
+
+def refuse_model_authority_mutation(action: str, *, actor: str) -> dict[str, Any]:
+    """Model output can never switch, admit, install, or mutate active implementations (Spec 523)."""
+    if actor.strip().lower() not in {"maintainer", "deterministic_policy"}:
+        return {
+            "allowed": False,
+            "action": action,
+            "actor": actor,
+            "reason": "model_cannot_mutate_active_implementation",
+        }
+    return {"allowed": True, "action": action, "actor": actor, "reason": None}
+
+
+def evaluate_candidate_adoption(candidate: dict[str, Any]) -> dict[str, Any]:
+    """Adoption gate for a NEW unadmitted candidate per docs/strategy/RADAR.md::Intake (Spec 523).
+
+    Tier never grants admission. Requires a decision battery, measured gap, win beyond three-run noise,
+    checked licence, zero added cost, and prior user authorization for downloads/installs.
+    """
+    reasons: list[str] = []
+    if not isinstance(candidate, dict):
+        return {
+            "eligible": False,
+            "admitted": False,
+            "outcome": "DROP",
+            "reasons": ["invalid_candidate"],
+            "tier_grants_admission": False,
+        }
+    if candidate.get("admitted") is True:
+        return {
+            "eligible": True,
+            "admitted": True,
+            "outcome": str(candidate.get("radar_outcome") or "TRIAL"),
+            "reasons": ["already_admitted"],
+            "tier_grants_admission": False,
+        }
+    if candidate.get("vendor_claim_only") is True:
+        reasons.append("vendor_claim_only")
+    if candidate.get("battery_available") is not True:
+        reasons.append("missing_battery")
+        return {
+            "eligible": False,
+            "admitted": False,
+            "outcome": "WATCH",
+            "reasons": reasons,
+            "tier_grants_admission": False,
+        }
+    measured_gap = candidate.get("measured_gap")
+    if _is_unknown_evidence(measured_gap) or (
+        isinstance(measured_gap, str) and measured_gap.strip().lower() == "not measured"
+    ):
+        reasons.append("missing_measured_gap")
+    elif isinstance(measured_gap, (int, float)) and not isinstance(measured_gap, bool) and measured_gap <= 0:
+        reasons.append("no_positive_measured_gap")
+    noise_runs = candidate.get("noise_runs")
+    if noise_runs is not None and (
+        isinstance(noise_runs, bool) or not isinstance(noise_runs, int) or noise_runs < NOISE_RUN_MINIMUM
+    ):
+        reasons.append("insufficient_noise_runs")
+    if candidate.get("win_beyond_noise") is not True:
+        reasons.append("no_win_beyond_three_run_noise")
+    licence = candidate.get("licence")
+    if _is_unknown_evidence(licence) or candidate.get("licence_checked") is not True:
+        reasons.append("licence_unverified")
+    if candidate.get("cost_added") is not False:
+        reasons.append("added_cost_forbidden")
+    if candidate.get("requires_install") is True and candidate.get("user_authorized") is not True:
+        reasons.append("user_authorization_required")
+    eligible = not reasons
+    return {
+        "eligible": eligible,
+        "admitted": False,
+        "outcome": "TRIAL" if eligible else "WATCH",
+        "reasons": reasons,
+        "tier_grants_admission": False,
+    }
+
+
+def select_slot_implementation(
+    slot: str,
+    candidates: list[dict[str, Any]],
+    *,
+    comparison_queue: list[dict[str, Any]] | None = None,
+    active_version: str | None = None,
+    active_outcome: str | None = None,
+) -> dict[str, Any]:
+    """Select exactly one implementation among ALREADY ADMITTED, available entries (Spec 523).
+
+    - New unadmitted candidates are never eligible here (tier never grants admission).
+    - Best proven implementation wins on the same-task battery beyond three-run noise.
+    - When comparative evidence is absent, activate the higher effective tier and enqueue a
+      deduplicated same-task comparison per directive (without blocking a sole admitted tier-0 option).
+    - Settled/negative comparison entries reopen when either the active implementation or candidate
+      changes version or outcome.
+    - Rejects zero selected targets with a deterministic error.
+    """
+    queue = [dict(item) for item in (comparison_queue or [])]
+    rejected_unadmitted: list[dict[str, Any]] = []
+    admitted_available: list[dict[str, Any]] = []
+    for entry in candidates:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("admitted") is not True:
+            rejected_unadmitted.append({
+                "id": entry.get("id"),
+                "reason": "unadmitted_candidate_ineligible",
+                "adoption": evaluate_candidate_adoption(entry),
+            })
+            continue
+        if entry.get("available", True) is not True:
+            continue
+        admitted_available.append(entry)
+
+    if not admitted_available:
+        return {
+            "status": "error",
+            "error": "zero_targets",
+            "slot": slot,
+            "selected": None,
+            "rejected_unadmitted": rejected_unadmitted,
+            "comparison_queue": queue,
+        }
+
+    proven = [
+        entry for entry in admitted_available
+        if entry.get("proven_win") is True
+        and isinstance(entry.get("battery_score"), (int, float))
+        and not isinstance(entry.get("battery_score"), bool)
+    ]
+    enqueued: list[dict[str, Any]] = []
+    reopened: list[dict[str, Any]] = []
+    if proven:
+        best_score = max(float(entry["battery_score"]) for entry in proven)
+        winners = [entry for entry in proven if math.isclose(float(entry["battery_score"]), best_score)]
+        # Deterministic tie-break: higher effective tier, then id.
+        winners.sort(key=lambda e: (-int(e.get("effective_tier", 0)), str(e.get("id", ""))))
+        chosen = assert_single_target([winners[0]], boundary=f"slot_selection:{slot}")
+        selection_reason = "best_proven"
+    else:
+        ordered = sorted(
+            admitted_available,
+            key=lambda e: (-int(e.get("effective_tier", 0)), str(e.get("id", ""))),
+        )
+        chosen = assert_single_target([ordered[0]], boundary=f"slot_selection:{slot}")
+        selection_reason = "sole_admitted_tier0" if len(ordered) == 1 else "higher_effective_tier_pending_comparison"
+        cur_active_ver = active_version or str(chosen.get("version") or "local")
+        cur_active_out = active_outcome or str(chosen.get("outcome") or "pending")
+        existing_index = {
+            (str(item.get("capability_slot")), str(item.get("candidate_id")), str(item.get("version"))): item
+            for item in queue
+        }
+        if len(ordered) > 1:
+            for rival in ordered[1:]:
+                key = (slot, str(rival.get("id") or ""), str(rival.get("version") or "local"))
+                existing = existing_index.get(key)
+                if existing is None:
+                    item = {
+                        "capability_slot": slot,
+                        "candidate_id": key[1],
+                        "version": key[2],
+                        "active_id": str(chosen.get("id") or ""),
+                        "active_version": cur_active_ver,
+                        "active_outcome": cur_active_out,
+                        "candidate_outcome": str(rival.get("outcome") or "pending"),
+                        "status": "queued",
+                    }
+                    queue.append(item)
+                    existing_index[key] = item
+                    enqueued.append(item)
+                elif (
+                    existing.get("status") in {"settled", "negative", "drop"}
+                    and (
+                        existing.get("active_version") != cur_active_ver
+                        or existing.get("active_outcome") != cur_active_out
+                        or existing.get("candidate_outcome") != str(rival.get("outcome") or "pending")
+                    )
+                ):
+                    existing.update({
+                        "status": "reopened",
+                        "active_version": cur_active_ver,
+                        "active_outcome": cur_active_out,
+                        "candidate_outcome": str(rival.get("outcome") or "pending"),
+                    })
+                    reopened.append(existing)
+        # Reopen settled/negative entries for previously compared candidates whose version or outcome changed.
+        by_id = {str(entry.get("id") or ""): entry for entry in candidates if isinstance(entry, dict)}
+        for item in queue:
+            if item.get("capability_slot") != slot:
+                continue
+            cand = by_id.get(str(item.get("candidate_id") or ""))
+            if cand is None or item.get("status") not in {"settled", "negative", "drop"}:
+                continue
+            new_ver = str(cand.get("version") or "local")
+            new_out = str(cand.get("outcome") or "pending")
+            if (
+                item.get("version") != new_ver
+                or item.get("candidate_outcome") != new_out
+                or item.get("active_version") != cur_active_ver
+                or item.get("active_outcome") != cur_active_out
+            ):
+                item.update({
+                    "status": "reopened",
+                    "version": new_ver,
+                    "active_version": cur_active_ver,
+                    "active_outcome": cur_active_out,
+                    "candidate_outcome": new_out,
+                })
+                reopened.append(item)
+
+    return {
+        "status": "ok",
+        "slot": slot,
+        "selected": chosen,
+        "selected_count": 1,
+        "selection_reason": selection_reason,
+        "rejected_unadmitted": rejected_unadmitted,
+        "enqueued": enqueued,
+        "reopened": reopened,
+        "comparison_queue": queue,
+    }
+
+
+def check_exclusive_subscription_exception(
+    proposal: dict[str, Any],
+    *,
+    derived_programs: list[dict[str, Any]],
+    requested_subscription: str,
+    requested_workload: str | None = None,
+    now: datetime | None = None,
+    proof_freshness_days: int = PROOF_FRESHNESS_DAYS,
+) -> dict[str, Any]:
+    """Fail-closed gate for an additional-CLI exception across any capability slot (Spec 523).
+
+    Accepts ONLY when:
+    1. Official provider documentation proves NO OTHER derived supported program for that capability
+       slot (including programs outside worker_routing.py) can reach the subscription.
+    2. A fresh, successful real call executed through the proposed CLI against that subscription exists.
+    3. Wrapper derivation coverage and per-program reachability evidence are complete (unknown fails closed).
+    4. No model-to-subscription binding rule is present.
+    When accepted, restricts the CLI exclusively to that proven subscription only.
+    """
+    now = now or datetime.now(UTC)
+    reasons: list[str] = []
+    if not isinstance(proposal, dict):
+        return {"accepted": False, "restricted_to_subscription": None, "reasons": ["invalid_proposal"]}
+
+    cli = proposal.get("cli")
+    slot = proposal.get("capability_slot")
+    subscription = proposal.get("subscription")
+    if _is_unknown_evidence(cli):
+        reasons.append("missing_cli")
+    if _is_unknown_evidence(slot):
+        reasons.append("missing_capability_slot")
+    if _is_unknown_evidence(subscription):
+        reasons.append("missing_subscription")
+    if proposal.get("model_subscription_binding"):
+        reasons.append("model_to_subscription_binding_forbidden")
+    if proposal.get("wrapper_derivation_complete") is not True:
+        reasons.append("wrapper_derivation_incomplete_or_unknown")
+
+    official_docs = proposal.get("official_docs")
+    docs_status = str(proposal.get("official_docs_status") or "").strip().lower()
+    if (
+        _is_unknown_evidence(official_docs)
+        or (isinstance(official_docs, str) and not official_docs.startswith("https://"))
+        or docs_status in {"stale", "ambiguous", "unknown", "missing", "unverified"}
+        or proposal.get("official_docs_proves_exclusive") is not True
+    ):
+        reasons.append("official_docs_exclusivity_unproven")
+
+    if not derived_programs:
+        reasons.append("derived_programs_missing")
+    else:
+        slot_programs = [p for p in derived_programs if p.get("slot") == slot]
+        if not slot_programs:
+            reasons.append("no_derived_programs_for_slot")
+        reachability = proposal.get("program_reachability")
+        if not isinstance(reachability, dict):
+            reasons.append("program_reachability_unknown")
+            reachability = {}
+        proposed_tokens = {str(cli), f"binary:{cli}"} if isinstance(cli, str) else set()
+        for prog in slot_programs:
+            prog_name = str(prog.get("program") or "")
+            if prog_name in proposed_tokens:
+                continue
+            subs = prog.get("reachable_subscriptions")
+            if isinstance(subs, list) and subscription in subs:
+                reasons.append(f"other_program_can_reach:{prog_name}")
+                continue
+            verdict = reachability.get(prog_name)
+            if verdict is True:
+                reasons.append(f"other_program_can_reach:{prog_name}")
+            elif verdict is not False:
+                reasons.append(f"program_reachability_unknown:{prog_name}")
+
+    real_call = proposal.get("real_call_proof")
+    if not isinstance(real_call, dict):
+        reasons.append("real_call_proof_missing")
+    else:
+        if real_call.get("succeeded") is not True:
+            reasons.append("real_call_proof_failed")
+        if real_call.get("subscription") != subscription:
+            reasons.append("real_call_proof_subscription_mismatch")
+        called_at = _parse_iso_zone(real_call.get("at"))
+        if called_at is None:
+            reasons.append("real_call_proof_timestamp_unknown")
+        elif now - called_at > timedelta(days=proof_freshness_days):
+            reasons.append("real_call_proof_stale")
+
+    if _is_unknown_evidence(requested_subscription) or requested_subscription != subscription:
+        reasons.append("outside_exclusive_subscription")
+    if requested_workload is not None and requested_workload.strip().lower() in {"general", "all", "shared"}:
+        reasons.append("outside_exclusive_subscription_workload")
+
+    accepted = not reasons
+    return {
+        "accepted": accepted,
+        "cli": cli if isinstance(cli, str) else None,
+        "capability_slot": slot if isinstance(slot, str) else None,
+        "restricted_to_subscription": subscription if accepted else None,
+        "reasons": sorted(set(reasons)),
+    }
+
+
+def launch_command(model: Model | list[Model] | tuple[Model, ...], exact: str | None = None) -> str:
+    if isinstance(model, (list, tuple)):
+        model = assert_single_target(model, boundary="worker_routing.launch_command")
     # --input digests the task file, so a new task for the same worker and worktree is not refused as a duplicate.
     resolved = f' --resolved-model {shlex.quote(exact)}' if exact and model.kind in ("agy", "codex", "claude") else ''
     return ('python3 scripts/relay_jobs.py start --label "$LABEL" --authority "$AUTHORITY" --spec "$SPEC" '
@@ -2745,9 +3094,12 @@ def admitted_worker_command(worker: str, resolved_model: str | None, argv: list[
     """
     if not is_worker_command(worker, resolved_model, argv, model):
         return False
-    model = model or next((item for item in all_models() if item.key == worker), None)
     if model is None:
-        return False
+        matches = [item for item in all_models() if item.key == worker]
+        try:
+            model = assert_single_target(matches, boundary="worker_routing.admitted_worker_command")
+        except ValueError:
+            return False
     if model.kind in ("agy", "codex", "claude"):
         if resolved_model is not None:
             try:
@@ -2829,7 +3181,7 @@ def decide(difficulty: str, risk: str, pools: dict[str, Pool], review_of: str | 
     if not eligible:
         reason = "wait_for_escalation_pool" if any(s.get("skipped") == "escalated_from_family" for s in skipped) else "no_worker"
         return {**decision, "status": "no_worker", "reason": reason, "skipped": skipped}
-    chosen = eligible[0]
+    chosen = assert_single_target([eligible[0]], boundary="worker_routing.decide")
     low = chosen["pool"] == "claude" and chosen["free"] < CLAUDE_LOW_FREE
     command = chosen.get("_command") or launch_command(by_key[chosen["worker"]])
     if kind == "review" and by_key[chosen["worker"]].kind == "opencode" and allowance(chosen["pool"], now or datetime.now(UTC)):

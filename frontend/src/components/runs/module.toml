@@ -2,3 +2,15 @@ purpose = "State logic for the Runs workbench."
 status = "live"
 entrypoints = ["state.ts"]
 owner = "maintainer"
+
+[origin]
+slot = "ui"
+implementation = "frontend-src-components-runs"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "frontend-src-components-runs"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

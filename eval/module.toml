@@ -2,3 +2,15 @@ purpose = "Local-model re-evaluation: classification and intake quality, latency
 status = "in-development"
 entrypoints = ["local/README.md", "local/llamacpp_qualification.py"]
 owner = "maintainer"
+
+[origin]
+slot = "evaluation"
+implementation = "eval"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "eval"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

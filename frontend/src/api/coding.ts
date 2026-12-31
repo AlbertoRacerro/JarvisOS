@@ -546,3 +546,102 @@ export function acknowledgeSimulationNotices(
     body: JSON.stringify(keys ? { keys } : {}),
   });
 }
+
+export type CapabilityOriginRadarSlot = Readonly<{
+  slot: string;
+  label: string;
+  modules: readonly string[];
+  mapped: boolean;
+}>;
+
+export type CapabilityOriginEntry = Readonly<{
+  path: string;
+  status: string;
+  origin_status: string;
+  slot: string;
+  implementation: string;
+  version: string;
+  licence: string;
+  declared_tier: number;
+  effective_tier: number;
+  tier_downgraded: boolean;
+  admitted: boolean;
+  active_implementation: string;
+  qualification_evidence: string;
+  outcome_evidence: string;
+  external_provenance: string;
+  local_modifications: boolean;
+  supported_programs: readonly string[];
+  evidence_flags: readonly string[];
+  weekly_search_eligible: boolean;
+}>;
+
+export type CapabilityDerivedProgram = Readonly<{
+  program: string;
+  kind: string;
+  slot: string;
+  source_file: string;
+  wrapper_chain: readonly string[];
+  preflight: readonly string[];
+  via_worker_routing: boolean;
+}>;
+
+export type CapabilityOriginProjection = Readonly<{
+  schema: string;
+  deterministic_repo: Readonly<{
+    plane: string;
+    radar_slots: readonly CapabilityOriginRadarSlot[];
+    unmapped_radar_slots: readonly string[];
+    unmapped_capabilities: readonly string[];
+    derived_supported_programs: readonly CapabilityDerivedProgram[];
+    entries: readonly CapabilityOriginEntry[];
+  }>;
+  host_local: Readonly<{
+    plane: string;
+    checked_in_ci: boolean;
+    items: readonly Readonly<{
+      program: string;
+      binary: string;
+      present: boolean;
+      version: string;
+      licence: string;
+    }>[];
+  }>;
+  mutable_search: Readonly<{
+    plane: string;
+    checked_in_ci: boolean;
+    state_status: string;
+    last_searches: Record<string, unknown>;
+    negative_findings: readonly Readonly<{
+      at: string;
+      capability: string;
+      slot: string;
+      reason: string;
+    }>[];
+    comparison_queue: readonly Readonly<{
+      capability_slot: string;
+      candidate_id: string;
+      version: string;
+      source: string;
+      outcome: string;
+      status: string;
+    }>[];
+    errors: readonly Record<string, unknown>[];
+  }>;
+  selection_boundary: Readonly<{
+    single_target_enforced: readonly string[];
+    gated_pending_ownership_release: readonly string[];
+    model_can_mutate_active: boolean;
+  }>;
+  exclusive_subscription_exceptions: readonly Readonly<{
+    accepted: boolean;
+    cli: string | null;
+    capability_slot: string | null;
+    restricted_to_subscription: string | null;
+    reasons: readonly string[];
+  }>[];
+}>;
+
+export function readCapabilityOrigin(includeHostLocal = true): Promise<CapabilityOriginProjection> {
+  return requestJson(`/api/coding/capability-origin?${query({ include_host_local: String(includeHostLocal) })}`);
+}

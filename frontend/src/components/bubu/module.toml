@@ -2,3 +2,15 @@ purpose = "Bubu, the assistant that points: chat bubble, guided tour, pointer ov
 status = "live"
 entrypoints = ["BubuBubble.tsx", "useBubuIntegration.tsx", "pointerDirectives.ts", "guidedTour.ts"]
 owner = "maintainer"
+
+[origin]
+slot = "ui"
+implementation = "frontend-src-components-bubu"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "frontend-src-components-bubu"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

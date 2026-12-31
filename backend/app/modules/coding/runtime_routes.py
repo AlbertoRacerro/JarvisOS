@@ -28,6 +28,7 @@ from app.modules.coding.actions import (
     CodingSuggestModificationRequest,
 )
 from app.modules.coding.bench_failure_register import read_register_projection
+from app.modules.coding.capability_origin import read_capability_origin_projection
 from app.modules.coding.capability_provenance import trace_capability
 from app.modules.coding.control_room import (
     ControlRoomProjection,
@@ -617,3 +618,9 @@ def coding_capability_provenance(
         return trace_capability(relay_monitor.relay_repo().resolve(), query, limit=limit)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/capability-origin")
+def coding_capability_origin(include_host_local: bool = True) -> dict[str, object]:
+    """Read-only three-plane capability origin projection across all slots (Spec 523)."""
+    return read_capability_origin_projection(include_host_local=include_host_local)

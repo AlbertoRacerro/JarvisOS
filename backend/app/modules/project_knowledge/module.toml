@@ -14,3 +14,15 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "partial"
 note = "Live project basis module marked to be rethought; 5 routes remain non-UI."
+
+[origin]
+slot = "research-office"
+implementation = "project_knowledge"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "project_knowledge"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

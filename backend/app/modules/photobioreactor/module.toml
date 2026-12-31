@@ -10,3 +10,15 @@ owner = "maintainer"
 public_case = "validated"
 alpha_target = "meets"
 note = "Validated against independent SciPy reference ledger (pbr_unit.v1.ledger.json); airlift.py is orphan."
+
+[origin]
+slot = "calculation-engines"
+implementation = "photobioreactor"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "photobioreactor"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

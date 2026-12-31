@@ -2,3 +2,15 @@ purpose = "Solver benchmarks against real OpenFOAM, DWSIM and process libraries;
 status = "in-development"
 entrypoints = ["README.md", "pageindex_bench.py"]
 owner = "maintainer"
+
+[origin]
+slot = "evaluation"
+implementation = "scripts-benchmarks"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "scripts-benchmarks"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

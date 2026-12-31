@@ -6,3 +6,15 @@ owner = "maintainer"
 public_case = "validated"
 alpha_target = "meets"
 note = "Revisioned growth forms and cylindrical Beer-Lambert light kernel covered by offline tests."
+
+[origin]
+slot = "calculation-engines"
+implementation = "bio_models"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "bio_models"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

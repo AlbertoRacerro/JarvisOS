@@ -15,3 +15,15 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "built_badly"
 note = "Written for earlier model generations; all 6 files are orphans and not reachable from the app."
+
+[origin]
+slot = "inference-structured-output"
+implementation = "local_ai_eval"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "local_ai_eval"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

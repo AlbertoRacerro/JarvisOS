@@ -14,3 +14,15 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "built_badly"
 note = "Record lineage graph rather than a process flowsheet; marked to be rethought."
+
+[origin]
+slot = "calculation-engines"
+implementation = "flowsheet-lineage"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "flowsheet-lineage"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

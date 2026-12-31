@@ -2,3 +2,15 @@ purpose = "One shared dataclass (ServiceStatus) with no consumer in the app; del
 status = "backlog-candidate"
 entrypoints = ["common.py"]
 owner = "maintainer"
+
+[origin]
+slot = "contracts"
+implementation = "backend-app-schemas"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = false
+active_implementation = ""
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

@@ -2,3 +2,15 @@ purpose = "Stage containers for the Design workspace (process, studies, model, r
 status = "live"
 entrypoints = ["registry.ts", "ProcessStage.tsx", "ModelStage.tsx"]
 owner = "maintainer"
+
+[origin]
+slot = "ui"
+implementation = "frontend-src-stages"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "frontend-src-stages"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

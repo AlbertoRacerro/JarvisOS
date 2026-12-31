@@ -14,3 +14,17 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "meets"
 note = "Hermes responder, session pool, governed broker, and MCP bridge."
+
+[origin]
+slot = "tool-use"
+implementation = "hermes-broker-mcp"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "hermes-broker-mcp"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"
+local_modifications = false
+program_sources = ["backend/app/modules/agents/hermes/supervisor.py"]

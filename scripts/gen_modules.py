@@ -35,6 +35,38 @@ STATUSES = ("live", "in-development", "backlog-candidate")
 PUBLIC_CASE_VALUES = ("validated", "partial", "unvalidated", "n/a")
 ALPHA_TARGET_VALUES = ("meets", "partial", "built_badly", "missing", "n/a")
 REQUIRED = ("purpose", "status", "entrypoints", "owner")
+# Spec 523: canonical capability slots from docs/strategy/RADAR.md::Slots and batteries.
+RADAR_SLOTS: tuple[tuple[str, str], ...] = (
+    ("scientific-reasoning", "Scientific reasoning"),
+    ("tool-use", "Tool use"),
+    ("research-office", "Research/office"),
+    ("search-memory", "Search/memory"),
+    ("calculation-engines", "Calculation engines"),
+    ("inference-structured-output", "Inference/structured output"),
+    ("machines", "Machines"),
+    ("coordinator-workers", "Coordinator/workers"),
+)
+RADAR_SLOT_LABELS = dict(RADAR_SLOTS)
+# Read-only slot hints for reserved manifests that cannot be edited until ownership is released.
+RESERVED_SLOT_HINTS: dict[str, str] = {
+    "backend/app/modules/ai": "scientific-reasoning",
+    "backend/app/modules/engineering_library": "research-office",
+}
+ORIGIN_REQUIRED = (
+    "slot",
+    "implementation",
+    "version",
+    "licence",
+    "tier",
+    "admitted",
+    "active_implementation",
+    "qualification_evidence",
+    "outcome_evidence",
+)
+EXTERNAL_PROVENANCE_VALUES = ("verified", "unverified", "none", "unknown")
+RADAR_OUTCOME_VALUES = ("TRIAL", "BORROW", "WATCH", "DROP", "pending")
+UNVERIFIED_MARKERS = frozenset({"", "missing", "unknown", "pending", "unverified", "n/a", "none"})
+EXCLUDED_BINARIES = frozenset({"git", "python", "python3", "sh", "bash", "env", "ionice", "bwrap"})
 # Backend modules get their routes and AI tools from the code (Spec 480), not from a hand-written entrypoints list.
 GENERATED_ENTRYPOINTS = "backend/app/modules/"
 # Directories whose every child directory must declare a module.toml.
@@ -98,7 +130,555 @@ def load_manifest(path: Path, root: Path = ROOT) -> dict:
                 f"{rel}/module.toml: audit.note is required when public_case={public_case!r} "
                 f"or alpha_target={alpha_target!r}"
             )
+    if "origin" in data:
+        validate_origin(data["origin"], rel)
     return {**data, "path": rel}
+
+
+def validate_origin(origin: Any, rel: str) -> dict[str, Any]:
+    """Validate the [origin] table of a module.toml manifest (Spec 523)."""
+    if not isinstance(origin, dict):
+        raise ValueError(f"{rel}/module.toml: [origin] must be a table")
+    missing = [key for key in ORIGIN_REQUIRED if key not in origin]
+    if missing:
+        raise ValueError(f"{rel}/module.toml: [origin] missing {', '.join(missing)}")
+    for key in ("slot", "implementation", "version", "licence", "qualification_evidence", "outcome_evidence"):
+        val = origin[key]
+        if not isinstance(val, str) or not val.strip():
+            raise ValueError(f"{rel}/module.toml: origin.{key} must be a non-empty string")
+    tier_val = origin["tier"]
+    if isinstance(tier_val, bool) or not isinstance(tier_val, int) or tier_val not in (0, 1, 2):
+        raise ValueError(f"{rel}/module.toml: origin.tier must be 0, 1, or 2")
+    if not isinstance(origin["admitted"], bool):
+        raise ValueError(f"{rel}/module.toml: origin.admitted must be a boolean")
+    active = origin["active_implementation"]
+    if not isinstance(active, str):
+        raise ValueError(f"{rel}/module.toml: origin.active_implementation must be a string")
+    ext_prov = origin.get("external_provenance", "none")
+    if ext_prov not in EXTERNAL_PROVENANCE_VALUES:
+        raise ValueError(
+            f"{rel}/module.toml: origin.external_provenance must be one of {', '.join(EXTERNAL_PROVENANCE_VALUES)}"
+        )
+    local_mods = origin.get("local_modifications", False)
+    if not isinstance(local_mods, bool):
+        raise ValueError(f"{rel}/module.toml: origin.local_modifications must be a boolean")
+    for list_key in ("supported_programs", "program_sources"):
+        items = origin.get(list_key)
+        if items is not None and (
+            not isinstance(items, list) or not all(isinstance(i, str) and i.strip() for i in items)
+        ):
+            raise ValueError(f"{rel}/module.toml: origin.{list_key} must be a list of non-empty strings")
+    candidates = origin.get("candidates", [])
+    if not isinstance(candidates, list):
+        raise ValueError(f"{rel}/module.toml: origin.candidates must be a list of tables")
+    seen_cids: set[str] = set()
+    admitted_ids: set[str] = set()
+    for idx, cand in enumerate(candidates):
+        if not isinstance(cand, dict):
+            raise ValueError(f"{rel}/module.toml: origin.candidates[{idx}] must be a table")
+        for key in ("id", "implementation", "source", "version", "licence"):
+            val = cand.get(key)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"{rel}/module.toml: origin.candidates[{idx}].{key} must be a non-empty string")
+        cid = cand["id"].strip()
+        if cid in seen_cids:
+            raise ValueError(f"{rel}/module.toml: duplicate candidate id {cid!r}")
+        seen_cids.add(cid)
+        c_tier = cand.get("tier")
+        if isinstance(c_tier, bool) or not isinstance(c_tier, int) or c_tier not in (0, 1, 2):
+            raise ValueError(f"{rel}/module.toml: origin.candidates[{idx}].tier must be 0, 1, or 2")
+        c_admitted = cand.get("admitted", False)
+        if not isinstance(c_admitted, bool):
+            raise ValueError(f"{rel}/module.toml: origin.candidates[{idx}].admitted must be a boolean")
+        if c_admitted:
+            admitted_ids.add(cid)
+        outcome = cand.get("radar_outcome", "pending")
+        if outcome not in RADAR_OUTCOME_VALUES:
+            raise ValueError(
+                f"{rel}/module.toml: origin.candidates[{idx}].radar_outcome must be one of "
+                f"{', '.join(RADAR_OUTCOME_VALUES)}"
+            )
+    if active and candidates and active in seen_cids and active not in admitted_ids:
+        raise ValueError(
+            f"{rel}/module.toml: origin.active_implementation {active!r} is not admitted (tier never grants admission)"
+        )
+    if active and not origin["admitted"] and (not candidates or active == origin["implementation"]):
+        raise ValueError(
+            f"{rel}/module.toml: origin.active_implementation {active!r} cannot be active when admitted=false"
+        )
+    return origin
+
+
+def _detect_local_modifications(entry_dir: Path, declared: bool) -> bool:
+    if declared:
+        return True
+    if not entry_dir.is_dir():
+        return False
+    for child in entry_dir.iterdir():
+        if child.is_file() and child.suffix in {".patch", ".diff"}:
+            return True
+    return False
+
+
+def _evidence_ref_exists(ref: str, root: Path) -> bool:
+    cleaned = ref.strip().split("#", 1)[0].split("::", 1)[0]
+    if not cleaned or cleaned.lower() in UNVERIFIED_MARKERS:
+        return False
+    if cleaned.startswith(("https://", "http://")):
+        return True
+    if "/" in cleaned or cleaned.endswith((".md", ".py", ".json", ".toml")):
+        return (root / cleaned).exists()
+    return True
+
+
+def _extract_subprocess_binaries(path: Path) -> list[str]:
+    """Extract literal binaries / shutil.which targets / *_BIN env names from a Python file via AST."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"), filename=str(path))
+    except (OSError, SyntaxError):
+        return []
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            fn_name = ""
+            if isinstance(node.func, ast.Attribute):
+                fn_name = node.func.attr
+            elif isinstance(node.func, ast.Name):
+                fn_name = node.func.id
+            if fn_name in {"which", "_host_which", "host_which"} and node.args:
+                arg = node.args[0]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    token = arg.value.strip()
+                    if token and token not in EXCLUDED_BINARIES and re.fullmatch(r"[A-Za-z0-9._-]+", token):
+                        found.add(f"binary:{token}")
+            elif fn_name in {"run", "Popen"} and node.args:
+                arg = node.args[0]
+                if isinstance(arg, (ast.List, ast.Tuple)) and arg.elts:
+                    head = arg.elts[0]
+                    if isinstance(head, ast.Constant) and isinstance(head.value, str):
+                        token = Path(head.value).name
+                        if token and token not in EXCLUDED_BINARIES and re.fullmatch(r"[A-Za-z0-9._-]+", token):
+                            found.add(f"binary:{token}")
+            elif fn_name == "get" and node.args:
+                arg = node.args[0]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value.endswith("_BIN"):
+                    stem = arg.value.removeprefix("JARVISOS_").removesuffix("_BIN").lower().replace("_", "-")
+                    if stem and stem not in EXCLUDED_BINARIES:
+                        found.add(f"binary:{stem}")
+    return sorted(found)
+
+
+def _extract_adapter_classes(path: Path) -> list[str]:
+    """Discover provider/engine adapter classes defined in a Python file via AST."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"), filename=str(path))
+    except (OSError, SyntaxError):
+        return []
+    return sorted(
+        node.name
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name.endswith(("Adapter", "Provider"))
+    )
+
+
+def _trace_worker_routing_programs(root: Path) -> list[dict[str, Any]]:
+    """Follow worker_routing.py::bare_command branches and referenced wrapper scripts to real targets."""
+    router = root / "scripts" / "worker_routing.py"
+    if not router.is_file():
+        return []
+    try:
+        tree = ast.parse(router.read_text(encoding="utf-8", errors="replace"), filename=str(router))
+    except (OSError, SyntaxError):
+        return []
+    bare = next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "bare_command"),
+        None,
+    )
+    if bare is None:
+        return []
+
+    programs: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
+
+    def add_prog(program: str, kind: str, wrapper_chain: list[str], preflight: list[str] | None = None) -> None:
+        key = (program, "->".join(wrapper_chain))
+        if key in seen_keys:
+            return
+        seen_keys.add(key)
+        programs.append({
+            "program": program,
+            "kind": kind,
+            "slot": "coordinator-workers",
+            "source_file": "scripts/worker_routing.py",
+            "wrapper_chain": wrapper_chain,
+            "preflight": sorted(set(preflight or [])),
+            "via_worker_routing": True,
+        })
+
+    # Inspect FREE_LISTS constant if declared.
+    free_lists: list[str] = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == "FREE_LISTS" for t in node.targets):
+                if isinstance(node.value, (ast.Tuple, ast.List)):
+                    free_lists = [
+                        e.value for e in node.value.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)
+                    ]
+
+    # Collect each `if model.kind == "..."` branch plus the fallback return.
+    branches: list[tuple[str, list[ast.AST]]] = []
+    for stmt in bare.body:
+        if isinstance(stmt, ast.If):
+            test = stmt.test
+            if (
+                isinstance(test, ast.Compare)
+                and len(test.ops) == 1
+                and isinstance(test.ops[0], ast.Eq)
+                and isinstance(test.left, ast.Attribute)
+                and test.left.attr == "kind"
+                and isinstance(test.comparators[0], ast.Constant)
+                and isinstance(test.comparators[0].value, str)
+            ):
+                branches.append((test.comparators[0].value, list(stmt.body)))
+        elif isinstance(stmt, (ast.Assign, ast.Return)):
+            branches.append(("default", [stmt]))
+
+    for _branch_label, nodes in branches:
+        literals: list[str] = []
+        for n in nodes:
+            for sub in ast.walk(n):
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                    literals.append(sub.value)
+        joined = " ".join(literals)
+        wrappers = sorted(set(re.findall(r"(?:scripts/)?([a-z0-9_]+_worker\.py)", joined)))
+        preflights = sorted(
+            f"script:{m}" for m in set(re.findall(r"scripts/([a-z0-9_]+\.py)", joined)) if not m.endswith("_worker.py")
+        )
+        if wrappers:
+            for wrapper in wrappers:
+                wrapper_rel = f"scripts/{wrapper}"
+                wrapper_path = root / wrapper_rel
+                chain = ["scripts/worker_routing.py:bare_command", wrapper_rel]
+                bins = _extract_subprocess_binaries(wrapper_path) if wrapper_path.is_file() else []
+                wrapper_preflights = list(preflights)
+                if wrapper == "copilot_worker.py" and "binary:gh" in bins:
+                    wrapper_preflights.append("binary:gh")
+                    bins = [b for b in bins if b != "binary:gh"]
+                if wrapper == "local_worker.py":
+                    add_prog(
+                        "loopback-openai-compat-engine",
+                        "engine",
+                        [*chain, "engine:loopback-openai-compat"],
+                        wrapper_preflights,
+                    )
+                for b in bins:
+                    add_prog(b, "binary", [*chain, b], wrapper_preflights)
+                if wrapper == "opencode_worker.py":
+                    for fl in free_lists:
+                        add_prog(
+                            f"provider:{fl}",
+                            "provider_adapter",
+                            [*chain, f"provider:{fl}"],
+                            wrapper_preflights,
+                        )
+        else:
+            # Direct binary invocation (no *_worker.py wrapper).
+            direct_bins: set[str] = set()
+            for n in nodes:
+                for sub in ast.walk(n):
+                    if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == "which":
+                        if sub.args and isinstance(sub.args[0], ast.Constant) and isinstance(sub.args[0].value, str):
+                            direct_bins.add(f"binary:{sub.args[0].value}")
+            if not direct_bins:
+                for candidate in ("codex", "claude"):
+                    if re.search(rf"\b{candidate}\b", joined):
+                        direct_bins.add(f"binary:{candidate}")
+            for b in sorted(direct_bins):
+                add_prog(b, "binary", ["scripts/worker_routing.py:bare_command", b], preflights)
+
+    return programs
+
+
+def derive_supported_programs(root: Path = ROOT, manifests: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Derive actual supported execution programs across ALL slots by following wrappers to real targets.
+
+    Deterministic and offline; inspects both scripts/worker_routing.py and execution layers outside it
+    (no hardcoded six-kind list).
+    """
+    programs: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def add(item: dict[str, Any]) -> None:
+        key = (item["slot"], item["program"], "->".join(item["wrapper_chain"]))
+        if key not in seen:
+            seen.add(key)
+            programs.append(item)
+
+    # 1. Inside scripts/worker_routing.py (following wrappers to binaries/engines/providers).
+    for item in _trace_worker_routing_programs(root):
+        add(item)
+
+    # 2. Outside worker_routing.py: relay_continuity_adapters.py (read-only AST inspection).
+    rca = root / "scripts" / "relay_continuity_adapters.py"
+    if rca.is_file():
+        rca_text = rca.read_text(encoding="utf-8", errors="replace")
+        rca_bins = _extract_subprocess_binaries(rca)
+        if "agent-relay" in rca_text and "binary:agent-relay" not in rca_bins:
+            rca_bins.append("binary:agent-relay")
+        if "CLAUDE_COORDINATOR_MODEL" in rca_text and "binary:claude" not in rca_bins:
+            rca_bins.append("binary:claude")
+        for b in sorted(set(rca_bins)):
+            add({
+                "program": b,
+                "kind": "binary",
+                "slot": "coordinator-workers",
+                "source_file": "scripts/relay_continuity_adapters.py",
+                "wrapper_chain": ["scripts/relay_continuity_adapters.py:RelayAdapter.start", b],
+                "preflight": (
+                    ["scripts/relay_argon.py"] if b == "binary:agy" else []
+                ),
+                "via_worker_routing": False,
+            })
+
+    # 3. Outside worker_routing.py: backend/app/modules/ai/providers/*.py (read-only AST inspection).
+    providers_dir = root / "backend" / "app" / "modules" / "ai" / "providers"
+    if providers_dir.is_dir():
+        for py in sorted(providers_dir.glob("*.py")):
+            rel = py.relative_to(root).as_posix()
+            for cls in _extract_adapter_classes(py):
+                add({
+                    "program": f"adapter:{cls}",
+                    "kind": "provider_adapter",
+                    "slot": "scientific-reasoning",
+                    "source_file": rel,
+                    "wrapper_chain": ["backend/app/modules/ai/execution.py:run_ai_task", rel, f"adapter:{cls}"],
+                    "preflight": [],
+                    "via_worker_routing": False,
+                })
+
+    # 4. Outside worker_routing.py: relay_gateway, local_ai, voice, runner, studio_runtime, freecad_fem,
+    #    plus any extra program_sources declared in manifests.
+    default_sources: list[tuple[str, str]] = [
+        ("backend/app/modules/relay_gateway/service.py", "coordinator-workers"),
+        ("backend/app/modules/local_ai/runtime/llama_cpp.py", "inference-structured-output"),
+        ("backend/app/modules/local_ai/runtime/lifecycle.py", "inference-structured-output"),
+        ("backend/app/modules/local_ai/ollama_generate.py", "inference-structured-output"),
+        ("backend/app/modules/voice/service.py", "inference-structured-output"),
+        ("backend/app/modules/runner/local_python.py", "machines"),
+        ("backend/app/modules/studio_runtime/runtime.py", "machines"),
+        ("backend/app/modules/bluecad/freecad_fem/service.py", "calculation-engines"),
+    ]
+    declared_sources: list[tuple[str, str]] = []
+    if manifests:
+        for entry in manifests:
+            origin = entry.get("origin")
+            if isinstance(origin, dict):
+                slot = str(origin.get("slot") or "platform")
+                for src in origin.get("program_sources") or []:
+                    if src not in {"scripts/worker_routing.py", "scripts/relay_continuity_adapters.py"}:
+                        declared_sources.append((src, slot))
+    seen_sources: set[tuple[str, str]] = set()
+    for rel, slot in [*default_sources, *declared_sources]:
+        if (rel, slot) in seen_sources:
+            continue
+        seen_sources.add((rel, slot))
+        path = root / rel
+        if not path.is_file():
+            continue
+        for b in _extract_subprocess_binaries(path):
+            add({
+                "program": b,
+                "kind": "binary",
+                "slot": slot,
+                "source_file": rel,
+                "wrapper_chain": [rel, b],
+                "preflight": [],
+                "via_worker_routing": False,
+            })
+        if rel.endswith("ollama_generate.py"):
+            add({
+                "program": "engine:ollama",
+                "kind": "engine",
+                "slot": slot,
+                "source_file": rel,
+                "wrapper_chain": [rel, "engine:ollama"],
+                "preflight": [],
+                "via_worker_routing": False,
+            })
+        if rel.endswith("llama_cpp.py"):
+            add({
+                "program": "engine:llama.cpp",
+                "kind": "engine",
+                "slot": slot,
+                "source_file": rel,
+                "wrapper_chain": [rel, "engine:llama.cpp"],
+                "preflight": [],
+                "via_worker_routing": False,
+            })
+        if rel.endswith("studio_runtime/runtime.py"):
+            add({
+                "program": "engine:bubblewrap-python",
+                "kind": "python_runner",
+                "slot": slot,
+                "source_file": rel,
+                "wrapper_chain": [rel, "engine:bubblewrap-python"],
+                "preflight": [],
+                "via_worker_routing": False,
+            })
+        if rel.endswith("runner/local_python.py"):
+            add({
+                "program": "engine:local-python-runner",
+                "kind": "python_runner",
+                "slot": slot,
+                "source_file": rel,
+                "wrapper_chain": [rel, "engine:local-python-runner"],
+                "preflight": [],
+                "via_worker_routing": False,
+            })
+
+    return sorted(programs, key=lambda p: (p["slot"], p["via_worker_routing"], p["program"], p["source_file"]))
+
+
+def evaluate_origin_entries(
+    manifests: list[dict[str, Any]],
+    root: Path = ROOT,
+    derived_programs: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build the deterministic repo-plane origin projection with evidence-backed effective tiers."""
+    programs = derive_supported_programs(root, manifests) if derived_programs is None else derived_programs
+    by_slot: dict[str, list[dict[str, Any]]] = {}
+    for p in programs:
+        by_slot.setdefault(p["slot"], []).append(p)
+
+    entries: list[dict[str, Any]] = []
+    radar_coverage: dict[str, list[str]] = {slot_id: [] for slot_id, _ in RADAR_SLOTS}
+    unmapped_capabilities: list[str] = []
+
+    for entry in sorted(manifests, key=lambda e: e["path"]):
+        rel = entry["path"]
+        origin = entry.get("origin")
+        if not isinstance(origin, dict):
+            reserved_slot = RESERVED_SLOT_HINTS.get(rel)
+            flags = [
+                "origin_manifest:missing (reserved)" if reserved_slot else "origin_manifest:missing",
+                "licence:unknown",
+                "qualification_evidence:missing",
+                "outcome_evidence:missing",
+            ]
+            slot = reserved_slot or "unmapped"
+            if reserved_slot and reserved_slot in radar_coverage:
+                radar_coverage[reserved_slot].append(rel)
+            else:
+                unmapped_capabilities.append(rel)
+            entries.append({
+                "path": rel,
+                "status": entry["status"],
+                "origin_status": "missing",
+                "slot": slot,
+                "implementation": "unknown",
+                "version": "unknown",
+                "licence": "unknown",
+                "declared_tier": 0,
+                "effective_tier": 0,
+                "tier_downgraded": False,
+                "admitted": False,
+                "active_implementation": "",
+                "qualification_evidence": "missing",
+                "outcome_evidence": "missing",
+                "external_provenance": "unknown",
+                "local_modifications": False,
+                "supported_programs": [p["program"] for p in by_slot.get(slot, [])],
+                "evidence_flags": flags,
+                "candidates": [],
+                "weekly_search_eligible": True,
+            })
+            continue
+
+        slot = origin["slot"].strip()
+        declared_tier = int(origin["tier"])
+        ext_prov = str(origin.get("external_provenance", "none"))
+        local_mods = _detect_local_modifications(root / rel, bool(origin.get("local_modifications", False)))
+        qual = origin["qualification_evidence"].strip()
+        outcome = origin["outcome_evidence"].strip()
+        licence = origin["licence"].strip()
+        version = origin["version"].strip()
+        flags: list[str] = []
+
+        if licence.lower() in UNVERIFIED_MARKERS:
+            flags.append(f"licence:{licence.lower() or 'missing'}")
+        if version.lower() in {"", "unknown", "missing", "unverified"}:
+            flags.append(f"version:{version.lower() or 'missing'}")
+        if qual.lower() in UNVERIFIED_MARKERS:
+            flags.append(f"qualification_evidence:{qual.lower() or 'missing'}")
+        elif not _evidence_ref_exists(qual, root):
+            flags.append("qualification_evidence:unverified_path")
+        if outcome.lower() in UNVERIFIED_MARKERS:
+            flags.append(f"outcome_evidence:{outcome.lower() or 'missing'}")
+        if ext_prov in {"unverified", "unknown"}:
+            flags.append(f"external_provenance:{ext_prov}")
+        if local_mods:
+            flags.append("local_modifications:detected")
+
+        # Evidence-backed effective tier: downgrades unsupported claims to 0 without failing --check.
+        effective_tier = 0
+        if not local_mods:
+            if declared_tier == 2:
+                if qual.lower() not in UNVERIFIED_MARKERS and _evidence_ref_exists(qual, root):
+                    effective_tier = 2
+                else:
+                    flags.append("effective_tier:downgraded_missing_qualification_evidence")
+            elif declared_tier == 1:
+                if (
+                    ext_prov == "verified"
+                    and version.lower() not in {"local", "unknown", "missing", "unverified", ""}
+                    and licence.lower() not in UNVERIFIED_MARKERS
+                ):
+                    effective_tier = 1
+                else:
+                    flags.append("effective_tier:downgraded_unverified_external_provenance")
+
+        if slot in radar_coverage:
+            radar_coverage[slot].append(rel)
+
+        slot_programs = sorted({
+            *(origin.get("supported_programs") or []),
+            *(p["program"] for p in by_slot.get(slot, [])),
+        })
+        entries.append({
+            "path": rel,
+            "status": entry["status"],
+            "origin_status": "declared",
+            "slot": slot,
+            "implementation": origin["implementation"].strip(),
+            "version": version,
+            "licence": licence,
+            "declared_tier": declared_tier,
+            "effective_tier": effective_tier,
+            "tier_downgraded": effective_tier < declared_tier,
+            "admitted": bool(origin["admitted"]),
+            "active_implementation": origin["active_implementation"].strip(),
+            "qualification_evidence": qual,
+            "outcome_evidence": outcome,
+            "external_provenance": ext_prov,
+            "local_modifications": local_mods,
+            "supported_programs": slot_programs,
+            "evidence_flags": sorted(set(flags)),
+            "candidates": list(origin.get("candidates") or []),
+            "weekly_search_eligible": effective_tier == 0,
+        })
+
+    unmapped_radar_slots = [slot_id for slot_id, mods in radar_coverage.items() if not mods]
+    return {
+        "plane": "deterministic_repo",
+        "radar_slots": [
+            {"slot": slot_id, "label": label, "modules": radar_coverage[slot_id], "mapped": bool(radar_coverage[slot_id])}
+            for slot_id, label in RADAR_SLOTS
+        ],
+        "unmapped_radar_slots": unmapped_radar_slots,
+        "unmapped_capabilities": sorted(unmapped_capabilities),
+        "derived_supported_programs": programs,
+        "entries": entries,
+    }
 
 
 def load_alpha_gaps(root: Path = ROOT) -> list[dict[str, str]]:
@@ -1058,6 +1638,66 @@ def render(root: Path = ROOT, map_: CapabilityMap | None = None) -> str:
     for entry in others:
         entrypoints = ", ".join(f"`{_cell(item)}`" for item in entry["entrypoints"])
         lines.append(f"| `{entry['path']}` | {entry['status']} | {_cell(entry['purpose'])} | {entrypoints} | {loc(entry)} |")
+
+    origin = evaluate_origin_entries(manifests, root)
+    lines += [
+        "",
+        "## Capability origin and derived execution programs (Spec 523)",
+        "",
+        "Deterministic repository plane only: host-local installed versions/licences and mutable weekly tier-0",
+        "search outcomes live outside committed repo outputs and never fail `scripts/gen_modules.py --check`.",
+        "Effective tier is evidence-backed (`2` requires cited `qualification_evidence`; `1` requires verified",
+        "external provenance without local modifications; otherwise downgraded to `0` with explicit flags).",
+        "",
+        "### RADAR slot coverage",
+        "",
+        "| Slot | Label | Mapped | Modules |",
+        "| --- | --- | --- | --- |",
+    ]
+    for slot_info in origin["radar_slots"]:
+        mods = ", ".join(f"`{m}`" for m in slot_info["modules"]) or "—"
+        mapped_label = "yes" if slot_info["mapped"] else "unmapped"
+        lines.append(f"| `{slot_info['slot']}` | {slot_info['label']} | {mapped_label} | {mods} |")
+    if origin["unmapped_capabilities"]:
+        lines += ["", "Unmapped capabilities: " + ", ".join(f"`{m}`" for m in origin["unmapped_capabilities"]) + "."]
+
+    lines += [
+        "",
+        "### Origin, admission, and effective tier",
+        "",
+        "| Module | Slot | Implementation | Version | Licence | Tier (decl/eff) | Admitted | Active | Flags |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for item in origin["entries"]:
+        tier_label = f"{item['declared_tier']} / {item['effective_tier']}"
+        if item["tier_downgraded"]:
+            tier_label += " (downgraded)"
+        flags_label = ", ".join(f"`{f}`" for f in item["evidence_flags"]) or "—"
+        active_label = f"`{_cell(item['active_implementation'])}`" if item["active_implementation"] else "—"
+        lines.append(
+            f"| `{item['path']}` | `{_cell(item['slot'])}` | `{_cell(item['implementation'])}` "
+            f"| `{_cell(item['version'])}` | `{_cell(item['licence'])}` | {tier_label} "
+            f"| {'yes' if item['admitted'] else 'no'} | {active_label} | {flags_label} |"
+        )
+
+    lines += [
+        "",
+        "### Derived supported execution programs",
+        "",
+        "Derived by following wrappers, shims, and adapters to real binaries, local engines, or provider backends",
+        "(including programs outside `scripts/worker_routing.py`; no fixed six-kind list).",
+        "",
+        "| Slot | Program | Kind | Via worker_routing | Wrapper chain | Preflight |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for prog in origin["derived_supported_programs"]:
+        chain = " → ".join(f"`{step}`" for step in prog["wrapper_chain"])
+        preflight = ", ".join(f"`{p}`" for p in prog["preflight"]) or "—"
+        lines.append(
+            f"| `{prog['slot']}` | `{prog['program']}` | {prog['kind']} "
+            f"| {'yes' if prog['via_worker_routing'] else 'no'} | {chain} | {preflight} |"
+        )
+
     counts = {status: sum(1 for entry in manifests if entry["status"] == status) for status in STATUSES}
     lines += ["", "Totals: " + ", ".join(f"{counts[status]} {status}" for status in STATUSES) + ".", ""]
     return "\n".join(lines)
@@ -1068,11 +1708,28 @@ def map_json(map_: CapabilityMap, root: Path = ROOT) -> str:
     backend = sorted((e for e in manifests if e["path"].startswith(GENERATED_ENTRYPOINTS)), key=lambda e: e["path"])
     gaps = load_alpha_gaps(root)
     audit_data = _compute_audit(map_, backend, gaps)
-    return json.dumps({"routes": sorted(map_.routes.values(), key=lambda r: (r["path"], r["method"])),
-                       "ai_tools": {cap: {"branch_imports": map_.ai_branches[cap], "reaches": reached}
-                                    for cap, reached in map_.ai_tools.items()},
-                       "files": map_.files,
-                       "audit": audit_data}, indent=2, sort_keys=True)
+    origin_data = evaluate_origin_entries(manifests, root)
+    return json.dumps({
+        "routes": sorted(map_.routes.values(), key=lambda r: (r["path"], r["method"])),
+        "ai_tools": {cap: {"branch_imports": map_.ai_branches[cap], "reaches": reached}
+                     for cap, reached in map_.ai_tools.items()},
+        "files": map_.files,
+        "audit": audit_data,
+        "origin": origin_data,
+        "planes": {
+            "deterministic_repo": origin_data,
+            "host_local": {
+                "plane": "host_local",
+                "checked_in_ci": False,
+                "note": "Host-local installed versions/licences are inspected separately and never fail --check.",
+            },
+            "mutable_search": {
+                "plane": "mutable_search",
+                "checked_in_ci": False,
+                "note": "Weekly tier-0 search findings and deduplicated queue live outside committed repo outputs.",
+            },
+        },
+    }, indent=2, sort_keys=True)
 
 
 def main(argv: list[str]) -> int:

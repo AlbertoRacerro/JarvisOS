@@ -26,7 +26,7 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/bio_models` | live | Revisioned biological parameter sets, version-pinned growth model forms with their presentation cards, and the cylindrical Beer-Lambert light kernel. | 15 / 15 | — (+50 through imports) | 6 / 0 / 0 | yes (26) | yes (1) | validated | meets | 1700 |
 | `backend/app/modules/bluecad` | live | Physical design: typed GeometrySpec to build123d CAD with STEP/STL/GLB export, Gmsh meshing, checked OpenFOAM single-phase and Euler-Euler CFD, validation and evidence. Static FEM with CalculiX (fem_*) is in development. | 36 / 41 | `bluecad_draft` (+49 through imports) | 78 / 0 / 8 | yes (113) | yes (8) | partial | partial | 31400 |
 | `backend/app/modules/bluecad/freecad_fem` | in-development | Static structural FEM through a separately installed FreeCAD (Gmsh + CalculiX) driven by one fixed headless worker: typed settings contract with per-field source, run record, results and equilibrium check (spec 503). Wired to the Design section (FreecadStaticFemPanel) and the Hermes tools jarvis_freecad_fem_read and jarvis_freecad_fem_act. | 15 / 15 | — (+34 through imports) | 6 / 0 / 0 | yes (5) | yes (1) | unvalidated | missing | 1800 |
-| `backend/app/modules/coding` | live | Coding workspace backend: repository and CI truth read from GitHub, the development pipeline state, relay monitor, provider quota, commitment register view, benchmark failure register and governed coding actions. | 26 / 26 | — (+50 through imports) | 15 / 0 / 0 | yes (44) | yes (2) | n/a | meets | 9300 |
+| `backend/app/modules/coding` | live | Coding workspace backend: repository and CI truth read from GitHub, the development pipeline state, relay monitor, provider quota, commitment register view, benchmark failure register and governed coding actions. | 27 / 27 | — (+50 through imports) | 16 / 0 / 0 | yes (45) | yes (2) | n/a | meets | 9400 |
 | `backend/app/modules/consult` | in-development | Expert consult (spec 380): maintainer-owned zone and mode config, the digest-approved pack brief, the deterministic zone-A gate over the text the local executor writes, and the append-only attempt ledger with ask/auto approval. | 9 / 9 | `frontier_ask`, `take_back` (+32 through imports) | 18 / 0 / 0 | yes (24) | yes (2) | n/a | partial | 5600 |
 | `backend/app/modules/development` | live | Roadmap items and calendar allocations for the Development workspace. | 10 / 16 | — (+31 through imports) | 6 / 0 / 0 | yes (9) | no (0) | n/a | meets | 1200 |
 | `backend/app/modules/economics` | live | Deterministic techno-economic analysis (TEA): equipment CAPEX, subcategory OPEX, annualized depreciation/allowances, completeness tracking, and ranked cost hotspots. | 4 / 4 | — (+34 through imports) | 4 / 0 / 0 | yes (8) | yes (1) | n/a | meets | 1100 |
@@ -180,7 +180,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 
 - `backend/app/modules/ai` (`tested=yes (253)`, `e2e=yes (13)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/bio_models` (`tested=yes (26)`, `e2e=yes (1)`, `public_case=validated`, `alpha_target=meets`)
-- `backend/app/modules/coding` (`tested=yes (44)`, `e2e=yes (2)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/coding` (`tested=yes (45)`, `e2e=yes (2)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/development` (`tested=yes (9)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/economics` (`tested=yes (8)`, `e2e=yes (1)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/environment` (`tested=yes (9)`, `e2e=yes (3)`, `public_case=n/a`, `alpha_target=meets`)
@@ -207,18 +207,18 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `backend/app/api` | live | System routes: health check, system info and storage initialization. | `/health`, `/system/info`, `/system/initialize` | 400 |
 | `backend/app/core` | live | Configuration, data-root paths, the SQLite database with additive schema (one `*_schema.py` per owner), the project-pack loader, the optional private vault overlay, bootstrap, errors and static serving of the built frontend. | `database.py`, `schema.py`, `packs.py`, `paths.py`, `config.py`, `theme_loader.py`, `appearance_profiles.py` | 6100 |
 | `backend/app/schemas` | backlog-candidate | One shared dataclass (ServiceStatus) with no consumer in the app; delete it or give it a purpose. | `common.py` | <100 |
-| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 233500 |
+| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 234000 |
 | `configs` | live | Declarative configuration: AI provider catalog, cloud escalation and egress policy, architecture-enforcement rules, BLUECAD tool registry, relay gateway. | `ai_providers.yaml`, `ai_egress_policy.json`, `architecture_enforcement.json` | <100 |
 | `e2e` | in-development | End-to-end browser walks (Playwright) over the built frontend; the required check for UI-changing PRs. Seed suite, to be developed (shared runner, CI, generated app path map). | `README.md`, `design_discovery_walk.mjs`, `case_walk.mjs` | 28400 |
 | `eval` | in-development | Local-model re-evaluation: classification and intake quality, latency, llama.cpp qualification and the second-brain retrieval benchmark. Everything here is marked to improve. | `local/README.md`, `local/llamacpp_qualification.py` | 1000 |
-| `frontend/src/api` | live | Typed API client wrappers per backend area, plus the generated contract types (generated/). | `client.ts`, `generated/` | 9900 |
+| `frontend/src/api` | live | Typed API client wrappers per backend area, plus the generated contract types (generated/). | `client.ts`, `generated/` | 10000 |
 | `frontend/src/app` | live | Routing table and router hook, navigation history, selection, and the owner and target registries Bubu uses to find controls. | `routes.ts`, `useAppRouter.ts`, `designTargets.ts` | 800 |
 | `frontend/src/components` | live | Shared and top-level components (layout, workspace bootstrap, 3D viewer, error boundary); feature components live in the subdirectories. | `Layout.tsx`, `WorkspaceBootstrap.tsx` | 2900 |
 | `frontend/src/components/ai` | live | Jarvis chat sidecar: message rendering, workspace action cards, math text and proposal presentation. | `useJarvisSidecar.tsx`, `JarvisSidecar.css` | 5900 |
 | `frontend/src/components/analytics` | live | Analytics dock content and its state logic. | `AnalyticsDockContent.tsx`, `analyticsState.ts` | 700 |
 | `frontend/src/components/bluecad` | live | BLUECAD workbench: project tree, 3D scene binding and selection. | `BluecadWorkbench.tsx`, `sceneBinding.ts` | 2400 |
 | `frontend/src/components/bubu` | live | Bubu, the assistant that points: chat bubble, guided tour, pointer overlay, dictation, page-context capture and conversation store. | `BubuBubble.tsx`, `useBubuIntegration.tsx`, `pointerDirectives.ts`, `guidedTour.ts` | 2100 |
-| `frontend/src/components/coding` | live | Coding workspace panels: provider quota rings and the relay monitor. | `ProviderQuotaPanel.tsx`, `RelayMonitorPanel.tsx` | 1100 |
+| `frontend/src/components/coding` | live | Coding workspace panels: provider quota rings and the relay monitor. | `ProviderQuotaPanel.tsx`, `RelayMonitorPanel.tsx` | 1300 |
 | `frontend/src/components/design` | live | Design workspace pieces: component tree, splitter, node status and labels. | `DesignComponentTree.tsx` | 7300 |
 | `frontend/src/components/dynamic` | live | Dynamic plant simulation UI: scenario, schedule and controller editors, plant view, run results and synchronized charts. | `DynamicPanel.tsx`, `dynamicApi.ts` | 2800 |
 | `frontend/src/components/engineering` | live | Engineering properties panel, Jarvis engineering actions and previous-run loading. | `EngineeringProperties.tsx` | 1100 |
@@ -236,11 +236,143 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `frontend/src/pages` | live | Page-level screens: Design project, Studio, Runs, Coding, Settings, Literature, Model dossier, Engineering Data, Development roadmap, AI threads, and the CFD panels. | `DesignProject.tsx`, `Studio.tsx`, `CodingWorkbench.tsx` | 16400 |
 | `frontend/src/stages` | live | Stage containers for the Design workspace (process, studies, model, review), the environment panel and the process draft editor. | `registry.ts`, `ProcessStage.tsx`, `ModelStage.tsx` | 7200 |
 | `frontend/src/styles` | live | Design tokens and style sheets for the shell and each surface. | `tokens.css`, `global.css`, `lumen.css` | 6100 |
-| `frontend/tests` | live | Static frontend tests (node .mjs) run by `npm run build`; they assert literal strings and source patterns. | `package.json (scripts.build)` | 14500 |
+| `frontend/tests` | live | Static frontend tests (node .mjs) run by `npm run build`; they assert literal strings and source patterns. | `package.json (scripts.build)` | 14600 |
 | `schemas` | live | JSON schemas for BLUECAD specs, results and tool registry, and Jarvis records. | `bluecad_geometry_spec_v0_1.schema.json` | <100 |
-| `scripts` | live | Repository tooling: CI gates, spec-status check, frontend contract codegen, module-table generator, code index and code-facts check, launcher, supervisor (Relay continuity, jobs, observer, host ops), worker routing, Copilot CLI delegation and control-room recovery (devctx). | `relay_continuity.py`, `devctx.py`, `worker_routing.py`, `copilot_worker.py`, `jarvisos_launcher.py`, `check_spec_status.py`, `check_never8_guard.py`, `search_guard.py` | 39100 |
+| `scripts` | live | Repository tooling: CI gates, spec-status check, frontend contract codegen, module-table generator, code index and code-facts check, launcher, supervisor (Relay continuity, jobs, observer, host ops), worker routing, Copilot CLI delegation and control-room recovery (devctx). | `relay_continuity.py`, `devctx.py`, `worker_routing.py`, `copilot_worker.py`, `jarvisos_launcher.py`, `check_spec_status.py`, `check_never8_guard.py`, `search_guard.py` | 40400 |
 | `scripts/benchmarks` | in-development | Solver benchmarks against real OpenFOAM, DWSIM and process libraries; today scripts that record evidence, to be turned into pinned regression tests. | `README.md`, `pageindex_bench.py` | 4000 |
 | `scripts/benchmarks/agent_eval` | in-development | Repeatable agent regression eval for the local default and the Hermes harness, driving chat interactions and scoring deterministic answers and Jarvis tool artifacts, with repeated, resumable, split and paired runs (pass^1, pass^k, standard errors); standard.py adds the bench-standard-v1 case sheet, outcome-only score, general two-stage (deterministic then recorded reviewer) grading with an invention rule, and the Italian per-cell report; reference_snapshot.py exports a deterministic public view snapshot that a sandboxed, read-only cloud reference arm may inspect. | `runner.py`, `standard.py`, `bench_standard_sample.json`, `bench_cases_v1.json`, `general_web_430.json`, `bench_cases_refs.py`, `long_chain_cases_v1.json`, `long_chain_refs.py`, `reference_shim.py`, `explorer.py`, `miner.py`, `example_tasks.json`, `new_functions_seed.py`, `new_functions_tasks.json`, `new_functions_report.py`, `reference_snapshot.py` | 7700 |
 | `tests` | live | Tests for the Relay supervisor's output parser and diagnostics (outside the backend suite). | `relay_reliability/` | 700 |
+
+## Capability origin and derived execution programs (Spec 523)
+
+Deterministic repository plane only: host-local installed versions/licences and mutable weekly tier-0
+search outcomes live outside committed repo outputs and never fail `scripts/gen_modules.py --check`.
+Effective tier is evidence-backed (`2` requires cited `qualification_evidence`; `1` requires verified
+external provenance without local modifications; otherwise downgraded to `0` with explicit flags).
+
+### RADAR slot coverage
+
+| Slot | Label | Mapped | Modules |
+| --- | --- | --- | --- |
+| `scientific-reasoning` | Scientific reasoning | yes | `backend/app/modules/ai`, `backend/app/modules/consult` |
+| `tool-use` | Tool use | yes | `backend/app/modules/agents`, `backend/app/modules/workspace_actions` |
+| `research-office` | Research/office | yes | `backend/app/modules/engineering_library`, `backend/app/modules/project_knowledge`, `backend/app/modules/studio` |
+| `search-memory` | Search/memory | yes | `backend/app/modules/memory`, `backend/app/modules/project_search` |
+| `calculation-engines` | Calculation engines | yes | `backend/app/modules/bio_models`, `backend/app/modules/bluecad`, `backend/app/modules/bluecad/freecad_fem`, `backend/app/modules/economics`, `backend/app/modules/engineering`, `backend/app/modules/environment`, `backend/app/modules/flowsheet`, `backend/app/modules/materials`, `backend/app/modules/modeling`, `backend/app/modules/photobioreactor`, `backend/app/modules/process_kernel`, `backend/app/modules/process_stack` |
+| `inference-structured-output` | Inference/structured output | yes | `backend/app/modules/local_ai`, `backend/app/modules/local_ai_eval`, `backend/app/modules/voice` |
+| `machines` | Machines | yes | `backend/app/modules/runner`, `backend/app/modules/studio_runtime` |
+| `coordinator-workers` | Coordinator/workers | yes | `backend/app/modules/coding`, `backend/app/modules/relay_gateway`, `scripts` |
+
+### Origin, admission, and effective tier
+
+| Module | Slot | Implementation | Version | Licence | Tier (decl/eff) | Admitted | Active | Flags |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `backend/app/api` | `platform` | `backend-app-api` | `local` | `unverified` | 0 / 0 | yes | `backend-app-api` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/core` | `platform` | `backend-app-core` | `local` | `unverified` | 0 / 0 | yes | `backend-app-core` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/agents` | `tool-use` | `hermes-broker-mcp` | `local` | `unverified` | 0 / 0 | yes | `hermes-broker-mcp` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/ai` | `scientific-reasoning` | `unknown` | `unknown` | `unknown` | 0 / 0 | no | — | `origin_manifest:missing (reserved)`, `licence:unknown`, `qualification_evidence:missing`, `outcome_evidence:missing` |
+| `backend/app/modules/bio_models` | `calculation-engines` | `bio_models` | `local` | `unverified` | 0 / 0 | yes | `bio_models` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/bluecad` | `calculation-engines` | `build123d+gmsh+OpenFOAM+CalculiX` | `build123d==0.11.1` | `unverified` | 1 / 0 (downgraded) | yes | `build123d+gmsh+OpenFOAM+CalculiX` | `effective_tier:downgraded_unverified_external_provenance`, `external_provenance:unverified`, `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/bluecad/freecad_fem` | `calculation-engines` | `FreeCAD+Gmsh+CalculiX` | `local` | `unverified` | 0 / 0 | yes | `FreeCAD+Gmsh+CalculiX` | `external_provenance:unverified`, `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/coding` | `coordinator-workers` | `coding-control-room` | `local` | `unverified` | 0 / 0 | yes | `coding-control-room` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/consult` | `scientific-reasoning` | `consult-zone-a-gate` | `local` | `unverified` | 0 / 0 | yes | `consult-zone-a-gate` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/development` | `platform` | `backend-app-modules-development` | `local` | `unverified` | 0 / 0 | yes | `backend-app-modules-development` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/economics` | `calculation-engines` | `economics` | `local` | `unverified` | 0 / 0 | yes | `economics` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/engineering` | `calculation-engines` | `engineering` | `local` | `unverified` | 0 / 0 | yes | `engineering` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/engineering_library` | `research-office` | `unknown` | `unknown` | `unknown` | 0 / 0 | no | — | `origin_manifest:missing (reserved)`, `licence:unknown`, `qualification_evidence:missing`, `outcome_evidence:missing` |
+| `backend/app/modules/environment` | `calculation-engines` | `pvlib+environment` | `pvlib==0.16.1` | `unverified` | 1 / 0 (downgraded) | yes | `pvlib+environment` | `effective_tier:downgraded_unverified_external_provenance`, `external_provenance:unverified`, `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/events` | `platform` | `backend-app-modules-events` | `local` | `unverified` | 0 / 0 | yes | `backend-app-modules-events` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/files` | `platform` | `backend-app-modules-files` | `local` | `unverified` | 0 / 0 | yes | `backend-app-modules-files` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/flowsheet` | `calculation-engines` | `flowsheet-lineage` | `local` | `unverified` | 0 / 0 | yes | `flowsheet-lineage` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/local_ai` | `inference-structured-output` | `llama.cpp+ollama` | `local` | `unverified` | 0 / 0 | yes | `llama.cpp+ollama` | `external_provenance:unverified`, `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/local_ai_eval` | `inference-structured-output` | `local_ai_eval` | `local` | `unverified` | 0 / 0 | yes | `local_ai_eval` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/materials` | `calculation-engines` | `materials` | `local` | `unverified` | 0 / 0 | yes | `materials` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/memory` | `search-memory` | `sqlite-memory-lifecycle` | `local` | `unverified` | 0 / 0 | yes | `sqlite-memory-lifecycle` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/modeling` | `calculation-engines` | `modeling` | `local` | `unverified` | 0 / 0 | yes | `modeling` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/photobioreactor` | `calculation-engines` | `photobioreactor` | `local` | `unverified` | 0 / 0 | yes | `photobioreactor` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/process_kernel` | `calculation-engines` | `Pint` | `0.25.3` | `unverified` | 1 / 0 (downgraded) | yes | `Pint` | `effective_tier:downgraded_unverified_external_provenance`, `external_provenance:unverified`, `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/process_stack` | `calculation-engines` | `CoolProp+fluids+ht+scikit-sundae+DWSIM` | `CoolProp==8.0.0;fluids==1.3.1;ht==1.2.0;scikit-sundae==1.1.3` | `unverified` | 1 / 0 (downgraded) | yes | `CoolProp+fluids+ht+scikit-sundae+DWSIM` | `effective_tier:downgraded_unverified_external_provenance`, `external_provenance:unverified`, `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/project_knowledge` | `research-office` | `project_knowledge` | `local` | `unverified` | 0 / 0 | yes | `project_knowledge` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/project_search` | `search-memory` | `sqlite-project-search` | `local` | `unverified` | 0 / 0 | yes | `sqlite-project-search` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/relay_gateway` | `coordinator-workers` | `relay_gateway` | `local` | `unverified` | 0 / 0 | yes | `relay_gateway` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/runner` | `machines` | `local-python-runner` | `local` | `unverified` | 0 / 0 | yes | `local-python-runner` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/secrets` | `platform` | `backend-app-modules-secrets` | `local` | `unverified` | 0 / 0 | yes | `backend-app-modules-secrets` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/studio` | `research-office` | `studio` | `local` | `unverified` | 0 / 0 | yes | `studio` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/studio_runtime` | `machines` | `bubblewrap-python-runtime` | `local` | `unverified` | 0 / 0 | yes | `bubblewrap-python-runtime` | `external_provenance:unverified`, `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/voice` | `inference-structured-output` | `local-stt-worker` | `local` | `unverified` | 0 / 0 | yes | `local-stt-worker` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/workspace_actions` | `tool-use` | `workspace_actions` | `local` | `unverified` | 0 / 0 | yes | `workspace_actions` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/modules/workspaces` | `platform` | `backend-app-modules-workspaces` | `local` | `unverified` | 0 / 0 | yes | `backend-app-modules-workspaces` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/app/schemas` | `contracts` | `backend-app-schemas` | `local` | `unverified` | 0 / 0 | no | — | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `backend/tests` | `testing` | `backend-tests` | `local` | `unverified` | 0 / 0 | yes | `backend-tests` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `configs` | `config` | `configs` | `local` | `unverified` | 0 / 0 | yes | `configs` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `e2e` | `testing` | `e2e` | `local` | `unverified` | 0 / 0 | yes | `e2e` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `eval` | `evaluation` | `eval` | `local` | `unverified` | 0 / 0 | yes | `eval` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/api` | `ui` | `frontend-src-api` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-api` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/app` | `ui` | `frontend-src-app` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-app` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components` | `ui` | `frontend-src-components` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/ai` | `ui` | `frontend-src-components-ai` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-ai` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/analytics` | `ui` | `frontend-src-components-analytics` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-analytics` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/bluecad` | `ui` | `frontend-src-components-bluecad` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-bluecad` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/bubu` | `ui` | `frontend-src-components-bubu` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-bubu` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/coding` | `ui` | `frontend-src-components-coding` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-coding` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/design` | `ui` | `frontend-src-components-design` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-design` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/dynamic` | `ui` | `frontend-src-components-dynamic` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-dynamic` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/engineering` | `ui` | `frontend-src-components-engineering` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-engineering` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/engineering-data` | `ui` | `frontend-src-components-engineering-data` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-engineering-data` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/environment` | `ui` | `frontend-src-components-environment` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-environment` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/fusion` | `ui` | `frontend-src-components-fusion` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-fusion` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/process` | `ui` | `frontend-src-components-process` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-process` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/review` | `ui` | `frontend-src-components-review` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-review` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/runs` | `ui` | `frontend-src-components-runs` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-runs` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/shell` | `ui` | `frontend-src-components-shell` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-shell` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/space3d` | `ui` | `frontend-src-components-space3d` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-space3d` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/studio` | `ui` | `frontend-src-components-studio` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-studio` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/threads` | `ui` | `frontend-src-components-threads` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-threads` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/components/ui` | `ui` | `frontend-src-components-ui` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-components-ui` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/pages` | `ui` | `frontend-src-pages` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-pages` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/stages` | `ui` | `frontend-src-stages` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-stages` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/src/styles` | `ui` | `frontend-src-styles` | `local` | `unverified` | 0 / 0 | yes | `frontend-src-styles` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `frontend/tests` | `testing` | `frontend-tests` | `local` | `unverified` | 0 / 0 | yes | `frontend-tests` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `schemas` | `contracts` | `schemas` | `local` | `unverified` | 0 / 0 | yes | `schemas` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `scripts` | `coordinator-workers` | `worker_routing+relay_continuity_adapters` | `local` | `unverified` | 0 / 0 | yes | `worker_routing+relay_continuity_adapters` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `scripts/benchmarks` | `evaluation` | `scripts-benchmarks` | `local` | `unverified` | 0 / 0 | yes | `scripts-benchmarks` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `scripts/benchmarks/agent_eval` | `evaluation` | `scripts-benchmarks-agent_eval` | `local` | `unverified` | 0 / 0 | yes | `scripts-benchmarks-agent_eval` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+| `tests` | `testing` | `tests` | `local` | `unverified` | 0 / 0 | yes | `tests` | `licence:unverified`, `outcome_evidence:pending`, `qualification_evidence:missing` |
+
+### Derived supported execution programs
+
+Derived by following wrappers, shims, and adapters to real binaries, local engines, or provider backends
+(including programs outside `scripts/worker_routing.py`; no fixed six-kind list).
+
+| Slot | Program | Kind | Via worker_routing | Wrapper chain | Preflight |
+| --- | --- | --- | --- | --- | --- |
+| `coordinator-workers` | `binary:agent-relay` | binary | no | `scripts/relay_continuity_adapters.py:RelayAdapter.start` → `binary:agent-relay` | — |
+| `coordinator-workers` | `binary:agy` | binary | no | `scripts/relay_continuity_adapters.py:RelayAdapter.start` → `binary:agy` | `scripts/relay_argon.py` |
+| `coordinator-workers` | `binary:claude` | binary | no | `scripts/relay_continuity_adapters.py:RelayAdapter.start` → `binary:claude` | — |
+| `coordinator-workers` | `binary:codex` | binary | no | `scripts/relay_continuity_adapters.py:RelayAdapter.start` → `binary:codex` | — |
+| `coordinator-workers` | `binary:relay` | binary | no | `backend/app/modules/relay_gateway/service.py` → `binary:relay` | — |
+| `coordinator-workers` | `binary:agy` | binary | yes | `scripts/worker_routing.py:bare_command` → `scripts/agy_worker.py` → `binary:agy` | — |
+| `coordinator-workers` | `binary:claude` | binary | yes | `scripts/worker_routing.py:bare_command` → `binary:claude` | — |
+| `coordinator-workers` | `binary:codex` | binary | yes | `scripts/worker_routing.py:bare_command` → `binary:codex` | `script:account_model_resolution.py` |
+| `coordinator-workers` | `binary:copilot` | binary | yes | `scripts/worker_routing.py:bare_command` → `scripts/copilot_worker.py` → `binary:copilot` | `binary:gh` |
+| `coordinator-workers` | `binary:opencode` | binary | yes | `scripts/worker_routing.py:bare_command` → `scripts/opencode_worker.py` → `binary:opencode` | — |
+| `coordinator-workers` | `loopback-openai-compat-engine` | engine | yes | `scripts/worker_routing.py:bare_command` → `scripts/local_worker.py` → `engine:loopback-openai-compat` | — |
+| `coordinator-workers` | `provider:gemini_free` | provider_adapter | yes | `scripts/worker_routing.py:bare_command` → `scripts/opencode_worker.py` → `provider:gemini_free` | — |
+| `coordinator-workers` | `provider:openai_models` | provider_adapter | yes | `scripts/worker_routing.py:bare_command` → `scripts/opencode_worker.py` → `provider:openai_models` | — |
+| `coordinator-workers` | `provider:opencode_zen` | provider_adapter | yes | `scripts/worker_routing.py:bare_command` → `scripts/opencode_worker.py` → `provider:opencode_zen` | — |
+| `coordinator-workers` | `provider:openrouter_public` | provider_adapter | yes | `scripts/worker_routing.py:bare_command` → `scripts/opencode_worker.py` → `provider:openrouter_public` | — |
+| `inference-structured-output` | `engine:llama.cpp` | engine | no | `backend/app/modules/local_ai/runtime/llama_cpp.py` → `engine:llama.cpp` | — |
+| `inference-structured-output` | `engine:ollama` | engine | no | `backend/app/modules/local_ai/ollama_generate.py` → `engine:ollama` | — |
+| `machines` | `engine:bubblewrap-python` | python_runner | no | `backend/app/modules/studio_runtime/runtime.py` → `engine:bubblewrap-python` | — |
+| `machines` | `engine:local-python-runner` | python_runner | no | `backend/app/modules/runner/local_python.py` → `engine:local-python-runner` | — |
+| `scientific-reasoning` | `adapter:AIProvider` | provider_adapter | no | `backend/app/modules/ai/execution.py:run_ai_task` → `backend/app/modules/ai/providers/base.py` → `adapter:AIProvider` | — |
+| `scientific-reasoning` | `adapter:DeepSeekProvider` | provider_adapter | no | `backend/app/modules/ai/execution.py:run_ai_task` → `backend/app/modules/ai/providers/deepseek.py` → `adapter:DeepSeekProvider` | — |
+| `scientific-reasoning` | `adapter:FakeModelingProvider` | provider_adapter | no | `backend/app/modules/ai/execution.py:run_ai_task` → `backend/app/modules/ai/providers/fake.py` → `adapter:FakeModelingProvider` | — |
+| `scientific-reasoning` | `adapter:FakeProviderAdapter` | provider_adapter | no | `backend/app/modules/ai/execution.py:run_ai_task` → `backend/app/modules/ai/providers/fake_adapter.py` → `adapter:FakeProviderAdapter` | — |
+| `scientific-reasoning` | `adapter:LocalLlamaCppAdapter` | provider_adapter | no | `backend/app/modules/ai/execution.py:run_ai_task` → `backend/app/modules/ai/providers/local_llamacpp_adapter.py` → `adapter:LocalLlamaCppAdapter` | — |
+| `scientific-reasoning` | `adapter:LocalOllamaAdapter` | provider_adapter | no | `backend/app/modules/ai/execution.py:run_ai_task` → `backend/app/modules/ai/providers/local_ollama_adapter.py` → `adapter:LocalOllamaAdapter` | — |
+| `scientific-reasoning` | `adapter:OpenAICompatAdapter` | provider_adapter | no | `backend/app/modules/ai/execution.py:run_ai_task` → `backend/app/modules/ai/providers/openai_compat_adapter.py` → `adapter:OpenAICompatAdapter` | — |
+| `scientific-reasoning` | `adapter:ScalewayProvider` | provider_adapter | no | `backend/app/modules/ai/execution.py:run_ai_task` → `backend/app/modules/ai/providers/scaleway.py` → `adapter:ScalewayProvider` | — |
+| `scientific-reasoning` | `adapter:ScalewayProviderAdapter` | provider_adapter | no | `backend/app/modules/ai/execution.py:run_ai_task` → `backend/app/modules/ai/providers/scaleway_adapter.py` → `adapter:ScalewayProviderAdapter` | — |
 
 Totals: 62 live, 8 in-development, 1 backlog-candidate.

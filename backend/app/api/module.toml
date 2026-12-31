@@ -2,3 +2,15 @@ purpose = "System routes: health check, system info and storage initialization."
 status = "live"
 entrypoints = ["/health", "/system/info", "/system/initialize"]
 owner = "maintainer"
+
+[origin]
+slot = "platform"
+implementation = "backend-app-api"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "backend-app-api"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

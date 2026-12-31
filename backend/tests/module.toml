@@ -2,3 +2,15 @@ purpose = "Backend test suite (pytest): offline, fake providers, isolated data r
 status = "live"
 entrypoints = ["conftest.py", "scripts/test_backend_sharded.sh"]
 owner = "maintainer"
+
+[origin]
+slot = "testing"
+implementation = "backend-tests"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "backend-tests"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

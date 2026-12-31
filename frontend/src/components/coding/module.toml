@@ -2,3 +2,15 @@ purpose = "Coding workspace panels: provider quota rings and the relay monitor."
 status = "live"
 entrypoints = ["ProviderQuotaPanel.tsx", "RelayMonitorPanel.tsx"]
 owner = "maintainer"
+
+[origin]
+slot = "ui"
+implementation = "frontend-src-components-coding"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "frontend-src-components-coding"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

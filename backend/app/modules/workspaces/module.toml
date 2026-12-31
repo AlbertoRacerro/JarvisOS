@@ -10,3 +10,15 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "meets"
 note = "Workspaces, design versions (diff, Pareto, similarity, distance), and design components."
+
+[origin]
+slot = "platform"
+implementation = "backend-app-modules-workspaces"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "backend-app-modules-workspaces"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

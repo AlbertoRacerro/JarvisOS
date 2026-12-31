@@ -2,3 +2,15 @@ purpose = "Design tokens and style sheets for the shell and each surface."
 status = "live"
 entrypoints = ["tokens.css", "global.css", "lumen.css"]
 owner = "maintainer"
+
+[origin]
+slot = "ui"
+implementation = "frontend-src-styles"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "frontend-src-styles"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

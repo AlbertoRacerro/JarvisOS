@@ -6,3 +6,15 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "meets"
 note = "Engineer-authored models, derived documentation, and example workspaces."
+
+[origin]
+slot = "research-office"
+implementation = "studio"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "studio"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

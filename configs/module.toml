@@ -2,3 +2,15 @@ purpose = "Declarative configuration: AI provider catalog, cloud escalation and 
 status = "live"
 entrypoints = ["ai_providers.yaml", "ai_egress_policy.json", "architecture_enforcement.json"]
 owner = "maintainer"
+
+[origin]
+slot = "config"
+implementation = "configs"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "configs"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

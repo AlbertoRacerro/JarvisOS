@@ -6,3 +6,15 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "meets"
 note = "Typed, governed assistant actions over Process and BLUECAD owners with apply and undo."
+
+[origin]
+slot = "tool-use"
+implementation = "workspace_actions"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "workspace_actions"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

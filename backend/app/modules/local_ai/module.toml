@@ -11,3 +11,16 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "meets"
 note = "Local model runtime (llama.cpp, Ollama), advisory classification, and resource arbiter."
+
+[origin]
+slot = "inference-structured-output"
+implementation = "llama.cpp+ollama"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "llama.cpp+ollama"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "unverified"
+program_sources = ["backend/app/modules/local_ai/runtime/llama_cpp.py", "backend/app/modules/local_ai/runtime/lifecycle.py", "backend/app/modules/local_ai/ollama_generate.py"]

@@ -2,3 +2,15 @@ purpose = "Page-level screens: Design project, Studio, Runs, Coding, Settings, L
 status = "live"
 entrypoints = ["DesignProject.tsx", "Studio.tsx", "CodingWorkbench.tsx"]
 owner = "maintainer"
+
+[origin]
+slot = "ui"
+implementation = "frontend-src-pages"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "frontend-src-pages"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

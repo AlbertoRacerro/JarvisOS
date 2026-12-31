@@ -6,3 +6,15 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "partial"
 note = "In-development (Spec 380): zone/mode config, pack brief, zone-A gate, and attempt ledger."
+
+[origin]
+slot = "scientific-reasoning"
+implementation = "consult-zone-a-gate"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "consult-zone-a-gate"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

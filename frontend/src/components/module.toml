@@ -2,3 +2,15 @@ purpose = "Shared and top-level components (layout, workspace bootstrap, 3D view
 status = "live"
 entrypoints = ["Layout.tsx", "WorkspaceBootstrap.tsx"]
 owner = "maintainer"
+
+[origin]
+slot = "ui"
+implementation = "frontend-src-components"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "frontend-src-components"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

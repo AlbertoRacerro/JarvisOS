@@ -2,3 +2,15 @@ purpose = "Static frontend tests (node .mjs) run by `npm run build`; they assert
 status = "live"
 entrypoints = ["package.json (scripts.build)"]
 owner = "maintainer"
+
+[origin]
+slot = "testing"
+implementation = "frontend-tests"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "frontend-tests"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

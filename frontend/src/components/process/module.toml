@@ -2,3 +2,15 @@ purpose = "Process workspace panels: PBR model picker, inspector and results, bi
 status = "live"
 entrypoints = ["PbrInspector.tsx", "ReactorKinetics.tsx", "BiologyModelLibrary.tsx"]
 owner = "maintainer"
+
+[origin]
+slot = "ui"
+implementation = "frontend-src-components-process"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "frontend-src-components-process"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

@@ -2,3 +2,15 @@ purpose = "JSON schemas for BLUECAD specs, results and tool registry, and Jarvis
 status = "live"
 entrypoints = ["bluecad_geometry_spec_v0_1.schema.json"]
 owner = "maintainer"
+
+[origin]
+slot = "contracts"
+implementation = "schemas"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "schemas"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

@@ -2,3 +2,15 @@ purpose = "Operator surfaces shared across workspaces: workspace header, setting
 status = "live"
 entrypoints = ["FinalWorkspaceHeader.tsx", "FinalSettingsSurface.tsx"]
 owner = "maintainer"
+
+[origin]
+slot = "ui"
+implementation = "frontend-src-components-fusion"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "frontend-src-components-fusion"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

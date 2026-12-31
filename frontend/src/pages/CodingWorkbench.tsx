@@ -6,6 +6,7 @@ import { FileText, Folder } from "@phosphor-icons/react";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 
 import CapabilityProvenancePanel from "../components/CapabilityProvenancePanel";
+import CapabilityOriginPanel from "../components/coding/CapabilityOriginPanel";
 
 import { pushHistoryEntry } from "../app/navHistory";
 import {
@@ -790,6 +791,7 @@ function RuntimeSurface({ view, navigate }: Readonly<{ view: RuntimeView; naviga
       </section>
       {room?.warnings.length ? <div className="final-fusion__context-note coding-control-warnings" role="status"><strong>Some evidence is incomplete</strong><ul>{room.warnings.map((code) => <li key={code}>{controlRoomWarning(code)}</li>)}</ul></div> : null}
       <BenchFailures register={room?.bench_failures} />
+      <CapabilityOriginPanel />
       <section className="coding-control-section" aria-label="Recent work">
         <header><h3>Recent work</h3><span>Newest first · merged pull requests on {CODING_TARGET_REF}{sourceSha ? <> at <code>{sourceSha.slice(0, 12)}</code></> : null}</span></header>
         {recent?.status === "available" ? recent.items.length ? <ol className="coding-work-list">{recent.items.map((item) => <RecentWorkRow key={item.sha} item={item} />)}</ol> : <p className="coding-control-note">No merged pull requests are recorded on the target branch.</p> : <p className="coding-control-note">{loading ? "Reading merge history…" : "Merge history is unavailable."}</p>}

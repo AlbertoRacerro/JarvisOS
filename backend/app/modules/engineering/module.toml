@@ -10,3 +10,15 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "meets"
 note = "Shared evaluator/evidence contracts, multi-fidelity selection, and process-to-CAD handoff."
+
+[origin]
+slot = "calculation-engines"
+implementation = "engineering"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "engineering"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

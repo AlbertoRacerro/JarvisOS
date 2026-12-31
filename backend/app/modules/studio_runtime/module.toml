@@ -10,3 +10,16 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "meets"
 note = "Isolated execution of engineering Python via bubblewrap sandbox."
+
+[origin]
+slot = "machines"
+implementation = "bubblewrap-python-runtime"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "bubblewrap-python-runtime"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "unverified"
+program_sources = ["backend/app/modules/studio_runtime/runtime.py"]

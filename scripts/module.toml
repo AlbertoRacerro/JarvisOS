@@ -2,3 +2,16 @@ purpose = "Repository tooling: CI gates, spec-status check, frontend contract co
 status = "live"
 entrypoints = ["relay_continuity.py", "devctx.py", "worker_routing.py", "copilot_worker.py", "jarvisos_launcher.py", "check_spec_status.py", "check_never8_guard.py", "search_guard.py"]
 owner = "maintainer"
+
+[origin]
+slot = "coordinator-workers"
+implementation = "worker_routing+relay_continuity_adapters"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "worker_routing+relay_continuity_adapters"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"
+program_sources = ["scripts/worker_routing.py", "scripts/relay_continuity_adapters.py"]

@@ -2,3 +2,15 @@ purpose = "Repeatable agent regression eval for the local default and the Hermes
 status = "in-development"
 entrypoints = ["runner.py", "standard.py", "bench_standard_sample.json", "bench_cases_v1.json", "general_web_430.json", "bench_cases_refs.py", "long_chain_cases_v1.json", "long_chain_refs.py", "reference_shim.py", "explorer.py", "miner.py", "example_tasks.json", "new_functions_seed.py", "new_functions_tasks.json", "new_functions_report.py", "reference_snapshot.py"]
 owner = "maintainer"
+
+[origin]
+slot = "evaluation"
+implementation = "scripts-benchmarks-agent_eval"
+version = "local"
+licence = "unverified"
+tier = 0
+admitted = true
+active_implementation = "scripts-benchmarks-agent_eval"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "none"

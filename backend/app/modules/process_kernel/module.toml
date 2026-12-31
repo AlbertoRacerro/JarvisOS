@@ -6,3 +6,15 @@ owner = "maintainer"
 public_case = "n/a"
 alpha_target = "meets"
 note = "Semantic unit registry (Pint) and shared calculation error type."
+
+[origin]
+slot = "calculation-engines"
+implementation = "Pint"
+version = "0.25.3"
+licence = "unverified"
+tier = 1
+admitted = true
+active_implementation = "Pint"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "unverified"

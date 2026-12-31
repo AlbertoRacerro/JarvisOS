@@ -12,3 +12,15 @@ owner = "maintainer"
 public_case = "partial"
 alpha_target = "partial"
 note = "C1-C9 generic unit reproduction and upstream solver integration still in progress; pbr_adapter.py is orphan."
+
+[origin]
+slot = "calculation-engines"
+implementation = "CoolProp+fluids+ht+scikit-sundae+DWSIM"
+version = "CoolProp==8.0.0;fluids==1.3.1;ht==1.2.0;scikit-sundae==1.1.3"
+licence = "unverified"
+tier = 1
+admitted = true
+active_implementation = "CoolProp+fluids+ht+scikit-sundae+DWSIM"
+qualification_evidence = "missing"
+outcome_evidence = "pending"
+external_provenance = "unverified"
