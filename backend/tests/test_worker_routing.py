@@ -2483,7 +2483,7 @@ def test_excluded_pool_stays_out_of_routing_until_its_date(monkeypatch: pytest.M
                     encoding="utf-8")
     monkeypatch.setenv("WORKER_EXCLUSIONS_FILE", str(file))
     now = datetime(2026, 12, 30, 12, 0, tzinfo=UTC)
-    assert set(wr.load_exclusions(now)) == {"claude"}
+    assert set(wr.load_exclusions(now)) == {"claude", "bad"}  # an entry that cannot be read keeps its pool excluded
     pools = {"claude": wr.Pool("claude", {"5h": 0.9}, 0.9), "codex": wr.Pool("codex", {"5h": 0.9}, 0.9)}
     out = wr.apply_exclusions(pools, now)
     assert out["claude"].free is None and out["claude"].reason == "excluded_until_2027-01-04"
