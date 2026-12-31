@@ -5,6 +5,7 @@ import {
   availableLinkTargets,
   dependencyRows,
   dependencyWaitingLine,
+  ItemRequestSequencer,
   linkRows,
   linkTargetsFromCollections,
   ROADMAP_LINK_REF_TYPES,
@@ -153,5 +154,111 @@ check(page.includes("linksLoadErrorByItemId"), "link load failures must be separ
 check(page.includes("selectedLinkTargetError"), "link target load failures must be shown next to the target control");
 check(!page.includes("{row.link.ref_id}"), "link rows must not render the raw ref id");
 check(page.includes('role="alert"'), "backend refusals must be shown next to their control");
+
+// Request ordering helper: delayed responses and A -> B -> A navigation around mutation commit.
+function deferred() {
+  let resolve;
+  const promise = new Promise((res) => { resolve = res; });
+  return { promise, resolve };
+}
+
+const seq = new ItemRequestSequencer();
+// Initial visit to A in ws-1
+const aInitial = seq.next("ws-1", "item-a");
+// Same item id in a different workspace must not invalidate ws-1/item-a.
+const ws2A = seq.next("ws-2", "item-a");
+check(seq.isLatest("ws-1", "item-a", aInitial), "other workspace must not invalidate ws-1/item-a");
+check(seq.isLatest("ws-2", "item-a", ws2A), "ws-2/item-a must be latest in ws-2");
+// Visiting item B in ws-1 must not invalidate ws-1/item-a.
+const bVisit = seq.next("ws-1", "item-b");
+check(seq.isLatest("ws-1", "item-a", aInitial), "visiting item B must not invalidate item A");
+check(seq.isLatest("ws-1", "item-b", bVisit), "item B must be latest for item B");
+
+// Simulate all four mutations: start mutation on A, visit B, return to A (old GET issued),
+// mutation commits, post-mutation GET issued at request time, old GET resolves LATE.
+for (const mutationName of ["addDependency", "removeDependency", "addLink", "removeLink"]) {
+  const s = new ItemRequestSequencer();
+  const applied = [];
+  const ws = "ws-1";
+  const applyIfLatest = (itemId, reqSeq, value) => {
+    if (s.isLatest(ws, itemId, reqSeq)) applied.push({ itemId, value });
+  };
+  const mutationCommit = deferred();
+  const oldGetAfterReturn = deferred();
+  const postMutationGet = deferred();
+
+  // Visit A initially
+  const firstGetSeq = s.next(ws, "item-a");
+  check(s.isLatest(ws, "item-a", firstGetSeq), `${mutationName}: initial A read must start latest`);
+  // Visit B while mutation is in flight
+  const bGetSeq = s.next(ws, "item-b");
+  check(s.isLatest(ws, "item-b", bGetSeq), `${mutationName}: B read must be independent`);
+  // Return to A BEFORE mutation commits; old GET starts
+  const oldGetSeq = s.next(ws, "item-a");
+  const oldGetDone = oldGetAfterReturn.promise.then((value) => applyIfLatest("item-a", oldGetSeq, value));
+
+  // Mutation commits; allocate sequence AT REQUEST TIME after commit
+  const mutationDone = mutationCommit.promise.then(async () => {
+    const postSeq = s.next(ws, "item-a");
+    const value = await postMutationGet.promise;
+    applyIfLatest("item-a", postSeq, value);
+  });
+
+  mutationCommit.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  // Post-mutation GET resolves first with fresh state.
+  postMutationGet.resolve("after-mutation");
+  await mutationDone;
+  // Old GET resolves LATE with stale pre-mutation state.
+  oldGetAfterReturn.resolve("before-mutation");
+  await oldGetDone;
+
+  equal(applied, [{ itemId: "item-a", value: "after-mutation" }], `${mutationName}: late old GET must not hide committed mutation`);
+}
+
+// Also verify the reverse arrival order: old GET resolves BEFORE post-mutation GET.
+{
+  const s = new ItemRequestSequencer();
+  const applied = [];
+  const oldGet = deferred();
+  const postGet = deferred();
+  const oldSeq = s.next("ws-1", "item-a");
+  const oldDone = oldGet.promise.then((v) => { if (s.isLatest("ws-1", "item-a", oldSeq)) applied.push(v); });
+  const postSeq = s.next("ws-1", "item-a");
+  const postDone = postGet.promise.then((v) => { if (s.isLatest("ws-1", "item-a", postSeq)) applied.push(v); });
+  oldGet.resolve("stale");
+  await oldDone;
+  postGet.resolve("fresh");
+  await postDone;
+  equal(applied, ["fresh"], "superseded old GET must be ignored even when it resolves first");
+}
+
+seq.clear();
+check(!seq.isLatest("ws-1", "item-b", bVisit), "clear() must drop tracked sequences");
+
+// Verify DevelopmentRoadmap.tsx orders all four mutations at GET request time
+// AFTER the mutation resolves, and loads dependencies, links, and link targets independently.
+for (const [fnName, mutationCall, sequencerName, listCall] of [
+  ["addDependencyForItem", "await addRoadmapDependency(", "dependenciesSequencer", "await listRoadmapDependencies("],
+  ["removeDependencyForItem", "await removeRoadmapDependency(", "dependenciesSequencer", "await listRoadmapDependencies("],
+  ["addLinkForItem", "await addRoadmapLink(", "linksSequencer", "await listRoadmapLinks("],
+  ["removeLinkForItem", "await removeRoadmapLink(", "linksSequencer", "await listRoadmapLinks("]
+]) {
+  const start = page.indexOf(`async function ${fnName}(`);
+  check(start !== -1, `missing ${fnName}`);
+  const end = page.indexOf("\n  async function ", start + 1);
+  const body = page.slice(start, end === -1 ? page.length : end);
+  const mutIdx = body.indexOf(mutationCall);
+  const seqIdx = body.indexOf(`${sequencerName}.current.next(originWorkspace, item.id)`);
+  const listIdx = body.indexOf(listCall);
+  check(mutIdx !== -1 && seqIdx !== -1 && listIdx !== -1, `${fnName} must await mutation, allocate seq, then GET`);
+  check(mutIdx < seqIdx && seqIdx < listIdx, `${fnName} must allocate sequence after mutation commit and before GET`);
+  check(body.includes(`if (${sequencerName}.current.isLatest(originWorkspace, item.id, seq)) {`), `${fnName} must gate state write strictly on isLatest`);
+}
+check(page.includes("workspaceEpoch.current"), "workspace epoch must guard against rapid workspace switches");
+check(!page.includes("Promise.allSettled(["), "dependencies, links, and link-target collections must load independently without Promise.allSettled");
+check(page.includes("setLinkTargetsByType"), "link targets must update independently per collection");
+check(page.includes("loadCollection("), "each link target collection must load independently");
 
 console.log("roadmap dependencies/links frontend contract: OK");

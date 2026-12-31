@@ -137,6 +137,33 @@ export function availableLinkTargets(
 
 export type RoadmapLinkTargetLoadState = "loading" | "loaded" | "error";
 
+export function roadmapItemRequestKey(workspaceId: string, itemId: string): string {
+  return `${workspaceId}\0${itemId}`;
+}
+
+/**
+ * Orders per-(workspace, item) GET reads so a delayed read issued before a
+ * mutation committed can never overwrite a fresher read issued afterward.
+ */
+export class ItemRequestSequencer {
+  private readonly latest = new Map<string, number>();
+
+  next(workspaceId: string, itemId: string): number {
+    const key = roadmapItemRequestKey(workspaceId, itemId);
+    const seq = (this.latest.get(key) ?? 0) + 1;
+    this.latest.set(key, seq);
+    return seq;
+  }
+
+  isLatest(workspaceId: string, itemId: string, seq: number): boolean {
+    return this.latest.get(roadmapItemRequestKey(workspaceId, itemId)) === seq;
+  }
+
+  clear(): void {
+    this.latest.clear();
+  }
+}
+
 /** Each link labelled by its target title; never fall back to the raw ref id. */
 export function linkRows(
   links: readonly RoadmapLinkRef[],

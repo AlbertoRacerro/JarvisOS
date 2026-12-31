@@ -35,6 +35,7 @@ import {
   availableLinkTargets,
   dependencyRows,
   dependencyWaitingLine,
+  ItemRequestSequencer,
   linkRows,
   linkTargetsFromCollections,
   ROADMAP_LINK_REF_TYPES,
@@ -140,14 +141,24 @@ function renderedStartMinute(allocation: CalendarAllocation, day: string, timeZo
   return Number(start.hour) * 60 + Number(start.minute);
 }
 
+const EMPTY_LINK_COLLECTIONS = {
+  requirements: [],
+  parameters: [],
+  modelSpecs: [],
+  simulationRuns: [],
+  decisions: [],
+  literatureEntries: []
+} as const;
+
 export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChange }: Props) {
   const activeWorkspace = useRef(workspaceId);
   activeWorkspace.current = workspaceId;
+  const workspaceEpoch = useRef(0);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const activeItem = useRef(selectedItemId);
   activeItem.current = selectedItemId;
-  const dependenciesReqSeq = useRef(0);
-  const linksReqSeq = useRef(0);
+  const dependenciesSequencer = useRef(new ItemRequestSequencer());
+  const linksSequencer = useRef(new ItemRequestSequencer());
   const [selectedAllocationId, setSelectedAllocationId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -181,7 +192,7 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
   const [linksByItemId, setLinksByItemId] = useState<Record<string, RoadmapObjectLink[]>>({});
   const [linksLoadedByItemId, setLinksLoadedByItemId] = useState<Record<string, boolean>>({});
   const [linksLoadErrorByItemId, setLinksLoadErrorByItemId] = useState<Record<string, string>>({});
-  const [linkTargets, setLinkTargets] = useState<RoadmapLinkTarget[]>([]);
+  const [linkTargetsByType, setLinkTargetsByType] = useState<Partial<Record<RoadmapLinkRefType, RoadmapLinkTarget[]>>>({});
   const [linkTargetLoadState, setLinkTargetLoadState] = useState<Partial<Record<RoadmapLinkRefType, RoadmapLinkTargetLoadState>>>({});
   const [linkTargetErrors, setLinkTargetErrors] = useState<Partial<Record<RoadmapLinkRefType, string>>>({});
   const [newDependencyItemId, setNewDependencyItemId] = useState("");
@@ -223,12 +234,13 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
   }
 
   useEffect(() => {
+    workspaceEpoch.current += 1;
     setItems([]); setAllocations([]); setSelectedItemId(null); setSelectedAllocationId(null);
-    dependenciesReqSeq.current += 1;
-    linksReqSeq.current += 1;
+    dependenciesSequencer.current.clear();
+    linksSequencer.current.clear();
     setDependenciesByItemId({}); setDependenciesLoadedByItemId({}); setDependenciesLoadErrorByItemId({});
     setLinksByItemId({}); setLinksLoadedByItemId({}); setLinksLoadErrorByItemId({});
-    setLinkTargets([]); setLinkTargetLoadState({}); setLinkTargetErrors({});
+    setLinkTargetsByType({}); setLinkTargetLoadState({}); setLinkTargetErrors({});
     setNewDependencyItemId(""); setDependencyAddError(null); setDependencyRemoveErrors({}); setDependenciesBusyItemId(null);
     setNewLinkRefId(""); setLinkAddError(null); setLinkRemoveErrors({}); setLinksBusyItemId(null);
     setEditingItemId(null); setEditingAllocationId(null); setShowCreate(false); setBusy(false); setNotice(null);
@@ -257,9 +269,8 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
     if (mode !== "timeline" || !workspaceId || !selectedItemId) return;
     let alive = true;
     const selectedWorkspaceId = workspaceId;
+    const originEpoch = workspaceEpoch.current;
     const itemId = selectedItemId;
-    const depSeq = ++dependenciesReqSeq.current;
-    const linkSeq = ++linksReqSeq.current;
     setDependenciesLoadErrorByItemId((previous) => {
       if (!(itemId in previous)) return previous;
       const next = { ...previous };
@@ -272,44 +283,51 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
       delete next[itemId];
       return next;
     });
-    Promise.allSettled([
-      listRoadmapDependencies(selectedWorkspaceId, itemId),
-      listRoadmapLinks(selectedWorkspaceId, itemId)
-    ]).then(([dependenciesResult, linksResult]) => {
-      if (!alive || activeWorkspace.current !== selectedWorkspaceId) return;
-      if (depSeq === dependenciesReqSeq.current) {
-        if (dependenciesResult.status === "fulfilled") {
-          setDependenciesByItemId((previous) => ({ ...previous, [itemId]: dependenciesResult.value }));
-          setDependenciesLoadedByItemId((previous) => ({ ...previous, [itemId]: true }));
-        } else {
-          setDependenciesLoadErrorByItemId((previous) => ({
-            ...previous,
-            [itemId]: errorMessage(dependenciesResult.reason, "Dependencies failed to load.")
-          }));
-        }
+    const depSeq = dependenciesSequencer.current.next(selectedWorkspaceId, itemId);
+    listRoadmapDependencies(selectedWorkspaceId, itemId).then(
+      (rows) => {
+        if (!alive || originEpoch !== workspaceEpoch.current || activeWorkspace.current !== selectedWorkspaceId) return;
+        if (!dependenciesSequencer.current.isLatest(selectedWorkspaceId, itemId, depSeq)) return;
+        setDependenciesByItemId((previous) => ({ ...previous, [itemId]: rows }));
+        setDependenciesLoadedByItemId((previous) => ({ ...previous, [itemId]: true }));
+      },
+      (reason: unknown) => {
+        if (!alive || originEpoch !== workspaceEpoch.current || activeWorkspace.current !== selectedWorkspaceId) return;
+        if (!dependenciesSequencer.current.isLatest(selectedWorkspaceId, itemId, depSeq)) return;
+        setDependenciesLoadErrorByItemId((previous) => ({
+          ...previous,
+          [itemId]: errorMessage(reason, "Dependencies failed to load.")
+        }));
       }
-      if (linkSeq === linksReqSeq.current) {
-        if (linksResult.status === "fulfilled") {
-          setLinksByItemId((previous) => ({ ...previous, [itemId]: linksResult.value }));
-          setLinksLoadedByItemId((previous) => ({ ...previous, [itemId]: true }));
-        } else {
-          setLinksLoadErrorByItemId((previous) => ({
-            ...previous,
-            [itemId]: errorMessage(linksResult.reason, "Links failed to load.")
-          }));
-        }
+    );
+    const linkSeq = linksSequencer.current.next(selectedWorkspaceId, itemId);
+    listRoadmapLinks(selectedWorkspaceId, itemId).then(
+      (rows) => {
+        if (!alive || originEpoch !== workspaceEpoch.current || activeWorkspace.current !== selectedWorkspaceId) return;
+        if (!linksSequencer.current.isLatest(selectedWorkspaceId, itemId, linkSeq)) return;
+        setLinksByItemId((previous) => ({ ...previous, [itemId]: rows }));
+        setLinksLoadedByItemId((previous) => ({ ...previous, [itemId]: true }));
+      },
+      (reason: unknown) => {
+        if (!alive || originEpoch !== workspaceEpoch.current || activeWorkspace.current !== selectedWorkspaceId) return;
+        if (!linksSequencer.current.isLatest(selectedWorkspaceId, itemId, linkSeq)) return;
+        setLinksLoadErrorByItemId((previous) => ({
+          ...previous,
+          [itemId]: errorMessage(reason, "Links failed to load.")
+        }));
       }
-    });
+    );
     return () => { alive = false; };
   }, [mode, workspaceId, selectedItemId]);
 
   useEffect(() => {
-    setLinkTargets([]);
+    setLinkTargetsByType({});
     setLinkTargetLoadState({});
     setLinkTargetErrors({});
     if (mode !== "timeline" || !workspaceId) return;
     let alive = true;
     const selectedWorkspaceId = workspaceId;
+    const originEpoch = workspaceEpoch.current;
     setLinkTargetLoadState({
       requirement: "loading",
       parameter: "loading",
@@ -318,11 +336,31 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
       decision: "loading",
       literature_entry: "loading"
     });
+    function loadCollection(refType: RoadmapLinkRefType, load: () => Promise<RoadmapLinkTarget[]>, fallback: string) {
+      load().then(
+        (rows) => {
+          if (!alive || originEpoch !== workspaceEpoch.current || activeWorkspace.current !== selectedWorkspaceId) return;
+          setLinkTargetsByType((previous) => ({ ...previous, [refType]: rows }));
+          setLinkTargetLoadState((previous) => ({ ...previous, [refType]: "loaded" }));
+          setLinkTargetErrors((previous) => {
+            if (!(refType in previous)) return previous;
+            const next = { ...previous };
+            delete next[refType];
+            return next;
+          });
+        },
+        (reason: unknown) => {
+          if (!alive || originEpoch !== workspaceEpoch.current || activeWorkspace.current !== selectedWorkspaceId) return;
+          setLinkTargetLoadState((previous) => ({ ...previous, [refType]: "error" }));
+          setLinkTargetErrors((previous) => ({ ...previous, [refType]: errorMessage(reason, fallback) }));
+        }
+      );
+    }
     async function loadLiteratureEntries(): Promise<Array<LiteratureEntry & { source_title: string }>> {
       const entries: Array<LiteratureEntry & { source_title: string }> = [];
       let offset: number | null = 0;
       while (offset !== null) {
-        if (!alive || activeWorkspace.current !== selectedWorkspaceId) return [];
+        if (!alive || originEpoch !== workspaceEpoch.current || activeWorkspace.current !== selectedWorkspaceId) return [];
         const page = await listLiteratureSources(selectedWorkspaceId, offset);
         for (const source of page.items) {
           for (const entry of source.entries) entries.push({ ...entry, source_title: source.title });
@@ -331,37 +369,36 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
       }
       return entries;
     }
-    Promise.allSettled([
-      listRequirements(selectedWorkspaceId),
-      listParameters(selectedWorkspaceId),
-      listModelSpecs(selectedWorkspaceId),
-      listSimulationRuns(selectedWorkspaceId),
-      listDecisions(selectedWorkspaceId),
-      loadLiteratureEntries()
-    ]).then(([requirementsResult, parametersResult, modelSpecsResult, simulationRunsResult, decisionsResult, literatureResult]) => {
-      if (!alive || activeWorkspace.current !== selectedWorkspaceId) return;
-      const nextLoadState: Partial<Record<RoadmapLinkRefType, RoadmapLinkTargetLoadState>> = {};
-      const nextErrors: Partial<Record<RoadmapLinkRefType, string>> = {};
-      function unwrap<T>(refType: RoadmapLinkRefType, result: PromiseSettledResult<T[]>, fallback: string): T[] {
-        if (result.status === "fulfilled") {
-          nextLoadState[refType] = "loaded";
-          return result.value;
-        }
-        nextLoadState[refType] = "error";
-        nextErrors[refType] = errorMessage(result.reason, fallback);
-        return [];
-      }
-      setLinkTargets(linkTargetsFromCollections({
-        requirements: unwrap("requirement", requirementsResult, "Requirements failed to load."),
-        parameters: unwrap("parameter", parametersResult, "Parameters failed to load."),
-        modelSpecs: unwrap("model_spec", modelSpecsResult, "Model specs failed to load."),
-        simulationRuns: unwrap("simulation_run", simulationRunsResult, "Simulation runs failed to load."),
-        decisions: unwrap("decision", decisionsResult, "Decisions failed to load."),
-        literatureEntries: unwrap("literature_entry", literatureResult, "Literature entries failed to load.")
-      }));
-      setLinkTargetLoadState(nextLoadState);
-      setLinkTargetErrors(nextErrors);
-    });
+    loadCollection(
+      "requirement",
+      () => listRequirements(selectedWorkspaceId).then((requirements) => linkTargetsFromCollections({ ...EMPTY_LINK_COLLECTIONS, requirements })),
+      "Requirements failed to load."
+    );
+    loadCollection(
+      "parameter",
+      () => listParameters(selectedWorkspaceId).then((parameters) => linkTargetsFromCollections({ ...EMPTY_LINK_COLLECTIONS, parameters })),
+      "Parameters failed to load."
+    );
+    loadCollection(
+      "model_spec",
+      () => listModelSpecs(selectedWorkspaceId).then((modelSpecs) => linkTargetsFromCollections({ ...EMPTY_LINK_COLLECTIONS, modelSpecs })),
+      "Model specs failed to load."
+    );
+    loadCollection(
+      "simulation_run",
+      () => listSimulationRuns(selectedWorkspaceId).then((simulationRuns) => linkTargetsFromCollections({ ...EMPTY_LINK_COLLECTIONS, simulationRuns })),
+      "Simulation runs failed to load."
+    );
+    loadCollection(
+      "decision",
+      () => listDecisions(selectedWorkspaceId).then((decisions) => linkTargetsFromCollections({ ...EMPTY_LINK_COLLECTIONS, decisions })),
+      "Decisions failed to load."
+    );
+    loadCollection(
+      "literature_entry",
+      () => loadLiteratureEntries().then((literatureEntries) => linkTargetsFromCollections({ ...EMPTY_LINK_COLLECTIONS, literatureEntries })),
+      "Literature entries failed to load."
+    );
     return () => { alive = false; };
   }, [mode, workspaceId]);
 
@@ -438,6 +475,10 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
   const selectedAvailableDependencies = selectedRoadmapItem
     ? availableDependencies(items, selectedRoadmapItem.id, selectedDependencies)
     : [];
+  const linkTargets = useMemo(
+    () => ROADMAP_LINK_REF_TYPES.flatMap((refType) => linkTargetsByType[refType] ?? []),
+    [linkTargetsByType]
+  );
   const selectedLinks = selectedRoadmapItem ? linksByItemId[selectedRoadmapItem.id] ?? [] : [];
   const selectedLinksLoaded = selectedRoadmapItem ? Boolean(linksLoadedByItemId[selectedRoadmapItem.id]) : false;
   const selectedLinksLoadError = selectedRoadmapItem ? linksLoadErrorByItemId[selectedRoadmapItem.id] ?? null : null;
@@ -449,15 +490,17 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
   async function addDependencyForItem(item: RoadmapItem) {
     if (!workspaceId || !newDependencyItemId || dependenciesBusyItemId === item.id) return;
     const originWorkspace = workspaceId;
+    const originEpoch = workspaceEpoch.current;
     const dependsOnItemId = newDependencyItemId;
-    const seq = ++dependenciesReqSeq.current;
     setDependenciesBusyItemId(item.id);
     setDependencyAddError(null);
     try {
       await addRoadmapDependency(originWorkspace, item.id, dependsOnItemId);
+      if (originEpoch !== workspaceEpoch.current || activeWorkspace.current !== originWorkspace) return;
+      const seq = dependenciesSequencer.current.next(originWorkspace, item.id);
       const nextDependencies = await listRoadmapDependencies(originWorkspace, item.id);
-      if (activeWorkspace.current !== originWorkspace) return;
-      if (seq === dependenciesReqSeq.current || activeItem.current !== item.id) {
+      if (originEpoch !== workspaceEpoch.current || activeWorkspace.current !== originWorkspace) return;
+      if (dependenciesSequencer.current.isLatest(originWorkspace, item.id, seq)) {
         setDependenciesByItemId((previous) => ({ ...previous, [item.id]: nextDependencies }));
         setDependenciesLoadedByItemId((previous) => ({ ...previous, [item.id]: true }));
         setDependenciesLoadErrorByItemId((previous) => {
@@ -469,10 +512,10 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
       }
       if (activeItem.current === item.id) setNewDependencyItemId("");
     } catch (exc) {
-      if (activeWorkspace.current !== originWorkspace || activeItem.current !== item.id) return;
+      if (originEpoch !== workspaceEpoch.current || activeWorkspace.current !== originWorkspace || activeItem.current !== item.id) return;
       setDependencyAddError(errorMessage(exc, "Roadmap dependency failed to save."));
     } finally {
-      if (activeWorkspace.current === originWorkspace) {
+      if (originEpoch === workspaceEpoch.current && activeWorkspace.current === originWorkspace) {
         setDependenciesBusyItemId((current) => (current === item.id ? null : current));
       }
     }
@@ -481,7 +524,7 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
   async function removeDependencyForItem(item: RoadmapItem, dependsOnItemId: string) {
     if (!workspaceId || dependenciesBusyItemId === item.id) return;
     const originWorkspace = workspaceId;
-    const seq = ++dependenciesReqSeq.current;
+    const originEpoch = workspaceEpoch.current;
     setDependenciesBusyItemId(item.id);
     setDependencyRemoveErrors((previous) => {
       const next = { ...previous };
@@ -490,9 +533,11 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
     });
     try {
       await removeRoadmapDependency(originWorkspace, item.id, dependsOnItemId);
+      if (originEpoch !== workspaceEpoch.current || activeWorkspace.current !== originWorkspace) return;
+      const seq = dependenciesSequencer.current.next(originWorkspace, item.id);
       const nextDependencies = await listRoadmapDependencies(originWorkspace, item.id);
-      if (activeWorkspace.current !== originWorkspace) return;
-      if (seq === dependenciesReqSeq.current || activeItem.current !== item.id) {
+      if (originEpoch !== workspaceEpoch.current || activeWorkspace.current !== originWorkspace) return;
+      if (dependenciesSequencer.current.isLatest(originWorkspace, item.id, seq)) {
         setDependenciesByItemId((previous) => ({ ...previous, [item.id]: nextDependencies }));
         setDependenciesLoadedByItemId((previous) => ({ ...previous, [item.id]: true }));
         setDependenciesLoadErrorByItemId((previous) => {
@@ -503,13 +548,13 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
         });
       }
     } catch (exc) {
-      if (activeWorkspace.current !== originWorkspace || activeItem.current !== item.id) return;
+      if (originEpoch !== workspaceEpoch.current || activeWorkspace.current !== originWorkspace || activeItem.current !== item.id) return;
       setDependencyRemoveErrors((previous) => ({
         ...previous,
         [dependsOnItemId]: errorMessage(exc, "Roadmap dependency failed to remove.")
       }));
     } finally {
-      if (activeWorkspace.current === originWorkspace) {
+      if (originEpoch === workspaceEpoch.current && activeWorkspace.current === originWorkspace) {
         setDependenciesBusyItemId((current) => (current === item.id ? null : current));
       }
     }
@@ -518,16 +563,18 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
   async function addLinkForItem(item: RoadmapItem) {
     if (!workspaceId || !newLinkRefId || linksBusyItemId === item.id) return;
     const originWorkspace = workspaceId;
+    const originEpoch = workspaceEpoch.current;
     const refType = newLinkRefType;
     const refId = newLinkRefId;
-    const seq = ++linksReqSeq.current;
     setLinksBusyItemId(item.id);
     setLinkAddError(null);
     try {
       await addRoadmapLink(originWorkspace, item.id, refType, refId);
+      if (originEpoch !== workspaceEpoch.current || activeWorkspace.current !== originWorkspace) return;
+      const seq = linksSequencer.current.next(originWorkspace, item.id);
       const nextLinks = await listRoadmapLinks(originWorkspace, item.id);
-      if (activeWorkspace.current !== originWorkspace) return;
-      if (seq === linksReqSeq.current || activeItem.current !== item.id) {
+      if (originEpoch !== workspaceEpoch.current || activeWorkspace.current !== originWorkspace) return;
+      if (linksSequencer.current.isLatest(originWorkspace, item.id, seq)) {
         setLinksByItemId((previous) => ({ ...previous, [item.id]: nextLinks }));
         setLinksLoadedByItemId((previous) => ({ ...previous, [item.id]: true }));
         setLinksLoadErrorByItemId((previous) => {
@@ -539,10 +586,10 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
       }
       if (activeItem.current === item.id) setNewLinkRefId("");
     } catch (exc) {
-      if (activeWorkspace.current !== originWorkspace || activeItem.current !== item.id) return;
+      if (originEpoch !== workspaceEpoch.current || activeWorkspace.current !== originWorkspace || activeItem.current !== item.id) return;
       setLinkAddError(errorMessage(exc, "Roadmap link failed to save."));
     } finally {
-      if (activeWorkspace.current === originWorkspace) {
+      if (originEpoch === workspaceEpoch.current && activeWorkspace.current === originWorkspace) {
         setLinksBusyItemId((current) => (current === item.id ? null : current));
       }
     }
@@ -551,7 +598,7 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
   async function removeLinkForItem(item: RoadmapItem, linkId: string) {
     if (!workspaceId || linksBusyItemId === item.id) return;
     const originWorkspace = workspaceId;
-    const seq = ++linksReqSeq.current;
+    const originEpoch = workspaceEpoch.current;
     setLinksBusyItemId(item.id);
     setLinkRemoveErrors((previous) => {
       const next = { ...previous };
@@ -560,9 +607,11 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
     });
     try {
       await removeRoadmapLink(originWorkspace, item.id, linkId);
+      if (originEpoch !== workspaceEpoch.current || activeWorkspace.current !== originWorkspace) return;
+      const seq = linksSequencer.current.next(originWorkspace, item.id);
       const nextLinks = await listRoadmapLinks(originWorkspace, item.id);
-      if (activeWorkspace.current !== originWorkspace) return;
-      if (seq === linksReqSeq.current || activeItem.current !== item.id) {
+      if (originEpoch !== workspaceEpoch.current || activeWorkspace.current !== originWorkspace) return;
+      if (linksSequencer.current.isLatest(originWorkspace, item.id, seq)) {
         setLinksByItemId((previous) => ({ ...previous, [item.id]: nextLinks }));
         setLinksLoadedByItemId((previous) => ({ ...previous, [item.id]: true }));
         setLinksLoadErrorByItemId((previous) => {
@@ -573,13 +622,13 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
         });
       }
     } catch (exc) {
-      if (activeWorkspace.current !== originWorkspace || activeItem.current !== item.id) return;
+      if (originEpoch !== workspaceEpoch.current || activeWorkspace.current !== originWorkspace || activeItem.current !== item.id) return;
       setLinkRemoveErrors((previous) => ({
         ...previous,
         [linkId]: errorMessage(exc, "Roadmap link failed to remove.")
       }));
     } finally {
-      if (activeWorkspace.current === originWorkspace) {
+      if (originEpoch === workspaceEpoch.current && activeWorkspace.current === originWorkspace) {
         setLinksBusyItemId((current) => (current === item.id ? null : current));
       }
     }
