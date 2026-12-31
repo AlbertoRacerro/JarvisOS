@@ -850,7 +850,14 @@ def _perform_generic_flow(
                 if resume_from_checkpoint:
                     current_t = run_timing.read_timing(path, run_id, record)
                     if current_t.get("timing_source") == "monotonic_sidecar":
-                        _start_mono[run_id] = float(current_t.get("run_started_mono") or time.monotonic())
+                        anchor = time.monotonic() - float(current_t.get("active_elapsed_s") or 0.0) - float(
+                            current_t.get("paused_elapsed_s") or 0.0
+                        )
+                        run_timing.update_timing(
+                            path, run_id, run_started_mono=anchor,
+                            run_boot_id=calc_watch_checkpoint._read_boot_id(),
+                        )
+                        _start_mono[run_id] = anchor
                     else:
                         _begin_timing(path, run_id, started_at)
                 else:
@@ -2259,7 +2266,7 @@ def resume_checkpoint_run(
         if control_path.is_symlink():
             raise CaseRunError("cfd_checkpoint_invalid", "Checkpoint resume refused: control_dict_symlink", 409)
         try:
-            prior_control = control_path.read_text(encoding="utf-8")
+            prior_control = control_path.read_bytes()
         except (OSError, UnicodeError) as exc:
             raise CaseRunError("cfd_checkpoint_invalid", "Checkpoint resume refused: control_dict_unreadable", 409) from exc
         prior_timing = run_timing.read_timing(path, run_id, record)
@@ -2280,14 +2287,13 @@ def resume_checkpoint_run(
             )
         timing_snapshot = res["timing"] or run_timing.read_timing(path, run_id, record)
         boot_id = calc_watch_checkpoint._read_boot_id()
-        if boot_id is not None:
-            # Rebase the cumulative active/paused duration onto this boot's clock.
-            timing_snapshot = run_timing.update_timing(
-                path, run_id,
-                run_started_mono=time.monotonic() - float(timing_snapshot.get("active_elapsed_s") or 0.0)
-                - float(timing_snapshot.get("paused_elapsed_s") or 0.0),
-                run_boot_id=boot_id,
-            )
+        # Rebase the cumulative active/paused duration onto this worker's clock.
+        timing_snapshot = run_timing.update_timing(
+            path, run_id,
+            run_started_mono=time.monotonic() - float(timing_snapshot.get("active_elapsed_s") or 0.0)
+            - float(timing_snapshot.get("paused_elapsed_s") or 0.0),
+            run_boot_id=boot_id,
+        )
         updated = {
             **record,
             "resumed_at": _now(),
@@ -2332,7 +2338,7 @@ def resume_checkpoint_run(
             _keep_last.pop(run_id, None)
             _checkpoint_pause.pop(run_id, None)
             calc_watch_checkpoint._atomic_write_text(
-                control_path, prior_control
+                control_path, prior_control.decode("utf-8")
             )
             run_timing.write_timing(path, run_id, prior_timing)
             raise

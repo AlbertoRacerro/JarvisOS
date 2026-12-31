@@ -1043,8 +1043,9 @@ def resume_from_checkpoint(
         resume_mono = float(resumed_at_mono if resumed_at_mono is not None else time.monotonic())
         prior = run_timing.read_timing(timing_dir, timing_id)
         boot_id = _read_boot_id()
-        if prior.get("pause_boot_id") is not None and prior.get("pause_boot_id") != boot_id:
+        if boot_id is None or prior.get("pause_boot_id") is None or prior.get("pause_boot_id") != boot_id:
             run_timing.record_unobserved_gap(timing_dir, timing_id)
+            run_timing.update_timing(timing_dir, timing_id, pause_started_mono=None)
         timing_snapshot = run_timing.record_pause_resumed(
             timing_dir,
             timing_id,
