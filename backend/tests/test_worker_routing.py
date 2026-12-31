@@ -217,8 +217,102 @@ def test_worker_admission_requires_valid_live_quota_and_exact_command() -> None:
     assert not wr.admitted_worker_command(model.key, None, argv,
                                           {model.pool: wr.Pool(model.pool, {"5h": 0.5}, 0.5, source="snapshot")})
     assert wr.admitted_worker_command(model.key, None, argv, good, 8)
-    assert not wr.admitted_worker_command(model.key, None, argv, good, 9)
+    assert wr.admitted_worker_command(model.key, None, argv, good, 9)  # 9 running + this one: the whole 50%
+    assert not wr.admitted_worker_command(model.key, None, argv, good, 10)
     assert not wr.admitted_worker_command(model.key, None, argv, good, -1)
+
+
+def test_free_pool_with_a_daily_allowance_is_admitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Real case of 2026-12-31: free Helium at 18 of 20 requests was picked but could never start.
+    model = wr.Model("temp-helium", "opencode", "gemini-helium", "temp-helium", 2)
+    run_argv = ["bash", "-c", wr.bare_command(model)]
+    review_argv = ["bash", "-c", wr._opencode_review_command(model)]
+    now = datetime.now(UTC)
+
+    def admitted(remaining: int, active: int, *, limit: int = 20, per_job: int = 6,
+                 free: float | None = None, windows: dict[str, float] | None = None,
+                 worker: wr.Model = model, argv: list[str] | None = None) -> bool:
+        monkeypatch.setattr(wr, "allowance", lambda name, _now: (remaining, limit, per_job))
+        share = remaining / limit if free is None else free
+        state = {worker.pool: wr.Pool(worker.pool, {"free": 1.0} if windows is None else windows,
+                                      share, None, "live", {})}
+        cmd = ["bash", "-c", wr.bare_command(worker)] if argv is None else argv
+        return wr.admitted_worker_command(worker.key, None, cmd, state, active, model=worker)
+
+    # Fresh daily-allowance pool (remaining == limit, so pool.free == min(windows)): allowance still caps concurrency.
+    assert admitted(20, 0, per_job=10) and admitted(20, 1, per_job=10)
+    assert not admitted(20, 2, per_job=10) and not admitted(20, 3, per_job=10)
+    assert admitted(20, 2, per_job=6) and not admitted(20, 3, per_job=6)
+
+    # Run needs a full per_job after reserving per_job per running worker; review needs 1 request.
+    assert admitted(18, 0) and admitted(18, 2) and not admitted(18, 3)
+    assert not admitted(1, 0) and not admitted(1, 1) and not admitted(0, 0)
+    assert admitted(1, 0, argv=review_argv) and not admitted(1, 1, argv=review_argv)
+    assert not admitted(0, 0, argv=review_argv)
+    assert not admitted(13, 2) and admitted(13, 2, argv=review_argv)
+
+    # rank and admission share the same daily-allowance rule for run vs review (including exhausted review).
+    for remaining, kind, expected_eligible in ((1, "fix", False), (1, "review", True), (0, "review", False)):
+        monkeypatch.setattr(wr, "allowance", lambda name, _now, rem=remaining: (rem, 20, 6))
+        state = {model.pool: wr.Pool(model.pool, {"free": 1.0}, remaining / 20, None, "live", {})}
+        eligible, _ = wr.rank(2, state, models=(model,), now=now, kind=kind, outcomes=[])
+        assert bool(eligible) is expected_eligible
+        cmd = review_argv if kind == "review" else run_argv
+        assert wr.admitted_worker_command(model.key, None, cmd, state, 0, model=model) is expected_eligible
+
+    # Inconsistent or damaged readings fail closed in both rank and admission.
+    assert not admitted(18, 0, free=0.0) and not admitted(18, 0, free=0.01)
+    assert not admitted(0, 0, free=1.0)
+    assert not admitted(18, 0, windows={"5h": 1.0}) and not admitted(18, 0, windows={"free": 0.5})
+    assert not admitted(18, 0, free=0.0, argv=review_argv)
+    monkeypatch.setattr(wr, "allowance", lambda name, _now: (18, 20, 6))
+    mismatch_state = {model.pool: wr.Pool(model.pool, {"free": 1.0}, 0.0, None, "live", {})}
+    assert not wr.rank(2, mismatch_state, models=(model,), now=now, kind="fix", outcomes=[])[0]
+    for bad in ((5, 0, 1), (25, 20, 6), (-1, 20, 6), (5, 20, 0), (True, 20, 6)):
+        monkeypatch.setattr(wr, "allowance", lambda name, _now, val=bad: val)
+        good_shape = {model.pool: wr.Pool(model.pool, {"free": 1.0}, 1.0, None, "live", {})}
+        assert not wr.admitted_worker_command(model.key, None, run_argv, good_shape, model=model)
+        assert not wr.rank(2, good_shape, models=(model,), now=now, kind="fix", outcomes=[])[0]
+
+    # Only temp-* opencode pools may use the daily-allowance path.
+    assert not admitted(18, 0, worker=wr.Model("temp-sub", "codex", "gpt-6-luna", "temp-helium", 1))
+    custom = wr.Model("custom-paid", "opencode", "some-paid", "custom-paid", 2)
+    assert not admitted(18, 0, worker=custom)
+    assert not wr.is_worker_command(custom.key, None, ["bash", "-c", wr._opencode_review_command(custom)], model=custom)
+    assert wr.is_worker_command(model.key, None, review_argv, model=model)
+    assert not wr.is_worker_command(model.key, "override", review_argv, model=model)
+
+    # No-allowance free pool: run stays admitted when pool.free == 1.0; mismatched free and review fail closed.
+    monkeypatch.setattr(wr, "allowance", lambda name, _now: None)
+    free_open = {model.pool: wr.Pool(model.pool, {"free": 1.0}, 1.0, None, "live", {})}
+    unexplained = {model.pool: wr.Pool(model.pool, {"free": 1.0}, 0.9, None, "live", {})}
+    assert wr.admitted_worker_command(model.key, None, run_argv, free_open, model=model)
+    assert not wr.admitted_worker_command(model.key, None, review_argv, free_open, model=model)
+    assert not wr.admitted_worker_command(model.key, None, run_argv, unexplained, model=model)
+
+
+@pytest.mark.parametrize("label,hours", [
+    ("5h", 1), ("5h", 100), ("weekly", 20), ("weekly", 100), ("argon-weekly", 20), ("argon-weekly", 100),
+    ("monthly", 11), ("session", 1), ("prepaid-monthly", 1), ("paid-weekly", 1), ("overage_monthly", 1),
+])
+def test_a_pool_that_can_be_picked_can_also_start(label: str, hours: int) -> None:
+    model = next(m for m in wr.MODELS if m.pool == "gemini")
+    argv = ["bash", "-c", wr.bare_command(model)]
+    for free in (0.0, 0.00035753334, 0.01, 0.033, 0.05, 0.06, 0.0999, 0.1, 0.2, 1.0):
+        state = wr.Pool("gemini", {label: free}, free, None, "live",
+                        {label: datetime.now(UTC) + timedelta(hours=hours)})
+        assert wr.admitted_worker_command(model.key, None, argv, {"gemini": state}) is not wr.below_reserve(state)
+    leftover = wr.Pool("gemini", {label: 0.033}, 0.033, None, "live",
+                       {label: datetime.now(UTC) + timedelta(hours=hours)})
+    assert wr.below_reserve(leftover) is not (label in ("weekly", "argon-weekly", "monthly") and hours < 24)
+
+
+def test_naive_reset_datetime_fails_closed() -> None:
+    model = next(m for m in wr.MODELS if m.pool == "gemini")
+    argv = ["bash", "-c", wr.bare_command(model)]
+    naive_pool = wr.Pool("gemini", {"weekly": 0.01}, 0.01, None, "live", {"weekly": datetime.now()})
+    assert wr.below_reserve(naive_pool) is True
+    assert wr.admitted_worker_command(model.key, None, argv, {"gemini": naive_pool}) is False
 
 
 def test_worker_admission_checks_live_catalog_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
