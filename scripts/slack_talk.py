@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -60,16 +60,14 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset({"Read", "Grep", "Glob"})
 # `jarvis-sandbox` with no-tools instructions so periodic updates still work when Claude is excluded.
 NO_TOOLS_KINDS: frozenset[str] = frozenset({"claude", "codex", "agy"})
 
-_STRIPPED_ENV_PREFIXES = (
-    "GH_", "GIT_", "SLACK_", "COPILOT_", "JARVISOS_COPILOT_", "TEMP_POOL_",
-    "AWS_", "AZURE_", "OPENAI_", "ANTHROPIC_", "GOOGLE_", "GEMINI_", "OPENROUTER_",
-)
-_STRIPPED_ENV_SUFFIXES = (
-    "_API_KEY", "_SECRET", "_TOKEN", "_PASSWORD", "_CREDENTIAL", "_CREDENTIALS",
-)
-_STRIPPED_ENV_EXACT = frozenset({
-    "SSH_AUTH_SOCK", "API_KEY", "SECRET", "TOKEN", "PASSWORD", "CREDENTIALS", "BOT_TOKEN",
+# Minimal environment allowlist for child CLI processes: blocks mission-wrapper overrides, proxy redirects,
+# auth/endpoint redirections, and credentials regardless of variable naming or casing.
+_ALLOWED_ENV_EXACT = frozenset({
+    "HOME", "LANG", "TERM", "TMPDIR", "TEMP", "TMP", "USER", "LOGNAME",
+    "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+    "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "TZ",
 })
+_ALLOWED_ENV_PREFIXES = ("LC_",)
 
 RULES = """You are the voice of JarvisOS's coordinator on Slack. The maintainer writes from the phone, often dictated and long.
 Answer in Italian, informal "tu", short and concrete, like a senior developer talking to the CEO. No ids, file names, commit
@@ -103,14 +101,32 @@ def _has_secret(text: str) -> bool:
 
 
 def _object(text: str) -> dict[str, Any] | None:
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
+    """Extract a JSON object from text, tolerating braces in surrounding prose or multiple JSON blocks."""
+    if not isinstance(text, str) or "{" not in text:
         return None
-    try:
-        value = json.loads(text[start:end + 1])
-    except json.JSONDecodeError:
+    decoder = json.JSONDecoder()
+    found: list[dict[str, Any]] = []
+    pos = 0
+    while True:
+        idx = text.find("{", pos)
+        if idx < 0:
+            break
+        try:
+            value, end = decoder.raw_decode(text, idx)
+        except (json.JSONDecodeError, ValueError, RecursionError):
+            pos = idx + 1
+            continue
+        if isinstance(value, dict):
+            found.append(value)
+            pos = end
+        else:
+            pos = idx + 1
+    if not found:
         return None
-    return value if isinstance(value, dict) else None
+    for item in reversed(found):
+        if "reply" in item:
+            return item
+    return found[-1]
 
 
 def _parse_tools(tools: str) -> str | None:
@@ -126,27 +142,33 @@ def _parse_tools(tools: str) -> str | None:
 
 
 def _load_exclusions(now: datetime) -> dict[str, datetime] | None:
-    """Active provider exclusions, or None when exclusion state cannot be trusted (fail closed for every pool).
+    """Single-read active provider exclusions, or None when exclusion state cannot be trusted (fail closed for all).
 
-    `worker_routing.load_exclusions()` excludes only `claude` when the exclusions file is corrupt or not a JSON
-    object; for private Slack inputs we cannot assume any other pool is permitted in that case.
+    Reads the exclusions file once (avoiding double-read TOCTOU). Unlike `worker_routing.load_exclusions()`, which
+    keeps only `claude` excluded on corruption, private Slack routing fails closed for every pool on any unreadable,
+    corrupt, or non-object exclusions file.
     """
     try:
         path = worker_routing.exclusions_file()
     except Exception:  # noqa: BLE001 - unreadable exclusion configuration fails closed
         return None
-    if os.path.lexists(path):
-        try:
-            document = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            return None
-        if not isinstance(document, dict) or not all(isinstance(k, str) for k in document):
-            return None
+    if not os.path.lexists(path):
+        return {}
     try:
-        excluded = worker_routing.load_exclusions(now)
-    except Exception:  # noqa: BLE001 - unreadable exclusions fail closed
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
         return None
-    return excluded if isinstance(excluded, dict) else None
+    if not isinstance(document, dict) or not all(isinstance(k, str) for k in document):
+        return None
+    unreadable_until = now + timedelta(days=1)
+    out: dict[str, datetime] = {}
+    for name, value in document.items():
+        until = worker_routing._exclusion_date(value)
+        if until is None:
+            until = unreadable_until
+        if now < until:
+            out[name] = until
+    return out
 
 
 def _valid_live_pool(pool: Any, expected_name: str, now: datetime) -> bool:
@@ -225,10 +247,12 @@ def read_trusted_pools(
     excluded_after = _load_exclusions(moment)
     if excluded_after is None:
         return {}
+    # Return a fresh snapshot so a late daemon thread cannot overwrite an excluded entry after return.
+    snapshot = dict(out)
     for name in names:
         if name in excluded_after:
-            out[name] = worker_routing.unreadable(name, f"excluded_until_{excluded_after[name].date().isoformat()}")
-    return out
+            snapshot[name] = worker_routing.unreadable(name, f"excluded_until_{excluded_after[name].date().isoformat()}")
+    return snapshot
 
 
 def select_candidates(
@@ -279,17 +303,21 @@ def select_candidates(
     return candidates
 
 
+def _sanitize_path(raw_path: str) -> str:
+    """Strip mission-wrapper directories from PATH so bare CLI names never hit bypass-permission shims."""
+    parts = [p for p in raw_path.split(os.pathsep) if p and "relay_mission_bin" not in Path(p).parts]
+    return os.pathsep.join(parts)
+
+
 def _child_env(kind: str, base_env: dict[str, str] | None = None) -> dict[str, str]:
-    """Environment stripped of credentials, API keys, and cross-provider tokens."""
+    """Minimal allowlisted environment without credentials, proxies, auth redirects, or mission shims."""
     source = os.environ if base_env is None else base_env
-    cleaned = {
-        k: v
-        for k, v in source.items()
-        if k not in _STRIPPED_ENV_EXACT
-        and not k.startswith(_STRIPPED_ENV_PREFIXES)
-        and not k.endswith(_STRIPPED_ENV_SUFFIXES)
-        and k != "CLAUDE_CODE_EFFORT_LEVEL"
-    }
+    cleaned: dict[str, str] = {}
+    for k, v in source.items():
+        if k == "PATH":
+            cleaned["PATH"] = _sanitize_path(v)
+        elif k in _ALLOWED_ENV_EXACT or k.startswith(_ALLOWED_ENV_PREFIXES):
+            cleaned[k] = v
     if kind == "claude":
         cleaned["CLAUDE_CODE_EFFORT_LEVEL"] = EFFORT
     return cleaned
@@ -411,7 +439,7 @@ def _bounded(
         )
         try:
             proc.communicate(input, timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except BaseException:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:

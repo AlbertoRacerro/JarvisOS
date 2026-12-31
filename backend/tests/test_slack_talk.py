@@ -246,6 +246,42 @@ def test_digest_works_without_claude_using_routed_readonly_providers(clean_exclu
     assert "--allowedTools" not in calls[0][0]
 
 
+def test_child_env_allowlist_strips_mission_shims_proxies_and_auth_redirects() -> None:
+    dirty = {
+        "HOME": "/tmp/home",
+        "PATH": "/repo/scripts/relay_mission_bin:/usr/local/bin:/usr/bin",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "JARVISOS_MISSION_PROFILE": "1",
+        "RELAY_CLAUDE_REAL_BIN": "/usr/bin/claude",
+        "CLAUDE_CODE_USE_BEDROCK": "1",
+        "CLAUDE_CODE_API_KEY_HELPER": "/tmp/helper",
+        "CODEX_HOME": "/tmp/codex",
+        "HTTP_PROXY": "http://user:pass@proxy:8080",
+        "https_proxy": "http://proxy:8080",
+        "SECRET_KEY": "s1",
+        "db_passwd": "s2",
+    }
+    env_codex = talk._child_env("codex", dirty)
+    assert env_codex == {"HOME": "/tmp/home", "PATH": "/usr/local/bin:/usr/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
+    env_claude = talk._child_env("claude", dirty)
+    assert env_claude["CLAUDE_CODE_EFFORT_LEVEL"] == talk.EFFORT
+    assert "JARVISOS_MISSION_PROFILE" not in env_claude
+    assert "relay_mission_bin" not in env_claude["PATH"]
+
+
+def test_object_extracts_reply_json_despite_braces_in_prose_or_multiple_blocks() -> None:
+    text = 'Nota {extra} prima.\n{"meta": 1}\nRisposta finale:\n{"reply": "Tutto pronto.", "hand_over": false}\nFine {grazie}.'
+    assert talk._object(text) == {"reply": "Tutto pronto.", "hand_over": False}
+
+
+def test_load_exclusions_single_read_fails_closed_on_broken_symlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    broken = tmp_path / "exclusions.json"
+    broken.symlink_to(tmp_path / "missing-target.json")
+    monkeypatch.setenv("WORKER_EXCLUSIONS_FILE", str(broken))
+    assert talk._load_exclusions(NOW) is None
+
+
 def test_non_read_only_tools_are_refused(clean_exclusions: Path, tmp_path: Path) -> None:
     pools = {"claude": _pool("claude", 0.9)}
     for bad in ("Bash", "Read,Write", "Read,Edit", " "):
