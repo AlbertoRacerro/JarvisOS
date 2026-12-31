@@ -222,16 +222,26 @@ def test_worker_admission_requires_valid_live_quota_and_exact_command() -> None:
     assert not wr.admitted_worker_command(model.key, None, argv, good, -1)
 
 
-def test_free_pool_with_a_daily_allowance_is_admitted() -> None:
+def test_free_pool_with_a_daily_allowance_is_admitted(monkeypatch: pytest.MonkeyPatch) -> None:
     # Real case of 2026-12-31: free Helium at 18 of 20 requests was picked but could never start.
     model = wr.Model("temp-helium", "opencode", "gemini-helium", "temp-helium", 2)
     argv = ["bash", "-c", wr.bare_command(model)]
-    for share, expected in ((0.9, True), (0.05, True), (0.0, False)):
-        state = {model.pool: wr.Pool(model.pool, {"free": 1.0}, share, None, "live", {})}
-        assert wr.admitted_worker_command(model.key, None, argv, state, model=model) is expected
+
+    def admitted(remaining: int, active: int, windows: dict[str, float] | None = None, worker: wr.Model = model) -> bool:
+        monkeypatch.setattr(wr, "allowance", lambda name, now: (remaining, 20, 6))
+        state = {model.pool: wr.Pool(model.pool, windows or {"free": 1.0}, remaining / 20, None, "live", {})}
+        return wr.admitted_worker_command(worker.key, None, ["bash", "-c", wr.bare_command(worker)], state, active, model=worker)
+
+    assert admitted(18, 0) and admitted(1, 0) and not admitted(0, 0)
+    assert admitted(18, 2) and not admitted(18, 3) and not admitted(1, 1)  # each running worker still needs its 6
+    assert not admitted(18, 0, {"5h": 1.0}) and not admitted(18, 0, {"free": 0.5})  # damaged readings
+    assert not admitted(18, 0, worker=wr.Model("temp-sub", "codex", "gpt-6-luna", "temp-helium", 1))
+    monkeypatch.setattr(wr, "allowance", lambda name, now: None)
+    unexplained = {model.pool: wr.Pool(model.pool, {"free": 1.0}, 0.9, None, "live", {})}
+    assert not wr.admitted_worker_command(model.key, None, argv, unexplained, model=model)
 
 
-@pytest.mark.parametrize("label,hours", [("5h", 1), ("5h", 100), ("weekly", 20), ("weekly", 100), ("monthly", 11)])
+@pytest.mark.parametrize("label,hours", [("5h", 1), ("5h", 100), ("weekly", 20), ("weekly", 100), ("monthly", 11), ("session", 1)])
 def test_a_pool_that_can_be_picked_can_also_start(label: str, hours: int) -> None:
     model = next(m for m in wr.MODELS if m.pool == "gemini")
     argv = ["bash", "-c", wr.bare_command(model)]
@@ -241,7 +251,7 @@ def test_a_pool_that_can_be_picked_can_also_start(label: str, hours: int) -> Non
         assert wr.admitted_worker_command(model.key, None, argv, {"gemini": state}) is not wr.below_reserve(state)
     leftover = wr.Pool("gemini", {label: 0.033}, 0.033, None, "live",
                        {label: datetime.now(UTC) + timedelta(hours=hours)})
-    assert wr.below_reserve(leftover) is not (label != "5h" and hours < 24)
+    assert wr.below_reserve(leftover) is not (label in ("weekly", "monthly") and hours < 24)
 
 
 def test_worker_admission_checks_live_catalog_overrides(monkeypatch: pytest.MonkeyPatch) -> None:

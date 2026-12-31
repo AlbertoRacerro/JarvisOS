@@ -217,7 +217,7 @@ def _window_open(pool: Pool, label: str, free: float, active: int, now: datetime
     left = free - active * reserve
     if left > reserve or math.isclose(left, reserve, rel_tol=0, abs_tol=1e-12):
         return True
-    return label != "5h" and left > 1e-12 and _reset_ok(pool, label, now, SPEND_DOWN)
+    return label.endswith(("weekly", "monthly")) and left > 1e-12 and _reset_ok(pool, label, now, SPEND_DOWN)
 
 
 def below_reserve(pool: Pool, now: datetime | None = None) -> bool:
@@ -2779,15 +2779,18 @@ def admitted_worker_command(worker: str, resolved_model: str | None, argv: list[
         return False
     if not math.isfinite(pool.free) or not 0 <= pool.free <= 1:
         return False
-    # A free pool with a daily allowance reports the share left today in `free`; its window only says it is open.
-    if pool.free != min(pool.windows.values()) and not (pool.name.startswith("temp-") and pool.free > 0):
-        return False
     if type(active_in_pool) is not int or active_in_pool < 0:
         return False
+    now = datetime.now(UTC)
+    if pool.free != min(pool.windows.values()):
+        # Only a free pool with a daily allowance may differ: `free` is the share left today, its window says it is open.
+        # Workers already running still need their requests, so at least one more must be left after theirs.
+        left = allowance(model.pool, now) if model.kind == "opencode" and pool.windows == {"free": 1.0} else None
+        if left is None or left[0] <= active_in_pool * left[2]:
+            return False
     if model.kind == "local":
         # Single GPU on the workstation: admit at most one live local worker at a time.
         return active_in_pool == 0 and pool.free >= 1.0
-    now = datetime.now(UTC)
     return all(_window_open(pool, label, free, active_in_pool, now) for label, free in pool.windows.items())
 
 
