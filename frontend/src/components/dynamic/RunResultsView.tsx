@@ -8,7 +8,7 @@ import {
 import QuantityLimitsPanel from "../process/QuantityLimitsPanel";
 import ShearExposureResultsPanel from "../process/ShearExposureResultsPanel";
 import {
-  buildCsv, channelLabel, chips, defaultChannels, ExportRefused, fmtKpi, fmtNum, groupChannelsByUnit, isTerminal, kpis, parseMeasuredRows, parseNoiseRows, provenanceRows, SNAPSHOT_CAVEAT, staleness,
+  buildCsv, channelLabel, chips, defaultChannels, ExportRefused, fmtDuration, fmtKpi, fmtNum, formatFailureRecap, groupChannelsByUnit, isTerminal, kpis, parseMeasuredRows, parseNoiseRows, provenanceRows, SNAPSHOT_CAVEAT, staleness,
   type DiscriminateResult, type DynRun, type LinkInfo, type Manifest, type ResidualResult, type SeriesData,
 } from "./dynamicLogic";
 import { Refusal, SimulationNotice } from "./SimulationNotice";
@@ -275,6 +275,24 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
   }, [overview, range, workspaceId, draftId, run.job_id, names]);
 
   const bounds = useMemo<Range>(() => { const t = overview?.channels.t_s ?? [0, 1]; return [t[0] ?? 0, t[t.length - 1] ?? 1]; }, [overview]);
+  const lastTimeS = useMemo(() => {
+    const t = overview?.channels.t_s;
+    return t && t.length ? t[t.length - 1] : null;
+  }, [overview]);
+  const failureRecap = useMemo(
+    () => (run.error ? formatFailureRecap(run.error, { lastTimeS }) : null),
+    [run.error, lastTimeS],
+  );
+  const componentChannels = useMemo(
+    () => (failureRecap?.componentId ? Object.keys(units).filter((name) => name.startsWith(`${failureRecap.componentId}_`)) : []),
+    [failureRecap, units],
+  );
+  const jumpToTime = useCallback((timeS: number) => {
+    const span = Math.max((bounds[1] - bounds[0]) * 0.1, 1);
+    const start = Math.max(bounds[0], timeS - span / 2);
+    const end = Math.min(bounds[1], start + span);
+    setRange([start, end]);
+  }, [bounds]);
   const exportCsv = useCallback(async () => {
     setExporting("Reading every row of the run…"); setProblem(null);
     try {
@@ -314,7 +332,32 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
       {state.state === "stale" && onRerun ? <button type="button" onClick={onRerun}>Re-run this scenario</button> : null}</p>
     <p className="dyn-hint">{SNAPSHOT_CAVEAT}</p>
     {link ? <p className="studio-link-provenance dyn-link">Procedure {link.version_label} · schedule {link.schedule_id} · {link.state === "modified" ? "modified, no longer the pinned procedure" : link.state}</p> : null}
-    {run.error ? <Refusal code={run.error.code} message={run.error.message ?? "The run failed."} /> : null}
+    {run.error && failureRecap ? (
+      <div className="dyn-failure-recap" role="alert" data-failure-recap>
+        <p data-failure-recap-sentence><strong>{failureRecap.sentence}</strong></p>
+        {(failureRecap.componentId && componentChannels.length > 0) || (failureRecap.timeS !== null && overview) ? (
+          <div className="dyn-actions">
+            {failureRecap.componentId && componentChannels.length > 0 ? (
+              <button type="button" data-jump-component={failureRecap.componentId} onClick={() => setPicked(componentChannels)}>
+                Show {failureRecap.componentId} channels
+              </button>
+            ) : null}
+            {failureRecap.timeS !== null && overview ? (
+              <button type="button" data-jump-time={failureRecap.timeS} onClick={() => jumpToTime(failureRecap.timeS!)}>
+                Jump to {fmtDuration(failureRecap.timeS)}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        <details className="dyn-failure-details" data-failure-technical-details>
+          <summary>Technical details</summary>
+          <Refusal code={run.error.code} message={run.error.message ?? "The run failed."} />
+          {run.error.detail && Object.keys(run.error.detail).length > 0 ? (
+            <pre>{JSON.stringify(run.error.detail, null, 2)}</pre>
+          ) : null}
+        </details>
+      </div>
+    ) : null}
     {partial ? <p className="dyn-warning" role="status">Partial data: this run {run.status === "failed" ? "failed" : run.status}; any series below is what was computed before it stopped and is not a complete result.</p> : null}
     {problem ? <Refusal code={problem.code} message={problem.message} /> : null}
     {!terminal ? <p role="status">The run is {run.status}{typeof run.progress === "number" ? ` (${Math.round(run.progress * 100)} %)` : ""}. Results appear when it settles.</p> : null}

@@ -363,7 +363,168 @@ export const linkConfirmation = (link: LinkInfo, action: "edit" | "delete"): str
 
 // ------------------------------------------------------------------ runs, staleness (decision 12)
 
-export type RunError = { code?: string; message?: string } | null;
+export type RunError = { code?: string; message?: string; detail?: Record<string, unknown> | null } | null;
+
+export type FailureRecap = {
+  sentence: string;
+  componentId: string | null;
+  timeS: number | null;
+};
+
+const nonEmptyString = (value: unknown): string | null =>
+  typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+
+const finiteNumber = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
+
+/**
+ * Turns a recorded dynamic-run failure into one clear physical sentence using only
+ * recorded data. Missing fields stay null and are never guessed.
+ */
+export function formatFailureRecap(
+  error: RunError,
+  options?: { lastTimeS?: number | null },
+): FailureRecap {
+  if (!error) {
+    return { sentence: "The run failed; the cause is not recorded.", componentId: null, timeS: null };
+  }
+  const detail = error.detail && typeof error.detail === "object" ? error.detail : {};
+  const code = nonEmptyString(error.code);
+  const componentId =
+    nonEmptyString(detail.unit) ??
+    nonEmptyString(detail.tank) ??
+    nonEmptyString(detail.unit_id) ??
+    nonEmptyString(detail.target) ??
+    nonEmptyString(detail.stream) ??
+    null;
+
+  const segment = Array.isArray(detail.segment_s) && detail.segment_s.length === 2
+    ? ([finiteNumber(detail.segment_s[0]), finiteNumber(detail.segment_s[1])] as [number | null, number | null])
+    : null;
+  const recordedTimeS = finiteNumber(detail.time_s);
+  const lastTimeS = finiteNumber(options?.lastTimeS);
+  const timeS = recordedTimeS ?? (segment?.[0] ?? null) ?? lastTimeS;
+
+  const atTime = timeS !== null ? ` at ${fmtDuration(timeS)} (${fmtNum(timeS)} s)` : "";
+  const upToTime = timeS !== null ? ` after reaching ${fmtDuration(timeS)} (${fmtNum(timeS)} s)` : "";
+  const onUnit = componentId ? ` on ${componentId}` : "";
+
+  if (code === "STATE_NEGATIVE") {
+    const channel = nonEmptyString(detail.channel) ?? "state";
+    const value = finiteNumber(detail.value);
+    const valPart = value !== null ? ` (${fmtNum(value)})` : "";
+    return {
+      sentence: `${channel} became negative${valPart}${onUnit}${atTime}.`,
+      componentId,
+      timeS,
+    };
+  }
+  if (code === "STATE_NONPHYSICAL") {
+    const channel = nonEmptyString(detail.channel) ?? "state";
+    const value = finiteNumber(detail.value);
+    const unitLabel = channel === "T" ? " K" : "";
+    const valPart = value !== null ? ` (${fmtNum(value)}${unitLabel})` : "";
+    const what = channel === "T" ? "Culture temperature T" : channel;
+    return {
+      sentence: `${what} became nonpositive${valPart}${onUnit}${atTime}.`,
+      componentId,
+      timeS,
+    };
+  }
+  if (code === "OPTICS_TAU_MAX") {
+    return {
+      sentence: `Optical depth exceeded the model limit${onUnit}${atTime}.`,
+      componentId,
+      timeS,
+    };
+  }
+  if (code === "STATE_NONFINITE") {
+    return {
+      sentence: `The solver produced a non-finite state value${onUnit}${upToTime}; the cause is not recorded.`,
+      componentId,
+      timeS,
+    };
+  }
+  if (code === "SOLVER_FAILED") {
+    if (segment && segment[0] !== null && segment[1] !== null) {
+      return {
+        sentence: `The ODE solver stopped during the step from ${fmtDuration(segment[0])} (${fmtNum(segment[0])} s) to ${fmtDuration(segment[1])} (${fmtNum(segment[1])} s)${onUnit}; the cause is not recorded.`,
+        componentId,
+        timeS,
+      };
+    }
+    return {
+      sentence: `The ODE solver stopped${onUnit}${upToTime}; the cause is not recorded.`,
+      componentId,
+      timeS,
+    };
+  }
+  if (code === "BALANCE_NOT_CLOSED") {
+    const entries = Object.entries(detail).filter(
+      ([, v]) => v && typeof v === "object" && "residual_kg" in (v as Record<string, unknown>),
+    );
+    if (entries.length) {
+      const parts = entries.map(([name, rawVal]) => {
+        const row = rawVal as Record<string, unknown>;
+        const res = finiteNumber(row.residual_kg);
+        const tol = finiteNumber(row.tolerance_kg);
+        return `${name}: residual ${res !== null ? `${fmtNum(res)} kg` : "n/a"}, tolerance ${tol !== null ? `${fmtNum(tol)} kg` : "n/a"}`;
+      });
+      return {
+        sentence: `The aggregate inventory balance did not close${upToTime} (${parts.join("; ")}).`,
+        componentId,
+        timeS,
+      };
+    }
+    return {
+      sentence: `The aggregate inventory balance did not close${upToTime}; the cause is not recorded.`,
+      componentId,
+      timeS,
+    };
+  }
+  if (code === "EVENT_VOLUME_INVALID") {
+    return {
+      sentence: `An action would have taken${componentId ? ` tank ${componentId}` : " a tank"} outside its volume limits${atTime}.`,
+      componentId,
+      timeS,
+    };
+  }
+  if (code === "EVENT_BALANCE_NOT_CLOSED") {
+    return {
+      sentence: `An action event did not conserve its inventories${onUnit}${atTime}.`,
+      componentId,
+      timeS,
+    };
+  }
+  if (code === "ZERO_THROUGHFLOW") {
+    return {
+      sentence: `${componentId ? componentId : "A unit"} had zero throughflow${atTime}.`,
+      componentId,
+      timeS,
+    };
+  }
+  if (code === "CANCELLED") {
+    return {
+      sentence: `The run was cancelled${upToTime}.`,
+      componentId,
+      timeS,
+    };
+  }
+  if (code === "JOB_INTERRUPTED_BY_RESTART") {
+    return {
+      sentence: `The run was interrupted by a backend restart${upToTime}.`,
+      componentId,
+      timeS,
+    };
+  }
+
+  const stepLabel = code ? ` at step ${code}` : "";
+  return {
+    sentence: `The run failed${stepLabel}${onUnit}${upToTime}; the cause is not recorded.`,
+    componentId,
+    timeS,
+  };
+}
 export type DynRun = {
   job_id: string; status: string; progress?: number; error?: RunError; scenario_id: string; created_at?: string; finished_at?: string;
   snapshot_digest?: string | null; current?: boolean | null; cancel_requested?: boolean; cancel_outcome?: string;
