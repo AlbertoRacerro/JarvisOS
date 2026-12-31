@@ -68,7 +68,7 @@
     "test:113": "node tests/113-model-dossier.mjs",
     "test:114": "node tests/114-literature-knowledge.mjs",
     "test:115": "node tests/115-project-search.mjs",
-    "test:116": "node tests/116-roadmap-calendar.mjs",
+    "test:116": "node tests/116-roadmap-calendar.mjs && node tests/roadmap-dependencies.mjs",
     "test:124": "node tests/124-provider-settings.mjs",
     "test:140": "node tests/140-coding-frontend-integration.mjs",
     "test:143": "node tests/143-operator-semantic-ux.mjs && node tests/144-sidecar-race.mjs",

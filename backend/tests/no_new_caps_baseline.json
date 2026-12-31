@@ -374,7 +374,7 @@
  "scripts/host_ops.py": 37,
  "scripts/jarvisos_launcher.py": 11,
  "scripts/local_worker.py": 15,
- "scripts/opencode_worker.py": 2,
+ "scripts/opencode_worker.py": 1,
  "scripts/relay_argon.py": 1,
  "scripts/relay_continuity.py": 1,
  "scripts/relay_continuity_adapters.py": 4,
@@ -390,6 +390,6 @@
  "scripts/relay_safe.py": 1,
  "scripts/search_guard.py": 4,
  "scripts/slack_talk.py": 2,
- "scripts/worker_routing.py": 3,
+ "scripts/worker_routing.py": 2,
  "scripts/zone_c_leak_bench.py": 2
 }

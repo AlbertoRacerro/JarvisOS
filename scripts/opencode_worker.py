@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import email.utils
+import glob
 import json
 import os
 import re
@@ -15,21 +16,16 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 SCHEMA = "opencode-worker.v1"
-DEFAULT_TIMEOUT = 1800
-MAX_TIMEOUT = 6 * 3600
-KILL_MARGIN = 60
-MAX_TASK_BYTES = 200 * 1024
+KILL_MARGIN = 60  # grace after a timeout the caller chose; there is no default timeout and no ceiling
 KEY_ENV = "TEMP_POOL_API_KEY"
 ZEN = "opencode_zen"
 ZEN_PROVIDER = "opencode"  # OpenCode's built-in Zen provider id
-MAX_THROTTLE_RETRIES = 3
-DEFAULT_RETRY_AFTER_SECONDS = 15.0
-MAX_RETRY_AFTER_SECONDS = 120.0
+DEFAULT_RETRY_AFTER_SECONDS = 15.0  # used only when the provider gives no Retry-After; the provider's own value is never clamped
 
 _PAYMENT_402_RE = re.compile(
     r"(?:\b(?:http(?:/\d(?:\.\d)?)?|status(?:_?code)?|code|error)\s*[\"']?\s*[:=]?\s*[\"']?402\b"
@@ -90,6 +86,73 @@ def _extract_retry_after(text: str) -> float | None:
         except (TypeError, ValueError):
             pass
     return None
+
+
+_SPENT_RE = re.compile(r"free usage limit reached|daily limit|per[ -]?day", re.IGNORECASE)
+_QUOTA_MESSAGE_RE = re.compile(r"RESOURCE_EXHAUSTED|exceeded your current quota|Quota exceeded for metric", re.IGNORECASE)
+_RETRY_DELAY_RE = re.compile(r'retryDelay\\?"\s*:\s*\\?"([0-9hms.]+)', re.IGNORECASE)
+_RETRY_IN_RE = re.compile(r"retry in ([0-9hms.]+)", re.IGNORECASE)
+_DURATION_RE = re.compile(r"(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?")
+_LIMIT_RE = re.compile(r"limit: (\d+)")
+WAIT_HEARTBEAT_SECONDS = 30.0  # how often a long wait prints a line the job service can see; not a limit on the wait
+
+
+def parse_duration(text: str) -> float | None:
+    """Seconds from a Go-style duration as Google writes it: 39786s, 20s, 10h22m48.06s."""
+    match = _DURATION_RE.fullmatch(text.strip().rstrip("."))
+    if not match or not any(match.groups()):
+        return None
+    hours, minutes, seconds = (float(g) if g else 0.0 for g in match.groups())
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def classify_429(stdout: str, stderr: str) -> tuple[str, float | None]:
+    """("spent", reset seconds or None) | ("wait", seconds) | ("unknown", None), from what the provider says.
+
+    Gemini names the window in its quota id ("...PerDay...") or message ("requests per day limit exceeded") and gives the
+    reset as retryDelay or "retry in 10h22m48s": a per-day window is spent whatever the delay, a per-minute one is
+    waited for, and a quota error without any delay is spent. A 429 with a Retry-After waits that long. OpenCode Zen's
+    "Free usage limit reached" is a spent allowance with no reset given. OpenCode's own error `type` (provider.quota)
+    is not used: it labels per-minute limits too."""
+    text = f"{stderr or ''}\n{stdout or ''}"
+    delay_match = _RETRY_DELAY_RE.search(text) or _RETRY_IN_RE.search(text)
+    delay = parse_duration(delay_match.group(1)) if delay_match else None
+    if delay is None:
+        delay = _extract_retry_after(text)
+    if _SPENT_RE.search(text):
+        return "spent", delay
+    if _QUOTA_MESSAGE_RE.search(text):
+        return ("wait", delay) if delay is not None else ("spent", None)
+    if detect_rate_limit(stdout, stderr)[0]:
+        return "wait", delay
+    return "unknown", None
+
+
+def daily_limit(stdout: str, stderr: str) -> int | None:
+    """The per-day request limit a 429 states ("limit: 20 ... requests per day"), or None."""
+    text = f"{stderr or ''}\n{stdout or ''}"
+    if not re.search(r"per[ -]?day", text, re.IGNORECASE):
+        return None
+    match = _LIMIT_RE.search(text)
+    return int(match.group(1)) if match else None
+
+
+def quota_exhausted(stdout: str, stderr: str) -> bool:
+    return classify_429(stdout, stderr)[0] == "spent"
+
+
+def _failure_signature(stdout: str, stderr: str) -> str:
+    """The error the provider gave, without ids and times, to tell the same failure repeating from a new one."""
+    message = ""
+    for line in (stdout or "").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "error":
+            error = event.get("error")
+            message = json.dumps(error, sort_keys=True) if isinstance(error, dict) else str(error)
+    return re.sub(r"[0-9]+", "#", message or (stderr or "")[-300:])
 
 
 def detect_rate_limit(stdout: str, stderr: str) -> tuple[bool, float | None]:
@@ -171,7 +234,7 @@ def validate_pool(entry: dict[str, Any]) -> tuple[Path | None, str | None, str, 
         if datetime.now(UTC) >= expires:
             raise Refused("pool_expired")
     free_list = entry.get("free_list")
-    if free_list not in ("openai_models", "openrouter_public", "opencode_zen"):
+    if free_list not in ("openai_models", "openrouter_public", "opencode_zen", "gemini_free"):
         raise Refused("invalid_free_list")
     model = entry.get("model")
     provider = entry.get("provider")
@@ -240,8 +303,6 @@ def read_task(path: Path) -> str:
         raw = path.read_bytes()
     except OSError as error:
         raise Refused("task_unreadable", str(error)) from error
-    if len(raw) > MAX_TASK_BYTES:
-        raise Refused("task_too_large")
     text = raw.decode("utf-8", errors="replace")
     if not text.strip():
         raise Refused("task_empty")
@@ -335,21 +396,50 @@ def _is_opencode_package(package: Path) -> bool:
     return isinstance(name, str) and name.startswith("@opencode/")
 
 
+def host_which(command: str) -> str | None:
+    """Resolve a CLI as the Relay gateway does: a service does not inherit the login PATH, and OpenCode is installed
+    under the user's nvm node, which only a login shell puts on PATH."""
+    entries = [str(Path.home() / ".local" / "bin")]
+    entries += sorted(glob.glob(str(Path.home() / ".nvm" / "versions" / "node" / "*" / "bin")), reverse=True)
+    entries.append(os.environ.get("PATH", "/usr/bin:/bin"))
+    return shutil.which(command, path=os.pathsep.join(entries))
+
+
 def opencode_binary() -> str:
     configured = os.environ.get("JARVISOS_OPENCODE_BIN")
-    found = shutil.which(configured) if configured else shutil.which("opencode")
+    found = shutil.which(configured) if configured else host_which("opencode")
     if not found:
         raise Refused("opencode_missing")
     return str(Path(found).resolve())  # the sandbox binds the package, not the launcher symlink
 
 
+GEMINI_THINKING_LEVEL = "xhigh"  # the highest level Gemini's API accepts (checked 2026-12-30: xhigh and max answer 200)
+
+
+def _model_entry(model: str, free_list: str) -> dict[str, Any]:
+    """Gemini thinks at the highest level the API takes: the index it is admitted by (Helium 55) is its Xhigh variant."""
+    entry: dict[str, Any] = {"name": model}
+    if free_list == "gemini_free":
+        entry["options"] = {"thinkingConfig": {"thinkingLevel": GEMINI_THINKING_LEVEL}}
+    return entry
+
+
+def provider_package(free_list: str) -> str:
+    """OpenCode's openai-compatible provider sends `store: false`, which Gemini's OpenAI endpoint rejects with HTTP 400
+    ("Unknown name store", measured 2026-12-30), so Gemini goes through its own provider package and native API."""
+    return "@ai-sdk/google" if free_list == "gemini_free" else "@ai-sdk/openai-compatible"
+
+
 def build_config(scratch: Path, name: str, provider: str, base_url: str | None, model: str,
-                 *, probe: bool = False) -> Path:
+                 *, probe: bool = False, free_list: str = "") -> Path:
     """OpenCode V2 config. The probe needs no tools; workers need only repository file tools."""
     config_dir = scratch / "xdg-config" / "opencode"
     config_dir.mkdir(parents=True, exist_ok=True)
     agent = "jarvis_probe" if probe else "jarvis_worker"
-    permissions = [] if probe else [
+    # OpenCode answers through the free gateway only when `read` is allowed: with every action denied the request
+    # is refused as "Free usage limit reached" (measured 2026-12-30: deny-all plus allow read passes, plus allow any
+    # other action fails). The probe runs in an empty scratch directory inside the sandbox, so read exposes nothing.
+    permissions = [{"action": "read", "resource": "*", "effect": "allow"}] if probe else [
         *(
             {"action": action, "resource": "*", "effect": "allow"}
             for action in ("read", "grep", "glob", "edit")
@@ -370,10 +460,11 @@ def build_config(scratch: Path, name: str, provider: str, base_url: str | None, 
     if base_url is not None:
         document["provider"] = {
             re_safe(name): {
-                "npm": "@ai-sdk/openai-compatible",
+                "npm": provider_package(free_list),
                 "name": provider,
-                "options": {"baseURL": base_url, "apiKey": "{env:" + KEY_ENV + "}"},
-                "models": {model: {"name": model}},
+                "options": {"baseURL": base_url.removesuffix("/openai") if free_list == "gemini_free" else base_url,
+                            "apiKey": "{env:" + KEY_ENV + "}"},
+                "models": {model: _model_entry(model, free_list)},
             }
         }
     else:
@@ -562,6 +653,66 @@ def execute_smoke(args: argparse.Namespace) -> int:
     return 0
 
 
+def next_pacific_midnight(now: datetime) -> datetime:
+    """The next midnight in America/Los_Angeles (DST aware), where Google's free-tier daily quotas reset."""
+    from zoneinfo import ZoneInfo
+    pacific = ZoneInfo("America/Los_Angeles")
+    local = now.astimezone(pacific)
+    following = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return following.astimezone(UTC)
+
+
+def _mark_exhausted(pool: str, reset_seconds: float | None, per_day: int | None = None) -> None:
+    """Take a spent pool out of routing until its reset (or until a later proof answers when no reset is given)."""
+    try:
+        sys.path.insert(0, str(repo_root() / "scripts"))
+        import worker_routing as routing
+        mine = next((e for e in load_pools() if e.get("name") == pool), {})
+        if reset_seconds is None and mine.get("free_list") == "gemini_free":
+            until = next_pacific_midnight(datetime.now(UTC))  # Google's daily quota resets then; nothing else would clear it
+        else:
+            until = None if reset_seconds is None else datetime.now(UTC) + timedelta(seconds=float(reset_seconds))
+        names = [pool]
+        if mine.get("free_list") == ZEN:
+            # Measured 2026-12-30: after DeepSeek was refused ("Free usage limit reached"), Muse was refused on its first
+            # request minutes later: Zen's free allowance is shared by every free model, not kept per model.
+            names = [e["name"] for e in load_pools() if e.get("free_list") == ZEN and isinstance(e.get("name"), str)]
+        for name in names:
+            routing.set_bridge_state(f"temp-{name}", "exhausted", until=until)
+        if per_day is not None:
+            routing.set_pool_limit(f"temp-{pool}", per_day)
+    except Exception:  # noqa: BLE001 - the record is a convenience; the result file still says quota_exhausted
+        pass
+
+
+def usage_file() -> Path:
+    return temp_pools_file().parent / "free-usage.jsonl"
+
+
+def append_usage(pool: str, result: dict[str, Any], requests: int | None = None) -> None:
+    """One line per run: the requests it made, so pick can count a day's allowance from our own records. Every started
+    step is a request to the provider (a step that ended in a 429 is counted: the safe side for an allowance)."""
+    used = int(result.get("steps", {}).get("started", 0)) if requests is None else requests
+    line = {"pool": pool, "at": iso(datetime.now(UTC)), "requests": used, "status": result.get("status")}
+    try:
+        with usage_file().open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(line, sort_keys=True) + "\n")
+    except OSError:
+        pass
+
+
+def _wait(delay: float, attempt: int, sleep_fn: Callable[[float], None]) -> None:
+    """Wait as long as the provider said, printing a line every WAIT_HEARTBEAT_SECONDS so the job service sees life."""
+    remaining = delay
+    print(f"opencode-worker: rate limited, waiting {delay:.0f}s before attempt {attempt + 1}", flush=True)
+    while remaining > 0:
+        chunk = min(remaining, WAIT_HEARTBEAT_SECONDS)
+        sleep_fn(chunk)
+        remaining -= chunk
+        if remaining > 0:
+            print(f"opencode-worker: still waiting, {remaining:.0f}s left", flush=True)
+
+
 def execute_run(args: argparse.Namespace,
                 sleep: Callable[[float], None] | None = None) -> tuple[Path | None, dict[str, Any]]:
     started = datetime.now(UTC)
@@ -594,12 +745,12 @@ def execute_run(args: argparse.Namespace,
                 raise Refused("key_missing")
         task = read_task(Path(args.task_file))
         start_head, _ = check_worktree(worktree)
-        if not 0 < args.timeout <= MAX_TIMEOUT:
+        if args.timeout is not None and args.timeout <= 0:
             raise Refused("timeout_out_of_range")
         binary = opencode_binary()
         scratch = Path(tempfile.mkdtemp(prefix="opencode-worker-"))
         try:
-            config = build_config(scratch, args.pool, provider, base_url, model)
+            config = build_config(scratch, args.pool, provider, base_url, model, free_list=free_list)
             shutil.copyfile(config, evidence / "opencode.json")
             env = child_env(scratch, key)
             sandbox = sandbox_argv(binary, worktree, scratch)
@@ -614,6 +765,7 @@ def execute_run(args: argparse.Namespace,
         proc_started = datetime.now(UTC)
         sleep_fn = sleep or time.sleep
         attempt = 0
+        last_signature: str | None = None
         spawned = False
         stdout = ""
         stderr = ""
@@ -628,23 +780,33 @@ def execute_run(args: argparse.Namespace,
                 spawned = True
                 try:
                     elapsed = (datetime.now(UTC) - proc_started).total_seconds()
-                    comm_timeout = max(1.0, args.timeout - elapsed) + KILL_MARGIN
+                    comm_timeout = None if args.timeout is None else max(1.0, args.timeout - elapsed) + KILL_MARGIN
                     stdout, stderr = proc.communicate(timeout=comm_timeout)
                     result["exit_code"] = proc.returncode
                     if proc.returncode == 0:
                         result["status"] = "succeeded"
                         result["reason"] = None
                         break
-                    is_rate_limited, parsed_retry = detect_rate_limit(stdout or "", stderr or "")
-                    if is_rate_limited:
-                        raw_delay = parsed_retry if parsed_retry is not None else DEFAULT_RETRY_AFTER_SECONDS
-                        delay = min(MAX_RETRY_AFTER_SECONDS, max(1.0, float(raw_delay)))
+                    kind, wait_seconds = classify_429(stdout or "", stderr or "")
+                    if kind == "spent":
+                        result.update(status="throttled", reason="quota_exhausted", quota_reset_seconds=wait_seconds,
+                                      quota_per_day=daily_limit(stdout or "", stderr or ""))
+                        break
+                    if kind != "unknown" or detect_rate_limit(stdout or "", stderr or "")[0]:
+                        signature = _failure_signature(stdout or "", stderr or "")
+                        progressed = compute_steps(stdout or "")["finished"] > 0
+                        if signature == last_signature and not progressed:
+                            result.update(status="throttled", reason="same_failure_repeating")
+                            break
+                        last_signature = signature
+                        delay = max(1.0, float(wait_seconds if wait_seconds is not None else DEFAULT_RETRY_AFTER_SECONDS))
                         result["retry_after_seconds"] = delay
-                        remaining = args.timeout - (datetime.now(UTC) - proc_started).total_seconds()
-                        if attempt < MAX_THROTTLE_RETRIES and remaining > delay + 10:
+                        remaining = (float("inf") if args.timeout is None
+                                     else args.timeout - (datetime.now(UTC) - proc_started).total_seconds())
+                        if remaining > delay + 10:
                             attempt += 1
                             result["throttle_retries"] = attempt
-                            sleep_fn(delay)
+                            _wait(delay, attempt, sleep_fn)
                             continue
                         result.update(status="throttled", reason="rate_limited_429")
                         break
@@ -656,6 +818,8 @@ def execute_run(args: argparse.Namespace,
                     result.update(status="timeout", reason=f"exceeded {args.timeout + KILL_MARGIN}s")
                     result["exit_code"] = None
                     break
+            if result.get("reason") == "quota_exhausted":
+                _mark_exhausted(args.pool, result.get("quota_reset_seconds"), result.get("quota_per_day"))
             if spawned:
                 (evidence / "transcript.json").write_text(redact(stdout or "", key), encoding="utf-8")
                 (evidence / "stderr.txt").write_text(redact(stderr or "", key), encoding="utf-8")
@@ -670,6 +834,7 @@ def execute_run(args: argparse.Namespace,
         except Refused:
             result.update(status="failed", reason="git_verification_failed")
         result["changed_files"] = changed_files(worktree)
+        append_usage(args.pool, result)
     except Refused as refusal:
         result.update(status="refused",
                       reason=refusal.reason + (f": {refusal.detail}" if refusal.detail else ""))
@@ -679,6 +844,77 @@ def execute_run(args: argparse.Namespace,
     path = evidence / "result.json"
     write_json(path, result)
     return path, result
+
+
+def _routing() -> Any:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import worker_routing
+    return worker_routing
+
+
+def execute_review(args: argparse.Namespace, post: Callable[..., tuple[int, Any]] | None = None) -> tuple[Path, dict[str, Any]]:
+    """One request, no tools: the task file (the whole diff and files inline) goes to the model as the prompt and its
+    answer is saved as evidence. Made for allowances counted in requests (Gemini free: 20 a day), where an agentic job
+    that spends one request per step is the wrong use. Only pools with their own endpoint and key (not Zen)."""
+    import urllib.error
+    import urllib.request
+
+    started = time.monotonic()
+    evidence = Path(args.evidence_dir) if args.evidence_dir else evidence_dir()
+    evidence.mkdir(parents=True, exist_ok=True)
+    result: dict[str, Any] = {"pool": args.pool, "mode": "review", "status": "failed", "reason": None, "steps": {"started": 0}}
+    try:
+        key_path, base_url, model, _provider, _free_list = validate_pool(find_pool(args.pool))
+        if key_path is None or base_url is None:
+            raise Refused("review_needs_own_endpoint")
+        key = key_path.read_text(encoding="utf-8").strip()
+        prompt = read_task(Path(args.task_file))
+        result["model"] = model
+        payload = {"model": model, "messages": [{"role": "user", "content": prompt}]}
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": "jarvisos-worker/1"}
+        result["steps"]["started"] = 1
+        if post is not None:
+            code, body = post(f"{base_url.rstrip('/')}/chat/completions", headers, payload)
+        else:
+            request = urllib.request.Request(f"{base_url.rstrip('/')}/chat/completions", data=json.dumps(payload).encode("utf-8"),
+                                             headers=headers, method="POST")
+            opener = _routing().keepalive_opener()  # no redirect; a dead peer is found by keepalive, a slow answer is never cut
+            with opener.open(request, timeout=args.timeout) as response:  # timeout only when the caller asks for one
+                code, body = response.status, json.loads(response.read().decode("utf-8"))
+        answer = ((body.get("choices") or [{}])[0].get("message") or {}).get("content") if isinstance(body, dict) else None
+        if code == 200 and isinstance(answer, str) and answer.strip():
+            (evidence / "answer.md").write_text(redact(answer, key) + "\n", encoding="utf-8")
+            result.update(status="succeeded", answer=str(evidence / "answer.md"))
+        else:
+            result.update(reason="no_answer")
+    except urllib.error.HTTPError as http:
+        text = http.read().decode("utf-8", "replace")
+        kind, wait_seconds = classify_429(text, "") if http.code == 429 else ("unknown", None)
+        if kind == "spent" or (kind == "wait" and wait_seconds is not None):
+            result.update(status="throttled", reason="quota_exhausted" if kind == "spent" else "rate_limited_429",
+                          quota_reset_seconds=wait_seconds, quota_per_day=daily_limit(text, ""))
+            if kind == "spent":
+                _mark_exhausted(args.pool, wait_seconds, result["quota_per_day"])
+        else:
+            result.update(reason=f"http_{http.code}")
+    except Refused as refusal:
+        result.update(reason=refusal.reason)
+    except Exception as error:  # noqa: BLE001 - recorded, not hidden
+        result.update(reason=type(error).__name__)
+    result["duration_seconds"] = round(time.monotonic() - started, 3)
+    append_usage(args.pool, result)
+    path = evidence / "result.json"
+    write_json(path, result)
+    return path, result
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    path, result = execute_review(args)
+    print(f"result: {path}")
+    if result.get("answer"):
+        print(f"answer: {result['answer']}")
+    print(f"status: {result['status']}" + (f" ({result['reason']})" if result["reason"] else ""))
+    return 0 if result["status"] == "succeeded" else 2
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -695,12 +931,19 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--pool", required=True)
     run.add_argument("--task-file", required=True)
     run.add_argument("--worktree", required=True)
-    run.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
+    run.add_argument("--timeout", type=int, default=None)
     run.add_argument("--evidence-dir")
     run.set_defaults(func=cmd_run)
+    review = sub.add_parser("review", help="one request, no tools; the answer is saved as evidence")
+    review.add_argument("--pool", required=True)
+    review.add_argument("--task-file", required=True)
+    review.add_argument("--worktree")  # accepted so the job service passes the same arguments as for run
+    review.add_argument("--timeout", type=int, default=None)
+    review.add_argument("--evidence-dir")
+    review.set_defaults(func=cmd_review)
     smoke = sub.add_parser("smoke")
     smoke.add_argument("--pool", required=True)
-    smoke.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
+    smoke.add_argument("--timeout", type=int, default=None)
     smoke.set_defaults(func=execute_smoke)
     return parser
 

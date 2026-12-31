@@ -159,7 +159,7 @@ def test_self_update_continues_on_the_updated_launcher(monkeypatch, tmp_path):
 
     monkeypatch.setattr(launcher, "relaunch", relaunch)
     with pytest.raises(Relaunched) as exc:
-        launcher.start(SimpleNamespace(no_update=False, no_browser=True))
+        launcher.start(SimpleNamespace(no_update=False, no_browser=True, from_windows=False, backend_started=False))
     argv = exc.value.args[0]
     assert argv[1] == str(launcher.REPO / "scripts" / "jarvisos_launcher.py")
     assert argv[2:] == ["start", "--pause-on-error", "--no-update"]
@@ -192,7 +192,7 @@ def test_degraded_local_ai_does_not_block_healthy_frontend(monkeypatch, tmp_path
     ))
     monkeypatch.setattr(launcher, "open_browser", opened.append)
 
-    args = SimpleNamespace(no_update=False, no_browser=False)
+    args = SimpleNamespace(no_update=False, no_browser=False, from_windows=False, backend_started=False)
     if can_open:
         assert launcher.start(args) == 0
         assert opened == ["http://127.0.0.1:8000/"]
@@ -216,3 +216,62 @@ def test_readiness_names_active_model(monkeypatch):
     monkeypatch.setattr(launcher, "http_json", response)
     result, message = launcher.readiness(9876)
     assert result == "ready" and "strata" in message and "fallback" not in message
+
+
+def _ready_to_spawn(monkeypatch, tmp_path):
+    head = "a" * 40
+    monkeypatch.setattr(launcher, "CANONICAL_REPO", launcher.REPO)
+    monkeypatch.setattr(launcher, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(launcher, "say", lambda message: None)
+    monkeypatch.setattr(launcher, "load_config", lambda: {})
+    monkeypatch.setattr(launcher, "read_git_state", lambda fetch: state(head=head))
+    monkeypatch.setattr(launcher, "update_checkout", lambda no_update: state(head=head))
+    for name in ("ensure_backend_env", "ensure_frontend_deps", "ensure_database", "resolve_port_conflict"):
+        monkeypatch.setattr(launcher, name, lambda *args: None)
+    monkeypatch.setattr(launcher, "ensure_frontend_build", lambda config: False)
+    monkeypatch.setattr(launcher, "orphan_llama_servers", lambda config: [])
+    monkeypatch.setattr(launcher, "read_owned", lambda: None)
+    monkeypatch.setattr(launcher, "wait_ready", lambda port, timeout: ("ready", "ok"))
+
+
+def test_the_desktop_icon_never_asks_wsl_to_run_a_windows_program(monkeypatch, tmp_path):
+    """2026-12-31: the WSL bridge hung (accept4 failed 110) and the icon could not start JarvisOS."""
+    _ready_to_spawn(monkeypatch, tmp_path)
+
+    def bridge(*args, **kwargs):
+        raise AssertionError("the WSL to Windows bridge was used")
+
+    monkeypatch.setattr(launcher, "spawn_backend", bridge)
+    monkeypatch.setattr(launcher, "open_browser", bridge)
+    monkeypatch.setattr(launcher, "windows_tool", bridge)
+    first = SimpleNamespace(no_update=False, no_browser=False, from_windows=True, backend_started=False)
+    assert launcher.start(first) == launcher.WINDOWS_STARTS_BACKEND
+    second = SimpleNamespace(no_update=False, no_browser=False, from_windows=True, backend_started=True)
+    assert launcher.start(second) == 0
+
+
+def test_a_hung_bridge_is_reported_in_words(monkeypatch):
+    def hung(*args, **kwargs):
+        raise launcher.subprocess.CalledProcessError(1, "powershell.exe", stderr=b"accept4 failed 110")
+
+    monkeypatch.setattr(launcher, "running_under_wsl", lambda: True)
+    monkeypatch.setattr(launcher, "windows_tool", lambda name: name)
+    monkeypatch.setattr(launcher, "backend_wsl_arguments", lambda: "-d Ubuntu -- true")
+    monkeypatch.setattr(launcher.subprocess, "run", hung)
+    with pytest.raises(launcher.LaunchError, match="desktop icon.*accept4 failed 110"):
+        launcher.spawn_backend()
+
+
+def test_the_icon_starts_the_backend_and_opens_the_page_from_windows():
+    script = launcher.windows_desktop_shortcut_script(Path("/home/u/JarvisOS"), "Ubuntu", None)
+    icon = script.split("JarvisOS.lnk")[1]
+    assert "powershell.exe" in icon and "windows-command" in icon and "--backend-started" in icon
+    assert f"-eq {launcher.WINDOWS_STARTS_BACKEND}" in icon
+    assert "Threading.Mutex" in icon  # two clicks: the second waits, it does not start a second server
+    assert icon.index("if($r){$c}") < icon.index("Start-Process")  # an error is shown, never run as arguments
+    assert icon.index("ReleaseMutex") < icon.index("Read-Host")  # an error left on screen does not hold the next click
+
+
+def test_the_icon_refuses_a_path_that_powershell_would_read_as_code():
+    with pytest.raises(launcher.LaunchError, match="plain letters"):
+        launcher.windows_desktop_shortcut_script(Path("/home/u/a;b"), "Ubuntu", None)
