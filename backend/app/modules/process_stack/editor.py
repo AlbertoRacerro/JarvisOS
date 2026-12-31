@@ -59,11 +59,12 @@ from app.modules.workspaces.service import get_workspace
 _guard = threading.Lock()
 _locks: dict[str, threading.RLock] = {}
 _TOL = 1e-8
+# cap: HTTP upload memory guard before editor_routes.py buffers .dwxmz body (checked via Content-Length and body size)
 MAX_IMPORT_BYTES = 64 * 1024 * 1024
 MAX_DYNAMIC_DURATION_S = 3600
 MAX_DYNAMIC_WALL_TIME_S = 120
+# cap: external DWSIM dynamic solver step guard paired with MAX_DYNAMIC_DURATION_S=3600 and MAX_DYNAMIC_WALL_TIME_S=120
 MAX_DYNAMIC_STEPS = 20000
-MAX_DYNAMIC_POINTS = 200
 SUPPORTED = [
     "create_unit",
     "create_material_stream",
@@ -397,7 +398,7 @@ def _dynamic_projection(client: DwsimMcpClient, flow: str, record: dict[str, Any
         result["current_schedule"] = schedule if isinstance(schedule, str) else None
         sets = config.get("event_sets", [])
         if isinstance(sets, list):
-            for event_set in sets[:25]:
+            for event_set in sets:
                 if isinstance(event_set, str):
                     events = client.call("dwsim_dynamics_event", {
                         "flowsheet_id": flow, "action": "list", "event_set": event_set,
@@ -583,14 +584,14 @@ def _apply(client: DwsimMcpClient, flow: str, command: EditorCommand, scratch: P
         if not isinstance(run_id, str):
             raise EditorError("DWSIM_DYNAMIC_RUN_INVALID", "DWSIM did not return a dynamic run id", 502)
         status = client.call("dwsim_dynamics_status", {"run_id": run_id, "include_summary": True}, 30)
-        series_args: dict[str, Any] = {"run_id": run_id, "max_points": MAX_DYNAMIC_POINTS}
+        series_args: dict[str, Any] = {"run_id": run_id}
         if command.variables:
             series_args["variables"] = command.variables
         series = client.call("dwsim_dynamics_series", series_args, 30)
         raw_times = series.get("t_s", [])
         times = [float(value) for value in raw_times if isinstance(value, (str, int, float))]
-        if not times or len(times) > MAX_DYNAMIC_POINTS:
-            raise EditorError("DWSIM_READBACK_MISMATCH", "DWSIM returned no bounded dynamic time-series", 502)
+        if not times:
+            raise EditorError("DWSIM_READBACK_MISMATCH", "DWSIM returned no dynamic time-series", 502)
         state = status.get("state", started.get("state"))
         if not isinstance(state, str):
             raise EditorError("DWSIM_READBACK_MISMATCH", "DWSIM returned no dynamic run status", 502)

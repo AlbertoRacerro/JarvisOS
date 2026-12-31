@@ -85,12 +85,14 @@ def test_inlet_without_a_solved_density_is_a_typed_pbr_failure_not_a_segment_cra
     assert solve["failed_units"] == []
 
 
-def test_failed_pbr_run_keeps_the_unit_tag_code_and_plain_message_within_600_characters() -> None:
+def test_failed_pbr_run_keeps_the_unit_tag_code_and_full_plain_message() -> None:
     class Typed(RuntimeError):
         code = "PBR_NONPHYSICAL_STATE"
 
+    full_message = "Dissolved oxygen fell below zero over the day; raise kLa. " + "x" * 900 + " END_MARKER"
+
     def failing(_unit: dict, _inlet: dict, _context: JarvisUnitContext) -> None:
-        raise Typed("Dissolved oxygen fell below zero over the day; raise kLa. " + "x" * 900)
+        raise Typed(full_message)
 
     unit = _unit({"card_id": "c", "card_revision": "r-" + "a" * 16, "card_digest": "b" * 64})
     unit["tag"] = "PBR-1"
@@ -103,8 +105,7 @@ def test_failed_pbr_run_keeps_the_unit_tag_code_and_plain_message_within_600_cha
         mixed_runtime.JARVIS_EVALUATORS["PhotobioreactorT1"] = original
     assert raised.value.segment == "PBR-1"
     assert raised.value.detail["code"] == "PBR_NONPHYSICAL_STATE"
-    assert raised.value.detail["message"].startswith("Dissolved oxygen fell below zero")
-    assert len(raised.value.detail["message"]) == 600
+    assert raised.value.detail["message"] == full_message
 
 
 def test_the_mixed_runtime_hands_a_missing_density_to_the_pbr_as_nan_while_other_units_still_fail(

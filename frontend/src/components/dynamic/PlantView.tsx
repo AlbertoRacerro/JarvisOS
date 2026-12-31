@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DraftObject, DraftProjection } from "../../api/processDraft";
 import { exportRunRows, failureText, getDynamicManifest } from "./dynamicApi";
 import {
@@ -51,12 +51,16 @@ const metricText = (metric: PlantMetric | undefined) => metric ? fmtKpi(metric) 
 const qualification = (run: DynRun, data: Loaded | undefined, metric: PlantMetric | undefined, headSeq: number) =>
   `${runTitle(run, staleness(run, headSeq))} · ${run.status === "succeeded" ? "complete" : `${run.status}, partial or unavailable`} · revision ${run.identity?.draft_revision ?? "unknown"} · ${data?.manifest?.fidelity ?? "fidelity unrecorded"} · ${metric?.qualification ?? "metric unavailable"}${data?.series && data.series.stride > 1 ? ` · sampled series, stride ${data.series.stride}` : ""}`;
 
-export default function PlantView({ workspaceId, draft, runs }: { workspaceId: string; draft: DraftProjection; runs: DynRun[] }) {
+export default function PlantView({ workspaceId, draft, runs, equipmentJump, onEquipmentJumpHandled }: {
+  workspaceId: string; draft: DraftProjection; runs: DynRun[]; equipmentJump: { id: string; serial: number } | null;
+  onEquipmentJumpHandled?: (serial: number) => void;
+}) {
   const key = plantChoiceKey(workspaceId, draft.draft_id);
   const [choices, setChoices] = useState<PlantChoices>(() => readChoices(key));
   const [loaded, setLoaded] = useState<Record<string, Loaded>>({});
   const [removed, setRemoved] = useState<string[]>([]);
   const [ready, setReady] = useState(false);
+  const appliedJumpSerial = useRef<number | null>(null);
   const completed = useMemo(() => runs.filter((run) => isTerminal(run.status)), [runs]);
   const validIds = useMemo(() => new Set(completed.map((run) => run.job_id)), [completed]);
   const activeIds = useMemo(() => {
@@ -100,6 +104,15 @@ export default function PlantView({ workspaceId, draft, runs }: { workspaceId: s
     setReady(true);
   }, [activeKey, loaded, completed, catalog, equipment, choices, activeIds]);
   useEffect(() => { if (ready) window.localStorage.setItem(key, JSON.stringify(choices)); }, [key, choices, ready]);
+  useEffect(() => {
+    if (!equipmentJump || appliedJumpSerial.current === equipmentJump.serial) return;
+    appliedJumpSerial.current = equipmentJump.serial;
+    const id = equipmentJump.id;
+    if (equipment.some((item) => item.id === id)) {
+      setChoices((old) => old.equipmentId === id ? old : { ...old, equipmentId: id });
+    }
+    onEquipmentJumpHandled?.(equipmentJump.serial);
+  }, [equipmentJump, equipment, onEquipmentJumpHandled]);
 
   const metricFor = (id: string, runId: string) => byRun[runId]?.find((metric) => metric.id === id);
   const toggleMetric = (id: string) => setChoices((old) => ({ ...old, metricIds: old.metricIds.includes(id) ? old.metricIds.filter((item) => item !== id) : [...old.metricIds, id] }));

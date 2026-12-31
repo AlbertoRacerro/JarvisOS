@@ -210,7 +210,8 @@ def test_route_refuses_plainly(api: Any) -> None:
     refused = client.post(f"{url}/residual-analysis", json=few)
     assert refused.status_code == 422 and refused.json()["detail"]["code"] == "TOO_FEW_POINTS"
     assert client.post(f"{url}/residual-analysis", json={**_body(), "utc_offset_hours": 15}).status_code == 422
-    assert client.post(f"{url}/residual-analysis", json={**_body(), "measured": [{"t_s": 0.0, "value": 1.0}] * 20_001}).status_code == 422
+    large_measured = client.post(f"{url}/residual-analysis", json={**_body(), "measured": [{"t_s": 0.0, "value": 1.0}] * 20_001})
+    assert large_measured.status_code == 200
     assert client.post(f"{url}/residual-analysis", json={**_body(), "extra": 1}).status_code == 422
     wrong_draft = url.replace(url.split("/drafts/")[1].split("/")[0], "wrong-draft")
     assert client.post(f"{wrong_draft}/residual-analysis", json=_body()).status_code == 404

@@ -374,3 +374,38 @@ def test_event_add_with_preexisting_description_requires_a_new_event(tmp_path, m
         TypeAdapter(EditorCommand).validate_python(
             {"kind": "event_remove", "expected_revision": "x", "event_set": "S1", "description": ""}
         )
+
+
+def test_dynamics_run_reads_full_series_without_max_points_cap(tmp_path, monkeypatch):
+    class _LongSeriesClient(_FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.series_args = None
+
+        def call(self, name, args, timeout):
+            if name == "dwsim_flowsheet_load":
+                return {"flowsheet_id": "flow"}
+            if name == "dwsim_dynamics_run":
+                return {"run_id": "run-long", "state": "completed", "simulated_s": 250.0}
+            if name == "dwsim_dynamics_status":
+                return {"state": "completed", "simulated_s": 250.0, "summary": {"simulated_s": 250.0}}
+            if name == "dwsim_dynamics_series":
+                self.series_args = dict(args)
+                return {"t_s": [float(i) for i in range(251)], "series": {}}
+            if name == "dwsim_flowsheet_list_objects":
+                return {"objects": []}
+            return super().call(name, args, timeout)
+
+    directory = tmp_path / "case"
+    record = _initial(directory)
+    fake = _LongSeriesClient()
+    monkeypatch.setattr(editor, "_directory", lambda *_args: directory)
+    monkeypatch.setattr(editor, "_client", lambda: (fake, "a" * 64, "10.2.9"))
+    command = TypeAdapter(EditorCommand).validate_python(
+        {"kind": "dynamics_run", "expected_revision": record["revision"], "duration_s": 250}
+    )
+    result = editor.execute("workspace", "case", command)
+    assert fake.series_args == {"run_id": "run-long"}
+    assert len(result["readback"]["series"]["t_s"]) == 251
+    assert result["readback"]["series_end_s"] == 250.0
+    assert result["readback"]["time_reconciliation"] == "match"

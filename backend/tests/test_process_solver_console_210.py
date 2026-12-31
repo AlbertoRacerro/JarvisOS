@@ -242,15 +242,18 @@ def test_runs_without_jarvis_iterations_say_so_and_the_synchronous_path_still_wo
     assert response.json()["run"]["status"] == "completed"
 
 
-def test_settings_diff_and_event_log_bounds(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_settings_diff_and_event_log_keeps_all_events(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     assert solve_jobs.settings_diff({"a": 1, "t": {"x": 1}}, {"a": 1, "t": {"x": 2}, "m": "w"}) == [
         {"key": "m", "a": None, "b": "w"}, {"key": "t.x", "a": 1, "b": 2}]
-    monkeypatch.setattr(solve_jobs, "MAX_EVENTS", 2)
+    monkeypatch.setattr(solve_jobs.os, "fsync", lambda _fd: None)
     observer = solve_jobs._Observer(tmp_path, threading.Event())
-    for iteration in range(1, 5):
+    for iteration in range(1, 2006):
         observer.iteration({"iteration": iteration})
     lines = (tmp_path / "events.jsonl").read_text().splitlines()
-    assert [json.loads(line)["iteration"] for line in lines] == [1, 2] and observer.truncated
+    parsed = [json.loads(line) for line in lines]
+    assert [row["iteration"] for row in parsed] == list(range(1, 2006))
+    assert [row["seq"] for row in parsed] == list(range(1, 2006))
+    assert observer.count == 2005 and observer.truncated is False
 
 
 def test_finished_solve_is_not_overwritten_by_a_stale_running_read(tmp_path: Any) -> None:

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { designTarget } from "../app/designTargets";
 import { getDraft, listDrafts, type DraftProjection, type DraftSummary } from "../api/processDraft";
 import DynamicPanel from "../components/dynamic/DynamicPanel";
@@ -13,6 +13,9 @@ type DynamicPanelProps = Readonly<{ workspaceId: string; draft: DraftProjection;
 /** The time line of the finished runs, and behind one button everything that prepares, starts and compares them. */
 function TimeDock({ workspaceId, draft, onUpdated, onValues, setup, axialAsk }: DynamicPanelProps) {
   const read = useDynamicRuns(workspaceId, draft.draft_id, draft.revision);
+  const [sharedTimeCursor, setSharedTimeCursor] = useState<{ runId: string; timeS: number } | null>(null);
+  const moveCursor = useCallback((runId: string, timeS: number) => setSharedTimeCursor({ runId, timeS }), []);
+  const selectCursorRun = useCallback((runId: string) => setSharedTimeCursor((current) => current?.runId === runId ? current : { runId, timeS: 0 }), []);
   const [choice, setChoice] = useState<boolean | null>(axialAsk > 0 || null);
   // The full settings are read only once asked for.
   const [all, setAll] = useState(axialAsk > 0);
@@ -22,9 +25,12 @@ function TimeDock({ workspaceId, draft, onUpdated, onValues, setup, axialAsk }: 
   // Once open it stays open: a run finishing meanwhile must not throw away what is being edited.
   useEffect(() => { if (read.loaded && !finished) setChoice((value) => value ?? true); }, [read.loaded, finished]);
   const open = choice ?? false;
+  const timeBarCursor = sharedTimeCursor && read.runs.some((run) => run.job_id === sharedTimeCursor.runId && run.status === "succeeded")
+    ? sharedTimeCursor : null;
   return <>
     <div className="design-time__head">
-      {finished ? <TimeBar workspaceId={workspaceId} draft={draft} runs={read.runs} onValues={onValues} />
+      {finished ? <TimeBar workspaceId={workspaceId} draft={draft} runs={read.runs} onValues={onValues} selectedRunId={timeBarCursor?.runId ?? null}
+        cursorTimeS={timeBarCursor?.timeS ?? null} onCursorChange={moveCursor} onRunChange={selectCursorRun} />
         : <p role="status">{!read.loaded ? "Cerco le prove nel tempo…" : running ? "La prima prova è in corso." : "Nessuna prova nel tempo: scegli meteo e durata, poi avviala."}</p>}
       <button type="button" className={open ? undefined : "primary-button"} aria-expanded={open} onClick={() => setChoice(!open)} {...designTarget("design.time.setup")}>{open ? "Chiudi" : "Nuova prova"}</button>
     </div>
@@ -32,7 +38,8 @@ function TimeDock({ workspaceId, draft, onUpdated, onValues, setup, axialAsk }: 
     {open ? <div className="design-time__setup">
       <NewTimeRun key={draft.draft_id} workspaceId={workspaceId} draft={draft} runs={read.runs} onUpdated={onUpdated} refresh={read.refresh} onStarted={() => setChoice(false)} />
       <details className="design-project__fold" open={all} onToggle={(event) => setAll(event.currentTarget.open)}><summary>Tutte le impostazioni, programmi e confronti</summary>
-        {all ? <>{setup}<DynamicPanel key={draft.draft_id} workspaceId={workspaceId} draft={draft} guided onUpdated={onUpdated} runsRead={read} /></> : null}</details>
+        {all ? <>{setup}<DynamicPanel key={draft.draft_id} workspaceId={workspaceId} draft={draft} guided onUpdated={onUpdated} runsRead={read}
+          sharedTimeCursor={sharedTimeCursor} onTimeCursorChange={moveCursor} /></> : null}</details>
     </div> : null}
   </>;
 }

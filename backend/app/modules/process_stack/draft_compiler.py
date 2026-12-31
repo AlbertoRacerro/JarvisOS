@@ -892,7 +892,7 @@ def materialize(document: dict[str, Any], *, action: str, client: DwsimMcpClient
         except DwsimMcpError as exc:
             raise MaterializationError("materialization_failed", f"DWSIM refused {step}",
                                        step=step, dwsim_code=getattr(exc, "code", None),
-                                       dwsim_message=str(exc)[:600]) from exc
+                                       dwsim_message=str(exc)) from exc
         diffs = compare(exp, actual)
         outcome.update(materialization_fingerprint=fingerprint(actual, dwsim_version=dwsim_version,
                                                                 mcp_sha256=mcp_sha256),
@@ -910,7 +910,7 @@ def materialize(document: dict[str, Any], *, action: str, client: DwsimMcpClient
             "ready": check.get("ready"),
             "findings": [{"severity": item.get("severity"), "code": item.get("code"), "object": item.get("object"),
                           "message": item.get("message"), "fix": item.get("fix"), "source": "dwsim"}
-                         for item in check.get("findings", []) if isinstance(item, dict)][:40],
+                         for item in check.get("findings", []) if isinstance(item, dict)],
         }
         flash_exception = isolated_feed_flash_check(document, action, check,
                                                      allowed=allow_isolated_feed_flash)
@@ -933,9 +933,17 @@ def materialize(document: dict[str, Any], *, action: str, client: DwsimMcpClient
         snapshot_rows: list[dict[str, Any]] = []
         if solve.get("ok") is True:
             client.call("dwsim_scenario_snapshot", {"flowsheet_id": flow, "label": "jarvis_result"}, 60)
+            # cap: external DWSIM MCP binary schema is not in this repo (unverified whether limit is required or paginated); fail loudly on truncation below
+            catalogue_limit = 20000
             catalogue = client.call("dwsim_scenario_compare", {"flowsheet_id": flow, "label_a": "jarvis_result",
-                                     "label_b": "jarvis_result", "only_changed": False, "limit": 20000}, 90)
+                                     "label_b": "jarvis_result", "only_changed": False, "limit": catalogue_limit}, 90)
             snapshot_rows = [row for row in catalogue.get("rows", []) if isinstance(row, dict)]
+            if catalogue.get("truncated") is True or len(snapshot_rows) >= catalogue_limit:
+                raise MaterializationError(
+                    "dwsim_readback_truncated",
+                    f"DWSIM scenario comparison returned truncated results (rows={len(snapshot_rows)}, limit={catalogue_limit})",
+                    step="dwsim_scenario_compare",
+                )
         solved_case = Path(tmp) / "solved.dwxmz"
         client.call("dwsim_flowsheet_save", {"flowsheet_id": flow, "filepath": str(solved_case), "compressed": True}, 60)
         listed = client.call("dwsim_flowsheet_list_objects", {"flowsheet_id": flow}, 30).get("objects", [])
@@ -970,7 +978,7 @@ def materialize(document: dict[str, Any], *, action: str, client: DwsimMcpClient
             failed = verify_kinetics(document, streams, units)
         outcome.update(
             status="completed" if solve.get("ok") is True and not errors and not failed else "failed",
-            solve={"ok": solve.get("ok"), "errors": errors[:20], "failed_objects": failed[:20]},
+            solve={"ok": solve.get("ok"), "errors": errors, "failed_objects": failed},
             streams=streams, energy_streams=energy_results, units=units, mass_balance=balance,
             solved_case_sha256=hashlib.sha256(solved_case.read_bytes()).hexdigest(),
             compile_seconds=round(time.perf_counter() - started, 3),

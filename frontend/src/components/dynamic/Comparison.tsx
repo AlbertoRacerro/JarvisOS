@@ -1,16 +1,28 @@
 import { useEffect, useMemo, useState } from "react";
 import { getDynamicManifest, getDynamicSeries, failureText } from "./dynamicApi";
-import { alignOnTime, channelLabel, compareChannels, compareSelection, fmtNum, kpiDeltas, kpis, runTitle, staleness, type DynRun, type Manifest, type SeriesData } from "./dynamicLogic";
+import { alignOnTime, channelLabel, compareChannels, compareSelection, fmtKpiDelta, fmtNum, kpiDeltas, kpiGoalKey, KPI_GOAL_LABELS, KPI_GOALS, kpis, kpiVerdict, restoreKpiGoals, runTitle, staleness, type DynRun, type KpiGoal, type Manifest, type SeriesData } from "./dynamicLogic";
 import { ChartPanel, RangeControls, RangeKeys } from "./SyncCharts";
 import { Refusal, SimulationNotice } from "./SimulationNotice";
 
 type Loaded = { manifest: Manifest; series: SeriesData };
 type Range = [number, number];
+const readGoals = (key: string): Record<string, KpiGoal> => {
+  try { return restoreKpiGoals(JSON.parse(window.localStorage.getItem(key) ?? "null")); } catch { return {}; }
+};
+const writeGoals = (key: string, goals: Record<string, KpiGoal>) => {
+  try { window.localStorage.setItem(key, JSON.stringify(goals)); } catch { /* preference only */ }
+};
 export default function Comparison({ workspaceId, draftId, headSeq, runs }: { workspaceId: string; draftId: string; headSeq: number; runs: DynRun[] }) {
   const completed = runs.filter((run) => ["succeeded", "failed"].includes(run.status));
   const [ids, setIds] = useState<string[]>([]); const [baseline, setBaseline] = useState("");
   const [data, setData] = useState<Record<string, Loaded>>({}); const [range, setRange] = useState<Range | null>(null);
   const [problem, setProblem] = useState<{ code: string | null; message: string } | null>(null);
+  const goalKey = kpiGoalKey(workspaceId);
+  const [goals, setGoals] = useState<Record<string, KpiGoal>>(() => readGoals(goalKey));
+  useEffect(() => { setGoals(readGoals(goalKey)); }, [goalKey]);
+  const chooseGoal = (id: string, goal: KpiGoal) => {
+    setGoals((old) => { const next = { ...old, [id]: goal }; writeGoals(goalKey, next); return next; });
+  };
   const draftIds = Object.fromEntries(completed.map((run) => [run.job_id, draftId]));
   useEffect(() => { setIds((old) => old.filter((id) => completed.some((run) => run.job_id === id))); }, [runs]);
   useEffect(() => { if (!ids.includes(baseline)) setBaseline(ids[0] ?? ""); }, [ids, baseline]);
@@ -46,7 +58,24 @@ export default function Comparison({ workspaceId, draftId, headSeq, runs }: { wo
         <ChartPanel title={channelLabel(channel, undefined)} unit={unit} x={aligned.x} bounds={bounds} range={range} onRange={setRange} lines={traces.map((trace, index) => ({ key: trace.id, label: runTitle(completed.find((run) => run.job_id === trace.id)!, staleness(completed.find((run) => run.job_id === trace.id)!, headSeq)), values: aligned.ys[index] }))} />
       </RangeKeys>}
       <h5>KPI differences from {baseline.slice(0, 8)}</h5><div className="dyn-table-scroll"><table aria-label="Comparison KPI differences"><thead><tr><th scope="col">KPI</th><th scope="col">Baseline</th>{loaded.filter((id) => id !== baseline).map((id) => <th scope="col" key={id}>{id.slice(0, 8)}</th>)}</tr></thead>
-        <tbody>{differences.map((item) => <tr key={item.id}><th scope="row">{item.label}</th><td>{item.baseline !== null ? `${fmtNum(item.baseline)} ${item.unit}` : "not available"}</td>{item.values.map((value) => <td key={value.jobId}>{value.delta === null ? value.reason ?? "not available" : `${fmtNum(value.delta)} ${item.unit} (${value.relative === null ? "relative n/a" : `${fmtNum(value.relative * 100)} %`})`}</td>)}</tr>)}</tbody></table></div>
+        <tbody>{differences.map((item) => {
+          const goal = goals[item.id] ?? "none";
+          return <tr key={item.id}><th scope="row">{item.label}
+            <label className="dyn-kpi-goal">Goal<select aria-label={`Goal for ${item.label}`} value={goal} onChange={(event) => chooseGoal(item.id, event.target.value as KpiGoal)}>
+              {KPI_GOALS.map((option) => <option key={option} value={option}>{KPI_GOAL_LABELS[option]}</option>)}
+            </select></label></th>
+            <td>{item.baseline !== null ? `${fmtNum(item.baseline)} ${item.unit}` : "not available"}</td>
+            {item.values.map((value) => {
+              if (value.delta === null) return <td key={value.jobId}>{value.reason ?? "not available"}</td>;
+              const verdict = kpiVerdict(value.delta, goal);
+              return <td key={value.jobId} data-kpi-verdict={verdict}>
+                <span className={`dyn-kpi-delta dyn-kpi-delta--${verdict}`}>{fmtKpiDelta(value.delta, value.relative, item.unit)}
+                  {verdict === "neutral" ? null : <> <span aria-hidden="true">{verdict === "better" ? "▲" : "▼"}</span> {verdict}</>}
+                </span>
+              </td>;
+            })}
+          </tr>;
+        })}</tbody></table></div>
       <p className="dyn-hint">The plotted view may be strided to 5000 points per run. Narrow a run's range in Results to inspect each point.</p></>}
   </section>;
 }

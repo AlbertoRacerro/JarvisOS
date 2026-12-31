@@ -19,6 +19,26 @@ export type RoadmapItem = {
   revision: number;
 };
 
+export type RoadmapDependency = {
+  depends_on_item_id: string;
+  created_by: string;
+  created_at: string;
+};
+
+export type RoadmapObjectLink = {
+  id: string;
+  ref_type: string;
+  ref_id: string;
+  created_by: string;
+  created_at: string;
+};
+
+export type RoadmapObjectLinkAdded = {
+  id: string;
+  ref_type: string;
+  ref_id: string;
+};
+
 export type CalendarAllocation = {
   id: string;
   workspace_id: string;
@@ -84,6 +104,51 @@ export function deleteRoadmapItem(item: RoadmapItem): Promise<void> {
     method: "DELETE",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ workspace_id: item.workspace_id, expected_revision: item.revision, actor: "operator" })
+  });
+}
+
+export function listRoadmapDependencies(workspaceId: string, itemId: string): Promise<RoadmapDependency[]> {
+  return requestJson(`/development/roadmap/items/${encodeURIComponent(itemId)}/dependencies?workspace_id=${encodeURIComponent(workspaceId)}`);
+}
+
+export function addRoadmapDependency(workspaceId: string, itemId: string, dependsOnItemId: string): Promise<void> {
+  return requestJson(`/development/roadmap/items/${encodeURIComponent(itemId)}/dependencies`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      workspace_id: workspaceId,
+      depends_on_item_id: dependsOnItemId,
+      actor: "operator"
+    })
+  });
+}
+
+export function removeRoadmapDependency(workspaceId: string, itemId: string, dependsOnItemId: string): Promise<void> {
+  return requestJson(`/development/roadmap/items/${encodeURIComponent(itemId)}/dependencies/${encodeURIComponent(dependsOnItemId)}?workspace_id=${encodeURIComponent(workspaceId)}&actor=operator`, {
+    method: "DELETE"
+  });
+}
+
+export function listRoadmapLinks(workspaceId: string, itemId: string): Promise<RoadmapObjectLink[]> {
+  return requestJson(`/development/roadmap/items/${encodeURIComponent(itemId)}/links?workspace_id=${encodeURIComponent(workspaceId)}`);
+}
+
+export function addRoadmapLink(workspaceId: string, itemId: string, refType: string, refId: string): Promise<RoadmapObjectLinkAdded> {
+  return requestJson(`/development/roadmap/items/${encodeURIComponent(itemId)}/links`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      workspace_id: workspaceId,
+      ref_type: refType,
+      ref_id: refId,
+      actor: "operator"
+    })
+  });
+}
+
+export function removeRoadmapLink(workspaceId: string, itemId: string, linkId: string): Promise<void> {
+  return requestJson(`/development/roadmap/items/${encodeURIComponent(itemId)}/links/${encodeURIComponent(linkId)}?workspace_id=${encodeURIComponent(workspaceId)}&actor=operator`, {
+    method: "DELETE"
   });
 }
 
