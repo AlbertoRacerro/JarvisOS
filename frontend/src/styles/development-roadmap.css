@@ -44,6 +44,11 @@
 .application-shell--final .roadmap-workspace .roadmap-detail article > div:last-child { display:flex; gap:7px; flex-wrap:wrap; align-items:center; }
 .application-shell--final .roadmap-workspace .roadmap-detail p { margin:7px 0; }
 .application-shell--final .roadmap-workspace .roadmap-detail article > label { max-width:220px; margin:10px 0; }
+.application-shell--final .roadmap-workspace .roadmap-dependency-section { margin-top:12px; }
+.application-shell--final .roadmap-workspace .roadmap-dependency-section h4 { margin:0 0 8px; }
+.application-shell--final .roadmap-workspace .roadmap-dependency-list, .application-shell--final .roadmap-workspace .roadmap-link-list { margin:0; padding-left:18px; max-height:240px; overflow:auto; }
+.application-shell--final .roadmap-workspace .roadmap-dependency-list li, .application-shell--final .roadmap-workspace .roadmap-link-list li { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:4px 0; }
+.application-shell--final .roadmap-workspace .roadmap-section-error { color: var(--color-status-danger-text); }
 .application-shell--final .roadmap-workspace .calendar-zone { padding:8px 13px; margin:0; }
 .application-shell--final .roadmap-workspace .calendar-projection { position:relative; overflow:auto; flex:1 0 370px; min-height:300px; border-top: 1px solid var(--color-border-default); }
 .application-shell--final .roadmap-workspace .calendar-time-grid { display:grid; min-width:100%; width:max-content; }

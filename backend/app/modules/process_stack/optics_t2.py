@@ -40,8 +40,10 @@ from numpy.polynomial.legendre import leggauss
 
 VERSION: Final = "optics_t2.v1"
 VERSION_V2: Final = "optics_t2.v2"
+# cap: lit_gaps allocates (M=64, N, N+1) float64 arrays (~2.1 MB each at N=64, O(N^2) pairwise occlusion memory)
 MAX_MODULE_TUBES: Final = 64
 # Maximum midpoint interval supported by the current T2 hand-off evidence.
+# cap: verified <=0.063% daily integration bias (tests/evidence/174_optics_t2_kernel.md)
 OPTICS_RESOLUTION_MAX_MIN: Final = 15
 _GAP_NODES: Final = 10  # thin / transmission panel (smooth integrand)
 _FINE_NODES: Final = 10  # per graded panel for kappa-dependent absorption
@@ -56,7 +58,7 @@ class OpticsError(ValueError):
     """Typed kernel input failure with a stable code and optional parameter detail."""
 
     def __init__(self, code: str, message: str, detail: dict[str, Any] | None = None) -> None:
-        super().__init__(message[:600])
+        super().__init__(message)
         self.code = code
         self.detail = detail or {}
 

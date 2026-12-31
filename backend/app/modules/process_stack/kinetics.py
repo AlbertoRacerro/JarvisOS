@@ -279,6 +279,7 @@ def form_table() -> dict[str, Any]:
                             {"key": "k_i", "symbol": "K_I", "label": "Substrate inhibition constant", **concentration}],
              "equation": equation_tree("haldane")},
         ],
+        # cap: required number field for frontend/src/api/processDraft.ts:406 (ReactorKinetics.tsx:76, kineticsLogic.ts:169); render/equation_tree have no 3-term limit
         "inhibition": {"max_terms": 3, "kinds": ["noncompetitive", "competitive"],
                        "k_i": {"symbol": "K_i", "label": "Inhibition constant", **concentration},
                        "explanation": INHIBITION_EXPLANATION},

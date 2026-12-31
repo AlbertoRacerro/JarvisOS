@@ -112,6 +112,7 @@ def evaluate_with(
             try:
                 outputs, numerical = body()
             except EvaluationRefusal as exc:
+                # cap: matches EvaluationFailure.message max_length=1024 in engineering/evaluator_contracts.py
                 failure = EvaluationFailure(category=exc.category, backend_code=exc.backend_code, message=exc.message[:1024])
                 status = "refused" if exc.category in {
                     "not_available", "invalid_input", "unsupported_request", "outside_validity_domain",
@@ -119,7 +120,9 @@ def evaluate_with(
                 } else "failed"
             except Exception as exc:  # noqa: BLE001 - upstream native failures become typed results
                 failure = EvaluationFailure(
+                    # cap: matches BackendCode (96 chars) and EvaluationFailure.message (1024 chars) in evaluator_contracts.py
                     category="solver_crash", backend_code=f"{descriptor.backend_name}:{type(exc).__name__}"[:96],
+                    # cap: matches EvaluationFailure.message max_length=1024 in engineering/evaluator_contracts.py
                     message=str(exc)[:1024],
                 )
                 status = "failed"

@@ -235,4 +235,5 @@ def test_global_active_job_cap_and_bounded_list(api: Any, monkeypatch: pytest.Mo
         _wait(client, base, did, job_id, "succeeded")
     limited = client.get(f"{base}/{did}/dynamic/runs?limit=1")
     assert limited.status_code == 200 and len(limited.json()) == 1
-    assert len(dynamic_jobs.list_jobs(wid, did, limit=500)) <= 200
+    assert len(dynamic_jobs.list_jobs(wid, did)) == 3
+    assert len(dynamic_jobs.list_jobs(wid, did, limit=500)) == 3

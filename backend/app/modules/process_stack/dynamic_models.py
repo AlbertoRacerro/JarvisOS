@@ -10,13 +10,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.modules.process_stack import dynamic_state_layout
 
 MAX_DURATION_S = 120 * 86400
+# cap: scenario output grid limit (tighter than dynamics.MAX_OUTPUT_TIMES=100_000; bounds in-memory series arrays before .npz write, mismatch noted for review)
 MAX_OUTPUT_POINTS = 20_000
+# cap: shared with studio/procedure.py:16,46,137 (steps max_length=MAX_EVENTS); no CVODE limit at 1000 events, lifting requires cross-module PR
 MAX_EVENTS = 1_000
-MAX_CONTROLLERS = 16
-MAX_PARTICIPATING_UNITS = 12
-MAX_PARTICIPATING_PBRS = 8
+# cap: external DWSIM subprocess wall-time budget (200 * dynamic_downstream.DWSIM_TIMEOUT_S=120 s = up to 6.67 h worst case)
 MAX_DWSIM_SAMPLES = 200
 MIN_CADENCE_S = 60
+# cap: shared with studio/procedure.py:16,164 and frontend/src/components/studio/procedureLogic.ts:31; lifting requires cross-module PR
 MAX_ACTIONS = 16
 
 
@@ -110,7 +111,7 @@ class StateCondition(StrictModel):
     loop), and ``threshold`` is in kg/m3.
     """
 
-    observed: str = Field(min_length=3, max_length=80)
+    observed: str = Field(min_length=3)
     direction: Literal["above", "below"]
     threshold: float
     hysteresis: float = Field(default=0.0, ge=0)
@@ -208,11 +209,11 @@ class Controller(StrictModel):
 
 class Scenario(StrictModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
-    units: list[str] = Field(min_length=1, max_length=MAX_PARTICIPATING_UNITS)
-    profiles: list[dict[str, str]] = Field(min_length=1, max_length=8)
+    units: list[str] = Field(min_length=1)
+    profiles: list[dict[str, str]] = Field(min_length=1)
     forcing_profile_id: str | None = None
     schedule_id: str | None = None
-    controllers: list[str] = Field(default_factory=list, max_length=MAX_CONTROLLERS)
+    controllers: list[str] = Field(default_factory=list)
     start_utc: str
     end_utc: str
     output_cadence_s: float = Field(ge=MIN_CADENCE_S)

@@ -148,7 +148,7 @@ def test_route_refuses_bad_run_counts_duplicates_unknown_and_wrong_draft(api: An
     client, _, _, draft_id, base = api
     endpoint = _route(api)
     assert client.post(endpoint, json={"runs": [{"job_id": "one"}]}).status_code == 422
-    assert client.post(endpoint, json={"runs": [{"job_id": str(index)} for index in range(7)]}).status_code == 422
+    assert client.post(endpoint, json={"runs": [{"job_id": str(index)} for index in range(7)]}).status_code == 404
     assert client.post(endpoint, json={"runs": [{"job_id": "same"}, {"job_id": "same"}]}).status_code == 422
     unknown = client.post(endpoint, json={"runs": [{"job_id": "unknown-a"}, {"job_id": "unknown-b"}]})
     assert unknown.status_code == 404
@@ -176,9 +176,54 @@ def test_route_refuses_unfinished_runs_and_disjoint_time_spans(api: Any) -> None
     assert refused.json()["detail"]["code"] == "NO_COMMON_SPAN"
 
 
+def test_route_accepts_and_considers_all_seven_valid_runs(api: Any) -> None:
+    client, _, _, _, _ = api
+    times = np.array([0.0, 1.0, 2.0], dtype=float)
+    scenarios = ["first", *[f"alt-{index}" for index in range(1, 7)]]
+    job_ids = [
+        _prepare_run(api, name, times, np.array([0.0, float(index * 4), float(index * 4)], dtype=float))
+        for index, name in enumerate(scenarios)
+    ]
+    response = client.post(
+        _route(api),
+        json={"runs": [{"job_id": job_id} for job_id in job_ids], "noise": {"X": {"abs": 1, "rel": 0}}},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [row["job_id"] for row in body["runs"]] == job_ids
+    assert [row["differing_units"] for row in body["runs"]] == [[], *[["PBR"] for _ in range(6)]]
+    ranking = body["ranking"]
+    assert ranking["status"] == "ok"
+    assert ranking["verdict"] == "clear"
+    assert ranking["repeats_needed"] is None
+    assert len(ranking["candidates"]) == 1
+    top = ranking["candidates"][0]
+    assert top["channel"] == "X"
+    assert top["t_s"] == 1.0
+    assert top["sigma"] == 1.0
+    assert top["score"] == 4.0
+    assert [row["job_id"] for row in top["values"]] == job_ids
+    assert [row["value"] for row in top["values"]] == [float(index * 4) for index in range(7)]
+    assert len(top["pairs"]) == 21
+    assert len(ranking["pairs"]) == 21
+    labels = [row["label"] for row in body["runs"]]
+    expected_pairs = {
+        (labels[left], labels[right]): float((right - left) * 4)
+        for left in range(7) for right in range(left + 1, 7)
+    }
+    assert {(row["run_a"], row["run_b"]): row["separation"] for row in top["pairs"]} == expected_pairs
+    assert {(row["run_a"], row["run_b"]): (row["channel"], row["t_s"], row["separation"], row["separable"])
+            for row in ranking["pairs"]} == {pair: ("X", 1.0, sep, True) for pair, sep in expected_pairs.items()}
+    minutes = int(round(top["clock_h"] * 60)) % 1440
+    clock = f"{minutes // 60:02d}:{minutes % 60:02d}"
+    assert ranking["message"] == (
+        f"Measure X at about {top['elapsed_h']:.3g} h (clock {clock}): "
+        "the hypotheses differ there by at least 4σ"
+    )
+
+
 def test_rank_refusals_are_plain_and_exception_free() -> None:
     assert rank([_run("only", [0, 1], X=[0, 1])], {}, 0)["status"] == "refused"
-    assert rank([_run(str(i), [0, 1], X=[i, i]) for i in range(7)], {}, 0)["code"] == "TOO_MANY_RUNS"
     assert rank([_run("A", [0, 1], X=[0, 0]), _run("B", [3, 4], X=[1, 1])], {}, 0)["code"] == "NO_COMMON_SPAN"
     assert rank([_run("A", [0, 1], X=[0, 0]), _run("B", [0, 1], Y=[1, 1])], {}, 0)["code"] == "NO_COMMON_CHANNEL"
     assert rank([_run("A", [0, 1], X=[0, 0]), _run("B", [0, 1], X=[0, 0])], {}, 0)["code"] == "NO_CANDIDATES"

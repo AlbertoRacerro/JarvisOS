@@ -19,7 +19,9 @@ from typing import Any, Final, Literal
 
 from app.modules.engineering.evaluator_contracts import NumericalDiagnostics
 
+# cap: CVODE dense Jacobian allocates O(N^2) float64 (65,536 floats at N=256); guards against runaway ODE system size
 MAX_STATES: Final = 256
+# cap: bounds in-memory returned state array (100_000 * 256 * 8 B ≈ 205 MB worst-case float64)
 MAX_OUTPUT_TIMES: Final = 100_000
 
 Rhs = Callable[[float, tuple[float, ...]], Sequence[float]]
