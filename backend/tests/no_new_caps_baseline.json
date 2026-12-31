@@ -413,7 +413,6 @@
  "scripts/relay_continuity_roadmap.py": 2,
  "scripts/relay_continuity_supervisor.py": 5,
  "scripts/relay_continuity_turns.py": 9,
- "scripts/relay_diagnostics.py": 1,
  "scripts/relay_jobs.py": 7,
  "scripts/relay_observe.py": 3,
  "scripts/relay_safe.py": 1,

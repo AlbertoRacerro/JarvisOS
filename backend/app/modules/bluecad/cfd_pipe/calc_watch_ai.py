@@ -172,7 +172,7 @@ def check_free_capacity(
     now: datetime | None = None,
 ) -> tuple[bool, str | None]:
     """Verify the AI call uses free/included capacity only (never paid/metered or below reserve)."""
-    if not isinstance(route_class, str) or not route_class.startswith("local:"):
+    if not isinstance(route_class, str) or (route_class != "auto" and not route_class.startswith("local:")):
         return False, "paid_or_external_route_refused"
     if pool_name is None and pool is None:
         return True, None
@@ -419,23 +419,35 @@ def _fresh_corroborating_signals(
     fresh_signal_report: dict[str, Any],
     proposal: dict[str, Any],
 ) -> list[str]:
-    """Return active deterministic signals that corroborate a pause proposal right now."""
+    """Return active deterministic signals that corroborate a pause proposal right now.
+
+    Requires ``proposal["evidence_refs"]`` to be non-empty, re-validates every cited key/value
+    against ``fresh_signal_report`` (allowlisted ``numeric_summary`` fields and active ``signal_*``
+    flags), and requires at least one cited corroborating signal to remain active.
+    """
+    evidence_refs = proposal.get("evidence_refs")
+    if not isinstance(evidence_refs, dict) or not evidence_refs:
+        return []
+    fresh_summary = build_sanitized_watch_summary(fresh_signal_report)
+    for ref_key, ref_val in evidence_refs.items():
+        if not isinstance(ref_key, str) or ref_key not in fresh_summary:
+            return []
+        if not _values_match(fresh_summary[ref_key], ref_val):
+            return []
+    raw_names = fresh_signal_report.get("signal_names") if isinstance(fresh_signal_report, dict) else ()
     fresh_names = {
         str(name)
-        for name in (fresh_signal_report.get("signal_names") or ())
+        for name in (raw_names or ())
         if isinstance(name, str) and name in PAUSE_CORROBORATING_SIGNALS
     }
-    if not fresh_names:
-        return []
-    evidence_refs = proposal.get("evidence_refs") or {}
     referenced_signals = {
         key.removeprefix("signal_")
         for key, val in evidence_refs.items()
-        if key.startswith("signal_") and val is True
+        if isinstance(key, str) and key.startswith("signal_") and val is True
     }
-    if referenced_signals:
-        return sorted(fresh_names & referenced_signals)
-    return sorted(fresh_names)
+    if not fresh_names or not referenced_signals:
+        return []
+    return sorted(fresh_names & referenced_signals)
 
 
 def deliver_proposal_to_owner(
@@ -551,8 +563,8 @@ def deliver_proposal_to_owner(
             }
         unsupported_reason = str(result.get("pause_unsupported_reason") or "cgroup_v2_not_delegated")
         # If the pauser already emitted an alert (e.g. relay_jobs.pause_whole_job), avoid double posting.
-        if result.get("alert_sent") or result.get("alert_text"):
-            alert_sent = bool(result.get("alert_sent"))
+        if result.get("alert_sent"):
+            alert_sent = True
         else:
             alert = emit_pause_unsupported_watch_alert(
                 run_id=run_id,

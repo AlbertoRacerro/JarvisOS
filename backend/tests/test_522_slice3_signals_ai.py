@@ -755,3 +755,261 @@ def test_italian_slack_alerts_sanitization_pager_dedupe_and_40k_split() -> None:
     assert len(parts_sent) == res_long["parts_count"]
     assert all(len(part) <= notify.SLACK_MESSAGE_LIMIT for part in parts_sent)
     assert not any(part.startswith("<@U999>") for part in parts_sent)
+
+
+# ---------------------------------------------------------------------------
+# 6. Independent review P1/P2 regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_p1_pause_unsupported_emits_alert_even_when_pauser_sets_alert_text_without_sending() -> None:
+    report = _sample_signal_report()
+    proposal = {
+        "classification": "numerical_instability",
+        "confidence": 0.9,
+        "evidence_refs": {"courant_max_seen": 14.5, "signal_courant_spike": True},
+        "reasoning_it": "Picco di Courant",
+        "proposed_action": "pause_whole_job",
+        "advisory_only": True,
+    }
+    sent_messages: list[str] = []
+
+    def sender(text: str) -> str | None:
+        sent_messages.append(text)
+        return None
+
+    res = calc_watch_ai.deliver_proposal_to_owner(
+        proposal,
+        run_id="run-alert-text",
+        run_state="running",
+        fresh_signal_report=report,
+        ai_pause_policy="allow_reversible_pause",
+        whole_job_pauser=lambda: {
+            "paused": False,
+            "frozen_confirmed": False,
+            "pause_unsupported_reason": "cgroup_v2_not_delegated",
+            "alert_sent": False,
+            "alert_text": "draft not actually sent",
+        },
+        notify_sender=sender,
+        now=datetime(2026, 12, 31, 10, 0, tzinfo=UTC),
+    )
+    assert res["decision"] == "refused"
+    assert res["reason"] == "pause_unsupported"
+    assert res["alert_sent"] is True
+    assert len(sent_messages) == 1
+    assert "Pausa rifiutata in sicurezza" in sent_messages[0]
+    assert "cgroup_v2_not_delegated" in sent_messages[0]
+
+
+@pytest.mark.parametrize(
+    "evidence_refs",
+    [
+        {},
+        {"courant_max_seen": 14.5},  # no signal_* reference despite active signals
+        {"courant_max_seen": 99.0, "signal_courant_spike": True},  # stale numeric value
+        {"invented_metric": 1.0, "signal_courant_spike": True},  # ungrounded key
+        {"signal_alpha_bound_violation": True},  # cited signal not active
+        {"signal_courant_spike": False},  # cited signal is not True/active
+    ],
+)
+def test_p1_owner_gate2_rejects_empty_stale_ungrounded_or_unlinked_evidence(
+    evidence_refs: dict[str, Any],
+) -> None:
+    report = _sample_signal_report()
+    proposal = {
+        "classification": "numerical_instability",
+        "confidence": 0.9,
+        "evidence_refs": evidence_refs,
+        "reasoning_it": "Proposta test",
+        "proposed_action": "pause_whole_job",
+        "advisory_only": True,
+    }
+    called = False
+
+    def fake_pauser() -> dict[str, Any]:
+        nonlocal called
+        called = True
+        return {"paused": True, "frozen_confirmed": True}
+
+    res = calc_watch_ai.deliver_proposal_to_owner(
+        proposal,
+        run_id="run-gate2",
+        run_state="running",
+        fresh_signal_report=report,
+        ai_pause_policy="allow_reversible_pause",
+        whole_job_pauser=fake_pauser,
+    )
+    assert res["decision"] == "refused"
+    assert res["reason"] == "stale_or_uncorroborated_evidence"
+    assert res["pause_executed"] is False
+    assert called is False
+
+
+def test_p1_diagnostics_ancestry_uncapped_with_cycle_protection_and_no_cli_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proc = tmp_path / "proc"
+
+    def write_stat(pid: int, ppid: int) -> None:
+        folder = proc / str(pid)
+        folder.mkdir(parents=True, exist_ok=True)
+        values = ["S", str(ppid)] + ["0"] * 25
+        values[19] = str(1000 + pid)
+        (folder / "stat").write_text(f"{pid} (proc) " + " ".join(values), encoding="utf-8")
+
+    # Chain of 40 ancestors (exceeds previous fixed limit of 32).
+    for pid in range(1, 42):
+        write_stat(pid, pid - 1)
+    snap = diagnostics.snapshot(41, [], proc_root=proc)
+    assert len(snap["ancestry"]) == 40
+    assert snap["ancestry"][0]["pid"] == 40
+    assert snap["ancestry"][-1]["pid"] == 1
+
+    # Cycle terminates cleanly without infinite loop.
+    proc_cycle = tmp_path / "proc_cycle"
+    for pid, ppid in ((10, 20), (20, 30), (30, 10)):
+        folder = proc_cycle / str(pid)
+        folder.mkdir(parents=True, exist_ok=True)
+        values = ["S", str(ppid)] + ["0"] * 25
+        values[19] = str(pid)
+        (folder / "stat").write_text(f"{pid} (proc) " + " ".join(values), encoding="utf-8")
+    cycle_snap = diagnostics.snapshot(10, [], proc_root=proc_cycle)
+    assert [row["pid"] for row in cycle_snap["ancestry"]] == [20, 30]
+
+    # CLI output reports elapsed_s and omits sampling_deadline_s.
+    monkeypatch.setattr(diagnostics, "apply_low_priority", lambda _inc=10: 0)
+    monkeypatch.setattr(diagnostics, "snapshot", lambda pid, journals: {"monotonic_s": 1.0, "root": None, "ancestry": [], "descendants": [], "journals": [], "incomplete": False})
+    rc = diagnostics.main(["--pid", str(os.getpid()), "--interval", "0.1", "--samples", "2"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "sampling_deadline_s" not in payload
+    assert isinstance(payload["elapsed_s"], (int, float))
+    assert "deadline" not in payload["limits"].lower()
+
+
+def test_p2_pem_redaction_strips_full_and_truncated_blocks() -> None:
+    complete = (
+        "prima -----BEGIN RSA PRIVATE KEY-----\n"
+        "MIIEowIBAAKCAQEAsecretBase64BodyLine1\n"
+        "secretBase64BodyLine2==\n"
+        "-----END RSA PRIVATE KEY----- dopo"
+    )
+    cleaned_complete = calc_watch_alerts.sanitize_watch_text(complete)
+    assert "secretBase64BodyLine1" not in cleaned_complete
+    assert "secretBase64BodyLine2" not in cleaned_complete
+    assert "BEGIN RSA PRIVATE KEY" not in cleaned_complete
+    assert "END RSA PRIVATE KEY" not in cleaned_complete
+    assert "prima [redacted] dopo" == cleaned_complete
+
+    truncated = (
+        "prima -----BEGIN EC PRIVATE KEY-----\n"
+        "MHcCAQEEItruncatedSecretPayload\n"
+        "moreSecretMaterialWithoutEnd"
+    )
+    cleaned_truncated = calc_watch_alerts.sanitize_watch_text(truncated)
+    assert "truncatedSecretPayload" not in cleaned_truncated
+    assert "moreSecretMaterialWithoutEnd" not in cleaned_truncated
+    assert cleaned_truncated == "prima [redacted]"
+
+
+def test_p2_pause_unsupported_alert_does_not_mangle_procfs() -> None:
+    res = calc_watch_alerts.emit_pause_unsupported_watch_alert(
+        run_id="run-procfs",
+        reason_code="cgroup_v2_not_delegated",
+        reason_it="cgroup v2 non delegato",
+    )
+    assert "procfs" in res["text"]
+    assert "‹path›" not in res["text"]
+
+
+def test_p2_cgroup_cpu_max_uses_strictest_ancestor_quota(tmp_path: Path) -> None:
+    proc = tmp_path / "proc"
+    cg = tmp_path / "cgroup"
+    pid_dir = proc / "2222"
+    pid_dir.mkdir(parents=True)
+    (pid_dir / "cgroup").write_text("0::/parent/child\n", encoding="utf-8")
+    (cg / "parent").mkdir(parents=True)
+    (cg / "parent" / "cpu.max").write_text("50000 100000\n", encoding="utf-8")
+    (cg / "parent" / "child").mkdir(parents=True)
+    (cg / "parent" / "child" / "cpu.max").write_text("200000 100000\n", encoding="utf-8")
+
+    cores, source_dir = diagnostics._read_cgroup_v2_cpu_max(2222, proc_root=proc, cgroup_root=cg)
+    assert cores == pytest.approx(0.5)
+    assert source_dir == str((cg / "parent").resolve(strict=False))
+
+    # Tighter child quota wins over looser parent quota.
+    (cg / "parent" / "child" / "cpu.max").write_text("25000 100000\n", encoding="utf-8")
+    cores_child, source_child = diagnostics._read_cgroup_v2_cpu_max(2222, proc_root=proc, cgroup_root=cg)
+    assert cores_child == pytest.approx(0.25)
+    assert source_child == str((cg / "parent" / "child").resolve(strict=False))
+
+
+def test_p2_read_affinity_cores_does_not_leak_host_for_isolated_proc_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proc = tmp_path / "proc"
+    (proc / "1").mkdir(parents=True)  # no status file
+
+    def fail_if_called(_pid: int) -> set[int]:
+        raise AssertionError("os.sched_getaffinity must not be called for isolated proc_root")
+
+    monkeypatch.setattr(os, "sched_getaffinity", fail_if_called)
+    assert diagnostics._read_affinity_cores(1, proc_root=proc) == (None, None)
+
+    # Explicit affinity_fn is still honored on isolated proc_root.
+    assert diagnostics._read_affinity_cores(1, proc_root=proc, affinity_fn=lambda _pid: {0, 2}) == (
+        2,
+        "sched_getaffinity",
+    )
+
+
+def test_p2_check_free_capacity_allows_auto_route_class() -> None:
+    assert calc_watch_ai.check_free_capacity(route_class="auto") == (True, None)
+    ok_free = worker_routing.Pool("openrouter_public", {"daily": 0.8}, None, None)
+    assert calc_watch_ai.check_free_capacity(route_class="auto", pool=ok_free) == (True, None)
+    paid_pool = worker_routing.Pool("paid_api", {"daily": 1.0}, None, None)
+    assert calc_watch_ai.check_free_capacity(route_class="auto", pool=paid_pool) == (False, "pool_not_free_list")
+
+
+def test_p2_log_tail_reset_for_replacement_clears_cumulative_state(tmp_path: Path) -> None:
+    log_path = tmp_path / "replace.log"
+    log_path.write_text(
+        "Time = 1\n"
+        "FOAM FATAL ERROR: old crash\n"
+        "Courant Number mean: 1.0 max: 99.0\n"
+        "Solving for Ux, Initial residual = 0.8, Final residual = 0.1\n"
+        "alpha.air volume fraction = 0.5 Min(alpha.air) = -0.3 Max(alpha.air) = 1.5\n"
+        "limitTemperature=airTemperatureLimit, Type=Upper, LimitedCells=5, UnlimitedTmax=500.0\n",
+        encoding="utf-8",
+    )
+    state = calc_watch_signals.scan_log_from_offset(log_path)
+    assert state.fatal_hits == 1
+    assert state.courant_max_seen == pytest.approx(99.0)
+    assert "Ux" in state.residual_history
+    assert state.alpha_violations == 1
+    assert state.temp_clamp_events == 1
+    assert state.bytes_scanned > 0
+    assert state.lines_scanned > 0
+
+    # Replace file with a shorter clean log (truncation).
+    clean_text = "Time = 1\nCourant Number mean: 0.1 max: 0.2\n"
+    log_path.write_text(clean_text, encoding="utf-8")
+    state = calc_watch_signals.scan_log_from_offset(log_path, state)
+    assert state.last_reset_reason == "truncated"
+    assert state.fatal_hits == 0
+    assert state.nonfinite_hits == 0
+    assert state.alpha_violations == 0
+    assert state.temp_clamp_events == 0
+    assert state.courant_max_seen == pytest.approx(0.2)
+    assert state.residual_history == {}
+    assert state.residual_last_initial == {}
+    assert state.bytes_scanned == len(clean_text.encode("utf-8"))
+    assert state.lines_scanned == 2
+
+    # Direct reset clears everything cleanly.
+    state.reset_for_replacement("inode_changed")
+    assert state.last_reset_reason == "inode_changed"
+    assert state.courant_max_seen is None
+    assert state.bytes_scanned == 0
+    assert state.lines_scanned == 0

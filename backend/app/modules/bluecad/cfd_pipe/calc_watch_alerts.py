@@ -24,7 +24,10 @@ _TOKEN_PREFIX_RE = re.compile(
     r"\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|"
     r"AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*)"
 )
-_PEM_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+_PEM_RE = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*)",
+    re.DOTALL,
+)
 _SECRET_ASSIGN_RE = re.compile(
     r"(?i)\b(?:api[_ -]?key|apikey|access[_ -]?token|refresh[_ -]?token|token|password|passwd|secret(?:_key)?|"
     r"private_key|authorization|bearer)\s*[:=]\s*(?:\"(?:[^\"\\]|\\.)*\"?|'(?:[^'\\]|\\.)*'?|[^\s,;'\"]+)"
@@ -319,7 +322,7 @@ def emit_pause_unsupported_watch_alert(
         action_taken_it=(
             f"Pausa rifiutata in sicurezza ({sanitize_watch_text(reason_it)}; codice: "
             f"{sanitize_watch_text(reason_code)}). Nessun segnale inviato; nessun fallback di scansione "
-            "/proc o pidfd né escalation dei privilegi."
+            "procfs o pidfd né escalation dei privilegi."
         ),
         recovery_options_it=[
             checkpoint_option,

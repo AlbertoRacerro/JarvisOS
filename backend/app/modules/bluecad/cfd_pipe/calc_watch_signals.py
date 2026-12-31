@@ -206,9 +206,8 @@ class LogTailState:
     _in_step_residual_seen: set[str] = field(default_factory=set)
 
     def reset_for_replacement(self, reason: str) -> None:
-        self.offset = 0
-        self.partial_line = b""
-        self.last_reset_reason = reason
+        fresh = LogTailState(last_reset_reason=reason)
+        self.__dict__.update(fresh.__dict__)
 
 
 def _record_residual(state: LogTailState, field_name: str, initial_val: float, window_size: int) -> None:

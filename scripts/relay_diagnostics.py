@@ -66,7 +66,7 @@ def _read_cgroup_v2_cpu_max(
     proc_root: Path = Path("/proc"),
     cgroup_root: Path = Path("/sys/fs/cgroup"),
 ) -> tuple[float | None, str | None]:
-    """Walk the process's cgroup v2 hierarchy upward to find the nearest finite ``cpu.max`` quota/period."""
+    """Walk the process's cgroup v2 hierarchy upward to find the strictest finite ``cpu.max`` quota/period."""
     cg_file = proc_root / str(pid) / "cgroup"
     try:
         lines = cg_file.read_text(encoding="ascii", errors="replace").splitlines()
@@ -82,6 +82,8 @@ def _read_cgroup_v2_cpu_max(
         return None, None
     root_norm = cgroup_root.resolve(strict=False)
     current = (root_norm / rel_path) if rel_path else root_norm
+    best_cores: float | None = None
+    best_dir: str | None = None
     while True:
         cpu_max_path = current / "cpu.max"
         try:
@@ -96,11 +98,14 @@ def _read_cgroup_v2_cpu_max(
                 except ValueError:
                     quota, period = 0, 0
                 if quota > 0 and period > 0:
-                    return quota / period, str(current)
+                    cores = quota / period
+                    if best_cores is None or cores < best_cores:
+                        best_cores = cores
+                        best_dir = str(current)
         if current == root_norm or current == current.parent:
             break
         current = current.parent
-    return None, None
+    return best_cores, best_dir
 
 
 def _read_affinity_cores(
@@ -110,7 +115,7 @@ def _read_affinity_cores(
 ) -> tuple[int | None, str | None]:
     """Read effective CPU affinity via ``os.sched_getaffinity`` or ``/proc/<pid>/status`` ``Cpus_allowed_list``."""
     getter = affinity_fn if affinity_fn is not None else getattr(os, "sched_getaffinity", None)
-    if getter is not None and proc_root == Path("/proc"):
+    if getter is not None and (affinity_fn is not None or proc_root == Path("/proc")):
         try:
             cpus = getter(pid)
             if cpus:
@@ -126,13 +131,6 @@ def _read_affinity_cores(
                     return count, "proc_status_cpus_allowed_list"
     except OSError:
         pass
-    if getter is not None and proc_root != Path("/proc"):
-        try:
-            cpus = getter(pid)
-            if cpus:
-                return len(cpus), "sched_getaffinity"
-        except OSError:
-            pass
     return None, None
 
 
@@ -497,7 +495,7 @@ def snapshot(pid: int, journals: list[Path], proc_root: Path = Path("/proc"),
             pending.extend(row["children"])
     ancestry = []
     parent = root["ppid"] if root else 0
-    while parent > 0 and parent not in seen and len(ancestry) < 32 and time.monotonic() < deadline:
+    while parent > 0 and parent not in seen and time.monotonic() < deadline:
         seen.add(parent)
         row = identity(parent, proc_root)
         if row is None:
@@ -581,14 +579,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("Linux /proc is required")
     nice_value = apply_low_priority(10)
     started = time.monotonic()
-    deadline = started + 60
-    snapshots = [snapshot(args.pid, args.journal, deadline=deadline)]
+    snapshots = [snapshot(args.pid, args.journal)]
     for _ in range(args.samples - 1):
-        remaining = deadline - time.monotonic()
-        if remaining <= args.interval:
-            break
         time.sleep(args.interval)
-        snapshots.append(snapshot(args.pid, args.journal, deadline=deadline))
+        snapshots.append(snapshot(args.pid, args.journal))
     hertz = os.sysconf("SC_CLK_TCK")
     intervals = [compare(a, b, hertz) for a, b in pairwise(snapshots)]
     entitlement = effective_cpu_entitlement(args.pid, cgroup_root=args.cgroup_root)
@@ -606,10 +600,9 @@ def main(argv: list[str] | None = None) -> int:
         "host_pressure_reason": pressure_reason,
         "snapshots": snapshots,
         "intervals": intervals,
-        "sampling_deadline_s": 60,
         "limits": "Metadata only. Activity does not prove useful progress; no observed progress does not prove a stall. "
                   "CPU alone never authorizes termination. No signals, retries, or recovery actions are performed. "
-                  "Sampling stops at its deadline; individual kernel/filesystem reads can be delayed externally.",
+                  "Individual kernel/filesystem reads can be delayed externally.",
     }
     if args.check_starvation:
         output["starvation"] = [
