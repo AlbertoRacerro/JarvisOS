@@ -25,8 +25,14 @@ def test_worker_timeout_is_warning_without_clock_kill(name: str) -> None:
     assert "--timeout" in code
     assert "elapsed_s" in code and "warning" in code
     assert "SIGKILL" not in code
-    assert not any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                   and node.func.attr in {"killpg", "terminate", "kill"} for node in ast.walk(tree))
+    signals = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+               and isinstance(node.func, ast.Attribute) and node.func.attr in {"killpg", "terminate", "kill"}]
+    handlers = [node for node in ast.walk(tree) if isinstance(node, ast.ExceptHandler)
+                and isinstance(node.type, ast.Name) and node.type.id == "KeyboardInterrupt"]
+    assert len(signals) == (0 if name == "local" else 2)
+    assert all(any(call in ast.walk(handler) for handler in handlers) for call in signals)
+    if signals:
+        assert "signal.SIGINT" in code
     if name in {"agy", "copilot", "opencode"}:
         assert "proc.communicate()" in code
         assert "except subprocess.TimeoutExpired:" in code
@@ -55,17 +61,19 @@ def test_registry_usage_survives_without_limits_and_warns_without_stopping(
     assert run.usage["wall_warning_emitted"] is True
 
 
+@pytest.mark.parametrize("wall_seconds", (.01, None))
 def test_registry_resource_limits_keep_usage_and_warning(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, wall_seconds: float | None) -> None:
     monkeypatch.setattr(registry, "resolve_tool", lambda *_: {
         "integration_mode": "subprocess", "entrypoint": sys.executable,
     })
     limits = registry.RunLimits(memory_bytes=1024**3, disk_bytes=1024**2,
-                                output_bytes=1024**2, disk_path=tmp_path, wall_seconds=.01)
+                                output_bytes=1024**2, disk_path=tmp_path, wall_seconds=wall_seconds)
     run = registry.run_tool("fake", ["-c", "import time; time.sleep(.08); print('done')"], tmp_path,
                             limits=limits)
     assert run.returncode == 0 and run.usage is not None
-    assert run.usage["elapsed_seconds"] >= .01 and run.usage["wall_warning_emitted"]
+    assert run.usage["elapsed_seconds"] >= .01
+    assert run.usage["wall_warning_emitted"] is (wall_seconds is not None)
     assert {"peak_memory_bytes", "peak_disk_bytes", "output_bytes"} <= run.usage.keys()
 
 

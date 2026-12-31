@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -789,7 +790,16 @@ def execute_run(args: argparse.Namespace,
                     warned = True
                     result["wall_warning_emitted"] = True
                     print(f"warning: worker elapsed {time.monotonic() - started_monotonic:.1f}s (threshold {args.timeout}s)", file=sys.stderr)
-                    stdout, stderr = proc.communicate()
+                    try:
+                        stdout, stderr = proc.communicate()
+                    except KeyboardInterrupt:
+                        os.killpg(proc.pid, signal.SIGINT)
+                        proc.communicate()
+                        raise
+                except KeyboardInterrupt:
+                    os.killpg(proc.pid, signal.SIGINT)
+                    proc.communicate()
+                    raise
                 result["exit_code"] = proc.returncode
                 if proc.returncode == 0:
                     result["status"] = "succeeded"

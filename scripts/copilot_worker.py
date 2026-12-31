@@ -15,6 +15,7 @@ import json
 import math
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -568,7 +569,16 @@ def _run(args: argparse.Namespace, result: dict[str, Any], evidence: Path, sandb
         except subprocess.TimeoutExpired:
             result["wall_warning_emitted"] = True
             print(f"warning: worker elapsed {time.monotonic() - started_monotonic:.1f}s (threshold {args.timeout}s)", file=sys.stderr)
-            stdout, stderr = proc.communicate()
+            try:
+                stdout, stderr = proc.communicate()
+            except KeyboardInterrupt:
+                os.killpg(proc.pid, signal.SIGINT)
+                proc.communicate()
+                raise
+        except KeyboardInterrupt:
+            os.killpg(proc.pid, signal.SIGINT)
+            proc.communicate()
+            raise
         result["elapsed_s"] = round(time.monotonic() - started_monotonic, 3)
         if result["elapsed_s"] >= args.timeout and not result.get("wall_warning_emitted"):
             result["wall_warning_emitted"] = True

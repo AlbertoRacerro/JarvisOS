@@ -608,12 +608,14 @@ def test_a_step_in_between_is_progress_and_the_loop_goes_on(
     assert result["status"] == "succeeded" and slept == [5.0, 5.0]
 
 
-def test_not_enough_timeout_left_for_the_wait_ends_as_throttled(
+def test_timeout_threshold_does_not_stop_rate_limit_retry(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, temp_pool: tuple[Path, Path], linked_worktree: Path,
         no_sandbox: list[tuple[str, Path, Path]]) -> None:
     result, slept, _ = _scripted_run(monkeypatch, tmp_path, linked_worktree,
-                                     [(1, "", "HTTP 429 Too Many Requests\n")], timeout=20)
-    assert (result["status"], result["reason"]) == ("throttled", "rate_limited_429") and slept == []
+                                     [(1, "", "HTTP 429 Too Many Requests\n"),
+                                      (1, "", "HTTP 429 Too Many Requests\n")], timeout=20)
+    assert (result["status"], result["reason"]) == ("throttled", "same_failure_repeating")
+    assert slept == [15.0]
 
 
 def test_execute_smoke_does_not_penalize_bridge_or_model_on_throttled(
