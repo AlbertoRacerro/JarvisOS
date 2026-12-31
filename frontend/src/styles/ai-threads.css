@@ -104,6 +104,21 @@
 }
 
 /* Simulated supervisor conversations (read-only viewer + maintainer feedback) */
+.jarvis-sim-history {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--color-border-default);
+}
+
+.jarvis-sim-history__heading {
+  margin: 0 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
 .jarvis-sim-badge {
   display: inline-flex;
   align-items: center;

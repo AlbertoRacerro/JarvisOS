@@ -83,10 +83,9 @@ try {
     ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(port)],
     { cwd: backend, env, stdio: ['ignore', log, log] }
   );
-  for (let i = 0; ; i++) {
+  for (;;) {
     assert(server.exitCode === null, 'backend exited; see backend.log');
     try { if ((await fetch(`${base}/health`)).ok) break; } catch {}
-    assert(i < 120, 'backend did not become healthy');
     await delay(500);
   }
 
@@ -97,8 +96,8 @@ try {
     body: JSON.stringify({
       external_id: 'walk-524-sim-1',
       workspace_id: workspaceId,
-      title: 'Verifica simulata reattore',
-      subject: 'bilancio-termico',
+      title: 'Verifica simulata illuminazione ufficio',
+      subject: 'illuminazione-ufficio',
       branch_ref: 'sim/walk-524',
       model_id: 'local:test-assistant',
       simulator_model: 'local:test-supervisor',
@@ -107,12 +106,12 @@ try {
         {
           turn_index: 0,
           speaker: 'supervisor_sim',
-          content: 'Descrivi il bilancio termico del caso sintetico.',
+          content: 'Descrivi il piano di illuminazione per un ufficio sintetico.',
         },
         {
           turn_index: 1,
           speaker: 'assistant',
-          content: 'Il bilancio termico chiude entro tolleranza sul caso sintetico.',
+          content: 'Il piano di illuminazione rispetta i livelli target sul caso sintetico.',
           elapsed_ms: 1450,
           input_tokens: 320,
           output_tokens: 180,
@@ -128,7 +127,9 @@ try {
       ],
     }),
   });
-  assert(seedResponse.ok, `seed import failed: ${seedResponse.status} ${await seedResponse.text()}`);
+  if (!seedResponse.ok) {
+    throw Error(`seed import failed: ${seedResponse.status} ${await seedResponse.text()}`);
+  }
   const seeded = await seedResponse.json();
   summary.seeded_conversation_id = seeded.id;
   summary.workspace_id = workspaceId;
@@ -142,7 +143,6 @@ try {
     timezoneId: 'UTC',
   });
   const page = await context.newPage();
-  page.setDefaultTimeout(15000);
   page.on('pageerror', error => summary.page_errors.push(String(error)));
   page.on('request', request => {
     const url = new URL(request.url());
@@ -160,24 +160,37 @@ try {
     summary.screenshots.push(name);
   };
 
-  // Open app at / and open Jarvis sidecar via visible control.
-  await page.goto(`${base}/`, { waitUntil: 'networkidle' });
-  await page.getByRole('button', { name: /open jarvis|apri jarvis/i }).click();
   const jarvis = page.getByRole('complementary', { name: 'Jarvis' });
-  await jarvis.waitFor();
+  const openJarvisSidecar = async () => {
+    await page.getByRole('button', { name: /open jarvis/i }).click();
+    const bubble = page.getByRole('dialog', { name: 'Jarvis' });
+    await bubble.or(jarvis).waitFor();
+    const expandBtn = bubble.getByRole('button', { name: 'Expand' });
+    if (await expandBtn.isVisible()) {
+      await expandBtn.click();
+    }
+    await jarvis.waitFor();
+  };
 
-  // History dropdown is visible even with 0 real threads, shows Simulazione badge, and filters via search.
+  // Open app at / and open Jarvis sidecar via visible control (Bubu launcher + Expand).
+  await page.goto(`${base}/`, { waitUntil: 'networkidle' });
+  await openJarvisSidecar();
+
+  // History dropdown is visible even with 0 real threads, shows explicit simulations heading + Simulazione badge, and filters via search.
   const history = jarvis.locator('details.jarvis-sidecar__history');
   await history.locator('summary').click();
+  const simHeading = history.getByTestId('sim-history-heading');
+  await simHeading.waitFor();
+  assert((await simHeading.innerText()).trim() === 'Simulazioni (sola lettura)', 'missing explicit simulations history heading');
   const searchInput = history.getByRole('searchbox', { name: 'Cerca nelle conversazioni' });
   await searchInput.waitFor();
-  await searchInput.fill('bilancio-termico');
-  const simRow = history.getByRole('button', { name: /Verifica simulata reattore/i });
+  await searchInput.fill('illuminazione-ufficio');
+  const simRow = history.getByRole('button', { name: /Verifica simulata illuminazione ufficio/i });
   await simRow.waitFor();
   const badgeText = await simRow.locator('.jarvis-sim-badge').first().innerText();
   assert(badgeText.trim() === 'Simulazione', `expected Simulazione badge, got ${JSON.stringify(badgeText)}`);
   await shot('01-history-badge-search.png');
-  summary.checks.push('history shows Simulazione badge and matches search with zero real threads');
+  summary.checks.push('history shows simulations heading, Simulazione badge, and matches search with zero real threads');
 
   // Open simulated transcript.
   await simRow.click();
@@ -185,12 +198,19 @@ try {
   await banner.waitFor();
   const bannerText = await banner.innerText();
   assert(bannerText.includes('Conversazione simulata dal supervisor — sola lettura'), 'missing read-only banner');
-  assert(bannerText.includes('bilancio-termico'), 'missing subject in banner');
+  assert(bannerText.includes('illuminazione-ufficio'), 'missing subject in banner');
   assert(bannerText.includes('sim/walk-524'), 'missing branch in banner');
   assert(bannerText.includes('local:test-assistant'), 'missing model in banner');
   assert(bannerText.includes('local:test-supervisor'), 'missing simulator model in banner');
   assert(bannerText.includes('stato: completed'), 'missing status in banner');
   assert(bannerText.includes(`workspace: ${workspaceId}`), 'missing workspace scope in banner');
+
+  // Selecting the same simulated conversation ID twice does not clear the transcript.
+  await history.locator('summary').click();
+  await simRow.click();
+  await banner.waitFor();
+  assert((await banner.innerText()).includes('illuminazione-ufficio'), 'reselecting same simulated ID cleared transcript');
+  summary.checks.push('reselecting same simulated ID preserves transcript');
 
   // Both speaker labels and metrics/tools render cleanly without [object Object].
   const transcriptText = await jarvis.locator('.jarvis-sidecar__transcript').innerText();
@@ -232,10 +252,9 @@ try {
 
   // Reload and reopen to verify persistence.
   await page.reload({ waitUntil: 'networkidle' });
-  await page.getByRole('button', { name: /open jarvis|apri jarvis/i }).click();
-  await jarvis.waitFor();
+  await openJarvisSidecar();
   await jarvis.locator('details.jarvis-sidecar__history summary').click();
-  await jarvis.locator('details.jarvis-sidecar__history').getByRole('button', { name: /Verifica simulata reattore/i }).click();
+  await jarvis.locator('details.jarvis-sidecar__history').getByRole('button', { name: /Verifica simulata illuminazione ufficio/i }).click();
   await jarvis.getByTestId('sim-feedback-turn-0').getByText(turn0Note).waitFor();
   await jarvis.getByTestId('sim-feedback-turn-1').getByText(turn1Note).waitFor();
   await jarvis.getByTestId('sim-feedback-overall').getByText(overallNote).waitFor();

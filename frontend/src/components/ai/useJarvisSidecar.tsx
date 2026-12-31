@@ -1404,13 +1404,7 @@ export function useJarvisSidecar(
   const bubuPending = inFlight !== null || detailRunning;
   const bubuHandlers = useRef({ submit: async (_prompt: string, _extras?: BubuExtras): Promise<unknown> => undefined, sleep: () => {}, askClaude: (_turnId: string) => {} });
   bubuHandlers.current = {
-    submit: (promptText, extras) => {
-      if (selectedSimulatedRef.current !== null) {
-        if (promptText.trim()) publishBubuFailedPrompt(promptText.trim());
-        return Promise.resolve(false);
-      }
-      return sendPrompt(promptText.trim(), extras ?? {});
-    },
+    submit: (promptText, extras) => sendPrompt(promptText.trim(), extras ?? {}),
     sleep: () => { publishBubuFailedPrompt(null); setError(null); selectThread(null); },
     // Bubu's "Ask Claude": the same reviewed Relay escalation as the panel's Escalate, started from a bubble turn.
     askClaude: turnId => {
@@ -1846,6 +1840,7 @@ export function useJarvisSidecar(
     const items = (simulatedDetail?.feedback ?? []).filter((entry) => entry.turn_index === turnIndex);
     const draft = feedbackDrafts[key] ?? "";
     const saving = feedbackSavingKey === key;
+    const anySaving = feedbackSavingKey !== null;
     return (
       <div className={`jarvis-sim-feedback${turnIndex === null ? " jarvis-sim-feedback--overall" : ""}`} data-testid={`sim-feedback-${key}`}>
         <span className="jarvis-sim-feedback__title">{heading}</span>
@@ -1876,7 +1871,7 @@ export function useJarvisSidecar(
             <button
               type="button"
               className="jarvis-sim-feedback__save"
-              disabled={!draft.trim() || saving}
+              disabled={!draft.trim() || anySaving}
               onClick={() => void submitSimulatedFeedback(turnIndex)}
             >
               {saving ? "Salvataggio…" : "Salva giudizio"}
@@ -1958,11 +1953,20 @@ export function useJarvisSidecar(
     {workspaceId && (totalConversationCount > 0 || simulatedHistoryError !== null) ? <details className="jarvis-sidecar__history"><summary title="Conversazioni"><span>{currentTitle || "Nuova conversazione"}</span><small>{totalConversationCount} conversazion{totalConversationCount === 1 ? "e" : "i"}</small></summary>
       {totalConversationCount > 6 || simulatedConversations.length > 0 ? <input type="search" aria-label="Cerca nelle conversazioni" placeholder="Cerca nelle conversazioni" value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} /> : null}
       {simulatedHistoryError ? <p className="jarvis-sidecar__error" role="alert" data-testid="sim-history-error">{simulatedHistoryError}</p> : null}
-      <ul>
-        {shownThreads.map((thread) => <li key={thread.id}><button type="button" aria-current={thread.id === selectedThreadId ? "true" : undefined} disabled={submitting} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); selectThread(thread.id); }}><span>{(thread.title || "Senza titolo").slice(0, 90)}</span><small>{relativeTime(thread.last_activity_at)}</small></button></li>)}
-        {shownSimulated.map((sim) => <li key={`sim-${sim.id}`}><button type="button" aria-current={sim.id === selectedSimulatedId ? "true" : undefined} disabled={submitting} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); selectSimulatedConversation(sim.id); }}><span>{sim.title || "Senza titolo"}<span className="jarvis-sim-badge">Simulazione</span>{!sim.workspace_id ? <span className="jarvis-sim-badge jarvis-sim-badge--global">Globale</span> : null}</span><small>{relativeTime(sim.updated_at)}</small></button></li>)}
-        {!shownThreads.length && !shownSimulated.length && !simulatedHistoryError ? <li className="jarvis-sidecar__hint">Nessuna conversazione trovata</li> : null}
-      </ul>
+      {shownThreads.length > 0 ? (
+        <ul>
+          {shownThreads.map((thread) => <li key={thread.id}><button type="button" aria-current={thread.id === selectedThreadId ? "true" : undefined} disabled={submitting} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); selectThread(thread.id); }}><span>{(thread.title || "Senza titolo").slice(0, 90)}</span><small>{relativeTime(thread.last_activity_at)}</small></button></li>)}
+        </ul>
+      ) : null}
+      {shownSimulated.length > 0 ? (
+        <section className="jarvis-sim-history" aria-label="Simulazioni (sola lettura)">
+          <h3 className="jarvis-sim-history__heading" data-testid="sim-history-heading">Simulazioni (sola lettura)</h3>
+          <ul>
+            {shownSimulated.map((sim) => <li key={`sim-${sim.id}`}><button type="button" aria-current={sim.id === selectedSimulatedId ? "true" : undefined} disabled={submitting} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); selectSimulatedConversation(sim.id); }}><span>{sim.title || "Senza titolo"}<span className="jarvis-sim-badge">Simulazione</span>{!sim.workspace_id ? <span className="jarvis-sim-badge jarvis-sim-badge--global">Globale</span> : null}</span><small>{relativeTime(sim.updated_at)}</small></button></li>)}
+          </ul>
+        </section>
+      ) : null}
+      {!shownThreads.length && !shownSimulated.length && !simulatedHistoryError ? <p className="jarvis-sidecar__hint">Nessuna conversazione trovata</p> : null}
     </details> : null}
 
     {!selectedSimulatedId ? <ResearchJobsControls workspaceId={workspaceId} threadId={selectedThreadId} initialQuestion={prompt} /> : null}
