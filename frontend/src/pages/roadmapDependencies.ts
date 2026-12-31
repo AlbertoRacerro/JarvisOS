@@ -135,14 +135,21 @@ export function availableLinkTargets(
   return targets.filter((target) => target.ref_type === refType && !linked.has(`${target.ref_type}:${target.ref_id}`));
 }
 
+export type RoadmapLinkTargetLoadState = "loading" | "loaded" | "error";
+
 /** Each link labelled by its target title; never fall back to the raw ref id. */
 export function linkRows(
   links: readonly RoadmapLinkRef[],
-  targets: readonly RoadmapLinkTarget[]
+  targets: readonly RoadmapLinkTarget[],
+  targetLoadState?: Partial<Record<string, RoadmapLinkTargetLoadState>>
 ): RoadmapLinkRow[] {
   const byRef = new Map(targets.map((target) => [`${target.ref_type}:${target.ref_id}`, target.label]));
-  return links.map((link) => ({
-    link,
-    label: byRef.get(`${link.ref_type}:${link.ref_id}`) ?? "not found in this workspace"
-  }));
+  return links.map((link) => {
+    const label = byRef.get(`${link.ref_type}:${link.ref_id}`);
+    if (label !== undefined) return { link, label };
+    const state = targetLoadState?.[link.ref_type];
+    if (state === "error") return { link, label: "unavailable (failed to load)" };
+    if (state === "loading") return { link, label: "loading…" };
+    return { link, label: "not found in this workspace" };
+  });
 }

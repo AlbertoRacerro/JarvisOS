@@ -39,7 +39,8 @@ import {
   linkTargetsFromCollections,
   ROADMAP_LINK_REF_TYPES,
   type RoadmapLinkRefType,
-  type RoadmapLinkTarget
+  type RoadmapLinkTarget,
+  type RoadmapLinkTargetLoadState
 } from "./roadmapDependencies";
 
 import "../styles/development-roadmap.css";
@@ -130,14 +131,6 @@ function errorMessage(exc: unknown, fallback: string): string {
   return exc instanceof Error ? exc.message : fallback;
 }
 
-async function loadOrEmpty<T>(load: () => Promise<T[]>): Promise<T[]> {
-  try {
-    return await load();
-  } catch {
-    return [];
-  }
-}
-
 function renderedStartMinute(allocation: CalendarAllocation, day: string, timeZone: string): number {
   // An event that began before this column is rendered from midnight. This
   // keeps overnight blocks visible instead of placing them at the previous
@@ -151,6 +144,10 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
   const activeWorkspace = useRef(workspaceId);
   activeWorkspace.current = workspaceId;
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const activeItem = useRef(selectedItemId);
+  activeItem.current = selectedItemId;
+  const dependenciesReqSeq = useRef(0);
+  const linksReqSeq = useRef(0);
   const [selectedAllocationId, setSelectedAllocationId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -179,17 +176,23 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
   const [eventEnd, setEventEnd] = useState("");
   const [eventTimezone, setEventTimezone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const [dependenciesByItemId, setDependenciesByItemId] = useState<Record<string, RoadmapDependency[]>>({});
+  const [dependenciesLoadedByItemId, setDependenciesLoadedByItemId] = useState<Record<string, boolean>>({});
+  const [dependenciesLoadErrorByItemId, setDependenciesLoadErrorByItemId] = useState<Record<string, string>>({});
   const [linksByItemId, setLinksByItemId] = useState<Record<string, RoadmapObjectLink[]>>({});
+  const [linksLoadedByItemId, setLinksLoadedByItemId] = useState<Record<string, boolean>>({});
+  const [linksLoadErrorByItemId, setLinksLoadErrorByItemId] = useState<Record<string, string>>({});
   const [linkTargets, setLinkTargets] = useState<RoadmapLinkTarget[]>([]);
+  const [linkTargetLoadState, setLinkTargetLoadState] = useState<Partial<Record<RoadmapLinkRefType, RoadmapLinkTargetLoadState>>>({});
+  const [linkTargetErrors, setLinkTargetErrors] = useState<Partial<Record<RoadmapLinkRefType, string>>>({});
   const [newDependencyItemId, setNewDependencyItemId] = useState("");
   const [dependencyAddError, setDependencyAddError] = useState<string | null>(null);
   const [dependencyRemoveErrors, setDependencyRemoveErrors] = useState<Record<string, string>>({});
-  const [dependenciesBusy, setDependenciesBusy] = useState(false);
+  const [dependenciesBusyItemId, setDependenciesBusyItemId] = useState<string | null>(null);
   const [newLinkRefType, setNewLinkRefType] = useState<RoadmapLinkRefType>("requirement");
   const [newLinkRefId, setNewLinkRefId] = useState("");
   const [linkAddError, setLinkAddError] = useState<string | null>(null);
   const [linkRemoveErrors, setLinkRemoveErrors] = useState<Record<string, string>>({});
-  const [linksBusy, setLinksBusy] = useState(false);
+  const [linksBusyItemId, setLinksBusyItemId] = useState<string | null>(null);
   const [editingAllocationId, setEditingAllocationId] = useState<string | null>(null);
   const [editEventTitle, setEditEventTitle] = useState("");
   const [editEventItemId, setEditEventItemId] = useState("");
@@ -221,9 +224,13 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
 
   useEffect(() => {
     setItems([]); setAllocations([]); setSelectedItemId(null); setSelectedAllocationId(null);
-    setDependenciesByItemId({}); setLinksByItemId({}); setLinkTargets([]);
-    setNewDependencyItemId(""); setDependencyAddError(null); setDependencyRemoveErrors({}); setDependenciesBusy(false);
-    setNewLinkRefId(""); setLinkAddError(null); setLinkRemoveErrors({}); setLinksBusy(false);
+    dependenciesReqSeq.current += 1;
+    linksReqSeq.current += 1;
+    setDependenciesByItemId({}); setDependenciesLoadedByItemId({}); setDependenciesLoadErrorByItemId({});
+    setLinksByItemId({}); setLinksLoadedByItemId({}); setLinksLoadErrorByItemId({});
+    setLinkTargets([]); setLinkTargetLoadState({}); setLinkTargetErrors({});
+    setNewDependencyItemId(""); setDependencyAddError(null); setDependencyRemoveErrors({}); setDependenciesBusyItemId(null);
+    setNewLinkRefId(""); setLinkAddError(null); setLinkRemoveErrors({}); setLinksBusyItemId(null);
     setEditingItemId(null); setEditingAllocationId(null); setShowCreate(false); setBusy(false); setNotice(null);
     setCalendarAnchorTouched(false); setEventItemId("");
     if (!workspaceId) {
@@ -245,40 +252,77 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
   }, [workspaceId]);
 
   useEffect(() => {
-    if (!workspaceId || !selectedItemId) return;
+    setNewDependencyItemId(""); setDependencyAddError(null); setDependencyRemoveErrors({});
+    setNewLinkRefId(""); setLinkAddError(null); setLinkRemoveErrors({});
+    if (mode !== "timeline" || !workspaceId || !selectedItemId) return;
     let alive = true;
     const selectedWorkspaceId = workspaceId;
     const itemId = selectedItemId;
-    setNewDependencyItemId(""); setDependencyAddError(null); setDependencyRemoveErrors({});
-    setNewLinkRefId(""); setLinkAddError(null); setLinkRemoveErrors({});
+    const depSeq = ++dependenciesReqSeq.current;
+    const linkSeq = ++linksReqSeq.current;
+    setDependenciesLoadErrorByItemId((previous) => {
+      if (!(itemId in previous)) return previous;
+      const next = { ...previous };
+      delete next[itemId];
+      return next;
+    });
+    setLinksLoadErrorByItemId((previous) => {
+      if (!(itemId in previous)) return previous;
+      const next = { ...previous };
+      delete next[itemId];
+      return next;
+    });
     Promise.allSettled([
       listRoadmapDependencies(selectedWorkspaceId, itemId),
       listRoadmapLinks(selectedWorkspaceId, itemId)
     ]).then(([dependenciesResult, linksResult]) => {
       if (!alive || activeWorkspace.current !== selectedWorkspaceId) return;
-      if (dependenciesResult.status === "fulfilled") {
-        setDependenciesByItemId((previous) => ({ ...previous, [itemId]: dependenciesResult.value }));
-      } else {
-        setDependencyAddError(errorMessage(dependenciesResult.reason, "Dependencies failed to load."));
+      if (depSeq === dependenciesReqSeq.current) {
+        if (dependenciesResult.status === "fulfilled") {
+          setDependenciesByItemId((previous) => ({ ...previous, [itemId]: dependenciesResult.value }));
+          setDependenciesLoadedByItemId((previous) => ({ ...previous, [itemId]: true }));
+        } else {
+          setDependenciesLoadErrorByItemId((previous) => ({
+            ...previous,
+            [itemId]: errorMessage(dependenciesResult.reason, "Dependencies failed to load.")
+          }));
+        }
       }
-      if (linksResult.status === "fulfilled") {
-        setLinksByItemId((previous) => ({ ...previous, [itemId]: linksResult.value }));
-      } else {
-        setLinkAddError(errorMessage(linksResult.reason, "Links failed to load."));
+      if (linkSeq === linksReqSeq.current) {
+        if (linksResult.status === "fulfilled") {
+          setLinksByItemId((previous) => ({ ...previous, [itemId]: linksResult.value }));
+          setLinksLoadedByItemId((previous) => ({ ...previous, [itemId]: true }));
+        } else {
+          setLinksLoadErrorByItemId((previous) => ({
+            ...previous,
+            [itemId]: errorMessage(linksResult.reason, "Links failed to load.")
+          }));
+        }
       }
     });
     return () => { alive = false; };
-  }, [workspaceId, selectedItemId]);
+  }, [mode, workspaceId, selectedItemId]);
 
   useEffect(() => {
     setLinkTargets([]);
-    if (!workspaceId) return;
+    setLinkTargetLoadState({});
+    setLinkTargetErrors({});
+    if (mode !== "timeline" || !workspaceId) return;
     let alive = true;
     const selectedWorkspaceId = workspaceId;
+    setLinkTargetLoadState({
+      requirement: "loading",
+      parameter: "loading",
+      model_spec: "loading",
+      simulation_run: "loading",
+      decision: "loading",
+      literature_entry: "loading"
+    });
     async function loadLiteratureEntries(): Promise<Array<LiteratureEntry & { source_title: string }>> {
       const entries: Array<LiteratureEntry & { source_title: string }> = [];
       let offset: number | null = 0;
       while (offset !== null) {
+        if (!alive || activeWorkspace.current !== selectedWorkspaceId) return [];
         const page = await listLiteratureSources(selectedWorkspaceId, offset);
         for (const source of page.items) {
           for (const entry of source.entries) entries.push({ ...entry, source_title: source.title });
@@ -287,26 +331,39 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
       }
       return entries;
     }
-    Promise.all([
-      loadOrEmpty(() => listRequirements(selectedWorkspaceId)),
-      loadOrEmpty(() => listParameters(selectedWorkspaceId)),
-      loadOrEmpty(() => listModelSpecs(selectedWorkspaceId)),
-      loadOrEmpty(() => listSimulationRuns(selectedWorkspaceId)),
-      loadOrEmpty(() => listDecisions(selectedWorkspaceId)),
-      loadOrEmpty(loadLiteratureEntries)
-    ]).then(([requirements, parameters, modelSpecs, simulationRuns, decisions, literatureEntries]) => {
+    Promise.allSettled([
+      listRequirements(selectedWorkspaceId),
+      listParameters(selectedWorkspaceId),
+      listModelSpecs(selectedWorkspaceId),
+      listSimulationRuns(selectedWorkspaceId),
+      listDecisions(selectedWorkspaceId),
+      loadLiteratureEntries()
+    ]).then(([requirementsResult, parametersResult, modelSpecsResult, simulationRunsResult, decisionsResult, literatureResult]) => {
       if (!alive || activeWorkspace.current !== selectedWorkspaceId) return;
+      const nextLoadState: Partial<Record<RoadmapLinkRefType, RoadmapLinkTargetLoadState>> = {};
+      const nextErrors: Partial<Record<RoadmapLinkRefType, string>> = {};
+      function unwrap<T>(refType: RoadmapLinkRefType, result: PromiseSettledResult<T[]>, fallback: string): T[] {
+        if (result.status === "fulfilled") {
+          nextLoadState[refType] = "loaded";
+          return result.value;
+        }
+        nextLoadState[refType] = "error";
+        nextErrors[refType] = errorMessage(result.reason, fallback);
+        return [];
+      }
       setLinkTargets(linkTargetsFromCollections({
-        requirements,
-        parameters,
-        modelSpecs,
-        simulationRuns,
-        decisions,
-        literatureEntries
+        requirements: unwrap("requirement", requirementsResult, "Requirements failed to load."),
+        parameters: unwrap("parameter", parametersResult, "Parameters failed to load."),
+        modelSpecs: unwrap("model_spec", modelSpecsResult, "Model specs failed to load."),
+        simulationRuns: unwrap("simulation_run", simulationRunsResult, "Simulation runs failed to load."),
+        decisions: unwrap("decision", decisionsResult, "Decisions failed to load."),
+        literatureEntries: unwrap("literature_entry", literatureResult, "Literature entries failed to load.")
       }));
+      setLinkTargetLoadState(nextLoadState);
+      setLinkTargetErrors(nextErrors);
     });
     return () => { alive = false; };
-  }, [workspaceId]);
+  }, [mode, workspaceId]);
 
   useEffect(() => {
     if (!workspaceId) return;
@@ -373,39 +430,59 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
 
   const selectedRoadmapItem = items.find((item) => item.id === selectedItemId) ?? null;
   const selectedDependencies = selectedRoadmapItem ? dependenciesByItemId[selectedRoadmapItem.id] ?? [] : [];
+  const selectedDependenciesLoaded = selectedRoadmapItem ? Boolean(dependenciesLoadedByItemId[selectedRoadmapItem.id]) : false;
+  const selectedDependenciesLoadError = selectedRoadmapItem ? dependenciesLoadErrorByItemId[selectedRoadmapItem.id] ?? null : null;
+  const selectedDependenciesBusy = selectedRoadmapItem ? dependenciesBusyItemId === selectedRoadmapItem.id : false;
   const selectedDependencyRows = dependencyRows(items, selectedDependencies);
   const selectedWaitingLine = dependencyWaitingLine(selectedDependencyRows);
   const selectedAvailableDependencies = selectedRoadmapItem
     ? availableDependencies(items, selectedRoadmapItem.id, selectedDependencies)
     : [];
   const selectedLinks = selectedRoadmapItem ? linksByItemId[selectedRoadmapItem.id] ?? [] : [];
-  const selectedLinkRows = linkRows(selectedLinks, linkTargets);
+  const selectedLinksLoaded = selectedRoadmapItem ? Boolean(linksLoadedByItemId[selectedRoadmapItem.id]) : false;
+  const selectedLinksLoadError = selectedRoadmapItem ? linksLoadErrorByItemId[selectedRoadmapItem.id] ?? null : null;
+  const selectedLinksBusy = selectedRoadmapItem ? linksBusyItemId === selectedRoadmapItem.id : false;
+  const selectedLinkRows = linkRows(selectedLinks, linkTargets, linkTargetLoadState);
+  const selectedLinkTargetError = linkTargetErrors[newLinkRefType] ?? null;
   const selectedAvailableLinkTargets = availableLinkTargets(linkTargets, selectedLinks, newLinkRefType);
 
   async function addDependencyForItem(item: RoadmapItem) {
-    if (!workspaceId || !newDependencyItemId || dependenciesBusy) return;
+    if (!workspaceId || !newDependencyItemId || dependenciesBusyItemId === item.id) return;
     const originWorkspace = workspaceId;
     const dependsOnItemId = newDependencyItemId;
-    setDependenciesBusy(true);
+    const seq = ++dependenciesReqSeq.current;
+    setDependenciesBusyItemId(item.id);
     setDependencyAddError(null);
     try {
       await addRoadmapDependency(originWorkspace, item.id, dependsOnItemId);
       const nextDependencies = await listRoadmapDependencies(originWorkspace, item.id);
       if (activeWorkspace.current !== originWorkspace) return;
-      setDependenciesByItemId((previous) => ({ ...previous, [item.id]: nextDependencies }));
-      setNewDependencyItemId("");
+      if (seq === dependenciesReqSeq.current || activeItem.current !== item.id) {
+        setDependenciesByItemId((previous) => ({ ...previous, [item.id]: nextDependencies }));
+        setDependenciesLoadedByItemId((previous) => ({ ...previous, [item.id]: true }));
+        setDependenciesLoadErrorByItemId((previous) => {
+          if (!(item.id in previous)) return previous;
+          const next = { ...previous };
+          delete next[item.id];
+          return next;
+        });
+      }
+      if (activeItem.current === item.id) setNewDependencyItemId("");
     } catch (exc) {
-      if (activeWorkspace.current !== originWorkspace) return;
+      if (activeWorkspace.current !== originWorkspace || activeItem.current !== item.id) return;
       setDependencyAddError(errorMessage(exc, "Roadmap dependency failed to save."));
     } finally {
-      if (activeWorkspace.current === originWorkspace) setDependenciesBusy(false);
+      if (activeWorkspace.current === originWorkspace) {
+        setDependenciesBusyItemId((current) => (current === item.id ? null : current));
+      }
     }
   }
 
   async function removeDependencyForItem(item: RoadmapItem, dependsOnItemId: string) {
-    if (!workspaceId || dependenciesBusy) return;
+    if (!workspaceId || dependenciesBusyItemId === item.id) return;
     const originWorkspace = workspaceId;
-    setDependenciesBusy(true);
+    const seq = ++dependenciesReqSeq.current;
+    setDependenciesBusyItemId(item.id);
     setDependencyRemoveErrors((previous) => {
       const next = { ...previous };
       delete next[dependsOnItemId];
@@ -415,43 +492,67 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
       await removeRoadmapDependency(originWorkspace, item.id, dependsOnItemId);
       const nextDependencies = await listRoadmapDependencies(originWorkspace, item.id);
       if (activeWorkspace.current !== originWorkspace) return;
-      setDependenciesByItemId((previous) => ({ ...previous, [item.id]: nextDependencies }));
+      if (seq === dependenciesReqSeq.current || activeItem.current !== item.id) {
+        setDependenciesByItemId((previous) => ({ ...previous, [item.id]: nextDependencies }));
+        setDependenciesLoadedByItemId((previous) => ({ ...previous, [item.id]: true }));
+        setDependenciesLoadErrorByItemId((previous) => {
+          if (!(item.id in previous)) return previous;
+          const next = { ...previous };
+          delete next[item.id];
+          return next;
+        });
+      }
     } catch (exc) {
-      if (activeWorkspace.current !== originWorkspace) return;
+      if (activeWorkspace.current !== originWorkspace || activeItem.current !== item.id) return;
       setDependencyRemoveErrors((previous) => ({
         ...previous,
         [dependsOnItemId]: errorMessage(exc, "Roadmap dependency failed to remove.")
       }));
     } finally {
-      if (activeWorkspace.current === originWorkspace) setDependenciesBusy(false);
+      if (activeWorkspace.current === originWorkspace) {
+        setDependenciesBusyItemId((current) => (current === item.id ? null : current));
+      }
     }
   }
 
   async function addLinkForItem(item: RoadmapItem) {
-    if (!workspaceId || !newLinkRefId || linksBusy) return;
+    if (!workspaceId || !newLinkRefId || linksBusyItemId === item.id) return;
     const originWorkspace = workspaceId;
     const refType = newLinkRefType;
     const refId = newLinkRefId;
-    setLinksBusy(true);
+    const seq = ++linksReqSeq.current;
+    setLinksBusyItemId(item.id);
     setLinkAddError(null);
     try {
       await addRoadmapLink(originWorkspace, item.id, refType, refId);
       const nextLinks = await listRoadmapLinks(originWorkspace, item.id);
       if (activeWorkspace.current !== originWorkspace) return;
-      setLinksByItemId((previous) => ({ ...previous, [item.id]: nextLinks }));
-      setNewLinkRefId("");
+      if (seq === linksReqSeq.current || activeItem.current !== item.id) {
+        setLinksByItemId((previous) => ({ ...previous, [item.id]: nextLinks }));
+        setLinksLoadedByItemId((previous) => ({ ...previous, [item.id]: true }));
+        setLinksLoadErrorByItemId((previous) => {
+          if (!(item.id in previous)) return previous;
+          const next = { ...previous };
+          delete next[item.id];
+          return next;
+        });
+      }
+      if (activeItem.current === item.id) setNewLinkRefId("");
     } catch (exc) {
-      if (activeWorkspace.current !== originWorkspace) return;
+      if (activeWorkspace.current !== originWorkspace || activeItem.current !== item.id) return;
       setLinkAddError(errorMessage(exc, "Roadmap link failed to save."));
     } finally {
-      if (activeWorkspace.current === originWorkspace) setLinksBusy(false);
+      if (activeWorkspace.current === originWorkspace) {
+        setLinksBusyItemId((current) => (current === item.id ? null : current));
+      }
     }
   }
 
   async function removeLinkForItem(item: RoadmapItem, linkId: string) {
-    if (!workspaceId || linksBusy) return;
+    if (!workspaceId || linksBusyItemId === item.id) return;
     const originWorkspace = workspaceId;
-    setLinksBusy(true);
+    const seq = ++linksReqSeq.current;
+    setLinksBusyItemId(item.id);
     setLinkRemoveErrors((previous) => {
       const next = { ...previous };
       delete next[linkId];
@@ -461,15 +562,26 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
       await removeRoadmapLink(originWorkspace, item.id, linkId);
       const nextLinks = await listRoadmapLinks(originWorkspace, item.id);
       if (activeWorkspace.current !== originWorkspace) return;
-      setLinksByItemId((previous) => ({ ...previous, [item.id]: nextLinks }));
+      if (seq === linksReqSeq.current || activeItem.current !== item.id) {
+        setLinksByItemId((previous) => ({ ...previous, [item.id]: nextLinks }));
+        setLinksLoadedByItemId((previous) => ({ ...previous, [item.id]: true }));
+        setLinksLoadErrorByItemId((previous) => {
+          if (!(item.id in previous)) return previous;
+          const next = { ...previous };
+          delete next[item.id];
+          return next;
+        });
+      }
     } catch (exc) {
-      if (activeWorkspace.current !== originWorkspace) return;
+      if (activeWorkspace.current !== originWorkspace || activeItem.current !== item.id) return;
       setLinkRemoveErrors((previous) => ({
         ...previous,
         [linkId]: errorMessage(exc, "Roadmap link failed to remove.")
       }));
     } finally {
-      if (activeWorkspace.current === originWorkspace) setLinksBusy(false);
+      if (activeWorkspace.current === originWorkspace) {
+        setLinksBusyItemId((current) => (current === item.id ? null : current));
+      }
     }
   }
 
@@ -657,32 +769,35 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
               <section className="roadmap-dependency-section" aria-label="Dependencies" data-testid="roadmap-dependencies">
                 <h4>Dependencies</h4>
                 {selectedWaitingLine ? <p>{selectedWaitingLine}</p> : null}
+                {selectedDependenciesLoadError ? <p role="alert" className="roadmap-section-error">{selectedDependenciesLoadError}</p> : null}
                 <ul className="roadmap-dependency-list">
                   {selectedDependencyRows.length ? selectedDependencyRows.map((row) => <li key={row.dependency.depends_on_item_id}>
                     <button type="button" onClick={() => { setSelectedItemId(row.dependency.depends_on_item_id); setEditingItemId(null); }}>{row.title}{row.item ? ` · ${row.item.status}` : ""}</button>
-                    <button type="button" disabled={dependenciesBusy} aria-label={`Remove dependency ${row.title}`} onClick={() => void removeDependencyForItem(item, row.dependency.depends_on_item_id)}>Remove dependency</button>
+                    <button type="button" disabled={selectedDependenciesBusy} aria-label={`Remove dependency ${row.title}`} onClick={() => void removeDependencyForItem(item, row.dependency.depends_on_item_id)}>Remove dependency</button>
                     {dependencyRemoveErrors[row.dependency.depends_on_item_id] ? <span role="alert" className="roadmap-section-error">{dependencyRemoveErrors[row.dependency.depends_on_item_id]}</span> : null}
-                  </li>) : <li>empty</li>}
+                  </li>) : selectedDependenciesLoaded ? <li>empty</li> : selectedDependenciesLoadError ? null : <li>loading…</li>}
                 </ul>
                 <form onSubmit={(event) => { event.preventDefault(); void addDependencyForItem(item); }}>
-                  <label>Depends on <select value={newDependencyItemId} disabled={dependenciesBusy} onChange={(event) => { setNewDependencyItemId(event.target.value); setDependencyAddError(null); }}><option value="">Select work item</option>{selectedAvailableDependencies.map((availableItem) => <option key={availableItem.id} value={availableItem.id}>{availableItem.title}</option>)}</select></label>
-                  <button type="submit" disabled={dependenciesBusy || !newDependencyItemId}>Add dependency</button>
+                  <label>Depends on <select value={newDependencyItemId} disabled={selectedDependenciesBusy} onChange={(event) => { setNewDependencyItemId(event.target.value); setDependencyAddError(null); }}><option value="">Select work item</option>{selectedAvailableDependencies.map((availableItem) => <option key={availableItem.id} value={availableItem.id}>{availableItem.title}</option>)}</select></label>
+                  <button type="submit" disabled={selectedDependenciesBusy || !newDependencyItemId}>Add dependency</button>
                   {dependencyAddError ? <p role="alert" className="roadmap-section-error">{dependencyAddError}</p> : null}
                 </form>
               </section>
               <section className="roadmap-dependency-section" aria-label="Links" data-testid="roadmap-links">
                 <h4>Links</h4>
+                {selectedLinksLoadError ? <p role="alert" className="roadmap-section-error">{selectedLinksLoadError}</p> : null}
                 <ul className="roadmap-link-list">
                   {selectedLinkRows.length ? selectedLinkRows.map((row) => <li key={row.link.id}>
                     <span>{row.link.ref_type} · {row.label}</span>
-                    <button type="button" disabled={linksBusy} aria-label={`Remove link ${row.label}`} onClick={() => void removeLinkForItem(item, row.link.id)}>Remove link</button>
+                    <button type="button" disabled={selectedLinksBusy} aria-label={`Remove link ${row.label}`} onClick={() => void removeLinkForItem(item, row.link.id)}>Remove link</button>
                     {linkRemoveErrors[row.link.id] ? <span role="alert" className="roadmap-section-error">{linkRemoveErrors[row.link.id]}</span> : null}
-                  </li>) : <li>empty</li>}
+                  </li>) : selectedLinksLoaded ? <li>empty</li> : selectedLinksLoadError ? null : <li>loading…</li>}
                 </ul>
                 <form onSubmit={(event) => { event.preventDefault(); void addLinkForItem(item); }}>
-                  <label>Link type <select value={newLinkRefType} disabled={linksBusy} onChange={(event) => { setNewLinkRefType(event.target.value as RoadmapLinkRefType); setNewLinkRefId(""); setLinkAddError(null); }}>{ROADMAP_LINK_REF_TYPES.map((refType) => <option key={refType} value={refType}>{refType}</option>)}</select></label>
-                  <label>Link target <select value={newLinkRefId} disabled={linksBusy} onChange={(event) => { setNewLinkRefId(event.target.value); setLinkAddError(null); }}><option value="">Select target</option>{selectedAvailableLinkTargets.map((target) => <option key={target.ref_id} value={target.ref_id}>{target.label}</option>)}</select></label>
-                  <button type="submit" disabled={linksBusy || !newLinkRefId}>Add link</button>
+                  <label>Link type <select value={newLinkRefType} disabled={selectedLinksBusy} onChange={(event) => { setNewLinkRefType(event.target.value as RoadmapLinkRefType); setNewLinkRefId(""); setLinkAddError(null); }}>{ROADMAP_LINK_REF_TYPES.map((refType) => <option key={refType} value={refType}>{refType}</option>)}</select></label>
+                  <label>Link target <select value={newLinkRefId} disabled={selectedLinksBusy || linkTargetLoadState[newLinkRefType] === "loading" || Boolean(selectedLinkTargetError)} onChange={(event) => { setNewLinkRefId(event.target.value); setLinkAddError(null); }}><option value="">Select target</option>{selectedAvailableLinkTargets.map((target) => <option key={target.ref_id} value={target.ref_id}>{target.label}</option>)}</select></label>
+                  <button type="submit" disabled={selectedLinksBusy || !newLinkRefId}>Add link</button>
+                  {selectedLinkTargetError ? <p role="alert" className="roadmap-section-error">Could not load {newLinkRefType} targets: {selectedLinkTargetError}</p> : null}
                   {linkAddError ? <p role="alert" className="roadmap-section-error">{linkAddError}</p> : null}
                 </form>
               </section>

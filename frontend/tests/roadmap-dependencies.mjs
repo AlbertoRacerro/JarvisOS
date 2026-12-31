@@ -84,6 +84,11 @@ const linked = [{ id: "link-1", ref_type: "requirement", ref_id: "req-1" }];
 equal(linkRows(linked, targets).map((row) => row.label), ["Must hold pressure"], "link rows must use target titles");
 const missingLinks = linkRows([{ id: "link-2", ref_type: "requirement", ref_id: "missing-ref" }], targets);
 check(!missingLinks[0].label.includes("missing-ref"), "a missing link target must not show its raw ref id");
+equal(missingLinks[0].label, "not found in this workspace", "loaded missing link target must say not found");
+const erroredLinks = linkRows([{ id: "link-3", ref_type: "requirement", ref_id: "missing-ref" }], [], { requirement: "error" });
+equal(erroredLinks[0].label, "unavailable (failed to load)", "failed link target collection must not say not found");
+const loadingLinks = linkRows([{ id: "link-4", ref_type: "requirement", ref_id: "missing-ref" }], [], { requirement: "loading" });
+equal(loadingLinks[0].label, "loading…", "loading link target collection must not say not found");
 equal(availableLinkTargets(targets, linked, "requirement"), [], "an already linked target must leave the add list");
 equal(availableLinkTargets(targets, linked, "decision").map((target) => target.ref_id), ["dec-1"], "other link types must stay addable");
 check(!logic.includes(".slice("), "roadmap dependency helpers must not slice lists");
@@ -140,6 +145,12 @@ for (const token of [
   check(page.includes(token), `Development Roadmap must expose ${token}`);
 }
 check(page.split("<li>empty</li>").length - 1 === 2, "both empty lists must render the word empty in the list");
+check(!page.includes("loadOrEmpty"), "link target loaders must not swallow errors with loadOrEmpty");
+check(page.includes("if (mode !== \"timeline\" || !workspaceId) return;"), "calendar mode must not load full link-target libraries");
+check(page.includes("activeItem.current"), "async dependency and link handlers must guard against selection races");
+check(page.includes("dependenciesLoadErrorByItemId"), "dependency load failures must be separated from add errors");
+check(page.includes("linksLoadErrorByItemId"), "link load failures must be separated from add errors");
+check(page.includes("selectedLinkTargetError"), "link target load failures must be shown next to the target control");
 check(!page.includes("{row.link.ref_id}"), "link rows must not render the raw ref id");
 check(page.includes('role="alert"'), "backend refusals must be shown next to their control");
 
