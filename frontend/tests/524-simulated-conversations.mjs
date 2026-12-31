@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 const api = readFileSync(new URL("../src/api/simulatedConversations.ts", import.meta.url), "utf8");
 const sidecar = readFileSync(new URL("../src/components/ai/useJarvisSidecar.tsx", import.meta.url), "utf8");
 const css = readFileSync(new URL("../src/styles/ai-threads.css", import.meta.url), "utf8");
+const sidecarCss = readFileSync(new URL("../src/components/ai/JarvisSidecar.css", import.meta.url), "utf8");
 
 // API module points at the isolated simulated-conversations endpoints and passes workspace_id query params.
 assert.match(api, /\/ai\/simulated-conversations/);
@@ -62,6 +63,26 @@ assert.match(sidecar, /\{!selectedSimulatedId \? <ResearchJobsControls/);
 assert.match(sidecar, /\{!selectedSimulatedId \? <>\{pinnedContent\}<\/> : null\}/);
 assert.match(sidecar, /\{!selectedSimulatedId && basisDiscussionBlocked/);
 assert.match(sidecar, /if \(selectedSimulatedRef\.current !== null\) return;/);
+assert.match(sidecar, /if \(selectedSimulatedRef\.current !== null\) \{\s*if \(fromBubble && text\) publishBubuFailedPrompt\(text\);\s*return false;/);
+assert.match(sidecar, /ready: Boolean\(workspaceId\) && !selectedSimulatedId/);
+assert.match(sidecar, /pending: bubuPending, error: selectedSimulatedId \? null : error/);
+assert.match(sidecar, /const bubuPending = !selectedSimulatedId &&/);
+
+// Live requests can settle after navigation. Their error stays out of the simulated viewer,
+// and restoring a failed message cannot overwrite a newer live draft while the composer is hidden.
+assert.match(sidecar, /const \[simulatedError, setSimulatedError\] = useState<string \| null>\(null\)/);
+assert.match(sidecar, /const typed = \(promptRef\.current\?\.value \?\? liveDraftRef\.current\)\.trim\(\)/);
+assert.match(sidecar, /\{selectedSimulatedId && simulatedError \? <p/);
+assert.match(sidecar, /\{!selectedSimulatedId && error && !relaySource/);
+assert.match(sidecar, /setSimulatedError\("Non riesco a salvare il giudizio del manutentore\."\)/);
+assert.match(sidecar, /simulatedFeedbackOwner\.current \+= 1;[\s\S]*?setFeedbackSavingKey\(null\)/);
+assert.match(sidecar, /shownSimulated\.map\(\(sim\) =>[\s\S]*?onClick=\{\(event\) =>[\s\S]*?selectSimulatedConversation\(sim\.id\)/);
+
+// History titles remain complete and wrap at the panel width.
+assert.doesNotMatch(sidecar, /\(thread\.title \|\| "Senza titolo"\)\.slice\(0, 90\)/);
+assert.match(sidecar, /<span>\{thread\.title \|\| "Senza titolo"\}<\/span>/);
+assert.match(sidecarCss, /\.jarvis-sidecar__history button span \{[^}]*overflow-wrap: anywhere/);
+assert.doesNotMatch(sidecarCss, /\.jarvis-sidecar__history button span \{[^}]*text-overflow: ellipsis/);
 
 // Styles define history section heading, badge, global badge, banner, metrics, and feedback rules.
 assert.match(css, /\.jarvis-sim-history__heading/);

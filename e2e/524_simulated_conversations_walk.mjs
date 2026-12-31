@@ -31,6 +31,7 @@ const summary = {
   screenshots: [],
   requests: [],
   bad_responses: [],
+  expected_failures: [],
   page_errors: [],
 };
 const assert = (condition, message) => { if (!condition) throw Error(message); };
@@ -143,6 +144,7 @@ try {
     timezoneId: 'UTC',
   });
   const page = await context.newPage();
+  const expectedFailureUrls = new Set();
   page.on('pageerror', error => summary.page_errors.push(String(error)));
   page.on('request', request => {
     const url = new URL(request.url());
@@ -150,7 +152,9 @@ try {
   });
   page.on('response', response => {
     if (response.status() >= 500) {
-      summary.bad_responses.push(`${response.status()} ${response.url()}`);
+      const line = `${response.status()} ${response.url()}`;
+      if (expectedFailureUrls.has(response.url())) summary.expected_failures.push(line);
+      else summary.bad_responses.push(line);
     }
   });
   await context.route('**/*', route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -229,8 +233,16 @@ try {
 
   // Live composer and mutation controls are absent while viewing simulated conversation.
   assert(await jarvis.locator('form.jarvis-sidecar__composer').count() === 0, 'live composer still visible');
+  assert(await jarvis.getByTestId('jarvis-research-controls').count() === 0, 'research mutations still visible');
+  await jarvis.getByRole('button', { name: 'Riduci a fumetto' }).click();
+  const bubble = page.getByRole('dialog', { name: 'Jarvis' });
+  await bubble.waitFor();
+  assert(await bubble.getByRole('textbox', { name: 'Message to Jarvis' }).isDisabled(), 'Bubu shortcut still accepts live text');
+  assert(await bubble.getByRole('button', { name: 'Send' }).isDisabled(), 'Bubu shortcut can submit while viewing simulation');
+  await bubble.getByRole('button', { name: 'Expand' }).click();
+  await jarvis.waitFor();
   await shot('02-transcript-readonly.png');
-  summary.checks.push('read-only banner, both speaker labels, metrics, object-safe tools, composer absent');
+  summary.checks.push('read-only banner, both speaker labels, metrics, object-safe tools, composer and research controls absent, Bubu send disabled');
 
   // Save feedback on supervisor_sim turn (0), assistant turn (1), and overall.
   const turn0Note = 'Domanda chiara per la prova E2E.';
@@ -265,6 +277,94 @@ try {
   await shot('04-feedback-reloaded.png');
   summary.checks.push('feedback persists after page reload');
 
+  // A feedback failure after leaving the simulation must not appear in the live composer.
+  let releaseFeedback;
+  let feedbackArrived;
+  const feedbackRequest = new Promise(resolve => { feedbackArrived = resolve; });
+  const feedbackPath = url => url.pathname.endsWith(`/ai/simulated-conversations/${seeded.id}/feedback`);
+  const holdFeedback = async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    feedbackArrived();
+    await new Promise(resolve => { releaseFeedback = resolve; });
+    expectedFailureUrls.add(route.request().url());
+    await route.fulfill({ status: 503, contentType: 'application/json', body: '{"detail":"test late failure"}' });
+  };
+  await context.route(feedbackPath, holdFeedback);
+  const pendingNote = 'Giudizio in attesa durante la navigazione.';
+  const pendingBox = jarvis.getByTestId('sim-feedback-overall');
+  await pendingBox.locator('textarea').fill(pendingNote);
+  await pendingBox.getByRole('button', { name: 'Salva giudizio' }).click();
+  await feedbackRequest;
+  await jarvis.getByRole('button', { name: 'Nuova conversazione' }).click();
+  const feedbackResponse = page.waitForResponse(response => feedbackPath(new URL(response.url())) && response.status() === 503);
+  releaseFeedback();
+  await feedbackResponse;
+  assert(await jarvis.locator('form.jarvis-sidecar__composer').count() === 1, 'live composer did not return');
+  assert(await jarvis.getByText('Non riesco a salvare il giudizio del manutentore.').count() === 0, 'late feedback failure leaked into live chat');
+  assert(await jarvis.locator('#jarvis-prompt').inputValue() === '', 'feedback draft leaked into live composer');
+  await context.unroute(feedbackPath, holdFeedback);
+  await jarvis.locator('details.jarvis-sidecar__history summary').click();
+  await jarvis.locator('details.jarvis-sidecar__history').getByRole('button', { name: /Verifica simulata illuminazione ufficio/i }).click();
+  await jarvis.getByTestId('sim-feedback-overall').getByText(overallNote).waitFor();
+  assert(await jarvis.getByTestId('sim-feedback-overall').getByText(pendingNote).count() === 0, 'failed feedback appeared as saved');
+  summary.checks.push('pending feedback failure after navigation stays out of live chat and does not create feedback');
+
+  // Seed a real thread only after the zero-real-thread history check above.
+  const longTitle = 'Conversazione con titolo lungo che deve restare interamente visibile nello storico anche quando supera novanta caratteri';
+  const threadResponse = await fetch(`${base}/ai/threads`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspace_id: workspaceId, title: longTitle }),
+  });
+  assert(threadResponse.ok, `real thread seed failed: ${threadResponse.status}`);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await openJarvisSidecar();
+  const realHistory = jarvis.locator('details.jarvis-sidecar__history');
+  await realHistory.locator('summary').click();
+  const realRow = realHistory.getByRole('button', { name: longTitle });
+  await realRow.waitFor();
+  assert((await realRow.innerText()).includes(longTitle), 'history title was shortened');
+  assert((await realRow.locator('span').first().boundingBox()).height > 20, 'long history title did not wrap');
+  await shot('05-full-history-title.png');
+  await realRow.click();
+
+  // Delay a live submit failure, write a second draft, then select the simulation before the failure arrives.
+  // The pending live request may settle, but its message and error belong only to the live thread.
+  const responder = jarvis.getByRole('button', { name: 'Chi risponde' });
+  await responder.click();
+  await page.getByRole('menuitem', { name: /Risposte di prova, non AI/ }).click();
+  let releaseLive;
+  let liveArrived;
+  const liveRequest = new Promise(resolve => { liveArrived = resolve; });
+  const interactionPath = url => /\/ai\/threads\/[^/]+\/interactions$/.test(url.pathname);
+  const holdLive = async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    liveArrived();
+    await new Promise(resolve => { releaseLive = resolve; });
+    expectedFailureUrls.add(route.request().url());
+    await route.fulfill({ status: 503, contentType: 'application/json', body: '{"detail":"test late failure"}' });
+  };
+  await context.route(interactionPath, holdLive);
+  const failedPrompt = 'Prima domanda reale con errore tardivo.';
+  const preservedDraft = 'Seconda domanda reale ancora in bozza.';
+  await jarvis.locator('#jarvis-prompt').fill(failedPrompt);
+  await jarvis.locator('button.jarvis-send').click();
+  await liveRequest;
+  await jarvis.locator('#jarvis-prompt').fill(preservedDraft);
+  await realHistory.locator('summary').click();
+  await realHistory.getByRole('button', { name: /Verifica simulata illuminazione ufficio/i }).click();
+  const liveResponse = page.waitForResponse(response => interactionPath(new URL(response.url())) && response.status() === 503);
+  releaseLive();
+  await liveResponse;
+  await jarvis.getByTestId('sim-readonly-banner').waitFor();
+  assert(await jarvis.getByText('test late failure').count() === 0, 'live failure leaked into simulated transcript');
+  assert(await jarvis.locator('form.jarvis-sidecar__composer').count() === 0, 'live draft leaked into simulated viewer');
+  await context.unroute(interactionPath, holdLive);
+  await realHistory.locator('summary').click();
+  await realHistory.getByRole('button', { name: longTitle }).click();
+  assert(await jarvis.locator('#jarvis-prompt').inputValue() === preservedDraft, 'late failure overwrote newer live draft');
+  assert((await jarvis.innerText()).includes(failedPrompt), 'failed prompt was not retained for live retry');
+  summary.checks.push('long history title wraps; late live failure after selecting simulation preserves newer live draft and retry');
+
   // Verify workspace_id query parameter was sent on detail and feedback calls.
   const expectedQuery = `workspace_id=${encodeURIComponent(workspaceId)}`;
   assert(
@@ -277,8 +377,9 @@ try {
   );
   summary.checks.push('workspace_id query passed on detail and feedback requests');
 
-  // Ensure no live thread/interaction mutations occurred.
-  assert(!summary.requests.some(line => /^(POST|PUT|PATCH|DELETE) .*\/(threads|interactions)/.test(line)), 'live thread mutation occurred');
+  const browserLiveMutations = summary.requests.filter(line => /^(POST|PUT|PATCH|DELETE) \/ai\/threads(?:\/|\?)/.test(line));
+  assert(browserLiveMutations.length === 1 && /\/interactions\?/.test(browserLiveMutations[0]), `unexpected live thread mutations: ${browserLiveMutations.join('; ')}`);
+  assert(summary.expected_failures.length === 2, `expected both held failures: ${summary.expected_failures.join('; ')}`);
   assert(summary.bad_responses.length === 0, `5xx responses: ${summary.bad_responses.join('; ')}`);
   assert(summary.page_errors.length === 0, `page errors: ${summary.page_errors.join('; ')}`);
 } catch (error) {

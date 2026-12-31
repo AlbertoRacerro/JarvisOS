@@ -316,7 +316,7 @@
 .jarvis-sidecar__history > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; }
 .jarvis-sidecar__history > summary::before { content: "▸"; color: var(--color-text-muted); }
 .jarvis-sidecar__history[open] > summary::before { content: "▾"; }
-.jarvis-sidecar__history > summary span { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--color-text-primary); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.jarvis-sidecar__history > summary span { flex: 1 1 auto; min-width: 0; color: var(--color-text-primary); font-weight: 600; overflow-wrap: anywhere; }
 .jarvis-sidecar__history > summary small { flex: 0 0 auto; color: var(--color-text-muted); }
 .jarvis-sidecar__history input[type="search"] { width: 100%; margin-top: 6px; padding: 5px 8px; font: inherit; }
 .jarvis-sidecar__history ul { display: grid; gap: 1px; max-height: 30vh; margin: 6px 0 0; padding: 0; overflow: auto; list-style: none; }
@@ -334,7 +334,7 @@
   text-align: left;
   cursor: pointer;
 }
-.jarvis-sidecar__history button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jarvis-sidecar__history button span { min-width: 0; overflow-wrap: anywhere; }
 .jarvis-sidecar__history button small { flex: 0 0 auto; color: var(--color-text-muted); }
 .jarvis-sidecar__history button:hover,
 .jarvis-sidecar__history button[aria-current="true"] { background: var(--color-bg-subtle); }
