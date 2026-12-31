@@ -1,162 +1,147 @@
-# 523 — Capability origin, single active owner, and weekly alternative check
+# 523 — Capability origin, single active dispatch, and tier-0 alternative check
 
 Status: draft
 Depends on: none
-Per il maintainer: ogni capacita del sistema registra nel registro gia esistente da dove viene davvero, la versione, la licenza, il livello di maturita e l'unico proprietario attivo, senza mai bloccare il codice interno; la ricerca settimanale con modelli gratuiti propone alternative e separa i modelli dagli abbonamenti.
+Per il maintainer: ogni capacita del sistema mostra nel registro gia esistente da dove viene davvero, la versione, la licenza, il livello effettivo corretto dal codice e l'unica implementazione attiva, mentre solo le capacita interne cercano alternative ogni settimana senza mai lasciare che un modello attivi uno strumento.
 
 ## Goal
 
-Extend the existing `module.toml` + `scripts/gen_modules.py` + `docs/MODULES.md` capability map (with no second register) so every capability — including external CLIs — records its real implementation, version, licence, origin tier (`0` internal including local changes, `1` established third party, `2` production grade), single active owner, candidates, and outcome evidence. `scripts/gen_modules.py` verifies declarations against the code, flags mismatches for correction, and never blocks tier `0`. A weekly, free-model alternative search runs on capability introduction and weekly thereafter via the existing supervisor loop, queueing evaluations on findings and surfacing the origin state inside Coding → Runtime.
+Extend the existing `module.toml` + `scripts/gen_modules.py` + `docs/MODULES.md` capability map (no second register) so every capability — including external CLIs — records its real implementation, version, licence, declared and code-derived effective tier (`0` internal including local changes/forks, `1` established third party, `2` production grade), and single active implementation in actual dispatch. Deterministic repository checks run separately from host-local installed versions and mutable search outcomes. Only tier `0` triggers introduction and weekly free-model alternative searches (with negative findings recorded and a deduplicated queue), reusing an existing weekly hook rather than adding a parallel scheduler. Models never activate tools.
 
 ## Why
 
-Without verified origin metadata inside the single capability map, internal workarounds, local forks, external CLIs, and mature third-party libraries look identical, and duplicate owners drift silently. Recording honest origin tiers, separating models from subscriptions, and running a cheap weekly alternative search ensures JarvisOS adopts higher-tier proven tools when evidence supports them while keeping internal code unblocked and avoiding a second registry.
+Without verified origin and dispatch facts inside the single capability map, internal workarounds, local forks, and mature external tools look identical and duplicate implementations drift silently. Keeping one active implementation per capability, separating deterministic checks from mutable host/search state, and focusing weekly alternative search only on tier `0` concentrates adoption effort where it pays off without blocking internal code or adding new scheduling infrastructure.
 
 ## Removes or replaces
 
-Nothing is removed or replaced, and no second capability register is created. This spec extends the existing `module.toml` schema, `scripts/gen_modules.py`, generated `docs/MODULES.md` (and `--json`), the existing supervisor periodic-check hook (`scripts/relay_continuity_roadmap.py`), and the existing Coding → Runtime surface (`frontend/src/pages/CodingWorkbench.tsx`). `docs/strategy/RADAR.md` remains the intake-card guide; findings feed the existing evaluation queue rather than creating a parallel registry.
+No capability register is added or replaced; the existing `module.toml` manifests, `scripts/gen_modules.py`, generated `docs/MODULES.md` (`--json`), and Coding → Runtime `sviluppo` view are extended. `docs/strategy/RADAR.md` remains the manual monthly intake guide. No parallel scheduler, daemon, or second registry is introduced.
 
 ## What you will see
 
-Apri Coding → Runtime → Sviluppo e vedi per ogni capacita l'origine reale (interna, terza parte o grado di produzione), la versione, la licenza e l'unico proprietario attivo.
-Vedi i candidati alternativi emersi dalla ricerca settimanale con modelli gratuiti, le prove di risultato e quali valutazioni sono in coda.
-Le capacita interne (anche con modifiche locali) risultano sempre utilizzabili e mai bloccate; i modelli restano separati dagli abbonamenti salvo esclusiva documentata e verificata con una chiamata reale.
+Apri Coding → Runtime → Sviluppo e vedi per ogni capacita l'origine reale, il livello effettivo corretto dal codice, la versione installata locale (separata dai controlli di repository), la licenza e l'unica implementazione attiva.
+Per le sole capacita interne di livello zero vedi lo stato della ricerca settimanale di alternative, inclusi gli esiti negativi registrati e la coda deduplicata dei confronti sullo stesso compito.
+Un secondo programma a riga di comando compare solo per un abbonamento ufficialmente non disponibile tramite il programma scelto, con documentazione del fornitore e una chiamata reale riuscita; nessun modello puo attivare uno strumento.
 
 ## Code facts checked at `3088895e8`
 
-- `scripts/gen_modules.py::find_manifests` discovers every `module.toml` across the repository.
-- `scripts/gen_modules.py::load_manifest` validates required fields, status, and the `[audit]` table on `backend/app/modules/*/module.toml`.
-- `scripts/gen_modules.py::build_map` builds the `CapabilityMap` of routes, AI tools, module files, test files, and E2E walks.
-- `scripts/gen_modules.py::_declaration_problems` enforces `[backend_only]` completeness and rejects stale declarations.
-- `scripts/gen_modules.py::_compute_audit` computes per-module audit metrics and the four-bucket classification (`built_badly`, `built_but_not_wired`, `missing`, `fine`).
-- `scripts/gen_modules.py::render` generates `docs/MODULES.md` and `scripts/gen_modules.py::map_json` emits the `--json` payload.
-- `scripts/gen_modules.py::main` handles `--check` and `--json` for CI drift detection.
-- `scripts/free_model_monitor.py::maybe_run_daily` and `scripts/free_model_monitor.py::check` implement the only existing scheduled discovery check in the repository (24-hour cadence for free model lists and leaderboard scores); there is no existing weekly open-source capability check.
-- `scripts/relay_continuity_roadmap.py::free_model_monitor` calls `maybe_run_daily` inside the mission owner loop without interrupting execution on failure.
-- `scripts/worker_routing.py::AGY_POOLS` maps subscription quota pools separately from individual model capabilities and efforts.
-- `frontend/src/pages/CodingWorkbench.tsx::runtimeView` and `frontend/src/pages/CodingWorkbench.tsx::RuntimeSurface` render the five Runtime views (`adesso`, `quote`, `supervisore`, `modello`, `sviluppo`), including `CapabilityProvenancePanel` under `sviluppo`.
-- `backend/app/modules/coding/runtime_routes.py::coding_capability_provenance` and `backend/app/modules/coding/runtime_routes.py::control_room` serve read-only Coding → Runtime projections.
+- `scripts/gen_modules.py::find_manifests` discovers every `module.toml` in the repository.
+- `scripts/gen_modules.py::load_manifest` validates required fields, status, and `[audit]` on `backend/app/modules/*/module.toml`.
+- `scripts/gen_modules.py::_dispatch_branches` inspects `backend/app/modules/agents/hermes/supervisor.py::dispatch_tool` to map AI capability IDs to reached implementation files.
+- `scripts/gen_modules.py::build_map`, `scripts/gen_modules.py::_declaration_problems`, `scripts/gen_modules.py::render`, `scripts/gen_modules.py::map_json`, and `scripts/gen_modules.py::main` build, validate, and emit `docs/MODULES.md` and `--json`.
+- `scripts/free_model_monitor.py::maybe_run_daily` (called by `scripts/relay_continuity_roadmap.py::command_serve`) runs a **daily (24 h)** free-model list and leaderboard-score monitor; it is **not** a weekly open-source capability alternative check.
+- `scripts/relay_observe.py::commitments_digest_lines` runs a 7-day cadence solely for commitment-register staleness (`last_stale_digest_at`), not capability alternative search.
+- `scripts/worker_routing.py::decide` and `scripts/worker_routing.py::launch_command` govern worker selection and CLI command construction.
+- `backend/app/modules/coding/runtime_routes.py::control_room` serves `GET /api/coding/control-room`, and `backend/app/modules/coding/runtime_routes.py::coding_capability_provenance` serves `GET /api/coding/capability-provenance`.
+- `frontend/src/pages/CodingWorkbench.tsx::runtimeView` and `frontend/src/pages/CodingWorkbench.tsx::RuntimeSurface` render the five Runtime views (`adesso`, `quote`, `supervisore`, `modello`, `sviluppo`); `CapabilityProvenancePanel` is rendered under `sviluppo` only inside the collapsed-by-default Development pipeline panel.
 
-Note on existing checks found during inspection:
-- No weekly open-source package/capability check exists yet in `scripts/` or `.github/workflows/`.
-- Outside-technology intake in `docs/strategy/RADAR.md` is a manual monthly review (first working day of each month), not an automated check.
-- `scripts/free_model_monitor.py` is the only automated periodic discovery monitor, running daily inside `scripts/relay_continuity_roadmap.py`.
+Unresolved dependency (blocks moving to `ready`):
+- No existing weekly open-source capability/alternative check exists in `scripts/` or `.github/workflows/` (`.github/workflows/ci.yml` and `.github/workflows/bluecad-real-tool-proof.yml` schedule CI and solver proofs only; `docs/strategy/RADAR.md` is a manual monthly review). Do **not** assume `scripts/free_model_monitor.py::maybe_run_daily` equals a weekly alternative check, and do **not** create a parallel scheduler. Before acceptance, the coordinator must designate which existing periodic owner/hook hosts the weekly tier-`0` search (or authorize adding a weekly branch to an existing non-consultant-owned owner).
 
 ## Capability map entries touched
 
-- `scripts/gen_modules.py` and `docs/MODULES.md`: extends the existing generated capability map and `--json` output with origin, licence, tier, active owner, candidates, and outcome evidence.
-- `GET /api/coding/control-room` (or a sibling read-only route on `backend/app/modules/coding/runtime_routes.py`): exposes the generated origin view to Coding → Runtime → Sviluppo (`ui`).
+- `scripts/gen_modules.py` and `docs/MODULES.md`: extend the generated capability map and `--json` payload with declared origin, code-derived effective tier, single active dispatch target, and references to separate local-version and search-outcome views.
+- `GET /api/coding/control-room` (or a sibling read-only route on `backend/app/modules/coding/runtime_routes.py`): exposes the read-only origin projection in Coding → Runtime → Sviluppo (`ui`).
 
 ## Scope
 
 In scope:
 
 1. **Origin metadata inside existing `module.toml` (no second register):**
-   - Extend each `module.toml` (starting with `backend/app/modules/*/module.toml` and covering external CLIs owned by those modules) with structured capability-origin entries recording:
-     - `implementation`: the real implementation actually invoked (module path, library/package name, or CLI binary name — never a wrapper alias).
-     - `version`: exact version (pinned/detected) or `"local"` for internal-only code; record local patch/fork provenance explicitly when upstream code is modified locally.
-     - `licence`: verified licence identifier (e.g. SPDX string) or `"unverified"` until checked against source/metadata; never fabricated.
-     - `tier`: integer origin tier:
-       - `0`: internal implementation, including any local changes, patches, or forks of external code.
-       - `1`: established third-party library or CLI tool.
-       - `2`: production-grade external engine, library, or tool.
-     - `active_owner`: single active owner for the capability slot (including CLIs).
-     - `candidates`: list of competing implementations/tools for the same slot, each with origin/tier, version, licence, and source link/reference.
-     - `outcome_evidence`: structured link/summary of measured evidence (tests, benchmarks, failure records) supporting the active owner or candidate comparison.
-     - `last_alternative_check`: timestamp/status of the last free-model alternative search.
-   - Keep `docs/MODULES.md` and `scripts/gen_modules.py --json` as the single generated view of this metadata. Do not introduce a separate `capabilities.toml`, `origin_register.json`, or parallel database table.
+   - Record per capability (including external CLIs):
+     - `implementation`: real target actually invoked (module path, library/package, or CLI binary — never a wrapper alias).
+     - `version`: pinned/declared version or `"local"` for internal-only code.
+     - `licence`: verified SPDX identifier or `"unverified"` until checked; never fabricated.
+     - `tier`: declared tier (`0` internal or locally modified/forked external code, `1` established third party, `2` production grade).
+     - `active_implementation`: single active implementation in actual dispatch.
+     - `candidates`: competing options for the same capability slot with source, tier, version, and licence.
+     - `outcome_evidence`: measured same-task comparison records or links (or `"pending"`).
 
-2. **Code verification and mismatch correction (never block tier 0):**
-   - `scripts/gen_modules.py` checks declared origin metadata against what the repository and offline environment actually contain:
-     - Verifies imports, local module references, and CLI invocations match the declared `implementation`.
-     - Cross-checks installed package metadata (version, declared licence) when available offline without network calls.
-     - Detects local changes/forks under a module that would reclassify a claimed tier `1`/`2` implementation as tier `0`.
-     - Reports mismatches clearly and fails `--check` only on invalid schema, duplicate active owners, or factual mismatches against code/metadata — **never** because a capability is tier `0`.
-   - Tier `0` capabilities (including local changes) remain runnable, mergeable, and unblocked in all checks.
+2. **Three separated evidence planes:**
+   - **Deterministic repository checks** (`scripts/gen_modules.py --check`, offline, CI-safe): schema validity, dispatch-path inspection, effective tier derivation from committed code, and single-active-implementation enforcement.
+   - **Local installed versions** (host-local, offline read): detected binary/package versions and installed licence metadata; surfaced as host state and never allowed to fail deterministic CI when absent or differing across machines.
+   - **Mutable search outcomes** (external, time-varying): timestamped free-model search results (positive **and** negative findings), deduplicated comparison queue, and reopen state; stored outside committed deterministic repo outputs so CI stays reproducible.
 
-3. **One active owner, selection rule, and reevaluation:**
-   - Enforce **exactly one active owner per capability slot**, including external CLIs and tool wrappers.
-   - When multiple candidates exist for a capability and comparative outcome evidence is pending or inconclusive, **choose the higher tier pending comparison**.
-   - Trigger reevaluation when:
-     - an active owner or candidate is updated (new version, upstream release, or local change), or
-     - better outcome evidence is recorded for a candidate.
+3. **Automatic effective-tier correction (never fail on downgrade):**
+   - `scripts/gen_modules.py` computes the **effective tier** from actual code/repository state (for example, local changes, forks, or internal implementations lower a claimed tier `1`/`2` to effective tier `0`).
+   - When the code yields a lower tier than declared, automatically report the corrected effective tier in `docs/MODULES.md` and `--json`. Do **not** fail `--check` on tier `0` or on a tier downgrade.
+   - Fail `--check` only on invalid schema, missing required fields, or more than one active implementation in actual dispatch.
 
-4. **Free-model alternative search on introduction and weekly:**
-   - Run an alternative search using free models only (no paid API calls):
-     - **On introduction:** whenever a capability entry is newly added or has no recorded alternative search.
-     - **Weekly:** on a 7-day cadence hooked into the existing mission owner loop pattern in `scripts/relay_continuity_roadmap.py` alongside `scripts/free_model_monitor.py::maybe_run_daily`.
-   - When the search identifies a credible alternative (higher tier, newer release, or candidate addressing a measured gap), enqueue an evaluation item in the existing queue (no new scheduler or standalone daemon).
-   - Graceful degradation: offline or unavailable free-model sources record a retryable status and never interrupt the supervisor loop.
+4. **One active implementation in actual dispatch, same-task comparison, and tool activation guard:**
+   - Enforce **exactly one active implementation in actual dispatch** per capability slot (checked against real dispatch paths such as `backend/app/modules/agents/hermes/supervisor.py::dispatch_tool` and CLI/worker launch paths, not only manifest prose).
+   - Compare incumbent and candidate on the **same task** (identical inputs and pass/outcome criterion).
+   - Queue pending comparisons (deduplicated) rather than dropping them or blocking tier `0`.
+   - Reopen a settled or negative comparison when either the active implementation or a candidate has a **version change** or an **outcome change**.
+   - **Never let a model activate a tool.** Models may discover candidates or draft evaluations; switching the active implementation requires deterministic policy or explicit maintainer authorization.
 
-5. **Strict separation of models and subscriptions:**
-   - Record **models** (model identifier, capabilities/effort, version, licence, tier) separately from **subscriptions** (provider account, billing pool, quota windows, access path — aligned with `scripts/worker_routing.py`).
-   - Do not treat a subscription pool as a model or vice versa.
-   - **Only exception:** a model may be marked bound/coupled to a specific subscription only when it is a **proven exclusive subscription**, supported by both:
-     1. official documentation stating exclusivity, and
-     2. an actual successful call demonstrating the model is served exclusively through that subscription.
-   - Any claimed exclusivity missing either piece of evidence is rejected by validation and kept separated.
+5. **Tier-0-only alternative search (no parallel scheduler):**
+   - Trigger free-model alternative search **only for effective tier `0` capabilities**:
+     - on introduction (no recorded search yet), and
+     - weekly thereafter via the existing periodic owner/hook resolved above (no parallel scheduler, no standalone daemon, no paid API calls).
+   - **Record negative findings** (timestamp, capability, query/scope, reason no viable candidate was found or accepted) so completed searches are auditable and not churned.
+   - **Deduplicate the evaluation queue** by capability slot, candidate identity, and version so repeated runs update or preserve the existing pending entry instead of appending duplicates.
+   - Source errors record a retryable status without interrupting the supervisor loop.
 
-6. **Visibility in Coding → Runtime:**
-   - Surface the generated origin summary (real implementation, version, licence, tier, active owner, candidates, outcome evidence, weekly search status, queued evaluations, and model/subscription separation status) in `frontend/src/pages/CodingWorkbench.tsx::RuntimeSurface` under the `sviluppo` view (read-only, reusing the existing Runtime panel pattern).
+6. **Second-CLI exception (no model-subscription binding rule):**
+   - Use one chosen CLI by default.
+   - A **second CLI** is permitted **only** to access a subscription that is **officially unavailable via the chosen CLI**, and **only** when both proofs are recorded:
+     1. official provider documentation stating the subscription is unavailable via the chosen CLI, and
+     2. a successful real call executed through the second CLI.
+   - Missing either proof rejects the second-CLI exception.
+   - Do **not** add a model-to-subscription binding rule.
+
+7. **Read-only visibility in Coding → Runtime → Sviluppo:**
+   - Show per-capability declared vs effective tier, real implementation, licence, single active dispatch target, local installed version plane, tier-`0` search status (including negative findings), deduplicated comparison queue, and second-CLI proof status without hiding behind the collapsed pipeline toggle.
 
 Out of scope (binding non-goals):
 
-- Creating a second capability register file or standalone database table.
-- Implementing the feature code, running external network searches, or calling live local/remote models during spec drafting.
-- Editing `docs/specs/STATUS.md` in this draft task.
-- Automatically downloading, installing, or switching active third-party packages/CLIs without normal review and user authorization (`docs/strategy/RADAR.md`).
-- Blocking tier `0` internal code or local modifications.
-- Including private project, customer, or personal names/paths anywhere in manifests, generated output, or Runtime responses.
+- Editing consultant-owned scripts.
+- Creating a second capability register, parallel scheduler, or standalone daemon.
+- Adding a model-to-subscription binding rule.
+- Automatic installation or model-triggered activation of any package or CLI.
+- Including private accounts, project names, customer names, personal paths, or credentials in public files (`module.toml`, docs, tests, UI, or search queries).
+- Blocking tier `0` capabilities or failing CI on tier downgrades.
 
 ## Files likely touched
 
+Exact weekly-hook target remains pending the unresolved dependency above; consultant-owned scripts are excluded.
+
 - `scripts/gen_modules.py`
-- `backend/app/modules/*/module.toml` (and any non-backend `module.toml` declaring CLI/runtime capabilities)
+- `backend/app/modules/*/module.toml` (and existing non-backend `module.toml` files declaring CLI/runtime capabilities)
 - `docs/MODULES.md` (regenerated by `scripts/gen_modules.py`, never hand-edited)
-- `scripts/free_model_monitor.py` or a sibling weekly alternative-search helper invoked by `scripts/relay_continuity_roadmap.py`
-- `scripts/worker_routing.py` (only if reading/validating separated model vs subscription metadata)
 - `backend/app/modules/coding/runtime_routes.py`
 - `frontend/src/pages/CodingWorkbench.tsx` and a read-only origin panel component under `frontend/src/components/`
-- `backend/tests/test_gen_modules.py` and `backend/tests/test_gen_modules_capability_map.py` (plus new focused offline tests for weekly search and Runtime projection)
+- `backend/tests/test_gen_modules.py` and `backend/tests/test_gen_modules_capability_map.py` (plus focused offline tests for queue dedupe, second-CLI exception, and Runtime projection)
 
 ## Design constraints
 
-- **Single source of truth (no second register):** `module.toml` is the only authored manifest; `docs/MODULES.md` and `scripts/gen_modules.py --json` are generated outputs.
-- **No caps (`AGENTS.md`):** do not truncate candidate lists, evidence entries, or mismatch reports.
-- **Never block tier 0:** tier `0` (internal code, including local changes) is always a valid, non-blocking origin state.
-- **Offline deterministic verification:** `scripts/gen_modules.py --check` and all tests run strictly offline without network calls, live data roots, or local models.
-- **Free models only for alternative search:** respect safe defaults (no paid AI egress, zero budget).
-- **Model vs subscription invariant:** coupling requires both official documentation link/excerpt and recorded actual-call proof.
-- **Public repository hygiene:** generic public descriptions only; pass `scripts/check_ip_denylist.py`.
-- **Risk: Medium** (tooling, manifests, generated docs, supervisor periodic hook, read-only Runtime UI; no runtime execution or migration risk unless persisted queue state changes).
+- **Risk: High (supervisor/egress).** Touches supervisor scheduling/hook boundaries, outbound free-model search egress, and CLI dispatch exceptions. Requires full diff review by a second qualified session plus real-environment proof for the second-CLI exception and weekly-hook execution (`AGENTS.md`, `docs/PROCESS.md`).
+- **Single source of truth:** `module.toml` is the only authored manifest; `docs/MODULES.md` and `scripts/gen_modules.py --json` are generated outputs.
+- **Evidence-plane isolation:** deterministic repo checks, local installed versions, and mutable search outcomes remain strictly separate.
+- **No caps (`AGENTS.md`):** never truncate candidate lists, negative findings, queue items, or diagnostic output.
+- **Never block tier `0` or tier downgrades:** effective tier is corrected automatically from code.
+- **Zero private accounts in public files:** generic public metadata only; pass `scripts/check_ip_denylist.py`.
+- **Safe defaults:** free models only for search (zero paid budget); models never activate tools.
+- **No consultant-owned script edits.**
 
 ## Acceptance criteria
 
-1. Every capability (including external CLIs) declares `implementation`, `version`, `licence`, `tier` (`0` | `1` | `2`), single `active_owner`, `candidates`, and `outcome_evidence` inside its existing `module.toml`; no second register file is added.
-2. `scripts/gen_modules.py` verifies declared origin entries against code and offline package/CLI metadata, reports mismatches, fails `--check` on invalid schema, duplicate active owners, or mismatches, and **never** fails or blocks solely because a capability is tier `0` (including local changes).
-3. `docs/MODULES.md` and `scripts/gen_modules.py --json` expose the verified origin table and JSON fields, and `scripts/gen_modules.py --check` passes.
-4. Exactly one active owner is enforced per capability slot (including CLIs); when comparison evidence is pending, the selection rule picks the higher tier; updates or better outcome evidence flag the capability for reevaluation.
-5. Free-model alternative search triggers on capability introduction (missing check record) and on a 7-day cadence inside the existing `scripts/relay_continuity_roadmap.py` loop pattern; findings enqueue evaluation items without paid calls or blocking the supervisor loop.
-6. Models and subscriptions are represented separately; validation rejects any model-to-subscription binding lacking both official exclusivity docs and actual-call proof.
-7. Coding → Runtime → Sviluppo displays the read-only capability origin summary (implementation, version, licence, tier, active owner, candidates, evidence, weekly search/queue state).
-8. No private project names, paths, or credentials appear in manifests, generated files, tests, or UI; `scripts/check_ip_denylist.py` passes.
+1. Existing `module.toml` manifests carry origin fields (`implementation`, `version`, `licence`, `tier`, `active_implementation`, `candidates`, `outcome_evidence`) with no second register file.
+2. `scripts/gen_modules.py --check` stays strictly deterministic and offline, automatically derives and reports effective tier from code without failing on tier `0` or tier downgrades, and rejects schema errors or multiple active implementations in actual dispatch.
+3. Local installed versions and mutable search outcomes are stored and surfaced separately from deterministic repository checks and never cause CI drift.
+4. Only effective tier `0` capabilities trigger introduction and weekly free-model alternative searches through the resolved existing periodic hook (no parallel scheduler); negative findings are recorded and the comparison queue is deduplicated.
+5. Comparisons pair incumbent and candidate on the same task, pending comparisons stay queued, version or outcome changes reopen settled/negative entries, and no code path allows a model to activate a tool.
+6. A second CLI is accepted only when accessing a subscription officially unavailable via the chosen CLI, backed by both official provider documentation and a successful real call via the second CLI; no model-subscription binding rule is introduced.
+7. No consultant-owned scripts are edited, and no private accounts, project names, personal paths, or credentials appear in any public file (`scripts/check_ip_denylist.py` passes).
+8. Coding → Runtime → Sviluppo exposes all three evidence planes, active dispatch, negative findings, deduplicated queue, and second-CLI proof status read-only.
 
 ## Required tests
 
-- Offline unit tests in `backend/tests/test_gen_modules.py` / `backend/tests/test_gen_modules_capability_map.py`:
-  - Valid/invalid origin schema (`implementation`, `version`, `licence`, `tier` enum `0`/`1`/`2`).
-  - Tier `0` (including local changes) always passes `--check`.
-  - Mismatch detection between declared implementation/version/licence/tier and synthetic repo fixture code/metadata.
-  - Single active owner enforcement across modules and CLIs (duplicate active owner rejected).
-  - Selection rule chooses higher tier when outcome evidence is pending; reevaluation triggered on version update or improved evidence.
-  - Model vs subscription separation: unverified binding rejected; binding with both official docs and actual-call proof accepted.
-- Offline unit tests for the weekly free-model alternative search:
-  - Runs on introduction (no prior check) and after 7 days; skips within 7-day cadence.
-  - Enqueues evaluation item on fake finding; fails open / retries on source error without crashing supervisor loop.
-  - Never uses paid endpoints.
-- Read-only Coding → Runtime endpoint test returning the origin projection and matching the generated schema.
-- When UI is implemented: `e2e/` browser walk over Coding → Runtime → Sviluppo verifying the origin view from a clean profile.
+- `scripts/gen_modules.py` offline tests: valid/invalid origin schema; automatic effective-tier correction on local modification/fork (tier `1`/`2` → effective `0`) without failing `--check`; single active implementation check in actual dispatch (duplicate rejected); separation of local version probes and mutable search outcomes from `--check`.
+- Tier-`0` alternative-search offline tests: tier `1`/`2` never trigger search; tier `0` triggers on introduction and after 7 days, skips inside cadence; negative findings persisted; queue deduplication by slot + candidate + version; reopen on version or outcome change; free-only sources; supervisor loop unaffected on error.
+- Same-task comparison & tool-activation guard tests: model output cannot change `active_implementation`.
+- Second-CLI exception tests: rejected without provider doc; rejected without successful real call; accepted only when both proofs exist for a subscription officially unavailable via the chosen CLI.
+- Read-only Runtime endpoint test matching the separated three-plane projection; clean-profile `e2e/` browser walk over Coding → Runtime → Sviluppo when UI ships.
 
 ## Definition of done
 
-Test gate green (`AGENTS.md`), `scripts/gen_modules.py --check` and `scripts/check_ip_denylist.py` passing, all acceptance criteria met, adversarial spec review answered before moving to `ready` (`docs/PROCESS.md` §3 rule 9), spec status updated in `docs/specs/STATUS.md` in the implementation/acceptance PR, and summary written.
+Unresolved weekly-hook dependency settled before moving to `ready`; adversarial spec review answered (`docs/PROCESS.md` §3 rule 9); High-risk second-session full diff review and real-environment execution evidence recorded; test gate, `scripts/gen_modules.py --check`, and `scripts/check_ip_denylist.py` green; `docs/specs/STATUS.md` updated in the implementation PR.
