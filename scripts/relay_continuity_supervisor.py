@@ -2244,6 +2244,15 @@ class Supervisor:
     def _launch(self, agent: str, prompt: str, previous: TurnReport) -> TurnReport | str:
         if self.mission is not None and self._mission_task() is None:
             return self._mission_complete()  # every task is recorded: never launch past the last one
+        if self.excluded_until(agent) is not None:
+            # Every path ends here (a same-agent retry, a default to the preferred agent, a choice made before the exclusion
+            # was read). An excluded agent is never started: choose again, or wait for the first reset. Nothing is recorded
+            # as a failure or a cooldown. _choose only returns an agent that is available, so this cannot loop.
+            chosen = self._choose(agent)
+            decided = (chosen, prompt) if chosen is not None else self._wait_or_hold(lambda _agent: prompt)
+            if isinstance(decided, str):
+                return decided
+            agent, prompt = decided
         if self._is_cycle():
             while self._maintainer_paused():  # Pause holds the next turn too, not only the next cycle
                 if self._sleep(30.0):

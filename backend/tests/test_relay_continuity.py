@@ -8437,3 +8437,18 @@ def test_cut_off_claude_worker_is_not_resumed_while_excluded(tmp_path: Path) -> 
     model = next(m for m in rc.worker_routing.all_models() if m.kind == "claude")
     with pytest.raises(ValueError, match="excluded until 2027-01-04"):
         rc.relay_jobs.resume({"id": "j-1", "worker": model.key}, "0" * 8)
+
+
+def test_launch_of_an_excluded_agent_chooses_again_or_waits_and_never_starts_it(tmp_path: Path) -> None:
+    """The retry-same path and the default to the preferred agent reach _launch without asking available(): with Claude
+    excluded and Codex out of quota, nothing starts Claude; the launch waits for Codex's reset."""
+    exclude(tmp_path, claude="2027-01-04T00:00:00Z")
+    codex_reset = T0 + timedelta(hours=2)
+    env = Env(tmp_path, [("codex", CODEX_SUCCESS)])
+    env.relay.readings = room(env, "claude", exhausted={"codex": codex_reset})
+    sup = env.supervisor()
+    sup.state["permissions_digest"] = env.host.permissions_digest()
+    sup._launch("claude", "retry turn {nonce}", previous=None)
+    assert [launch["agent"] for launch in env.relay.launches] == ["codex"]
+    assert env.relay.launches[0]["at"] >= codex_reset
+    assert "claude" not in sup.state["cooldowns"] and sup.state["hold"] is None
