@@ -157,11 +157,25 @@ def test_simulated_conversations_crud_idempotent_import_feedback_and_isolation(t
             == 404
         )
 
-        # Validation: empty feedback note rejected
+        # Validation: empty feedback note and out-of-range turn_index rejected
         assert (
             client.post(
                 f"/ai/simulated-conversations/{conv_id}/feedback",
                 json={"note": "   "},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                f"/ai/simulated-conversations/{conv_id}/feedback",
+                json={"turn_index": -1, "note": "negative"},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                f"/ai/simulated-conversations/{conv_id}/feedback",
+                json={"turn_index": 999, "note": "missing turn"},
             ).status_code
             == 422
         )
@@ -175,5 +189,6 @@ def test_simulated_conversations_crud_idempotent_import_feedback_and_isolation(t
         past_chat_matches = search_past_chats("UNIQUE_SIM_TOKEN_9876", workspace_id=ws_a)
         assert past_chat_matches == []
 
-        owner_docs = canonical_owner_documents(ws_a)
-        assert all("UNIQUE_SIM_TOKEN_9876" not in getattr(doc, "body", "") for doc in owner_docs)
+        owner_docs = list(canonical_owner_documents())
+        assert all("UNIQUE_SIM_TOKEN_9876" not in doc.text for doc in owner_docs)
+        assert all(doc.source_ref.owner != "simulated_conversations" for doc in owner_docs)

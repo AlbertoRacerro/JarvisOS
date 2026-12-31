@@ -452,6 +452,18 @@ def add_simulated_conversation_feedback(
         if exists is None:
             raise SimulatedConversationNotFoundError(f"Simulated conversation not found: {conversation_id}")
 
+        if payload.turn_index is not None:
+            if payload.turn_index < 0:
+                raise SimulatedConversationValidationError("turn_index must be non-negative")
+            turn_exists = connection.execute(
+                "SELECT 1 FROM simulated_conversation_turns WHERE conversation_id = ? AND turn_index = ?",
+                (conversation_id, payload.turn_index),
+            ).fetchone()
+            if turn_exists is None:
+                raise SimulatedConversationValidationError(
+                    f"turn_index {payload.turn_index} does not exist in simulated conversation {conversation_id}"
+                )
+
         connection.execute(
             """
             INSERT INTO simulated_conversation_feedback (
