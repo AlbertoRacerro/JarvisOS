@@ -354,6 +354,7 @@ export function useJarvisSidecar(
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ThreadDetail | null>(null);
   const [simulatedConversations, setSimulatedConversations] = useState<SimulatedConversationSummary[]>([]);
+  const [simulatedHistoryError, setSimulatedHistoryError] = useState<string | null>(null);
   const [selectedSimulatedId, setSelectedSimulatedId] = useState<string | null>(null);
   const [simulatedDetail, setSimulatedDetail] = useState<SimulatedConversationDetail | null>(null);
   const [simulatedLoading, setSimulatedLoading] = useState(false);
@@ -536,10 +537,13 @@ export function useJarvisSidecar(
   const workspaceOwner = useRef(0);
   const listOwner = useRef(0);
   const detailOwner = useRef(0);
+  const simulatedDetailOwner = useRef(0);
+  const simulatedFeedbackOwner = useRef(0);
   const previewOwner = useRef(0);
   const submitOwner = useRef(0);
   const relayEscalationInFlight = useRef(false);
   const selectedThreadRef = useRef<string | null>(null);
+  const selectedSimulatedRef = useRef<string | null>(null);
   // Spec 229: the workspace the selected thread belongs to. After a project switch the old thread id must not be
   // fetched under the new workspace (it 404s and showed a spurious "could not be loaded" error).
   const threadWorkspaceRef = useRef<string | null>(null);
@@ -554,6 +558,7 @@ export function useJarvisSidecar(
   const surfaceContext: SurfaceRef = useMemo(() => buildSurfaceRef(routeId, selection, processSurface, studioModelId, search, workspaceId), [routeId, selection, processSurface, studioModelId, search, workspaceId]);
   const surfaceContextKey = JSON.stringify(surfaceContext);
   selectedThreadRef.current = selectedThreadId;
+  selectedSimulatedRef.current = selectedSimulatedId;
   // Kept answers stay on this computer: a role that answers from the cloud does not get them.
   const localResponder = isAgent ? currentRoleOption?.route.startsWith("local:") ?? false : activeRoute?.execution_class === "local_compute";
   const keptIds = localResponder ? kept.sent.map((item) => item.id) : [];
@@ -635,15 +640,19 @@ export function useJarvisSidecar(
     workspaceOwner.current += 1;
     listOwner.current += 1;
     detailOwner.current += 1;
+    simulatedDetailOwner.current += 1;
+    simulatedFeedbackOwner.current += 1;
     previewOwner.current += 1;
     submitOwner.current += 1;
     const workspaceToken = workspaceOwner.current;
     const listToken = listOwner.current;
     threadWorkspaceRef.current = null;
+    selectedSimulatedRef.current = null;
     setThreads([]);
     setSelectedThreadId(null);
     setDetail(null);
     setSimulatedConversations([]);
+    setSimulatedHistoryError(null);
     setSelectedSimulatedId(null);
     setSimulatedDetail(null);
     setSimulatedLoading(false);
@@ -670,10 +679,12 @@ export function useJarvisSidecar(
     void listSimulatedConversations(workspaceId)
       .then((nextSimulated) => {
         if (workspaceOwner.current !== workspaceToken || listOwner.current !== listToken) return;
+        setSimulatedHistoryError(null);
         setSimulatedConversations(nextSimulated);
       })
       .catch(() => {
-        // Keep regular chat list usable even if simulated conversations fail to load.
+        if (workspaceOwner.current !== workspaceToken || listOwner.current !== listToken) return;
+        setSimulatedHistoryError("Non riesco a caricare le conversazioni simulate.");
       });
     void listThreads(workspaceId)
       .then((nextThreads) => {
@@ -802,7 +813,7 @@ export function useJarvisSidecar(
 
   // Spec 161: the default escalation goes through Relay; the API path is a deliberate choice.
   const prepareRelayEscalation = async (sourceInteraction: string, editedText?: string) => {
-    if (!workspaceId || !selectedThreadId || relayEscalationInFlight.current) return;
+    if (!workspaceId || !selectedThreadId || selectedSimulatedRef.current !== null || relayEscalationInFlight.current) return;
     relayEscalationInFlight.current = true;
     setCloudSource(null);
     setCloudDraft(null);
@@ -944,11 +955,16 @@ export function useJarvisSidecar(
   const selectThread = (threadId: string | null) => {
     if (threadId === selectedThreadId && selectedSimulatedId === null) return;
     detailOwner.current += 1;
+    simulatedDetailOwner.current += 1;
+    simulatedFeedbackOwner.current += 1;
     submitOwner.current += 1;
     threadWorkspaceRef.current = workspaceId;
+    selectedSimulatedRef.current = null;
     setSelectedSimulatedId(null);
     setSimulatedDetail(null);
     setSimulatedLoading(false);
+    setFeedbackDrafts({});
+    setFeedbackSavingKey(null);
     setSelectedThreadId(threadId);
     setDetail(null);
     setPending(null);
@@ -960,7 +976,10 @@ export function useJarvisSidecar(
   const selectSimulatedConversation = (conversationId: string) => {
     if (conversationId === selectedSimulatedId) return;
     detailOwner.current += 1;
+    simulatedDetailOwner.current += 1;
+    simulatedFeedbackOwner.current += 1;
     submitOwner.current += 1;
+    selectedSimulatedRef.current = conversationId;
     setSelectedThreadId(null);
     setDetail(null);
     setPending(null);
@@ -969,52 +988,72 @@ export function useJarvisSidecar(
     setSimulatedDetail(null);
     setSimulatedLoading(true);
     setFeedbackDrafts({});
+    setFeedbackSavingKey(null);
     followTranscript.current = true;
   };
 
   useEffect(() => {
     if (!selectedSimulatedId) return;
-    let active = true;
+    const targetId = selectedSimulatedId;
+    const workspaceToken = workspaceOwner.current;
+    const detailToken = ++simulatedDetailOwner.current;
     setSimulatedLoading(true);
-    void getSimulatedConversation(selectedSimulatedId)
+    void getSimulatedConversation(targetId, workspaceId)
       .then((next) => {
-        if (!active) return;
+        if (workspaceOwner.current !== workspaceToken || simulatedDetailOwner.current !== detailToken || selectedSimulatedRef.current !== targetId) return;
         setSimulatedDetail(next);
       })
       .catch(() => {
-        if (!active) return;
+        if (workspaceOwner.current !== workspaceToken || simulatedDetailOwner.current !== detailToken || selectedSimulatedRef.current !== targetId) return;
         setError("Non riesco a caricare la conversazione simulata.");
       })
       .finally(() => {
-        if (active) setSimulatedLoading(false);
+        if (workspaceOwner.current !== workspaceToken || simulatedDetailOwner.current !== detailToken || selectedSimulatedRef.current !== targetId) return;
+        setSimulatedLoading(false);
       });
-    return () => { active = false; };
-  }, [selectedSimulatedId]);
+    return () => {
+      if (simulatedDetailOwner.current === detailToken) {
+        simulatedDetailOwner.current += 1;
+      }
+    };
+  }, [selectedSimulatedId, workspaceId]);
 
   const submitSimulatedFeedback = async (turnIndex: number | null) => {
     if (!selectedSimulatedId) return;
+    const targetId = selectedSimulatedId;
     const key = turnIndex === null ? "overall" : `turn-${turnIndex}`;
     const note = (feedbackDrafts[key] ?? "").trim();
     if (!note || feedbackSavingKey !== null) return;
+    const workspaceToken = workspaceOwner.current;
+    const detailToken = simulatedDetailOwner.current;
+    const feedbackToken = ++simulatedFeedbackOwner.current;
+    const isCurrentView = () => (
+      workspaceOwner.current === workspaceToken
+      && simulatedDetailOwner.current === detailToken
+      && simulatedFeedbackOwner.current === feedbackToken
+      && selectedSimulatedRef.current === targetId
+    );
     setFeedbackSavingKey(key);
     setError(null);
     try {
-      const saved = await addSimulatedConversationFeedback(selectedSimulatedId, {
+      const saved = await addSimulatedConversationFeedback(targetId, {
         turn_index: turnIndex,
         author: "maintainer",
         note,
-      });
-      setSimulatedDetail((current) => current && current.id === selectedSimulatedId
+      }, workspaceId);
+      if (!isCurrentView()) return;
+      setSimulatedDetail((current) => current && current.id === targetId
         ? { ...current, feedback: [...current.feedback, saved], feedback_count: current.feedback_count + 1 }
         : current);
-      setSimulatedConversations((list) => list.map((item) => item.id === selectedSimulatedId
+      setSimulatedConversations((list) => list.map((item) => item.id === targetId
         ? { ...item, feedback_count: item.feedback_count + 1 }
         : item));
       setFeedbackDrafts((current) => ({ ...current, [key]: "" }));
     } catch {
+      if (!isCurrentView()) return;
       setError("Non riesco a salvare il giudizio del manutentore.");
     } finally {
-      setFeedbackSavingKey(null);
+      if (isCurrentView()) setFeedbackSavingKey(null);
     }
   };
 
@@ -1037,6 +1076,7 @@ export function useJarvisSidecar(
   };
   const submit = async (event?: FormEvent, afterThisAnswer = false) => {
     event?.preventDefault();
+    if (selectedSimulatedRef.current !== null) return;
     if (composerTarget === "relay") { await sendRelay(); return; }
     const text = prompt.trim();
     if (!text || attachments.busy) return;
@@ -1069,6 +1109,10 @@ export function useJarvisSidecar(
   const sendPrompt = async (message: string, bubble?: BubuExtras, queued?: QueuedMessage): Promise<boolean> => {
     let text = message;
     const fromBubble = bubble !== undefined;
+    if (selectedSimulatedRef.current !== null) {
+      if (fromBubble && text) publishBubuFailedPrompt(text);
+      return false;
+    }
     if (fromBubble) publishBubuFailedPrompt(null);
     // Wait for thread ownership to settle before auto-creating or dispatching.
     // Otherwise a delayed initial list (or explicit creation) can select a
@@ -1360,10 +1404,19 @@ export function useJarvisSidecar(
   const bubuPending = inFlight !== null || detailRunning;
   const bubuHandlers = useRef({ submit: async (_prompt: string, _extras?: BubuExtras): Promise<unknown> => undefined, sleep: () => {}, askClaude: (_turnId: string) => {} });
   bubuHandlers.current = {
-    submit: (promptText, extras) => sendPrompt(promptText.trim(), extras ?? {}),
+    submit: (promptText, extras) => {
+      if (selectedSimulatedRef.current !== null) {
+        if (promptText.trim()) publishBubuFailedPrompt(promptText.trim());
+        return Promise.resolve(false);
+      }
+      return sendPrompt(promptText.trim(), extras ?? {});
+    },
     sleep: () => { publishBubuFailedPrompt(null); setError(null); selectThread(null); },
     // Bubu's "Ask Claude": the same reviewed Relay escalation as the panel's Escalate, started from a bubble turn.
-    askClaude: turnId => { void prepareRelayEscalation(turnId); }
+    askClaude: turnId => {
+      if (selectedSimulatedRef.current !== null) return;
+      void prepareRelayEscalation(turnId);
+    }
   };
   useEffect(() => registerBubuHandlers({ submit: async (promptText, extras) => { await bubuHandlers.current.submit(promptText, extras); }, sleep: () => bubuHandlers.current.sleep(), askClaude: turnId => bubuHandlers.current.askClaude(turnId) }), []);
   useEffect(() => { publishBubuRelayEnabled(Boolean(relayStatus?.enabled)); }, [relayStatus?.enabled]);
@@ -1775,8 +1828,16 @@ export function useJarvisSidecar(
     : threads.find((thread) => thread.id === selectedThreadId)?.title;
   const formatSimulatedTools = (tools: unknown[]): string => tools.map((tool) => {
     if (typeof tool === "string") return tool;
-    if (tool && typeof tool === "object" && "name" in tool && typeof (tool as { name?: unknown }).name === "string") {
-      return (tool as { name: string }).name;
+    if (tool && typeof tool === "object") {
+      const record = tool as Record<string, unknown>;
+      if (typeof record.name === "string" && record.name.trim()) return record.name.trim();
+      if (typeof record.tool === "string" && record.tool.trim()) return record.tool.trim();
+      if (typeof record.id === "string" && record.id.trim()) return record.id.trim();
+      try {
+        return JSON.stringify(tool);
+      } catch {
+        return "strumento";
+      }
     }
     return String(tool);
   }).join(", ");
@@ -1835,6 +1896,7 @@ export function useJarvisSidecar(
             </div>
             <JarvisMessageText text={turn.content} />
           </div>
+          {renderSimulatedFeedbackBox(turn.turn_index, `Giudizio sul turno ${turn.turn_index}`)}
         </li>
       );
     }
@@ -1850,7 +1912,7 @@ export function useJarvisSidecar(
       <li key={turn.id} className="jarvis-turn">
         <div className="jarvis-bubble jarvis-bubble--jarvis">
           <div className="jarvis-bubble__meta">
-            <span className="jarvis-bubble__author">Jarvis</span>
+            <span className="jarvis-bubble__author">Jarvis (simulazione)</span>
             {simulatedDetail?.model_id ? <span>{modelDisplayName(simulatedDetail.model_id)}</span> : null}
           </div>
           <JarvisMessageText text={turn.content} />
@@ -1893,12 +1955,13 @@ export function useJarvisSidecar(
     </header>
 
     <div className="jarvis-sidecar__shelf">
-    {workspaceId && totalConversationCount > 0 ? <details className="jarvis-sidecar__history"><summary title="Conversazioni"><span>{currentTitle || "Nuova conversazione"}</span><small>{totalConversationCount} conversazion{totalConversationCount === 1 ? "e" : "i"}</small></summary>
-      {totalConversationCount > 6 ? <input type="search" aria-label="Cerca nelle conversazioni" placeholder="Cerca nelle conversazioni" value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} /> : null}
+    {workspaceId && (totalConversationCount > 0 || simulatedHistoryError !== null) ? <details className="jarvis-sidecar__history"><summary title="Conversazioni"><span>{currentTitle || "Nuova conversazione"}</span><small>{totalConversationCount} conversazion{totalConversationCount === 1 ? "e" : "i"}</small></summary>
+      {totalConversationCount > 6 || simulatedConversations.length > 0 ? <input type="search" aria-label="Cerca nelle conversazioni" placeholder="Cerca nelle conversazioni" value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} /> : null}
+      {simulatedHistoryError ? <p className="jarvis-sidecar__error" role="alert" data-testid="sim-history-error">{simulatedHistoryError}</p> : null}
       <ul>
         {shownThreads.map((thread) => <li key={thread.id}><button type="button" aria-current={thread.id === selectedThreadId ? "true" : undefined} disabled={submitting} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); selectThread(thread.id); }}><span>{(thread.title || "Senza titolo").slice(0, 90)}</span><small>{relativeTime(thread.last_activity_at)}</small></button></li>)}
-        {shownSimulated.map((sim) => <li key={`sim-${sim.id}`}><button type="button" aria-current={sim.id === selectedSimulatedId ? "true" : undefined} disabled={submitting} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); selectSimulatedConversation(sim.id); }}><span>{sim.title || "Senza titolo"}<span className="jarvis-sim-badge">Simulazione</span></span><small>{relativeTime(sim.updated_at)}</small></button></li>)}
-        {!shownThreads.length && !shownSimulated.length ? <li className="jarvis-sidecar__hint">Nessuna conversazione trovata</li> : null}
+        {shownSimulated.map((sim) => <li key={`sim-${sim.id}`}><button type="button" aria-current={sim.id === selectedSimulatedId ? "true" : undefined} disabled={submitting} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); selectSimulatedConversation(sim.id); }}><span>{sim.title || "Senza titolo"}<span className="jarvis-sim-badge">Simulazione</span>{!sim.workspace_id ? <span className="jarvis-sim-badge jarvis-sim-badge--global">Globale</span> : null}</span><small>{relativeTime(sim.updated_at)}</small></button></li>)}
+        {!shownThreads.length && !shownSimulated.length && !simulatedHistoryError ? <li className="jarvis-sidecar__hint">Nessuna conversazione trovata</li> : null}
       </ul>
     </details> : null}
 
@@ -1917,6 +1980,8 @@ export function useJarvisSidecar(
                   simulatedDetail.branch_ref ? `branch: ${simulatedDetail.branch_ref}` : null,
                   simulatedDetail.model_id ? `modello: ${simulatedDetail.model_id}` : null,
                   simulatedDetail.simulator_model ? `simulatore: ${simulatedDetail.simulator_model}` : null,
+                  simulatedDetail.status ? `stato: ${simulatedDetail.status}` : null,
+                  simulatedDetail.workspace_id ? `workspace: ${simulatedDetail.workspace_id}` : "globale",
                 ].filter(Boolean).join(" · ")}
               </span>
             ) : null}
@@ -1951,7 +2016,7 @@ export function useJarvisSidecar(
       )}
     </ol>
 
-    {pinnedContent}
+    {!selectedSimulatedId ? pinnedContent : null}
     {error && !relaySource && !cloudSource ? <p className="jarvis-sidecar__error" role="alert">{error}</p> : null}
     {error && (relaySource || cloudSource) && (relayDraft || cloudDraft) ? <p className="jarvis-sidecar__error" role="alert">{error}</p> : null}
     {!selectedSimulatedId && basisDiscussionBlocked && <p className="jarvis-sidecar__error" role="status">Project Basis discussion is unavailable under the current sensitivity controls. Prepare a written proposal above, or clear selected context to ask a general question.</p>}

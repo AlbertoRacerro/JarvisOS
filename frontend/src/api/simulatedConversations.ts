@@ -56,17 +56,19 @@ export type SimulatedConversationFeedbackCreate = {
   note: string;
 };
 
-export async function listSimulatedConversations(
-  workspaceId?: string | null
-): Promise<SimulatedConversationSummary[]> {
+function withWorkspaceQuery(path: string, workspaceId?: string | null): string {
   const params = new URLSearchParams();
   if (workspaceId && workspaceId.trim()) {
     params.set("workspace_id", workspaceId.trim());
   }
   const query = params.toString();
-  const response = await fetch(
-    `${API_BASE_URL}/ai/simulated-conversations${query ? `?${query}` : ""}`
-  );
+  return `${API_BASE_URL}${path}${query ? `?${query}` : ""}`;
+}
+
+export async function listSimulatedConversations(
+  workspaceId?: string | null
+): Promise<SimulatedConversationSummary[]> {
+  const response = await fetch(withWorkspaceQuery("/ai/simulated-conversations", workspaceId));
   if (!response.ok) {
     throw new Error(`Simulated conversations list failed with ${response.status}`);
   }
@@ -74,10 +76,11 @@ export async function listSimulatedConversations(
 }
 
 export async function getSimulatedConversation(
-  conversationId: string
+  conversationId: string,
+  workspaceId?: string | null
 ): Promise<SimulatedConversationDetail> {
   const response = await fetch(
-    `${API_BASE_URL}/ai/simulated-conversations/${encodeURIComponent(conversationId)}`
+    withWorkspaceQuery(`/ai/simulated-conversations/${encodeURIComponent(conversationId)}`, workspaceId)
   );
   if (!response.ok) {
     throw new Error(`Simulated conversation fetch failed with ${response.status}`);
@@ -87,10 +90,14 @@ export async function getSimulatedConversation(
 
 export async function addSimulatedConversationFeedback(
   conversationId: string,
-  payload: SimulatedConversationFeedbackCreate
+  payload: SimulatedConversationFeedbackCreate,
+  workspaceId?: string | null
 ): Promise<SimulatedConversationFeedback> {
   const response = await fetch(
-    `${API_BASE_URL}/ai/simulated-conversations/${encodeURIComponent(conversationId)}/feedback`,
+    withWorkspaceQuery(
+      `/ai/simulated-conversations/${encodeURIComponent(conversationId)}/feedback`,
+      workspaceId
+    ),
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
