@@ -217,8 +217,31 @@ def test_worker_admission_requires_valid_live_quota_and_exact_command() -> None:
     assert not wr.admitted_worker_command(model.key, None, argv,
                                           {model.pool: wr.Pool(model.pool, {"5h": 0.5}, 0.5, source="snapshot")})
     assert wr.admitted_worker_command(model.key, None, argv, good, 8)
-    assert not wr.admitted_worker_command(model.key, None, argv, good, 9)
+    assert wr.admitted_worker_command(model.key, None, argv, good, 9)  # 9 running + this one: the whole 50%
+    assert not wr.admitted_worker_command(model.key, None, argv, good, 10)
     assert not wr.admitted_worker_command(model.key, None, argv, good, -1)
+
+
+def test_free_pool_with_a_daily_allowance_is_admitted() -> None:
+    # Real case of 2026-12-31: free Helium at 18 of 20 requests was picked but could never start.
+    model = wr.Model("temp-helium", "opencode", "gemini-helium", "temp-helium", 2)
+    argv = ["bash", "-c", wr.bare_command(model)]
+    for share, expected in ((0.9, True), (0.05, True), (0.0, False)):
+        state = {model.pool: wr.Pool(model.pool, {"free": 1.0}, share, None, "live", {})}
+        assert wr.admitted_worker_command(model.key, None, argv, state, model=model) is expected
+
+
+@pytest.mark.parametrize("label,hours", [("5h", 1), ("5h", 100), ("weekly", 20), ("weekly", 100), ("monthly", 11)])
+def test_a_pool_that_can_be_picked_can_also_start(label: str, hours: int) -> None:
+    model = next(m for m in wr.MODELS if m.pool == "gemini")
+    argv = ["bash", "-c", wr.bare_command(model)]
+    for free in (0.0, 0.00035753334, 0.01, 0.033, 0.05, 0.06, 0.0999, 0.1, 0.2, 1.0):
+        state = wr.Pool("gemini", {label: free}, free, None, "live",
+                        {label: datetime.now(UTC) + timedelta(hours=hours)})
+        assert wr.admitted_worker_command(model.key, None, argv, {"gemini": state}) is not wr.below_reserve(state)
+    leftover = wr.Pool("gemini", {label: 0.033}, 0.033, None, "live",
+                       {label: datetime.now(UTC) + timedelta(hours=hours)})
+    assert wr.below_reserve(leftover) is not (label != "5h" and hours < 24)
 
 
 def test_worker_admission_checks_live_catalog_overrides(monkeypatch: pytest.MonkeyPatch) -> None:

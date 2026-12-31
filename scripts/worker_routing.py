@@ -4,8 +4,8 @@
 Coordinators plan, review and integrate; bounded implementation goes to the cheapest worker that is adequate for
 the task and whose subscription pool still has headroom. Required tier = max(difficulty, risk), low=1, medium=2,
 high=3. A model qualifies when its capability is at least that tier and its pool's free fraction (the minimum over
-the pool's windows) is at least the pool's reserve (RESERVES); a window that resets within SPEND_DOWN may be spent to 0
-(use it or lose it, spec 255). A pool that is disabled or unreadable is skipped (fail-closed per pool). Capability is
+the pool's windows) is at least the pool's reserve (RESERVES); a weekly or monthly window that resets within SPEND_DOWN may
+be spent to 0 (use it or lose it, spec 255). A pool that is disabled or unreadable is skipped (fail-closed per pool). Capability is
 per effort, never per brand: Flash and Argon at medium take tier 2, at high tier 3, until measured results say
 otherwise. Candidates are ordered by another family than `--review-of` first (never required), then smallest capability
 surplus (effort follows the task), then the gemini family, then the quota that would expire unused soonest (binding
@@ -206,12 +206,24 @@ def _reset_ok(pool: Pool, label: str, now: datetime, horizon: timedelta) -> bool
     return reset is not None and now < reset <= now + horizon
 
 
-def below_reserve(pool: Pool, now: datetime | None = None) -> bool:
-    """A window under the reserve blocks the pool unless it resets within SPEND_DOWN (use it or lose it)."""
-    now = now or datetime.now(UTC)
+def _window_open(pool: Pool, label: str, free: float, active: int, now: datetime) -> bool:
+    """Whether one more worker fits in this window beside `active` ones, each counted as one reserve.
+
+    The only quota arithmetic: `rank` (which worker) and `admitted_worker_command` (may it start) both use it, so a
+    worker that is picked is never refused at the start. Quota that expires within SPEND_DOWN may be spent to zero;
+    not a 5-hour window, which always resets that soon: a worker started on its last crumbs stops half way.
+    """
     reserve = RESERVES.get(pool.name, RESERVE)
-    return any(free < reserve and not (free > 0 and _reset_ok(pool, label, now, SPEND_DOWN))
-               for label, free in pool.windows.items())
+    left = free - active * reserve
+    if left > reserve or math.isclose(left, reserve, rel_tol=0, abs_tol=1e-12):
+        return True
+    return label != "5h" and left > 1e-12 and _reset_ok(pool, label, now, SPEND_DOWN)
+
+
+def below_reserve(pool: Pool, now: datetime | None = None) -> bool:
+    """A window without room for one worker blocks the pool."""
+    now = now or datetime.now(UTC)
+    return any(not _window_open(pool, label, free, 0, now) for label, free in pool.windows.items())
 
 
 def expiry_score(pool: Pool, now: datetime | None = None) -> float:
@@ -2739,7 +2751,7 @@ def launch_command(model: Model, exact: str | None = None) -> str:
 def admitted_worker_command(worker: str, resolved_model: str | None, argv: list[str],
                             pools: dict[str, Pool], active_in_pool: int = 0,
                             model: Model | None = None) -> bool:
-    """Admit against live quota, reserving one pool reserve per active and new worker.
+    """Admit against live quota, counting one pool reserve per active and new worker (`_window_open`).
 
     This is an admission budget, not an estimate of actual task cost or an OS quota.
     """
@@ -2765,19 +2777,18 @@ def admitted_worker_command(worker: str, resolved_model: str | None, argv: list[
     if any(not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value)
            or not 0 <= value <= 1 for value in pool.windows.values()):
         return False
-    if not math.isfinite(pool.free) or not 0 <= pool.free <= 1 or pool.free != min(pool.windows.values()):
+    if not math.isfinite(pool.free) or not 0 <= pool.free <= 1:
+        return False
+    # A free pool with a daily allowance reports the share left today in `free`; its window only says it is open.
+    if pool.free != min(pool.windows.values()) and not (pool.name.startswith("temp-") and pool.free > 0):
         return False
     if type(active_in_pool) is not int or active_in_pool < 0:
         return False
     if model.kind == "local":
         # Single GPU on the workstation: admit at most one live local worker at a time.
         return active_in_pool == 0 and pool.free >= 1.0
-    budget = RESERVES.get(model.pool, RESERVE)
     now = datetime.now(UTC)
-    return all((remaining := free - (active_in_pool + 1) * budget) > budget
-               or math.isclose(remaining, budget, rel_tol=0, abs_tol=1e-12)
-               or (remaining > 0 and _reset_ok(pool, label, now, SPEND_DOWN))
-               for label, free in pool.windows.items())
+    return all(_window_open(pool, label, free, active_in_pool, now) for label, free in pool.windows.items())
 
 
 def is_worker_command(worker: str, resolved_model: str | None, argv: list[str],
