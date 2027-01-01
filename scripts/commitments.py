@@ -96,18 +96,16 @@ def _is_str_list(val: Any) -> bool:
     return isinstance(val, list) and all(isinstance(x, str) for x in val)
 
 
-def _verified_done_record(proof: Any, done_at: Any) -> bool:
-    """Recognize the proof record produced by the checked mark_done path."""
-    if not isinstance(proof, dict) or not _is_nonempty_str(done_at):
-        return False
-    pr = proof.get("pr")
-    if isinstance(pr, bool) or not isinstance(pr, int) or pr <= 0:
-        return False
-    if proof.get("pr_state") != "MERGED" or not _is_nonempty_str(proof.get("guard")):
-        return False
-    if proof.get("surface") == "ui":
-        return _is_nonempty_str(proof.get("ui_evidence")) and _is_nonempty_str(proof.get("ai_evidence"))
-    return proof.get("surface") == "non-ui" and _is_nonempty_str(proof.get("test"))
+def _done_evidence(event: dict[str, Any]) -> dict[str, Any]:
+    # Transaction framing is assigned after validation.
+    return {key: value for key, value in event.items() if key != "tx"}
+
+
+def _validated_done(control: Path, event: dict[str, Any]) -> dict[str, Any]:
+    """Only call after proof validation, under the events lock."""
+    devctx.record_evidence(control, "commitments/validated-done", _done_evidence(event),
+                           json.dumps(event["proof"], sort_keys=True))
+    return event
 
 
 def _validate_event(item: Any) -> str | None:
@@ -361,8 +359,8 @@ def read_events(control: Path) -> tuple[list[dict[str, Any]], list[str]]:
     return _parse_events_lines(path.read_text(encoding="utf-8", errors="replace"))
 
 
-def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
-    """Pure state derivation from an ordered list of commitment events."""
+def replay(events: list[dict[str, Any]], *, control: Path | None = None) -> dict[str, Any]:
+    """Derive state from committed events. Without the validation store, done cannot be restored."""
     requirements: dict[str, dict[str, Any]] = {}
     revisions: dict[str, int] = {}
     lanes: dict[str, list[str]] = {}
@@ -429,7 +427,8 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
             req_id = ev.get("id", "")
             req = requirements.get(req_id)
             if req and req["kind"] == "task" and req["status"] in ("open", "unverified"):
-                if _verified_done_record(ev.get("proof"), ev.get("ts")):
+                receipt = devctx.read_evidence(control, "commitments/validated-done", _done_evidence(ev))
+                if receipt is not None and receipt == json.dumps(ev.get("proof"), sort_keys=True):
                     verified_done.setdefault(req_id, []).append(json.dumps(
                         [ev["proof"], ev["ts"]], sort_keys=True
                     ))
@@ -631,7 +630,7 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
 
 def load_state(control: Path) -> tuple[dict[str, Any], list[str]]:
     events, warnings = read_events(control)
-    return replay(events), warnings
+    return replay(events, control=control), warnings
 
 
 def write_rules_copies(control: Path) -> None:
@@ -699,7 +698,7 @@ def _append_locked(
             handle.seek(0)
             raw_bytes = handle.read()
             events, warnings = _parse_events_lines(raw_bytes.decode("utf-8", errors="replace"))
-            state = replay(events)
+            state = replay(events, control=control)
             new_events = fn(state)
             if new_events:
                 if len(new_events) > 1:
@@ -1244,6 +1243,19 @@ def intake_directive(
     if not entry_points:
         raise ValueError("intake must contain at least one entry")
 
+    # Always acquire ledger before events. Retractions hold the exclusive ledger
+    # lock, so the checked directive stays active through the register fsync.
+    try:
+        ledger = (control / "ledger.jsonl").open("rb")
+    except FileNotFoundError as exc:
+        raise ValueError("missing source ledger") from exc
+    with ledger:
+        fcntl.flock(ledger, fcntl.LOCK_SH)
+        return _intake_locked(control, did, entries, entry_points, declared_points, now)
+
+
+def _intake_locked(control: Path, did: str, entries: list[dict[str, Any]], entry_points: list[str],
+                   declared_points: list[str] | None, now: datetime | None) -> tuple[list[dict[str, Any]], list[str]]:
     _, full_text = _load_ledger_directive(control, did)
     extracted_pairs = extract_numbered_points_with_text(full_text)
     extracted_points = [label for label, _ in extracted_pairs]
@@ -1879,7 +1891,9 @@ def mark_done(
             raise ValueError(f"requirement {req_id!r} is superseded")
         if req["status"] == "done":
             raise ValueError(f"requirement {req_id!r} is already done")
-        return [{"schema": SCHEMA, "op": "done", "id": req_id, "proof": proof, "ts": ts}]
+        if req != req_snapshot:
+            raise ValueError(f"requirement {req_id!r} changed during proof validation")
+        return [_validated_done(control, {"schema": SCHEMA, "op": "done", "id": req_id, "proof": proof, "ts": ts})]
 
     events, warnings = _locked_mutate(control, _op)
     return events[0], warnings
@@ -2196,6 +2210,8 @@ def partial_done(
             raise ValueError(f"unknown requirement {req_id!r}")
         if req["kind"] != "task" or req["status"] not in ("open", "unverified"):
             raise ValueError(f"requirement {req_id!r} is not an open or unverified task")
+        if req != req_snapshot:
+            raise ValueError(f"requirement {req_id!r} changed during proof validation")
         reserved: set[str] = set()
         done_id = _new_req_id(reqs, reserved)
         reserved.add(done_id)
@@ -2248,7 +2264,7 @@ def partial_done(
             "reason": f"Completata in parte ({done_id}); resta aperto solo il residuo",
             "ts": ts,
         }
-        evs: list[dict[str, Any]] = [add_done, ev_done, add_rem, ev_sup]
+        evs: list[dict[str, Any]] = [add_done, _validated_done(control, ev_done), add_rem, ev_sup]
         if req.get("queue_state") == "paused":
             evs.append({
                 "schema": SCHEMA,
@@ -3913,7 +3929,9 @@ def verify_history(
             for done_ev in pending_done:
                 live_req = live_state["requirements"].get(done_ev["id"])
                 if live_req and live_req.get("kind") == "task" and live_req.get("status") == "unverified":
-                    to_append.append(done_ev)
+                    if live_req != state["requirements"].get(done_ev["id"]):
+                        raise ValueError("requirement changed during historical proof validation")
+                    to_append.append(_validated_done(control, done_ev))
             active_sigs = {
                 (c.get("req_id"), str(c.get("kind", "")), str(c.get("summary_it", "")))
                 for c in (live_state.get("contradictions") or [])

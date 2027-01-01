@@ -127,6 +127,7 @@ from relay_continuity_probes import (  # noqa: E402
     parse_wait_directives,
     probe_call,
     turn_context_tokens,
+    verified_answer,
 )
 
 # ---------------------------------------------------------------------------
@@ -219,25 +220,6 @@ BRIEF_HEADER = (
 DIRECTIVES_HEADER = "Standing maintainer directives for this mission (full text, oldest first):"
 
 
-def _extract_directive_body(raw: bytes, info: dict[str, Any]) -> str | None:
-    """Decode authoritative directive text, stripping non-authoritative assistant_advisory on local-chat files."""
-    if info.get("source") == "local-chat":
-        header = b"## maintainer_verbatim\n"
-        advisory_marker = b"\n\n---\n## assistant_advisory\n"
-        if not raw.startswith(header):
-            return None
-        after_header = raw[len(header):]
-        byte_count = info.get("verbatim_bytes")
-        if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count < 0 or byte_count > len(after_header):
-            return None
-        body_bytes = after_header[:byte_count]
-        remainder = after_header[byte_count:]
-        if remainder and not remainder.startswith(advisory_marker):
-            return None
-        return body_bytes.decode("utf-8", errors="replace").strip()
-    return raw.decode("utf-8", errors="replace").strip()
-
-
 def new_directives_block(
     ledger: list[dict[str, Any]],
     since: str | None = None,
@@ -245,6 +227,7 @@ def new_directives_block(
     delivered_ids: set[str] | frozenset[str] | list[str] | None = None,
     relay_texts: list[tuple[str, str]] | None = None,
     data_root: Path | str | None = None,
+    control: Path | None = None,
 ) -> tuple[str, list[str]]:
     """Full text of maintainer directives not yet delivered (or recorded after `since` when no ID set is given)."""
     if delivered_ids is None and not since:
@@ -255,7 +238,7 @@ def new_directives_block(
     parts: list[str] = []
     ids: list[str] = []
     for e in ledger:
-        d_id, info = e.get("id"), e.get("directive")
+        d_id = e.get("id")
         if e.get("kind") != "directive" or not d_id or d_id in superseded or d_id in retracted:
             continue
         entry_ts = str(e.get("ts") or "")
@@ -264,39 +247,9 @@ def new_directives_block(
                 continue
         elif entry_ts <= (since or ""):
             continue
-        info = e.get("directive")
-        source = info.get("source") if isinstance(info, dict) else None
-        if source == "local-chat":
-            verdict = devctx.directive_provenance(e, relay_texts or [], data_root=data_root)
-            if not verdict.startswith("local-chat-verified ("):
-                continue
-        elif source == "relay":
-            verdict = devctx.directive_provenance(e, relay_texts or [], data_root=data_root)
-            if not verdict.startswith("relay-verified ("):
-                continue
-        elif isinstance(source, str) and source.lower() == "slack":
-            if str(e.get("author") or "").strip().lower() != "maintainer (slack)":
-                continue
-        elif source is None:
-            if not isinstance(info, dict):
-                continue
-            verdict = devctx.directive_provenance(e, relay_texts or [], data_root=data_root)
-            if not verdict.startswith("relay-verified ("):
-                continue
-        elif source is not None:
-            # Unknown explicit source fails closed; never borrow Relay provenance.
-            continue
-        body = None
-        try:
-            raw = Path(info["path"]).read_bytes() if isinstance(info, dict) and info.get("path") else b""
-            if raw and hashlib.sha256(raw).hexdigest() == info.get("sha256"):
-                body = _extract_directive_body(raw, info)
-        except OSError:
-            body = None
+        _, body = devctx.verified_directive(e, relay_texts or [], data_root=data_root, control=control)
         if body is None:
-            if source in ("local-chat", "relay"):
-                continue
-            body = "text not attached here; read it with `python3 scripts/devctx.py recover`"
+            continue
         parts.append(f"### Directive {d_id}\n{body}")
         ids.append(d_id)
     if not parts:
@@ -381,80 +334,12 @@ def session_context_block(
                     continue
                 if d_id in retracted or (i != auth_index and d_id in superseded):
                     continue
-                d_info = e.get("directive") if isinstance(e.get("directive"), dict) else {}
-                source = d_info.get("source")
-                verdict = devctx.directive_provenance(e, relay_texts, data_root=data_root)
-                if source == "local-chat":
-                    if not verdict.startswith("local-chat-verified ("):
-                        candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: {verdict}",
-                                           "attached": False, "index": i})
-                        continue
-                elif source == "relay":
-                    if not verdict.startswith("relay-verified ("):
-                        candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: {verdict}",
-                                           "attached": False, "index": i})
-                        continue
-                elif isinstance(source, str) and source.lower() == "slack":
-                    if str(e.get("author") or "").strip().lower() != "maintainer (slack)":
-                        candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: unverified slack author",
-                                           "attached": False, "index": i})
-                        continue
-                elif source is not None:
-                    candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: unverified source {source}",
-                                       "attached": False, "index": i})
-                    continue
-                if verdict.startswith("directive file "):
-                    candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: {verdict.removeprefix('directive ')}",
-                                       "attached": False, "index": i})
-                    continue
-                raw_path = d_info.get("path")
-                expected_sha = d_info.get("sha256")
-                path = Path(raw_path) if raw_path else None
-                if path is None or not path.exists():
-                    missing_msg = f"Directive {d_id} not attached: file missing"
-                    candidates.append({
-                        "id": d_id,
-                        "text": missing_msg,
-                        "attached": False,
-                        "index": i,
-                    })
+                verdict, body = devctx.verified_directive(e, relay_texts, data_root=data_root, control=env.control)
+                if body is None:
+                    message = f"Directive {d_id} not attached: {verdict.removeprefix('directive ')}"
                 else:
-                    try:
-                        content_bytes = path.read_bytes()
-                    except OSError:
-                        missing_msg = f"Directive {d_id} not attached: file missing"
-                        candidates.append({
-                            "id": d_id,
-                            "text": missing_msg,
-                            "attached": False,
-                            "index": i,
-                        })
-                    else:
-                        actual_sha = hashlib.sha256(content_bytes).hexdigest()
-                        if actual_sha != expected_sha:
-                            tampered_msg = f"Directive {d_id} not attached: file modified after recording"
-                            candidates.append({
-                                "id": d_id,
-                                "text": tampered_msg,
-                                "attached": False,
-                                "index": i,
-                            })
-                        else:
-                            d_text = _extract_directive_body(content_bytes, d_info)
-                            if d_text is None:
-                                candidates.append({
-                                    "id": d_id,
-                                    "text": f"Directive {d_id} not attached: invalid verbatim boundary",
-                                    "attached": False,
-                                    "index": i,
-                                })
-                            else:
-                                candidates.append({
-                                    "id": d_id,
-                                    "text": f"### Directive {d_id}\n{d_text}",
-                                    "attached": True,
-                                    "index": i,
-                                })
+                    message = f"### Directive {d_id}\n{body}"
+                candidates.append({"id": d_id, "text": message, "attached": body is not None})
 
             if candidates:
                 lines = [DIRECTIVES_HEADER, *(c["text"] for c in candidates)]
@@ -633,6 +518,7 @@ class Host:
     pr_ci_status: Callable[[int, str], dict[str, Any] | None] | None = None  # spec 267: check results for (pr, head_sha)
     reachable: Callable[[], bool] = default_reachable
     read_ledger: Callable[[], list[dict[str, Any]]] | None = None
+    ledger_control: Path | None = None
     read_relay_texts: Callable[[], list[tuple[str, str]]] | None = None
     data_root: Path | None = None
     auth_probe: Callable[[str], bool] | None = None
@@ -1155,7 +1041,8 @@ class Supervisor:
                 cleared = False
                 if qid:
                     for entry in reversed(self._read_ledger()):
-                        if entry.get("kind") == "decision" and entry.get("status") == "accepted" and qid in (entry.get("supersedes") or []):
+                        if (qid in (entry.get("supersedes") or []) and verified_answer(
+                                entry, qid, self._read_relay_texts(), self.host.ledger_control)):
                             text = str(entry.get("text") or "")
                             if ": " in text:
                                 _, ans = text.split(": ", 1)
@@ -2028,7 +1915,7 @@ class Supervisor:
             return False
         return human_input_after(
             [target], since, relay_texts=self._read_relay_texts(),
-            data_root=self._data_root(), delivered_ids=self._delivered_directive_ids(),
+            data_root=self._data_root(), delivered_ids=self._delivered_directive_ids(), control=self.host.ledger_control,
         )
 
     def _directives_since(self) -> str | None:
@@ -2270,7 +2157,7 @@ class Supervisor:
                     self._directives_since() or wait["started_at"],
                     relay_texts=self._read_relay_texts(),
                     data_root=self._data_root(),
-                    delivered_ids=self._delivered_directive_ids(),
+                    delivered_ids=self._delivered_directive_ids(), control=self.host.ledger_control,
                 ):
                     return self._wake_wait("new_directive", wait, report, job_statuses, ci_statuses)
             if not pause and elapsed >= time_limit:
@@ -2579,13 +2466,13 @@ class Supervisor:
                         session_journal["directives"] = fields.get("directives", [])
                 except Exception as exc:  # noqa: BLE001 - session context is optional; the turn still launches
                     self.host.log(f"session context skipped: {type(exc).__name__}")
-        if not fresh and self._is_cycle():
+        if not fresh or not session_journal.get("directives"):
             since = self._directives_since()
             self.state["directives_seen_at"] = since  # kept if this launch fails: its journal line must not become the mark
             delivered = self._delivered_directive_ids()
             block, new_ids = new_directives_block(
                 self._read_ledger(), since, delivered_ids=delivered,
-                relay_texts=self._read_relay_texts(), data_root=self._data_root(),
+                relay_texts=self._read_relay_texts(), data_root=self._data_root(), control=self.host.ledger_control,
             )
             if block:
                 text += "\n\n" + block
@@ -3276,6 +3163,7 @@ def make_host(repo: Path, relay_env: dict[str, str] | None = None, *,
                 pr_ci_status=lambda pr, sha: default_pr_ci_status(repo, pr, sha),
                 reachable=default_reachable,
                 read_ledger=lambda: devctx.read_ledger(env),
+                ledger_control=env.control,
                 read_relay_texts=lambda: _read_relay_texts(env),
                 data_root=Path(os.environ["JARVISOS_DATA_ROOT"]) if os.environ.get("JARVISOS_DATA_ROOT") else None,
                 auth_probe=auth_probe,

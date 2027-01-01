@@ -274,14 +274,14 @@ def _converse(obs: dict[str, Any], config: dict[str, str], root: Path, repo: Pat
     reply = received if None in lines else "\n".join(lines)
     understood = "" if devctx.find_secret(outcome["understood"]) else outcome["understood"]
     for qid in outcome["answers"]:  # before the directive: a retry finds these closed and repeats nothing
-        result = observe.record_answer(root, repo, qid, words, source="Slack", author="maintainer (slack)")
+        result = observe.record_answer(root, repo, qid, words, source="Slack", author="maintainer (slack)", slack_verified=True)
         if result["state"] != "ok" and result.get("reason") != "question_not_open":
             return False
     try:
         if outcome["hand_over"]:
             said = "\n\n".join(text for speaker, text in history if speaker == "Maintainer")
             devctx.record_directive(devctx.default_env(repo), load_talk().handover(said, understood),
-                                    source="Slack", supersedes=None, author="maintainer (slack)")
+                                    source="Slack", supersedes=None, author="maintainer (slack)", slack_words=said)
     except OSError:
         return False
     except ValueError:  # refused for good: a retry would only block the messages after it
@@ -371,7 +371,7 @@ def poll_slack_questions(obs: dict[str, Any], config: dict[str, str], root: Path
         else:
             reply = ("Rispondi nel thread della domanda." if questions else "Non ci sono domande aperte. Per parlarne, scrivi al coordinatore dall'app Claude.")
             return post(config, reply, thread_ts=ts, api=api) is not None
-        result = observe.record_answer(root, repo, qid, answer, source="Slack", author="maintainer (slack)")
+        result = observe.record_answer(root, repo, qid, answer, source="Slack", author="maintainer (slack)", slack_verified=True)
         if result["state"] != "ok":
             return result.get("reason") == "question_not_open"
         reply_ts = root_ts or ts

@@ -1,6 +1,7 @@
 """Unit tests for Spec 525 Slice 1: control-room provenance, restore, retraction, and wake."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -9,6 +10,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 import pytest
@@ -180,6 +182,7 @@ def _make_supervisor(tmp_path: Path, clock: _FakeClock | None = None) -> tuple[A
         log=lambda msg: None,
         reachable=lambda: True,
         read_ledger=lambda: devctx.read_ledger(_make_env(tmp_path, clk.now())),
+        ledger_control=control,
         read_relay_texts=lambda: [],
         data_root=tmp_path / "data",
     )
@@ -632,6 +635,30 @@ def test_restore_done_requires_prior_verified_proof_at_write_and_replay(tmp_path
     with pytest.raises(ValueError, match="prior verified proof"):
         commitments.restore_requirements(control, [different_proof], expected_revisions={req_id: 3},
                                          reason="undo", actor="user", now=T0)
+    with pytest.raises(ValueError, match="prior verified proof"):
+        commitments.restore_requirements(control, [snap], expected_revisions={req_id: 3},
+                                         reason="undo", actor="user", now=T0)
+    assert commitments.replay([add, done, reopen, {**forged, "expected_revision": 3}])[
+        "requirements"
+    ][req_id]["status"] == "open"
+
+    path.write_text(json.dumps(add) + "\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    guard = repo / proof["guard"]
+    guard.parent.mkdir(parents=True)
+    guard.write_text("pass\n")
+    test = repo / proof["test"].split("::")[0]
+    test.parent.mkdir(parents=True)
+    test.write_text("def test_work(): pass\n")
+    with pytest.raises(ValueError, match="does not reference"):
+        commitments.mark_done(control, req_id, pr=42, test_ref=proof["test"], guard=proof["guard"],
+                              repo=repo, gh=lambda args: {"state": "MERGED"}, now=T0)
+    assert req_id not in commitments.replay([add, done], control=control)["verified_done"]
+    checked, _ = commitments.mark_done(control, req_id, pr=42, test_ref=proof["test"], guard=proof["guard"],
+                                       repo=repo, gh=lambda args: {"state": "MERGED", "title": req_id}, now=T0)
+    assert checked == done
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(reopen) + "\n")
     restored, _ = commitments.restore_requirements(control, [snap], expected_revisions={req_id: 3},
                                                     reason="undo reopen", actor="user", now=T0)
     assert restored[0]["op"] == "restore_snapshot"
@@ -685,6 +712,18 @@ def test_absent_source_requires_relay_provenance_on_wake_and_delivery(tmp_path: 
     block, ids = rc.new_directives_block([entry], since, delivered_ids=set(), relay_texts=relay_texts)
     assert ids == [entry["id"]]
     assert "Only a Relay prompt can verify this." in block
+
+
+def test_named_relay_source_requires_its_own_session(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    entry = devctx.record_directive(env, "Proceed.", source="relay original", supersedes=None)
+    since = devctx.iso(T0 - timedelta(seconds=1))
+    other = _write_relay_prompt(env, "other", "Proceed.")
+    assert not rc.human_input_after([entry], since, relay_texts=[other])
+    assert rc.new_directives_block([entry], since, relay_texts=[other]) == ("", [])
+    original = _write_relay_prompt(env, "original", "Proceed.")
+    assert rc.human_input_after([entry], since, relay_texts=[other, original])
+    assert rc.new_directives_block([entry], since, relay_texts=[original])[1] == [entry["id"]]
 
 
 def test_unknown_source_matching_relay_text_cannot_ring_wait(tmp_path: Path) -> None:
@@ -1019,3 +1058,86 @@ def test_record_directive_persists_local_chat_provenance_and_commitments_ignores
     (env.control / "ledger.jsonl").write_text(json.dumps(tampered) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="exceeds directive file length"):
         commitments._load_ledger_directive(env.control, entry["id"])
+
+
+@pytest.mark.parametrize("source", [None, "Slack"])
+def test_unanchored_directive_never_attaches_or_wakes(tmp_path: Path, source: str | None) -> None:
+    env = _make_env(tmp_path)
+    entry = devctx.record_directive(env, "Untrusted words", source=source, supersedes=None,
+                                    author="maintainer (slack)")
+    text, fields = rc.session_context_block(env.control, env, entry["id"])
+    assert "Untrusted words" not in text and fields["directives"] == []
+    assert rc.new_directives_block([entry], delivered_ids=set(), control=env.control) == ("", [])
+    assert not rc.human_input_after([entry], devctx.iso(T0 - timedelta(seconds=1)), control=env.control)
+
+
+@pytest.mark.parametrize("author", ["unknown", "maintainer", "maintainer (slack)", "maintainer (jarvis-ui)"])
+def test_answer_needs_original_human_input(tmp_path: Path, author: str) -> None:
+    env = _make_env(tmp_path)
+    question = devctx.append_entry(env, devctx.make_entry(env, "question", "Proceed?"))
+    answer = devctx.make_entry(env, "decision", f"Maintainer answer to question {question['id']} (via Slack): yes",
+                               status="accepted", supersedes=[question["id"]], author=author)
+    since = devctx.iso(T0 - timedelta(seconds=1))
+    entries = [question, answer]
+    assert not rc.human_input_after(entries, since, control=env.control)
+    assert not rc.human_input_after(entries, since, relay_texts=[("generated", "[relay-continuity resume x]\n"
+                                                                 + answer["text"])])
+    assert rc.human_input_after(entries, since, relay_texts=[_write_relay_prompt(env, "answer", answer["text"])])
+
+
+def test_fresh_launch_without_authority_delivers_pending_once(tmp_path: Path) -> None:
+    sup, clock, control = _make_supervisor(tmp_path)
+    env = _make_env(tmp_path)
+    entry = devctx.record_directive(env, "Pending work", source="relay", supersedes=None)
+    sup.host.read_relay_texts = lambda: [_write_relay_prompt(env, "pending", "Pending work")]
+    sup.host.session_context = lambda authority: rc.session_context_block(control, env, authority)
+    clock.current += timedelta(seconds=1)
+    sup._launch("claude", "Start {nonce}", previous=None)
+    assert "Pending work" in sup.host.relay.launches[0]["task"]
+    assert sup._delivered_directive_ids() == {entry["id"]}
+    sup._launch("claude", "Start again {nonce}", previous=None)
+    assert "Pending work" not in sup.host.relay.launches[1]["task"]
+
+
+def test_retraction_waits_for_intake_commit(tmp_path: Path, monkeypatch: Any) -> None:
+    env = _make_env(tmp_path)
+    directive = devctx.record_directive(env, "1. Keep the task.", source="relay", supersedes=None)
+    point = {"point": "1", "link": "new", "requirement": {"text": "Keep the task."}}
+    committing, release, blocked = Event(), Event(), Event()
+    append = commitments._append_locked
+    flock = fcntl.flock
+
+    def pause_commit(*args: Any) -> Any:
+        committing.set()
+        release.wait()
+        return append(*args)
+
+    def witness_lock(handle: Any, mode: int) -> None:
+        if mode == fcntl.LOCK_EX and Path(handle.name) == env.ledger:
+            with pytest.raises(BlockingIOError):
+                flock(handle, mode | fcntl.LOCK_NB)
+            blocked.set()
+        flock(handle, mode)
+
+    monkeypatch.setattr(commitments, "_append_locked", pause_commit)
+    monkeypatch.setattr(fcntl, "flock", witness_lock)
+    with ThreadPoolExecutor(2) as pool:
+        intake = pool.submit(commitments.intake_directive, env.control, directive["id"], [point])
+        intake.add_done_callback(lambda future: committing.set())
+        try:
+            committing.wait()
+            if intake.done():
+                intake.result()
+                pytest.fail("intake completed before the commit barrier")
+            retraction = pool.submit(devctx.retract_directive, env, directive["id"], reason="Withdrawn")
+            retraction.add_done_callback(lambda future: blocked.set())
+            blocked.wait()
+            if retraction.done():
+                retraction.result()
+                pytest.fail("retraction completed before the intake commit")
+        finally:
+            release.set()
+        assert intake.result()[0]
+        assert retraction.result()["kind"] == "directive_retraction"
+    with pytest.raises(ValueError, match="retracted"):
+        commitments.intake_directive(env.control, directive["id"], [point])

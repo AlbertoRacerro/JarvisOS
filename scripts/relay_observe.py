@@ -247,7 +247,7 @@ def question_text(question: dict[str, Any]) -> str:
 
 
 def record_answer(root: Path, repo: Path, question_id: str, answer: str, *, source: str,
-                  author: str) -> dict[str, Any]:
+                  author: str, slack_verified: bool = False) -> dict[str, Any]:
     """Serialize a UI or Slack answer with roadmap changes and recheck the open question."""
     if devctx.find_secret(answer):
         return {"state": "refused", "reason": "secret_detected"}
@@ -260,9 +260,11 @@ def record_answer(root: Path, repo: Path, question_id: str, answer: str, *, sour
             return {"state": "refused", "reason": "question_not_open"}
         entry = devctx.make_entry(env, "decision", f"Maintainer answer to question {question_id} (via {source}): {answer}",
                                   status="accepted", supersedes=[question_id], author=author)
+        if slack_verified:
+            devctx.record_evidence(env.control, "slack-inbox", entry, answer)
         devctx.append_entry(env, entry)
         road = rc.load_roadmap(root)
-        if (road and not road.get("corrupt") and road.get("paused") in ("coordinator_blocked", "no_progress")
+        if (slack_verified and road and not road.get("corrupt") and road.get("paused") in ("coordinator_blocked", "no_progress")
                 and not road.get("hostops_wait") and not road.get("job_wait")):
             road.update(paused=None, paused_at=None, no_progress=0)
             rc.write_json_atomic(rc.roadmap_path(root), road)

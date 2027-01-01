@@ -245,7 +245,7 @@ def _ledger_human_after(repo: Path, paused_at: str | None) -> bool | None:
     except OSError:
         return None
     return human_input_after(entries, paused_at, relay_texts=_read_relay_texts(env),
-                             data_root=os.environ.get("JARVISOS_DATA_ROOT"))
+                             data_root=os.environ.get("JARVISOS_DATA_ROOT"), control=env.control)
 
 
 def maintainer_or_hostops_after(repo: Path, paused_at: str | None) -> bool:

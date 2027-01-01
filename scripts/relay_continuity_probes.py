@@ -1,7 +1,6 @@
 """Interrupted external operation probes for relay_continuity (spec 265)."""
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
 import re
@@ -121,50 +120,17 @@ def parse_nothing_else(text: str) -> str | None:
     return None
 
 
-def _human_answer_author(author: object) -> bool:
-    name = str(author or "").strip()
-    if not name or name.startswith("relay-"):
+def verified_answer(entry: dict[str, Any], question_id: str, relay_texts: list[tuple[str, str]],
+                    control: Path | None) -> bool:
+    if entry.get("kind") != "decision" or entry.get("status") != "accepted":
         return False
-    return name.lower() in ("unknown", "maintainer", "maintainer (slack)", "maintainer (jarvis-ui)", "maintainer (jarvis ui)")
-
-
-def _directive_file_matches(info: dict[str, Any]) -> bool:
-    raw_path = info.get("path")
-    expected_sha = info.get("sha256")
-    if not isinstance(raw_path, str) or not raw_path or not isinstance(expected_sha, str) or not expected_sha:
+    text = entry.get("text")
+    if not isinstance(text, str) or not question_id:
         return False
-    try:
-        raw = Path(raw_path).read_bytes()
-    except OSError:
-        return False
-    return hashlib.sha256(raw).hexdigest() == expected_sha
-
-
-def _is_verified_directive(
-    entry: dict[str, Any],
-    relay_texts: list[tuple[str, str]],
-    *,
-    data_root: Path | str | None = None,
-) -> bool:
-    if entry.get("kind") != "directive":
-        return False
-    info = entry.get("directive")
-    if not isinstance(info, dict):
-        return False
-    source = info.get("source")
-    if source == "local-chat":
-        verdict = devctx.directive_provenance(entry, relay_texts, data_root=data_root)
-        return verdict.startswith("local-chat-verified (")
-    if source == "relay":
-        verdict = devctx.directive_provenance(entry, relay_texts, data_root=data_root)
-        return verdict.startswith("relay-verified (")
-    if isinstance(source, str) and source.lower() == "slack":
-        return str(entry.get("author") or "").strip().lower() == "maintainer (slack)" and _directive_file_matches(info)
-    if source is None:
-        verdict = devctx.directive_provenance(entry, relay_texts, data_root=data_root)
-        return verdict.startswith("relay-verified (")
-    # Any other explicit source (e.g., "chat", "tool", "web") fails closed; never borrow Relay provenance.
-    return False
+    words = devctx.read_evidence(control, "slack-inbox", entry)
+    if words and entry.get("supersedes") == [question_id]:
+        return text == f"Maintainer answer to question {question_id} (via Slack): {words}"
+    return question_id in text and any(devctx.maintainer_prompt_text(raw) == text for _, raw in relay_texts)
 
 
 def human_input_after(
@@ -174,6 +140,7 @@ def human_input_after(
     relay_texts: list[tuple[str, str]] | None = None,
     data_root: Path | str | None = None,
     delivered_ids: set[str] | frozenset[str] | None = None,
+    control: Path | None = None,
 ) -> bool:
     """Whether the ledger holds a provenance-verified maintainer directive or authentic answer after `since`."""
     if not since and delivered_ids is None:
@@ -194,17 +161,10 @@ def human_input_after(
                 if delivered_ids is not None
                 else (bool(since) and entry_ts > since)
             )
-            if is_new_directive and _is_verified_directive(entry, texts, data_root=data_root):
+            if is_new_directive and devctx.verified_directive(entry, texts, data_root=data_root, control=control)[1] is not None:
                 return True
         elif kind == "decision" and bool(since) and entry_ts > since:
-            author = str(entry.get("author") or "")
-            text = str(entry.get("text") or "")
-            if author.lower() in ("maintainer (slack)", "maintainer (jarvis-ui)", "maintainer (jarvis ui)") and text.startswith("Maintainer answer to question "):
-                return True
-            if _human_answer_author(entry.get("author")) and any(
-                ref in answerable_ids
-                for ref in re.findall(r"(?<![A-Za-z0-9])L\d{14}-[0-9a-f]{4}(?![A-Za-z0-9])", text)
-            ):
+            if any(verified_answer(entry, qid, texts, control) for qid in answerable_ids):
                 return True
         if kind in ("blocker", "question"):
             answerable_ids.add(str(entry_id or ""))

@@ -359,7 +359,8 @@ def record_directive(env: Env, content: str, *, source: str | None, supersedes: 
                      idempotency_key: str | None = None,
                      interaction_id: str | None = None,
                      verbatim_sha256: str | None = None,
-                     verbatim_bytes: int | None = None) -> dict[str, Any]:
+                     verbatim_bytes: int | None = None,
+                     slack_words: str | None = None) -> dict[str, Any]:
     """Record a directive verbatim. `answers` names open questions it settles: they are closed by superseding."""
     raw = content.encode("utf-8")
     if not raw.strip():
@@ -375,7 +376,7 @@ def record_directive(env: Env, content: str, *, source: str | None, supersedes: 
         try:
             return _record_directive_locked(env, handle, content, raw, digest, source, supersedes,
                                             author, answers, idempotency_key,
-                                            interaction_id, verbatim_sha256, verbatim_bytes)
+                                            interaction_id, verbatim_sha256, verbatim_bytes, slack_words)
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
@@ -385,7 +386,8 @@ def _record_directive_locked(env: Env, handle: Any, content: str, raw: bytes, di
                              answers: list[str] | None, idempotency_key: str | None,
                              interaction_id: str | None = None,
                              verbatim_sha256: str | None = None,
-                             verbatim_bytes: int | None = None) -> dict[str, Any]:
+                             verbatim_bytes: int | None = None,
+                             slack_words: str | None = None) -> dict[str, Any]:
     ledger = read_ledger(env)
     if idempotency_key is not None:
         if not isinstance(idempotency_key, str) or not idempotency_key.strip():
@@ -461,6 +463,8 @@ def _record_directive_locked(env: Env, handle: Any, content: str, raw: bytes, di
         directive_meta["verbatim_bytes"] = verbatim_bytes
     entry = make_entry(env, "directive", title or "(untitled directive)", status="accepted",
                        supersedes=supersedes, author=author, directive=directive_meta)
+    if slack_words is not None:
+        record_evidence(env.control, "slack-inbox", entry, slack_words)
     _append_ledger_line_locked(handle, entry)
     recorded = entry
     _load_commitments().write_rules_copies(env.control)
@@ -492,7 +496,12 @@ def retract_directive(env: Env, directive_id: str, *, reason: str, author: str |
             "exposed_to_running_turn": bool(exposed_to_running_turn),
         },
     )
-    return append_entry(env, entry)
+    with env.ledger.open("a+b") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        if directive_id in retracted_directive_ids(read_ledger(env)):
+            raise ValueError(f"directive {directive_id!r} is already retracted")
+        _append_ledger_line_locked(handle, entry)
+    return entry
 
 
 # ---------------------------------------------------------------------------
@@ -781,7 +790,7 @@ def maintainer_prompt_text(raw_text: str) -> str | None:
     unwraps any Relay harness envelope and strips supervisor-injected blocks
     (operator mission brief, standing directives, worker routing).
     """
-    if re.search(r"\[relay-continuity attempt\b", raw_text):
+    if re.search(r"\[relay-continuity (?:attempt|resume)\b", raw_text):
         return None
 
     text = raw_text
@@ -797,6 +806,7 @@ def maintainer_prompt_text(raw_text: str) -> str | None:
         "",
         text,
     )
+    text = text.split("Maintainer directives recorded since your last turn:", 1)[0]
     # Strip supervisor-injected standing directives block
     text = re.sub(
         r"(?:^|\n+)(?:Standing maintainer directives for this mission \(full text, oldest first\):|Directive \S+ not attached:[^\n]*)"
@@ -870,35 +880,79 @@ def _verify_local_chat_provenance(
     return f"local-chat-verified ({interaction_id})"
 
 
+def _evidence_path(control: Path, category: str, entry: dict[str, Any]) -> Path:
+    digest = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+    return control / category / digest
+
+
+def record_evidence(control: Path, category: str, entry: dict[str, Any], original: str) -> None:
+    """Persist independent evidence before publishing its exact ledger/event record."""
+    path = _evidence_path(control, category, entry)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        with path.open("xb") as handle:
+            handle.write(original.encode())
+            handle.flush()
+            os.fsync(handle.fileno())
+    except FileExistsError:
+        if path.read_bytes() != original.encode():
+            raise ValueError("conflicting evidence")
+
+
+def read_evidence(control: Path | None, category: str, entry: dict[str, Any]) -> str | None:
+    if control is None:
+        return None
+    try:
+        return _evidence_path(control, category, entry).read_bytes().decode()
+    except (OSError, UnicodeError):
+        return None
+
+
+def verified_directive(entry: dict[str, Any], relay_texts: list[tuple[str, str]], *,
+                       data_root: Path | str | None = None,
+                       control: Path | None = None) -> tuple[str, str | None]:
+    """Return the verdict and the authoritative text from the same verified bytes."""
+    info = entry.get("directive")
+    if entry.get("kind") != "directive" or not isinstance(info, dict) or not isinstance(info.get("path"), str):
+        return "directive file missing", None
+    try:
+        raw = Path(info["path"]).read_bytes()
+        body = raw.decode("utf-8")
+    except (OSError, ValueError):
+        return "directive file missing", None
+    if hashlib.sha256(raw).hexdigest() != info.get("sha256"):
+        return "directive file modified after recording", None
+    if info.get("bytes") != len(raw) or not body.strip():
+        return "directive file size differs from recorded bytes", None
+    source = info.get("source")
+    if source == "local-chat":
+        verdict = _verify_local_chat_provenance(info, raw, data_root)
+        if verdict.startswith("local-chat-verified ("):
+            start = len(b"## maintainer_verbatim\n")
+            return verdict, raw[start:start + info["verbatim_bytes"]].decode()
+        return verdict, None
+    if isinstance(source, str) and source.lower() == "slack":
+        words = read_evidence(control, "slack-inbox", entry)
+        if words and body.startswith(f"Maintainer message on Slack, their own words:\n\n{words}\n"):
+            return "slack-verified", words
+    elif source in (None, "relay") or (isinstance(source, str) and source.startswith("relay ")):
+        for name, prompt in relay_texts:
+            if source not in (None, "relay") and Path(name).parts[-4:-3] != (source.removeprefix("relay "),):
+                continue
+            cleaned = maintainer_prompt_text(prompt)
+            if cleaned and body.strip() in cleaned:
+                return f"relay-verified ({name})", body
+    return f"unverified source (recorded by {entry.get('author', 'unknown')}; source {source or 'unstated'})", None
+
+
 def directive_provenance(
     entry: dict[str, Any],
     relay_texts: list[tuple[str, str]],
     *,
     data_root: Path | str | None = None,
+    control: Path | None = None,
 ) -> str:
-    """Verify a directive against Relay's verbatim prompt store or local-chat's read-only SQLite anchor."""
-    info = entry.get("directive")
-    if not isinstance(info, dict) or not info.get("path"):
-        return "directive file missing"
-    path = Path(info["path"])
-    if not path.exists():
-        return "directive file missing"
-    try:
-        raw_bytes = path.read_bytes()
-    except OSError:
-        return "directive file missing"
-    if hashlib.sha256(raw_bytes).hexdigest() != info.get("sha256"):
-        return "directive file modified after recording"
-    if info.get("bytes") != len(raw_bytes):
-        return "directive file size differs from recorded bytes"
-    if info.get("source") == "local-chat":
-        return _verify_local_chat_provenance(info, raw_bytes, data_root)
-    body = raw_bytes.decode("utf-8", errors="replace").strip()
-    for name, raw_text in relay_texts:
-        cleaned = maintainer_prompt_text(raw_text)
-        if cleaned is not None and body and body in cleaned:
-            return f"relay-verified ({name})"
-    return f"unverified source (recorded by {entry.get('author', 'unknown')}; source {info.get('source') or 'unstated'})"
+    return verified_directive(entry, relay_texts, data_root=data_root, control=control)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -1048,7 +1102,7 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
                 relay_texts = [(str(p), p.read_text(encoding="utf-8", errors="replace"))
                                for p in env.relay_sessions.glob("*/turns/*/prompt.md")] if env.relay_sessions else []
             item["provenance"] = directive_provenance(
-                item, relay_texts, data_root=os.environ.get("JARVISOS_DATA_ROOT") or None
+                item, relay_texts, data_root=os.environ.get("JARVISOS_DATA_ROOT") or None, control=env.control
             )
     active_ids = {item["id"] for item in active}
     conflicts = [(item["id"], ref) for item in active for ref in item.get("conflicts", []) if ref in active_ids]
