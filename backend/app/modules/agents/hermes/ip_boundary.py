@@ -96,9 +96,9 @@ def is_synthetic_route(
         from app.modules.ai.settings import get_ai_settings
 
         provider_mode = str(getattr(get_ai_settings(), "provider_mode", "") or "").lower()
-        return provider_mode == "fake"
+        return provider_mode not in REAL_LOCAL_PROVIDER_MODES
     except Exception:
-        return False
+        return True
 
 
 def is_real_local_route(

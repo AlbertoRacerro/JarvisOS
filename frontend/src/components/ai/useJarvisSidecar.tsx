@@ -1,6 +1,8 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowsInLineHorizontal, ArrowsInSimple, ArrowsOutLineHorizontal, ArrowUp, ChatCircleDots, Copy, Info, PencilSimple, X } from "@phosphor-icons/react";
 
+import { API_BASE_URL } from "../../api/client";
+import { composerHeaders } from "../../api/composerSession";
 import type { KnowledgeContextPreview } from "../../api/knowledgeActions";
 import { announceDesignCfdChanged } from "../../api/designProject";
 import { applyWorkspaceAction, dismissWorkspaceAction, getSurfaceBrief, getWorkspaceAction, undoWorkspaceAction, WorkspaceActionRequestError, type ActionOutcome, type SurfaceRef } from "../../api/workspaceActions";
@@ -583,9 +585,9 @@ export function useJarvisSidecar(
     if (action.state === "applied" || action.state === "undone") publishActionRefresh(action, action.state);
   };
 
-  const runActionRequest = async (actionId: string, request: (workspaceId: string, actionId: string) => Promise<ActionOutcome>) => {
+  const runActionRequest = async (actionId: string, surface: ActionOutcome["surface"], request: typeof applyWorkspaceAction) => {
     if (!workspaceId) return;
-    try { updateAction(await request(workspaceId, actionId)); }
+    try { updateAction(await request(workspaceId, actionId, surface)); }
     catch (caught) {
       if (caught instanceof WorkspaceActionRequestError && caught.status === 409) {
         let latest: ActionOutcome | null = null;
@@ -600,9 +602,9 @@ export function useJarvisSidecar(
       setError(caught instanceof Error ? caught.message : "Workspace action could not be updated.");
     }
   };
-  const applyAction = async (actionId: string) => runActionRequest(actionId, applyWorkspaceAction);
-  const dismissAction = async (actionId: string) => runActionRequest(actionId, dismissWorkspaceAction);
-  const undoAction = async (actionId: string) => runActionRequest(actionId, undoWorkspaceAction);
+  const applyAction = async (actionId: string, surface: ActionOutcome["surface"]) => runActionRequest(actionId, surface, applyWorkspaceAction);
+  const dismissAction = async (actionId: string, surface: ActionOutcome["surface"]) => runActionRequest(actionId, surface, dismissWorkspaceAction);
+  const undoAction = async (actionId: string, surface: ActionOutcome["surface"]) => runActionRequest(actionId, surface, undoWorkspaceAction);
 
   useEffect(() => {
     const actions = [...(detail?.interactions.flatMap(item => item.actions ?? []) ?? []), ...relayRuns.flatMap(run => run.actions ?? [])];
@@ -1230,6 +1232,7 @@ export function useJarvisSidecar(
           : undefined,
         {
           routeClass: captured.routeClass,
+          directComposer: !fromBubble && !queued && !captured.files?.length && !captured.extras?.images?.length,
           knowledgeContext: captured.knowledgeContext,
           surfaceContext: captured.surfaceContext,
           ui_context: captured.extras?.ui_context, images: captured.extras?.images,
@@ -2086,6 +2089,7 @@ export function useJarvisSidecar(
           </div></details> : null}
           {composerTarget === "jarvis" && isAgent && activeModel?.default_effort ? <EffortControl value={effort} onChange={(next) => { setEffort(next); storeEffort(next); }} /> : null}
           {dictation.interim || dictation.error ? <span className={`jarvis-sidecar__dictation${dictation.error ? " is-error" : ""}`} role={dictation.listening ? undefined : "status"}>{dictation.interim || dictation.error}</span> : null}
+          {composerTarget === "jarvis" && <ComposerPairing />}
           <span className="jarvis-sidecar__tools-gap" />
           {composerTarget === "jarvis" && runningAgent && prompt.trim() ? <button type="button" className="jarvis-link-button" title="Invialo come nuova domanda quando finisce questa risposta" onClick={() => void submit(undefined, true)}>Dopo questa risposta</button> : null}
           {composerTarget === "jarvis" && runningAgent ? <StopButton stopping={stopping} onStop={() => void stopAnswer()} /> : null}
@@ -2112,4 +2116,29 @@ export function useJarvisSidecar(
       </div>
     </form> : null}
   </div>;
+}
+
+function ComposerPairing() {
+  const picker = useRef<HTMLInputElement>(null);
+  const [verified, setVerified] = useState<boolean | null>(null);
+  const check = useCallback(async (file?: File) => {
+    setVerified(null);
+    const headers = await composerHeaders(API_BASE_URL, file);
+    setVerified(Boolean(headers["X-Jarvis-Composer-Token"]));
+  }, []);
+  useEffect(() => { void check(); }, [check]);
+  return <>
+    <span role="status">{verified === null ? "Verifica della sessione…" : verified
+      ? "Sessione verificata"
+      : "Sessione non verificata. Puoi usare la chat, ma per registrare direttive o modificare la coda devi verificare la sessione."}</span>
+    {!verified && <button type="button" className="jarvis-link-button" disabled={verified === null}
+      onClick={() => picker.current?.click()}>
+      Seleziona composer-bootstrap.token nella cartella ~/.local/state/jarvisos
+    </button>}
+    <input ref={picker} type="file" hidden accept=".token" onChange={event => {
+      const file = event.currentTarget.files?.[0];
+      event.currentTarget.value = "";
+      if (file) void check(file);
+    }} />
+  </>;
 }

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from app.modules.ai.composer_session import verify_composer_request
 from app.modules.runner.origin import require_runner_origin
 from app.modules.workspace_actions import service
 from app.modules.workspace_actions.models import ActionOutcome, SurfaceBrief, SurfaceRef
@@ -53,12 +54,22 @@ def get_action(workspace_id: str, action_id: str) -> ActionOutcome:
 
 # Apply/dismiss/undo take no body, so a cross-site form POST needs no CORS preflight.
 @router.post("/{action_id}/{operation}", response_model=ActionOutcome, dependencies=[Depends(require_runner_origin)])
-def operate(workspace_id: str, action_id: str, operation: str) -> ActionOutcome:
+def operate(workspace_id: str, action_id: str, operation: str, request: Request) -> ActionOutcome:
     _workspace(workspace_id)
     operation_fn = {"apply": service.apply, "dismiss": service.dismiss, "undo": service.undo}.get(operation)
     if operation_fn is None:
         raise HTTPException(status_code=404, detail="Operation was not found.")
     try:
+        target = service.get(workspace_id, action_id)
+        if target.surface == "queue":
+            if not verify_composer_request(request):
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "code": "composer_session_required",
+                        "message": "Verifica la sessione di chat per modificare la coda.",
+                    },
+                )
         outcome = operation_fn(workspace_id, action_id)
         if outcome.state == "stale":
             raise HTTPException(

@@ -151,9 +151,7 @@ def dispatch_queue_act_tool(
     ai_job_id: str | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """Record verified human directives or reorder/pause immediately with Undo; propose add/close/supersede for confirmation."""
-    if grant is None and (call.session_ref is None or not workspace_id):
-        return None, "capability_denied"
-    if grant is not None and grant.scope.workspace_id != workspace_id:
+    if grant is None or grant.scope.workspace_id != workspace_id:
         return None, "capability_denied"
     if _outside(grant) or _synthetic(grant):
         return None, "capability_denied"

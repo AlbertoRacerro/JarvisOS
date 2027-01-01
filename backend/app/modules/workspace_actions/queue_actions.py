@@ -772,6 +772,8 @@ def _execute_directive_record(
 
 def reconcile_pending_directives(workspace_id: str | None = None) -> list[str]:
     """Resume stranded directive writes and undos in the explicit control directory."""
+    if is_synthetic_route():
+        return []
     control = _control_dir(for_write=True)
     reconciled: list[str] = []
     with open_sqlite_connection() as connection:
@@ -1448,6 +1450,8 @@ def _finish_directive_undo(
 def undo_queue(workspace_id: str, outcome: ActionOutcome, row: Any) -> ActionOutcome:
     from app.modules.workspace_actions.service import ActionError, _save_outcome
 
+    if is_synthetic_route():
+        raise ActionError("synthetic_origin_refused", "Annullamento della coda non disponibile in modalità simulata.", 409)
     raw_snap = row["undo_snapshot_json"]
     if not raw_snap:
         raise ActionError("undo_unavailable", "Nessuno snapshot di annullamento disponibile.", 409)

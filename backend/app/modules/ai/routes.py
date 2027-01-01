@@ -11,6 +11,8 @@ from app.modules.ai.composer_session import (
     get_composer_secret,
     is_same_origin_fetch,
     issue_composer_session,
+    parse_verified_cookie,
+    verify_composer_bootstrap,
 )
 from app.modules.ai.context_builder import ContextSelectionSpec, build_workspace_context_bundle
 from app.modules.ai.egress_persistence import EgressStateError
@@ -86,10 +88,19 @@ def read_composer_session(request: Request, response: Response) -> ComposerSessi
                 "message": "Composer session signing secret is unavailable.",
             },
         )
-    session_id, token = issue_composer_session(secret, request.cookies.get(COMPOSER_SESSION_COOKIE))
+    existing_cookie = request.cookies.get(COMPOSER_SESSION_COOKIE)
+    if parse_verified_cookie(secret, existing_cookie) is None and not verify_composer_bootstrap(request):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "composer_bootstrap_required",
+                "message": "A valid composer bootstrap token or signed session cookie is required.",
+            },
+        )
+    signed_cookie, token = issue_composer_session(secret, existing_cookie)
     response.set_cookie(
         key=COMPOSER_SESSION_COOKIE,
-        value=session_id,
+        value=signed_cookie,
         httponly=True,
         samesite="strict",
         path="/",

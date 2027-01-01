@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from datetime import UTC, datetime, timedelta
+from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
+from fastapi import HTTPException, Request, Response
 from pydantic import ValidationError
 
 from app.core.database import initialize_database, open_sqlite_connection
@@ -20,22 +22,44 @@ from app.modules.agents.hermes.ip_boundary import is_local_route, is_real_local_
 from app.modules.agents.hermes.queue_tool import dispatch_queue_act_tool, dispatch_queue_read_tool
 from app.modules.ai.agent_contracts import CapabilityGrantRef, CapabilityScope, StructuredToolCall
 from app.modules.ai.composer_session import (
+    COMPOSER_BOOTSTRAP_HEADER,
     COMPOSER_SESSION_COOKIE,
     COMPOSER_TOKEN_HEADER,
     ORIGIN_DIRECT_HUMAN_COMPOSER,
     ORIGIN_DOCUMENT_ONLY,
     ORIGIN_SYNTHETIC,
     ORIGIN_UNVERIFIED_HTTP,
+    verify_composer_request,
 )
 from app.modules.ai.models import AISettingsUpdate
+from app.modules.ai.routes import read_composer_session
 from app.modules.ai.settings import ensure_ai_settings, update_ai_settings
-from app.modules.ai.thread_models import AIThreadSubmit
+from app.modules.ai.thread_models import AIThreadCreate, AIThreadNote, AIThreadSubmit
+from app.modules.ai.thread_routes import add_note_to_running_turn
+from app.modules.ai.thread_service import AIThreadError, create_thread, submit_interaction
 from app.modules.coding import commitments_view, relay_monitor
 from app.modules.workspace_actions import queue_actions
 from app.modules.workspace_actions import service as wa_service
 from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
+from app.modules.workspace_actions.routes import operate
 
 NOW = "2027-01-01T06:00:00Z"
+BOOTSTRAP_TOKEN = "bootstrap-token-for-slice2-tests-1234567890"
+
+
+def _request(app: Any, *, headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None) -> Request:
+    values = dict(headers or {})
+    if cookies:
+        values["Cookie"] = "; ".join(f"{name}={value}" for name, value in cookies.items())
+    return Request({"type": "http", "method": "GET", "path": "/", "headers": [
+        (name.lower().encode(), value.encode()) for name, value in values.items()
+    ], "app": app})
+
+
+def _session_cookie(response: Response) -> str:
+    parsed = SimpleCookie()
+    parsed.load(response.headers["set-cookie"])
+    return parsed[COMPOSER_SESSION_COOKIE].value
 
 
 @pytest.fixture
@@ -47,6 +71,7 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path,
     monkeypatch.setenv("JARVISOS_DATA_ROOT", str(data_root))
     monkeypatch.setenv("JARVIS_CONTROL_DIR", str(control_dir))
     monkeypatch.setenv("JARVISOS_LIVE_DIRECTIVES_ENABLED", "1")
+    monkeypatch.setenv("JARVISOS_COMPOSER_BOOTSTRAP_TOKEN", BOOTSTRAP_TOKEN)
     from app.core.config import get_settings
 
     get_settings.cache_clear()
@@ -165,25 +190,63 @@ def test_migration_0054_is_current() -> None:
 
 def test_composer_session_cookie_and_cross_site_rejection(isolated_env: tuple[Path, Path]) -> None:
     app = create_app()
+    assert "JARVISOS_COMPOSER_BOOTSTRAP_TOKEN" not in os.environ
     assert isinstance(app.state.composer_token_secret, bytes)
     assert len(app.state.composer_token_secret) >= 32
-    client = TestClient(app)
-
-    res = client.get("/ai/composer-session")
-    assert res.status_code == 200
-    body = res.json()
-    assert body["header_name"] == COMPOSER_TOKEN_HEADER
-    assert body["token"]
-    assert res.headers.get("cache-control") == "no-store"
-    set_cookie = res.headers.get("set-cookie", "").lower()
+    with pytest.raises(HTTPException) as missing:
+        read_composer_session(_request(app), Response())
+    assert missing.value.status_code == 403
+    assert missing.value.detail["code"] == "composer_bootstrap_required"
+    with pytest.raises(HTTPException) as invalid:
+        read_composer_session(_request(app, headers={COMPOSER_BOOTSTRAP_HEADER: "wrong"}), Response())
+    assert invalid.value.status_code == 403
+    with pytest.raises(HTTPException) as non_ascii:
+        read_composer_session(_request(app, headers={COMPOSER_BOOTSTRAP_HEADER: "é"}), Response())
+    assert non_ascii.value.status_code == 403
+    response = Response()
+    body = read_composer_session(_request(app, headers={COMPOSER_BOOTSTRAP_HEADER: BOOTSTRAP_TOKEN}), response)
+    assert body.header_name == COMPOSER_TOKEN_HEADER
+    assert body.token
+    assert response.headers.get("cache-control") == "no-store"
+    set_cookie = response.headers.get("set-cookie", "").lower()
     assert COMPOSER_SESSION_COOKIE in set_cookie
     assert "httponly" in set_cookie
     assert "samesite=strict" in set_cookie
+    cookie = _session_cookie(response)
+    assert cookie and "." in cookie
+    resumed = read_composer_session(_request(app, cookies={COMPOSER_SESSION_COOKIE: cookie}), Response())
+    assert resumed.token == body.token
+    forged_cookie = cookie[:-1] + ("0" if cookie[-1] != "0" else "1")
+    with pytest.raises(HTTPException) as forged:
+        read_composer_session(_request(app, cookies={COMPOSER_SESSION_COOKIE: forged_cookie}), Response())
+    assert forged.value.status_code == 403
+    assert forged.value.detail["code"] == "composer_bootstrap_required"
+    assert not verify_composer_request(_request(
+        app, headers={COMPOSER_TOKEN_HEADER: "é"}, cookies={COMPOSER_SESSION_COOKIE: cookie},
+    ))
+    assert not verify_composer_request(_request(
+        app, headers={COMPOSER_TOKEN_HEADER: body.token}, cookies={COMPOSER_SESSION_COOKIE: cookie + "é"},
+    ))
+    with pytest.raises(HTTPException) as cross:
+        read_composer_session(_request(app, headers={"Sec-Fetch-Site": "cross-site"},
+                                       cookies={COMPOSER_SESSION_COOKIE: cookie}), Response())
+    assert cross.value.status_code == 403
+    with pytest.raises(HTTPException) as bad_origin:
+        read_composer_session(_request(app, headers={"Origin": "https://evil.example"},
+                                       cookies={COMPOSER_SESSION_COOKIE: cookie}), Response())
+    assert bad_origin.value.status_code == 403
 
-    cross = client.get("/ai/composer-session", headers={"Sec-Fetch-Site": "cross-site"})
-    assert cross.status_code == 403
-    bad_origin = client.get("/ai/composer-session", headers={"Origin": "https://evil.example"})
-    assert bad_origin.status_code == 403
+
+def test_composer_bootstrap_missing_or_short_fails_closed(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JARVISOS_COMPOSER_BOOTSTRAP_TOKEN", "short")
+    app = create_app()
+    assert app.state.composer_bootstrap_token is None
+    with pytest.raises(HTTPException) as denied:
+        read_composer_session(_request(app, headers={COMPOSER_BOOTSTRAP_HEADER: "short"}), Response())
+    assert denied.value.status_code == 403
+    assert denied.value.detail["code"] == "composer_bootstrap_required"
 
 
 def test_submit_interaction_origin_kind_fails_closed(
@@ -191,29 +254,23 @@ def test_submit_interaction_origin_kind_fails_closed(
 ) -> None:
     monkeypatch.setattr("app.modules.ai.thread_service.run_ai_task", _stub_run_ai_task)
     app = create_app()
-    client = TestClient(app)
-    thread = client.post("/ai/threads", json={"workspace_id": "ws1", "title": "Main chat"}).json()
-    tid = thread["id"]
+    tid = create_thread(AIThreadCreate(workspace_id="ws1", title="Main chat")).id
 
     # Helper to submit and inspect DB origin_kind.
     def post_msg(req_id: str, prompt: str, *, route: str = "local:llamacpp", headers: dict[str, str] | None = None,
                  cookies: dict[str, str] | None = None) -> str:
-        c = TestClient(app)
-        if cookies:
-            for k, v in cookies.items():
-                c.cookies.set(k, v)
-        resp = c.post(
-            f"/ai/threads/{tid}/interactions?workspace_id=ws1",
-            json={"request_id": req_id, "prompt": prompt, "route_class": route},
-            headers=headers or {},
+        verified = verify_composer_request(_request(app, headers=headers, cookies=cookies))
+        result = submit_interaction(
+            workspace_id="ws1", thread_id=tid,
+            payload=AIThreadSubmit(request_id=req_id, prompt=prompt, route_class=route),
+            app_state=app.state, composer_verified=verified,
         )
-        assert resp.status_code == 200, resp.text
-        return str(resp.json()["interaction"]["id"])
+        return result.interaction.id
 
     # Obtain legitimate cookie + token pair.
-    sess = client.get("/ai/composer-session")
-    token = sess.json()["token"]
-    cookie_val = client.cookies.get(COMPOSER_SESSION_COOKIE)
+    response = Response()
+    token = read_composer_session(_request(app, headers={COMPOSER_BOOTSTRAP_HEADER: BOOTSTRAP_TOKEN}), response).token
+    cookie_val = _session_cookie(response)
     assert cookie_val
 
     # Valid direct human composer submission -> direct_human_composer with exact SHA-256 and bytes.
@@ -240,6 +297,11 @@ def test_submit_interaction_origin_kind_fails_closed(
     # Cookie alone without header -> unverified_http.
     cookie_only_id = post_msg("cookie-only", "Cookie only.", cookies={COMPOSER_SESSION_COOKIE: cookie_val})
     assert _read_origin_row(cookie_only_id)[0] == ORIGIN_UNVERIFIED_HTTP
+
+    forged_cookie = cookie_val[:-1] + ("0" if cookie_val[-1] != "0" else "1")
+    forged_id = post_msg("forged-cookie", "Forged cookie.", headers={COMPOSER_TOKEN_HEADER: token},
+                         cookies={COMPOSER_SESSION_COOKIE: forged_cookie})
+    assert _read_origin_row(forged_id)[0] == ORIGIN_UNVERIFIED_HTTP
 
     # Tampered token -> unverified_http.
     bad_tok_id = post_msg(
@@ -287,13 +349,9 @@ def test_submit_interaction_origin_kind_fails_closed(
 
     # Document-only prompt on non-hermes route is rejected (422) without reserving a row.
     monkeypatch.setenv("JARVISOS_DOCUMENT_ROOTS", json.dumps({"work": str(isolated_env[0])}))
-    doc_resp = client.post(
-        f"/ai/threads/{tid}/interactions?workspace_id=ws1",
-        json={"request_id": "doc-non-hermes", "prompt": "Quali direttive restano aperte?", "route_class": "local:llamacpp"},
-        headers={COMPOSER_TOKEN_HEADER: token},
-        cookies={COMPOSER_SESSION_COOKIE: cookie_val},
-    )
-    assert doc_resp.status_code == 422
+    with pytest.raises(AIThreadError):
+        post_msg("doc-non-hermes", "Quali direttive restano aperte?", headers={COMPOSER_TOKEN_HEADER: token},
+                 cookies={COMPOSER_SESSION_COOKIE: cookie_val})
 
     # Document-only prompt on hermes:agent is reserved with origin_kind == document_only.
     def _stub_hermes(**kwargs: Any) -> Any:
@@ -319,8 +377,8 @@ def test_submit_interaction_origin_kind_fails_closed(
     # add_note_to_running_turn never writes ai_thread_interactions.
     with open_sqlite_connection(read_only=True) as conn:
         before_count = conn.execute("SELECT COUNT(*) FROM ai_thread_interactions").fetchone()[0]
-    note_resp = client.post(f"/ai/threads/{tid}/note", json={"text": "Running note"})
-    assert note_resp.status_code == 200
+    note = add_note_to_running_turn(tid, AIThreadNote(text="Running note"), _request(app))
+    assert "accepted" in note
     with open_sqlite_connection(read_only=True) as conn:
         after_count = conn.execute("SELECT COUNT(*) FROM ai_thread_interactions").fetchone()[0]
     assert after_count == before_count
@@ -359,6 +417,7 @@ def test_ip_boundary_separates_fake_routes(isolated_env: tuple[Path, Path]) -> N
         correlation_id="corr-f", requested_at=now, deadline_at=now + timedelta(minutes=1),
         arguments={"actions": [{"op": "directive_record"}]},
     )
+    assert dispatch_queue_act_tool(call, "ws1", "err", interaction_id="i1") == (None, "capability_denied")
     assert dispatch_queue_act_tool(call, "ws1", "err", grant=fake_grant, interaction_id="i1") == (None, "capability_denied")
     assert dispatch_queue_act_tool(call, "ws1", "err", grant=local_fake_grant, interaction_id="i1") == (None, "capability_denied")
 
@@ -842,7 +901,9 @@ def test_lifted_caps_and_continuation(isolated_env: tuple[Path, Path], monkeypat
     assert "maximum" not in broker_mcp._QUEUE_READ_TOOL["inputSchema"]["properties"]["limit"]
 
 
-def test_cross_directive_supersession_requires_confirmation(isolated_env: tuple[Path, Path]) -> None:
+def test_cross_directive_supersession_requires_confirmation(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     _data_root, control = isolated_env
     cm = queue_actions._load_commitments()
     old_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Old task text", origins=["test"])
@@ -864,6 +925,72 @@ def test_cross_directive_supersession_requires_confirmation(isolated_env: tuple[
     out = wa_service.submit("ws1", req, ActionOrigin(kind="local", thread_id="th-sup", interaction_id="int-sup", model="local-agent"))
     assert out.state == "proposed" and out.tier == "confirm"
     assert cm.load_state(control)[0]["requirements"][old_ev["id"]]["status"] == "open"
-    applied = wa_service.apply("ws1", out.action_id)
+    app = create_app()
+    with pytest.raises(HTTPException) as denied:
+        operate("ws1", out.action_id, "apply", _request(app))
+    assert denied.value.status_code == 403
+    assert denied.value.detail["code"] == "composer_session_required"
+    assert cm.load_state(control)[0]["requirements"][old_ev["id"]]["status"] == "open"
+    response = Response()
+    token = read_composer_session(_request(app, headers={COMPOSER_BOOTSTRAP_HEADER: BOOTSTRAP_TOKEN}), response).token
+    cookie = _session_cookie(response)
+    applied = operate("ws1", out.action_id, "apply", _request(
+        app, headers={COMPOSER_TOKEN_HEADER: token, "Sec-Fetch-Site": "same-origin"},
+        cookies={COMPOSER_SESSION_COOKIE: cookie},
+    ))
     assert applied.state == "applied"
     assert cm.load_state(control)[0]["requirements"][old_ev["id"]]["status"] == "superseded"
+
+    with pytest.raises(HTTPException) as denied:
+        operate("ws1", out.action_id, "undo", _request(app))
+    assert denied.value.status_code == 403
+    assert cm.load_state(control)[0]["requirements"][old_ev["id"]]["status"] == "superseded"
+
+    with open_sqlite_connection() as conn:
+        conn.execute("UPDATE workspace_actions SET surface='process' WHERE id=?", (out.action_id,))
+        conn.commit()
+    with pytest.raises(HTTPException) as mismatch:
+        operate("ws1", out.action_id, "undo", _request(app))
+    assert mismatch.value.detail["code"] == "action_identity_mismatch"
+
+    # Confirm-tier actions on unrelated surfaces retain their existing apply policy.
+    non_queue = out.model_copy(update={"action_id": "non-queue", "surface": "process", "state": "applied"})
+    monkeypatch.setattr(wa_service, "get", lambda _workspace_id, _action_id: non_queue)
+    monkeypatch.setattr(wa_service, "apply", lambda _workspace_id, _action_id: non_queue)
+    unrelated = operate("ws1", "non-queue", "apply", _request(app))
+    assert unrelated.state == "applied"
+
+
+@pytest.mark.parametrize("operation", ["apply", "dismiss", "undo"])
+def test_queue_session_required_for_immediate_actions(isolated_env, monkeypatch, operation):
+    app = create_app()
+    target = wa_service.ActionOutcome.model_construct(surface="queue", tier="immediate", state="applied")
+    monkeypatch.setattr(wa_service, "get", lambda *_: target)
+    calls = []
+    monkeypatch.setattr(wa_service, operation, lambda *args: calls.append(args) or target)
+    response = Response()
+    token = read_composer_session(_request(app, headers={COMPOSER_BOOTSTRAP_HEADER: BOOTSTRAP_TOKEN}), response).token
+    cookies = {COMPOSER_SESSION_COOKIE: _session_cookie(response)}
+    headers = {COMPOSER_TOKEN_HEADER: token}
+    for request in (_request(app, cookies=cookies), _request(app, headers=headers)):
+        with pytest.raises(HTTPException) as denied:
+            operate("ws1", "action", operation, request)
+        assert denied.value.status_code == 403
+    assert calls == []
+    assert operate("ws1", "action", operation, _request(app, cookies=cookies, headers=headers)) is target
+    assert calls == [("ws1", "action")]
+    target.surface = "process"
+    assert operate("ws1", "action", operation, _request(app)) is target
+
+
+def test_unavailable_binding_and_fake_recovery_fail_closed(isolated_env, monkeypatch):
+    from app.modules.ai.thread_service import _classify_interaction_origin
+
+    monkeypatch.setattr("app.modules.ai.thread_service.resolve_binding", lambda _: (None, None))
+    assert _classify_interaction_origin(
+        composer_verified=True, thread_id="missing", prompt="Queue this",
+        effective_route_class="local:unavailable", role_id=None, provider_mode="local_llamacpp",
+    ) == ORIGIN_UNVERIFIED_HTTP
+    update_ai_settings(AISettingsUpdate(provider_mode="fake"))
+    monkeypatch.delenv("JARVIS_CONTROL_DIR")
+    assert queue_actions.reconcile_pending_directives("ws1") == []

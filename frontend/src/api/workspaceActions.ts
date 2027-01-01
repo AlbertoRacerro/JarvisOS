@@ -1,3 +1,4 @@
+import { composerHeaders } from "./composerSession";
 import { API_BASE_URL } from "./client";
 
 export type SurfaceRef = {
@@ -113,14 +114,22 @@ export function getWorkspaceAction(workspaceId: string, actionId: string): Promi
   return requestJson(`${basePath(workspaceId)}/${encodeURIComponent(actionId)}`);
 }
 
-export function applyWorkspaceAction(workspaceId: string, actionId: string): Promise<ActionOutcome> {
-  return requestJson(`${basePath(workspaceId)}/${encodeURIComponent(actionId)}/apply`, { method: "POST" });
+async function operate(workspaceId: string, actionId: string, surface: ActionOutcome["surface"], operation: "apply" | "dismiss" | "undo"): Promise<ActionOutcome> {
+  const path = `${basePath(workspaceId)}/${encodeURIComponent(actionId)}/${operation}`;
+  if (surface !== "queue") return requestJson(path, { method: "POST" });
+  return requestJson(path, {
+    method: "POST", headers: await composerHeaders(API_BASE_URL), redirect: "error"
+  });
 }
 
-export function dismissWorkspaceAction(workspaceId: string, actionId: string): Promise<ActionOutcome> {
-  return requestJson(`${basePath(workspaceId)}/${encodeURIComponent(actionId)}/dismiss`, { method: "POST" });
+export function applyWorkspaceAction(workspaceId: string, actionId: string, surface: ActionOutcome["surface"]): Promise<ActionOutcome> {
+  return operate(workspaceId, actionId, surface, "apply");
 }
 
-export function undoWorkspaceAction(workspaceId: string, actionId: string): Promise<ActionOutcome> {
-  return requestJson(`${basePath(workspaceId)}/${encodeURIComponent(actionId)}/undo`, { method: "POST" });
+export function dismissWorkspaceAction(workspaceId: string, actionId: string, surface: ActionOutcome["surface"]): Promise<ActionOutcome> {
+  return operate(workspaceId, actionId, surface, "dismiss");
+}
+
+export function undoWorkspaceAction(workspaceId: string, actionId: string, surface: ActionOutcome["surface"]): Promise<ActionOutcome> {
+  return operate(workspaceId, actionId, surface, "undo");
 }

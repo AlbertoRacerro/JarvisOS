@@ -277,14 +277,17 @@ def _classify_interaction_origin(
         return ORIGIN_UNVERIFIED_HTTP
     if os.environ.get("JARVISOS_LIVE_DIRECTIVES_ENABLED") != "1":
         return ORIGIN_UNVERIFIED_HTTP
-    if effective_route_class:
+    if not effective_route_class or not provider_mode:
+        return ORIGIN_UNVERIFIED_HTTP
+    if effective_route_class != "hermes:agent":
         try:
             binding, _ = resolve_binding(effective_route_class)
-            if binding is not None and binding.execution_class == "synthetic":
+            if binding is None:
+                return ORIGIN_UNVERIFIED_HTTP
+            if binding.execution_class == "synthetic":
                 return ORIGIN_SYNTHETIC
         except Exception:
-            if effective_route_class != "hermes:agent":
-                return ORIGIN_UNVERIFIED_HTTP
+            return ORIGIN_UNVERIFIED_HTTP
     if not is_real_local_route(route_class=effective_route_class, role_id=role_id):
         return ORIGIN_UNVERIFIED_HTTP
     return ORIGIN_DIRECT_HUMAN_COMPOSER

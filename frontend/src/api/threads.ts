@@ -1,3 +1,4 @@
+import { composerHeaders } from "./composerSession";
 import { API_BASE_URL } from "./client";
 import type { NumberProvenance } from "./generated/numberProvenance";
 export type { NumberProvenance, NumberProvenanceEntry } from "./generated/numberProvenance";
@@ -302,6 +303,7 @@ export async function submitThreadInteraction(
   context?: { selection: ContextSelection; expectedDigest: string },
   options?: {
     routeClass: string;
+    directComposer?: boolean;
     roleId?: string | null;
     sheldonMode?: boolean;
     knowledgeContext?: KnowledgeContextPreview | null;
@@ -315,6 +317,9 @@ export async function submitThreadInteraction(
   const result = await requestJson<{ interaction: ThreadInteraction }>(
     `/ai/threads/${encodeURIComponent(threadId)}/interactions?workspace_id=${encodeURIComponent(workspaceId)}`,
     {
+      ...(options?.directComposer ? {
+        headers: await composerHeaders(API_BASE_URL), redirect: "error" as const
+      } : {}),
       method: "POST",
       body: JSON.stringify({
         request_id: requestId,

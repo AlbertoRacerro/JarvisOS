@@ -3410,7 +3410,11 @@ def _row(workspace_id: str, action_id: str):
 
 
 def get(workspace_id: str, action_id: str) -> ActionOutcome:
-    return ActionOutcome.model_validate_json(_row(workspace_id, action_id)["outcome_json"])
+    row = _row(workspace_id, action_id)
+    outcome = ActionOutcome.model_validate_json(row["outcome_json"])
+    if (outcome.workspace_id, outcome.action_id, outcome.surface) != (workspace_id, action_id, row["surface"]):
+        raise ActionError("action_identity_mismatch", "Workspace action identity mismatch.", 409)
+    return outcome
 
 
 def _finalize_stale_undo(outcome: ActionOutcome, reason: str) -> None:
