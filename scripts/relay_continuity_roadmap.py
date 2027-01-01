@@ -81,6 +81,7 @@ from relay_continuity_probes import (  # noqa: E402
 load_sibling("relay_continuity_supervisor", "relay_continuity_supervisor.py")
 from relay_continuity_supervisor import (  # noqa: E402
     Supervisor,
+    _read_relay_texts,
     check_and_request_release_update,
     control_root,
     default_auth_cred_fingerprint,
@@ -239,10 +240,12 @@ def _ledger_human_after(repo: Path, paused_at: str | None) -> bool | None:
     if not paused_at:
         return False
     try:
-        entries = devctx.read_ledger(devctx.default_env(repo))
+        env = devctx.default_env(repo)
+        entries = devctx.read_ledger(env)
     except OSError:
         return None
-    return human_input_after(entries, paused_at)
+    return human_input_after(entries, paused_at, relay_texts=_read_relay_texts(env),
+                             data_root=os.environ.get("JARVISOS_DATA_ROOT"))
 
 
 def maintainer_or_hostops_after(repo: Path, paused_at: str | None) -> bool:

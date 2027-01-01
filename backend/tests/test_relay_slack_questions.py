@@ -34,6 +34,15 @@ def question(repo: Path, text: str) -> dict:
     return entry
 
 
+def relay_directive(repo: Path, text: str, when: datetime) -> dict:
+    prompt = repo / ".agent-relay" / "sessions" / f"directive-{when.strftime('%Y%m%d%H%M%S')}" / "turns" / "001" / "prompt.md"
+    prompt.parent.mkdir(parents=True, exist_ok=True)
+    prompt.write_text(f"You are participating in a Relay-managed session.\n\n## Task\n{text}\n", encoding="utf-8")
+    env = rc.devctx.default_env(repo)
+    env.now = when
+    return rc.devctx.record_directive(env, text, source="relay", supersedes=None, author="maintainer")
+
+
 def open_snap(repo: Path) -> dict:
     return {"state": "idle", "reason": None, "problems": [], "mission": None,
             "at": rc.iso(NOW), "open_questions": ro.parse_open_questions(ro._ledger(repo))}
@@ -331,7 +340,7 @@ def test_roadmap_step_wakes_for_new_directive_or_receipt(space, monkeypatch):
     env = rc.devctx.default_env(repo)
     rc.devctx.append_entry(env, rc.devctx.make_entry(env, "directive", "Agente", author="agent"))
     assert step() == "roadmap:paused:no_progress"
-    rc.devctx.append_entry(env, rc.devctx.make_entry(env, "directive", "Procedere", author="maintainer"))
+    relay_directive(repo, "Procedere", NOW)
     assert step().startswith("roadmap:submitted:")
     rc.write_json_atomic(rc.roadmap_path(root), road)
     monkeypatch.setattr(rc.devctx, "read_ledger", lambda _env: [])
@@ -370,7 +379,7 @@ def test_coordinator_blocked_wakes_for_recorded_answer(space, monkeypatch, answe
         record("decision", f"Host install done, answering host request {target['id']}",
                NOW + timedelta(minutes=1), author="unknown")
     elif answer == "directive":
-        record("directive", "Proceed", NOW + timedelta(minutes=1), author="maintainer")
+        relay_directive(repo, "Proceed", NOW + timedelta(minutes=1))
     else:
         record("decision", "Maintainer answer to question L20261105155900-abcd (via Slack): proceed",
                NOW + timedelta(minutes=1), author="maintainer (Slack)")
@@ -461,10 +470,7 @@ def test_a_new_directive_wakes_a_coordinator_that_also_waits(space, monkeypatch,
     wait_id = "a" * 32 if wait == "hostops_wait" else "j-20261105T160000Z-aaaaaa"
     rc.write_json_atomic(rc.roadmap_path(root), {"enabled": True, "paused": "coordinator_blocked", "authority": "L1",
                                                 "paused_at": paused, wait: [wait_id]})
-    env = rc.devctx.default_env(repo)
-    directive = rc.devctx.make_entry(env, "directive", "Proceed", author="maintainer")
-    directive["ts"] = rc.iso(NOW + timedelta(minutes=1))
-    rc.devctx.append_entry(env, directive)
+    relay_directive(repo, "Proceed", NOW + timedelta(minutes=1))
     monkeypatch.setattr(rc.host_ops, "load_receipt", lambda _paths, _id: (None, ""))
     assert rc.roadmap_step(root, repo, fingerprint=lambda: "same",
                            submit=lambda *_: ({"id": "m"}, None), now=lambda: NOW).startswith("roadmap:submitted:")

@@ -277,6 +277,12 @@ def new_directives_block(
         elif isinstance(source, str) and source.lower() == "slack":
             if str(e.get("author") or "").strip().lower() != "maintainer (slack)":
                 continue
+        elif source is None:
+            if not isinstance(info, dict):
+                continue
+            verdict = devctx.directive_provenance(e, relay_texts or [], data_root=data_root)
+            if not verdict.startswith("relay-verified ("):
+                continue
         elif source is not None:
             # Unknown explicit source fails closed; never borrow Relay provenance.
             continue
@@ -2558,6 +2564,7 @@ class Supervisor:
                 task = self.mission["tasks"][rec["next"]]["text"]
                 text += (f"\n\nThe interrupted work is mission {self.mission['id']} task {rec['next'] + 1}/{rec['total']}, "
                          f"which has not been recorded complete:\n{MISSION_HEADER}\n{task}")
+        ledger_mark = iso(self.host.now())
         session_journal: dict[str, Any] = {}
         if self.host.session_context is not None:
             session_journal = {"brief": None, "directives": []}
@@ -2636,7 +2643,7 @@ class Supervisor:
         self.store.journal({"event": "started", "nonce": nonce, "at": iso(self.host.now())})
         if launched_directives:
             self.state["delivered_directive_ids"] = sorted(set(prior_delivered) | set(launched_directives))
-        self.state["directives_seen_at"] = pending["started_at"]
+        self.state["directives_seen_at"] = ledger_mark
         pending["pid"] = getattr(proc, "pid", None)
         pending["pid_start"] = devctx.pid_start(pending["pid"]) if pending["pid"] else None
         if (retry_agent := pending.get("transient_retry")) and not pending.get("strike_counted"):

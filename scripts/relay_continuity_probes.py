@@ -150,7 +150,7 @@ def _is_verified_directive(
         return False
     info = entry.get("directive")
     if not isinstance(info, dict):
-        return str(entry.get("author") or "").strip() == "maintainer"
+        return False
     source = info.get("source")
     if source == "local-chat":
         verdict = devctx.directive_provenance(entry, relay_texts, data_root=data_root)
@@ -161,7 +161,8 @@ def _is_verified_directive(
     if isinstance(source, str) and source.lower() == "slack":
         return str(entry.get("author") or "").strip().lower() == "maintainer (slack)" and _directive_file_matches(info)
     if source is None:
-        return _directive_file_matches(info)
+        verdict = devctx.directive_provenance(entry, relay_texts, data_root=data_root)
+        return verdict.startswith("relay-verified (")
     # Any other explicit source (e.g., "chat", "tool", "web") fails closed; never borrow Relay provenance.
     return False
 

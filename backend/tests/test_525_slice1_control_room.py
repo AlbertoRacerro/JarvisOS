@@ -215,6 +215,26 @@ def test_record_directive_collision_writes_full_sha256_suffix(tmp_path: Path) ->
     assert Path(entry2["directive"]["path"]) == written_path
 
 
+def test_record_directive_collision_preserves_occupied_full_digest_path(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    content = "Keep evidence when the full digest path is occupied."
+    raw = content.encode("utf-8")
+    digest = hashlib.sha256(raw).hexdigest()
+    env.directives.mkdir(parents=True, exist_ok=True)
+    (env.directives / f"20261231T110000-{digest[:12]}.md").write_bytes(b"prefix decoy")
+    occupied = env.directives / f"20261231T120000-{digest}.md"
+    occupied.write_bytes(b"full digest path already occupied")
+
+    entry = devctx.record_directive(env, content, source="relay", supersedes=None)
+    written = Path(entry["directive"]["path"])
+    assert written.name == f"20261231T120000-{digest}-2.md"
+    assert written.read_bytes() == raw
+    assert occupied.read_bytes() == b"full digest path already occupied"
+
+    retry = devctx.record_directive(env, content, source="relay", supersedes=None)
+    assert retry["directive"]["path"] == str(written)
+
+
 def test_record_directive_reuses_matching_short_suffix_file(tmp_path: Path) -> None:
     env = _make_env(tmp_path)
     content = "Exact match reuses existing file."
@@ -650,6 +670,23 @@ def test_human_input_after_requires_verified_provenance(tmp_path: Path) -> None:
     assert rc_probes.human_input_after([lc_dir, retraction], since, data_root=data_root) is False
 
 
+def test_absent_source_requires_relay_provenance_on_wake_and_delivery(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    since = devctx.iso(T0 - timedelta(minutes=1))
+    entry = devctx.record_directive(env, "Only a Relay prompt can verify this.", source=None,
+                                    supersedes=None, author="maintainer")
+    without_metadata = {key: value for key, value in entry.items() if key != "directive"}
+    for candidate in (entry, without_metadata):
+        assert rc_probes.human_input_after([candidate], since, relay_texts=[], delivered_ids=set()) is False
+        assert rc.new_directives_block([candidate], since, delivered_ids=set(), relay_texts=[]) == ("", [])
+
+    relay_texts = [_write_relay_prompt(env, "s-source-absent", "Only a Relay prompt can verify this.")]
+    assert rc_probes.human_input_after([entry], since, relay_texts=relay_texts, delivered_ids=set()) is True
+    block, ids = rc.new_directives_block([entry], since, delivered_ids=set(), relay_texts=relay_texts)
+    assert ids == [entry["id"]]
+    assert "Only a Relay prompt can verify this." in block
+
+
 def test_unknown_source_matching_relay_text_cannot_ring_wait(tmp_path: Path) -> None:
     sup, clock, control = _make_supervisor(tmp_path)
     env = _make_env(tmp_path, clock.now())
@@ -766,6 +803,47 @@ def test_same_second_directive_delivery_uses_explicit_id_tracking(tmp_path: Path
     # Subsequent call sees d2 as already delivered.
     assert rc.new_directives_block([d1, d2], same_ts, delivered_ids=sup._delivered_directive_ids(),
                                    relay_texts=relay_texts) == ("", [])
+
+
+def test_directive_appended_after_ledger_read_wakes_for_next_launch(tmp_path: Path) -> None:
+    sup, clock, control = _make_supervisor(tmp_path)
+    env = _make_env(tmp_path, clock.now())
+    sup.mission = {"id": "m-20261231T120000Z-abc123", "mode": "roadmap", "authority": None,
+                   "tasks": [{"text": "cycle", "check": {"kind": "coordinator_cycle"}}]}
+    sup.state["mission"] = {"id": sup.mission["id"], "next": 0, "total": 1, "done": [], "asked": False, "told": []}
+    sup.state["head_session"] = "sess-1"
+    sup.state["agent"] = "claude"
+    sup.state["directives_seen_at"] = devctx.iso(clock.now())
+    relay_texts = [_write_relay_prompt(env, "s-race", "Deliver the directive from the launch gap.")]
+    sup.host.read_relay_texts = lambda: relay_texts
+    clock.current += timedelta(seconds=1)
+    expected_mark = devctx.iso(clock.now())
+    appended: list[dict[str, Any]] = []
+
+    def read_then_append() -> list[dict[str, Any]]:
+        snapshot = devctx.read_ledger(env)
+        clock.current += timedelta(seconds=1)
+        env.now = clock.now()
+        appended.append(devctx.record_directive(env, "Deliver the directive from the launch gap.",
+                                                source="relay", supersedes=None))
+        return snapshot
+
+    sup.host.read_ledger = read_then_append
+    sup._launch("claude", "[relay-continuity resume {nonce}]\nContinue.",
+                rc.TurnReport(outcome="success", agent="claude", detail=""))
+    directive = appended[0]
+    assert sup.state["directives_seen_at"] == expected_mark
+    assert directive["id"] not in sup._delivered_directive_ids()
+    assert directive["ts"] >= sup.state["directives_seen_at"]
+
+    sup.host.read_ledger = lambda: devctx.read_ledger(env)
+    sup.state["phase"] = "waiting"
+    rc_common.touch_wake_doorbell(control, directive["id"], directive["ts"])
+    assert sup._wake_doorbell_triggered() is True
+    block, ids = rc.new_directives_block(sup._read_ledger(), sup._directives_since(),
+                                         delivered_ids=sup._delivered_directive_ids(), relay_texts=relay_texts)
+    assert ids == [directive["id"]]
+    assert "Deliver the directive from the launch gap." in block
 
 
 def test_directive_delivery_rejects_unverified_content_on_both_paths(tmp_path: Path, monkeypatch: Any) -> None:

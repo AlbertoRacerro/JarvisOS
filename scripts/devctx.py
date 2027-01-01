@@ -180,7 +180,8 @@ def pid_start(pid: int) -> int | None:
 
 def default_env(repo: Path | None = None) -> Env:
     root = repo or Path(run(["git", "rev-parse", "--show-toplevel"])[1].strip() or ".")
-    common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root)[1].strip()
+    status, output = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root)
+    common = output.strip() if status == 0 else ""
     main_root = Path(common).parent if common else root
     control = Path(os.environ.get("JARVIS_CONTROL_DIR", Path.home() / "jarvis-control/work")).expanduser()
     relay = main_root / ".agent-relay" / "sessions"
@@ -335,10 +336,14 @@ def open_question_ids(entries: list[dict[str, Any]]) -> list[str]:
                         for item in entries[pos + 1:])]
 
 
-def _matching_directive_file(directives_dir: Path, suffix: str, raw: bytes, digest: str) -> Path | None:
+def _matching_directive_file(directives_dir: Path, suffix: str, raw: bytes, digest: str,
+                             *, numbered: bool = False) -> Path | None:
     """Return an existing file ending with `suffix` only if its full SHA-256 and bytes equal `raw`."""
     for candidate in sorted(directives_dir.iterdir()):
-        if not candidate.name.endswith(suffix) or not candidate.is_file():
+        matches_suffix = candidate.name.endswith(suffix) or (
+            numbered and re.search(rf"{re.escape(suffix.removesuffix('.md'))}-[1-9][0-9]*\.md$", candidate.name) is not None
+        )
+        if not matches_suffix or not candidate.is_file():
             continue
         try:
             existing_bytes = candidate.read_bytes()
@@ -425,12 +430,21 @@ def _record_directive_locked(env: Env, handle: Any, content: str, raw: bytes, di
         path = matched
     elif existing_short:
         # Prefix collision on digest[:12]: reuse an exact full-digest file if present, else write with full SHA-256.
-        matched_full = _matching_directive_file(env.directives, full_suffix, raw, digest)
+        matched_full = _matching_directive_file(env.directives, full_suffix, raw, digest, numbered=True)
         if matched_full is not None:
             path = matched_full
         else:
-            path = env.directives / f"{env.now.strftime('%Y%m%dT%H%M%S')}{full_suffix}"
-            path.write_bytes(raw)
+            stem = f"{env.now.strftime('%Y%m%dT%H%M%S')}-{digest}"
+            path = env.directives / f"{stem}.md"
+            suffix_number = 2
+            while True:
+                try:
+                    with path.open("xb") as directive_file:
+                        directive_file.write(raw)
+                    break
+                except FileExistsError:
+                    path = env.directives / f"{stem}-{suffix_number}.md"
+                    suffix_number += 1
             path.chmod(0o600)
     else:
         path = env.directives / f"{env.now.strftime('%Y%m%dT%H%M%S')}{short_suffix}"
