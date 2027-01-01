@@ -96,6 +96,53 @@ def test_guard_recheck_reopens_only_missing(fixture):
     assert state["requirements"]["R-2"]["status"] == "open"
 
 
+@pytest.mark.parametrize(("proof", "override", "status"), [
+    ({"pr": 1}, {}, "done"),
+    ({}, {}, "open"),
+    ({"guard": ""}, {}, "open"),
+    ({"pr": 1}, {"reopened_by": "manual"}, "open"),
+    ({"pr": 1}, {"reason": "guard missing: test.py"}, "open"),
+])
+def test_guard_replay(tmp_path, proof, override, status):
+    control = tmp_path / "control"
+    ts = c.iso(datetime.now(UTC))
+    append(control, [
+        {"op": "add", "id": "R-1", "kind": "task", "text": "Task", "ts": ts},
+        {"op": "done", "id": "R-1", "proof": proof, "ts": ts},
+        {"op": "reopen", "id": "R-1", "reason": "guard missing: ",
+         "reopened_by": "nightly_guard_check", "ts": ts, **override},
+    ])
+    log = c.events_path(control)
+    original = log.read_bytes()
+    assert c.load_state(control)[0]["requirements"]["R-1"]["status"] == status
+    assert c.verify_guards(control, tmp_path, apply=True) == []
+    assert log.read_bytes() == original
+    if status == "done":
+        append(control, [{"op": "reopen", "id": "R-1", "reason": "Review", "ts": ts}])
+        assert c.load_state(control)[0]["requirements"]["R-1"]["reopen_reason"] == "Review"
+
+
+@pytest.mark.parametrize("guard", ["backend/tests/test_missing.py", "backend/tests/test_a.py::test_missing"])
+def test_guard_recheck_symbol_and_repository(tmp_path, guard):
+    control = tmp_path / "control"
+    repo = tmp_path / "repo"
+    ts = c.iso(datetime.now(UTC))
+    append(control, [
+        {"op": "add", "id": "R-1", "kind": "task", "text": "Task", "ts": ts},
+        {"op": "done", "id": "R-1", "proof": {"guard": guard}, "ts": ts},
+    ])
+    append(control, [
+        {"op": "add", "id": "R-2", "kind": "task", "text": "Legacy", "ts": ts},
+        {"op": "done", "id": "R-2", "proof": {"pr": 1}, "ts": ts},
+    ])
+    with pytest.raises(FileNotFoundError):
+        c.verify_guards(control, repo, apply=True)
+    path = repo / "backend/tests/test_a.py"
+    path.parent.mkdir(parents=True)
+    path.write_text("def test_present(): pass\n")
+    assert [item["id"] for item in c.verify_guards(control, repo, apply=True)] == ["R-1"]
+
+
 def test_guard_recheck_without_register_does_not_create_it(fixture):
     control, repo = fixture
     assert c.verify_guards(control, repo, apply=True) == []

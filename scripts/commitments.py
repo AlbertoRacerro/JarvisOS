@@ -359,6 +359,14 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
         elif op == "reopen":
             req = requirements.get(ev.get("id", ""))
             if req and req["kind"] == "task" and req["status"] in ("done", "unverified"):
+                if (
+                    req["status"] == "done"
+                    and ev.get("reopened_by") == "nightly_guard_check"
+                    and ev.get("reason") == "guard missing: "
+                    and req["proof"]
+                    and "guard" not in req["proof"]
+                ):
+                    continue
                 req["status"] = "open"
                 req["reopen_reason"] = ev.get("reason", "")
                 req["touched_at"] = ev.get("ts", req["touched_at"])
@@ -2191,7 +2199,12 @@ def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: dateti
         for req in state["requirements"].values():
             if req["kind"] != "task" or req["status"] != "done":
                 continue
-            guard = str((req.get("proof") or {}).get("guard") or "")
+            proof = req.get("proof") or {}
+            if proof and "guard" not in proof:
+                continue
+            if not repo.is_dir():
+                raise FileNotFoundError(f"guard repository unavailable: {repo}")
+            guard = str(proof.get("guard") or "")
             try:
                 _verify_guard_ref(repo, guard)
             except ValueError:
