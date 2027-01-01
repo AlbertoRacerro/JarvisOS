@@ -294,6 +294,17 @@ def test_top_level_with_no_question_gets_one_reply(space):
     assert len(fake.posts) == 1
 
 
+def test_ui_answer_wakes_no_progress(space):
+    root, repo = space
+    q = question(repo, "Proceed?")
+    paused = rc.iso(NOW - timedelta(days=1))
+    rc.write_json_atomic(rc.roadmap_path(root), {"enabled": True, "paused": "no_progress",
+                                                 "paused_at": paused, "no_progress": 3})
+    assert relay_monitor.answer_question(q["id"], custom_text="Yes")["state"] == "ok"
+    assert rc.load_roadmap(root)["paused"] is None
+    assert rc.maintainer_or_hostops_after(repo, paused)
+
+
 def test_no_progress_requires_verified_directive_or_receipt(space, monkeypatch):
     root, repo = space
     host_paths = rc.host_ops.Paths
@@ -304,7 +315,8 @@ def test_no_progress_requires_verified_directive_or_receipt(space, monkeypatch):
             "wake_at": rc.iso(NOW + timedelta(days=5)), "no_progress": 3}
     rc.write_json_atomic(rc.roadmap_path(root), road)
     assert not rc.maintainer_or_hostops_after(repo, paused)
-    assert relay_monitor.answer_question(q["id"], custom_text="sì")["state"] == "ok"
+    assert ro.record_answer(root, repo, q["id"], "sì", source="Jarvis UI",
+                            author="maintainer (jarvis-ui)")["state"] == "ok"
     assert rc.load_roadmap(root)["paused"] == "no_progress"
     assert not rc.maintainer_or_hostops_after(repo, paused)
     env = rc.devctx.default_env(repo)

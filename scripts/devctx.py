@@ -937,12 +937,43 @@ def verified_directive(entry: dict[str, Any], relay_texts: list[tuple[str, str]]
             return "slack-verified", words
     elif source in (None, "relay") or (isinstance(source, str) and source.startswith("relay ")):
         for name, prompt in relay_texts:
-            if source not in (None, "relay") and Path(name).parts[-4:-3] != (source.removeprefix("relay "),):
-                continue
+            if source not in (None, "relay"):
+                path = Path(name)
+                if (not path.match("*/turns/*/prompt.md")
+                        or path.parents[2].name != source.removeprefix("relay ")):
+                    continue
             cleaned = maintainer_prompt_text(prompt)
-            if cleaned and body.strip() in cleaned:
+            if cleaned and body.strip() == cleaned:
                 return f"relay-verified ({name})", body
+        return "unverified source (no matching original Relay prompt)", None
+    if isinstance(source, str) and source.lower() == "slack":
+        return "unverified source (missing or mismatched original Slack receipt)", None
     return f"unverified source (recorded by {entry.get('author', 'unknown')}; source {source or 'unstated'})", None
+
+
+def superseded_directive_ids(entries: list[dict[str, Any]], relay_texts: list[tuple[str, str]], *,
+                             data_root: Path | str | None = None, control: Path | None = None) -> set[str]:
+    """Only active, verified directives can replace another directive."""
+    retracted = retracted_directive_ids(entries)
+    replaced: set[str] = set()
+    for entry in entries:
+        refs = entry.get("supersedes")
+        if entry.get("kind") != "directive" or entry.get("id") in retracted or not isinstance(refs, list):
+            continue
+        if refs and verified_directive(entry, relay_texts, data_root=data_root, control=control)[1] is not None:
+            replaced.update(ref for ref in refs if isinstance(ref, str))
+    return replaced
+
+
+@contextlib.contextmanager
+def delivery_lock(control: Path | None):
+    """Serialize the delivery snapshot and process start with ledger retraction."""
+    if control is None:
+        yield
+        return
+    with (control / "ledger.jsonl").open("ab") as handle:
+        fcntl.flock(handle, fcntl.LOCK_SH)
+        yield
 
 
 def directive_provenance(
@@ -1080,10 +1111,16 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
     gh_state = github_state(env)
     status = status_state(env, gh_state)
     ledger = read_ledger(env)
-    superseded = {ref for item in ledger for ref in item.get("supersedes", [])}
+    relay_texts = [(str(p), p.read_text(encoding="utf-8", errors="replace"))
+                   for p in env.relay_sessions.glob("*/turns/*/prompt.md")] if env.relay_sessions else []
+    directive_ids = {item["id"] for item in ledger if item["kind"] == "directive"}
+    superseded = {ref for item in ledger for ref in item.get("supersedes", []) if ref not in directive_ids}
+    superseded.update(retracted_directive_ids(ledger))
+    superseded.update(superseded_directive_ids(
+        ledger, relay_texts, data_root=os.environ.get("JARVISOS_DATA_ROOT"), control=env.control,
+    ))
     cache: dict[int, Any] = {}
     active = [item for item in ledger if item["id"] not in superseded]
-    relay_texts = None
     refs_fresh = bool(fetched.get("ok"))
     # The ledger only grows and each check runs git: verify the newest of each kind, so the
     # recovery stays quick, and say on every other entry that it was not rechecked. `show <id>` verifies one on demand.
@@ -1098,9 +1135,6 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
         item["freshness"] = (freshness(env, item, gh_state, cache, procs, refs_fresh) if item["id"] in checked else
                              {"verdict": "unverified", "why": "older entry, not rechecked here; use show <id>"})
         if item.get("directive"):
-            if relay_texts is None:
-                relay_texts = [(str(p), p.read_text(encoding="utf-8", errors="replace"))
-                               for p in env.relay_sessions.glob("*/turns/*/prompt.md")] if env.relay_sessions else []
             item["provenance"] = directive_provenance(
                 item, relay_texts, data_root=os.environ.get("JARVISOS_DATA_ROOT") or None, control=env.control
             )

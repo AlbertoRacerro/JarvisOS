@@ -127,9 +127,11 @@ def verified_answer(entry: dict[str, Any], question_id: str, relay_texts: list[t
     text = entry.get("text")
     if not isinstance(text, str) or not question_id:
         return False
-    words = devctx.read_evidence(control, "slack-inbox", entry)
-    if words and entry.get("supersedes") == [question_id]:
-        return text == f"Maintainer answer to question {question_id} (via Slack): {words}"
+    if entry.get("supersedes") == [question_id]:
+        for source, category in (("Slack", "slack-inbox"), ("Jarvis UI", "jarvis-ui")):
+            words = devctx.read_evidence(control, category, entry)
+            if words and text == f"Maintainer answer to question {question_id} (via {source}): {words}":
+                return True
     return question_id in text and any(devctx.maintainer_prompt_text(raw) == text for _, raw in relay_texts)
 
 
@@ -146,8 +148,8 @@ def human_input_after(
     if not since and delivered_ids is None:
         return False
     retracted = devctx.retracted_directive_ids(entries)
-    superseded = {ref for item in entries for ref in item.get("supersedes") or []}
     texts = relay_texts if relay_texts is not None else []
+    superseded = devctx.superseded_directive_ids(entries, texts, data_root=data_root, control=control)
     answerable_ids: set[str] = set()
     for entry in entries:
         kind = entry.get("kind")

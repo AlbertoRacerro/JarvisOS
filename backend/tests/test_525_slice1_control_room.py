@@ -809,7 +809,8 @@ def test_same_second_directive_delivery_uses_explicit_id_tracking(tmp_path: Path
 
     d1 = devctx.record_directive(env, "First same-second directive.", source="relay", supersedes=None, author="test")
     d2 = devctx.record_directive(env, "Second same-second directive.", source="relay", supersedes=None, author="test")
-    relay_texts = [_write_relay_prompt(env, "s-same", "First same-second directive. Second same-second directive.")]
+    relay_texts = [_write_relay_prompt(env, "s-same", "First same-second directive."),
+                   _write_relay_prompt(env, "s-same-2", "Second same-second directive.")]
     assert d1["ts"] == same_ts and d2["ts"] == same_ts
 
     # Timestamp-only comparison drops same-second directives; ID tracking delivers d2 even with same ts.
@@ -857,20 +858,22 @@ def test_directive_appended_after_ledger_read_wakes_for_next_launch(tmp_path: Pa
     sup.host.read_relay_texts = lambda: relay_texts
     clock.current += timedelta(seconds=1)
     expected_mark = devctx.iso(clock.now())
-    appended: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(1) as pool:
+        def read_then_submit() -> list[dict[str, Any]]:
+            nonlocal appended
+            snapshot = devctx.read_ledger(env)
+            clock.current += timedelta(seconds=1)
+            env.now = clock.now()
+            appended = pool.submit(devctx.record_directive, env, "Deliver the directive from the launch gap.",
+                                   source="relay", supersedes=None)
+            return snapshot
 
-    def read_then_append() -> list[dict[str, Any]]:
-        snapshot = devctx.read_ledger(env)
-        clock.current += timedelta(seconds=1)
-        env.now = clock.now()
-        appended.append(devctx.record_directive(env, "Deliver the directive from the launch gap.",
-                                                source="relay", supersedes=None))
-        return snapshot
-
-    sup.host.read_ledger = read_then_append
-    sup._launch("claude", "[relay-continuity resume {nonce}]\nContinue.",
-                rc.TurnReport(outcome="success", agent="claude", detail=""))
-    directive = appended[0]
+        appended = None
+        sup.host.read_ledger = read_then_submit
+        sup._launch("claude", "[relay-continuity resume {nonce}]\nContinue.",
+                    rc.TurnReport(outcome="success", agent="claude", detail=""))
+        assert appended is not None
+        directive = appended.result()
     assert sup.state["directives_seen_at"] == expected_mark
     assert directive["id"] not in sup._delivered_directive_ids()
     assert directive["ts"] >= sup.state["directives_seen_at"]
@@ -945,7 +948,8 @@ def test_pre_since_historical_directive_and_stale_doorbell_do_not_wake_or_spin(t
     old_dir["ts"] = devctx.iso(clock.now() - timedelta(hours=2))
     same_sec = devctx.record_directive(env, "Same-second directive.", source="relay", supersedes=None, author="test")
     same_sec["ts"] = devctx.iso(clock.now())
-    relay_texts = [_write_relay_prompt(env, "s-hist", "Historical active directive. Same-second directive.")]
+    relay_texts = [_write_relay_prompt(env, "s-hist", "Historical active directive."),
+                   _write_relay_prompt(env, "s-hist-2", "Same-second directive.")]
     since = devctx.iso(clock.now())
 
     # Pre-since directive not in delivered_ids must NOT wake or be re-delivered.
@@ -1141,3 +1145,47 @@ def test_retraction_waits_for_intake_commit(tmp_path: Path, monkeypatch: Any) ->
         assert retraction.result()["kind"] == "directive_retraction"
     with pytest.raises(ValueError, match="retracted"):
         commitments.intake_directive(env.control, directive["id"], [point])
+
+
+def test_quoted_replacement_cannot_hide_verified_directive(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    original = devctx.record_directive(env, "Keep working.", source="relay", supersedes=None)
+    replacement = devctx.record_directive(env, "Stop working.", source="relay", supersedes=[original["id"]])
+    entries = devctx.read_ledger(env)
+    prompts = [_write_relay_prompt(env, "original", "Keep working."),
+               _write_relay_prompt(env, "quote", 'Review the sentence "Stop working."')]
+    assert rc_probes.human_input_after(entries, None, delivered_ids=set(), relay_texts=prompts)
+    assert rc.new_directives_block(entries, delivered_ids=set(), relay_texts=prompts)[1] == [original["id"]]
+    assert rc.session_context_block(env.control, env, original["id"])[1]["directives"] == [original["id"]]
+    prompts.append(_write_relay_prompt(env, "replacement", "Stop working."))
+    assert rc.new_directives_block(entries, delivered_ids=set(), relay_texts=prompts)[1] == [replacement["id"]]
+    assert rc.new_directives_block(entries, delivered_ids=set(), relay_texts=prompts,
+                                   authority=original["id"])[1] == [original["id"], replacement["id"]]
+    assert rc.session_context_block(env.control, env, original["id"])[1]["directives"] == [
+        original["id"], replacement["id"],
+    ]
+    devctx.retract_directive(env, replacement["id"], reason="Withdrawn")
+    assert rc.new_directives_block(devctx.read_ledger(env), delivered_ids=set(), relay_texts=prompts)[1] == [
+        original["id"],
+    ]
+
+
+def test_launch_serializes_retraction_through_process_start(tmp_path: Path, monkeypatch: Any) -> None:
+    sup, clock, control = _make_supervisor(tmp_path)
+    env = _make_env(tmp_path)
+    entry = devctx.record_directive(env, "Pending work", source="relay", supersedes=None)
+    sup.host.read_relay_texts = lambda: [_write_relay_prompt(env, "pending", "Pending work")]
+    start = sup.host.relay.start
+
+    def check_lock(*args: Any, **kwargs: Any) -> Any:
+        with env.ledger.open("ab") as writer, pytest.raises(BlockingIOError):
+            fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return start(*args, **kwargs)
+
+    monkeypatch.setattr(sup.host.relay, "start", check_lock)
+    clock.current += timedelta(seconds=1)
+    sup._launch("claude", "Start {nonce}", previous=None)
+    assert "Pending work" in sup.host.relay.launches[0]["task"]
+    devctx.retract_directive(env, entry["id"], reason="Withdrawn")
+    sup._launch("claude", "Start again {nonce}", previous=None)
+    assert "Pending work" not in sup.host.relay.launches[1]["task"]
