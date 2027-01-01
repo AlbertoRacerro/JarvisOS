@@ -288,6 +288,16 @@ def test_relay_codex_exact_model_and_resume_record(tmp_path: Path, monkeypatch: 
     proc = adapter.start("codex", "test-session", task, 1)
     assert adapter.finish(proc).raw_ok
     assert json.loads((child / "selected-model.json").read_text()) == {"model": "gpt-6.1-sol"}
+    # A different parent must never inherit the selected model.
+    unrelated = child.with_name("unrelated")
+    unrelated_turn = unrelated / "turns/turn-001"
+    unrelated_turn.mkdir(parents=True)
+    (unrelated_turn / "prompt.md").write_text(f"header\n## Task\n{task}\n")
+    result = {"session_id": "unrelated", "continued_from_session_id": "other-parent"}
+    proc = adapter.start("codex", "test-session", task, 1)
+    assert adapter.finish(proc).diagnostics == "model_record_failed"
+    assert not (unrelated / "selected-model.json").exists()
+
     result = {"session_id": "test-session"}
     newer = "rc-20261124T000001Z-abcdef12"
     (turn / "prompt.md").write_text(f"header\n## Task\n[relay-continuity attempt {newer}]\n")
@@ -298,7 +308,7 @@ def test_relay_codex_exact_model_and_resume_record(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(rc.relay_argon.account_models, "catalog", lambda *a, **kw: frozenset({"gpt-6-sol"}))
     with pytest.raises(OSError, match="model_not_authorized"):
         adapter.start("codex", "test-session", "resume", 1)
-    assert len(spawned) == 3
+    assert len(spawned) == 4
 
 
 def test_worker_exact_selection_refuses_catalog_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
