@@ -208,14 +208,29 @@ def read_ledger(env: Env) -> list[dict[str, Any]]:
 
 def append_entry(env: Env, entry: dict[str, Any]) -> dict[str, Any]:
     env.control.mkdir(parents=True, exist_ok=True)
-    line = json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n"
-    with open(env.ledger, "a", encoding="utf-8") as handle:
+    with open(env.ledger, "a+b") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
-        handle.write(line)
-        handle.flush()
-        os.fsync(handle.fileno())
-        fcntl.flock(handle, fcntl.LOCK_UN)
+        try:
+            _append_ledger_line_locked(handle, entry)
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
     return entry
+
+
+def _append_ledger_line_locked(handle: Any, entry: dict[str, Any]) -> None:
+    """Keep an interrupted final line as evidence and start the next record separately."""
+    size = handle.seek(0, os.SEEK_END)
+    if size:
+        handle.seek(size - 1)
+        needs_separator = handle.read(1) != b"\n"
+    else:
+        needs_separator = False
+    handle.seek(0, os.SEEK_END)
+    if needs_separator:
+        handle.write(b"\n")
+    handle.write((json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+    handle.flush()
+    os.fsync(handle.fileno())
 
 
 def detect_author(procs: list[dict[str, Any]] | None = None) -> str:
@@ -350,7 +365,7 @@ def record_directive(env: Env, content: str, *, source: str | None, supersedes: 
     env.control.mkdir(parents=True, exist_ok=True)
     # The lookup and append share the ledger lock. A retry after retraction still
     # identifies its original submission; retraction is not permission to replay it.
-    with open(env.ledger, "a+", encoding="utf-8") as handle:
+    with open(env.ledger, "a+b") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             return _record_directive_locked(env, handle, content, raw, digest, source, supersedes,
@@ -432,9 +447,7 @@ def _record_directive_locked(env: Env, handle: Any, content: str, raw: bytes, di
         directive_meta["verbatim_bytes"] = verbatim_bytes
     entry = make_entry(env, "directive", title or "(untitled directive)", status="accepted",
                        supersedes=supersedes, author=author, directive=directive_meta)
-    handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
-    handle.flush()
-    os.fsync(handle.fileno())
+    _append_ledger_line_locked(handle, entry)
     recorded = entry
     _load_commitments().write_rules_copies(env.control)
     return recorded

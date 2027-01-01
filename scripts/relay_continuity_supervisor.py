@@ -2020,10 +2020,10 @@ class Supervisor:
         since = self._directives_since()
         if since and str(target.get("ts") or "") < since:
             return False
-        verdict = devctx.directive_provenance(
-            target, self._read_relay_texts(), data_root=self._data_root()
+        return human_input_after(
+            [target], since, relay_texts=self._read_relay_texts(),
+            data_root=self._data_root(), delivered_ids=self._delivered_directive_ids(),
         )
-        return verdict.startswith(("relay-verified (", "local-chat-verified ("))
 
     def _directives_since(self) -> str | None:
         """When the last launched turn started: kept for decision timestamps and legacy fallback.

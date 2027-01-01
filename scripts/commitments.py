@@ -96,6 +96,20 @@ def _is_str_list(val: Any) -> bool:
     return isinstance(val, list) and all(isinstance(x, str) for x in val)
 
 
+def _verified_done_record(proof: Any, done_at: Any) -> bool:
+    """Recognize the proof record produced by the checked mark_done path."""
+    if not isinstance(proof, dict) or not _is_nonempty_str(done_at):
+        return False
+    pr = proof.get("pr")
+    if isinstance(pr, bool) or not isinstance(pr, int) or pr <= 0:
+        return False
+    if proof.get("pr_state") != "MERGED" or not _is_nonempty_str(proof.get("guard")):
+        return False
+    if proof.get("surface") == "ui":
+        return _is_nonempty_str(proof.get("ui_evidence")) and _is_nonempty_str(proof.get("ai_evidence"))
+    return proof.get("surface") == "non-ui" and _is_nonempty_str(proof.get("test"))
+
+
 def _validate_event(item: Any) -> str | None:
     """Return None when `item` is structurally valid, else a short reason string."""
     if not isinstance(item, dict):
@@ -354,6 +368,7 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
     lanes: dict[str, list[str]] = {}
     intakes: dict[str, dict[str, Any]] = {}
     reviews: list[dict[str, Any]] = []
+    verified_done: dict[str, list[str]] = {}
     contradictions: list[dict[str, Any]] = []
     moves: list[dict[str, Any]] = []
     seen_contradictions: set[tuple[str | None, str, str]] = set()
@@ -364,6 +379,7 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
         op = ev.get("op")
         if op == "add":
             req_id = ev["id"]
+            verified_done.pop(req_id, None)
             kind = ev["kind"]
             lane = ev.get("lane") if kind == "task" else None
             lane_key = (lane or DEFAULT_LANE) if kind == "task" else None
@@ -413,6 +429,10 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
             req_id = ev.get("id", "")
             req = requirements.get(req_id)
             if req and req["kind"] == "task" and req["status"] in ("open", "unverified"):
+                if _verified_done_record(ev.get("proof"), ev.get("ts")):
+                    verified_done.setdefault(req_id, []).append(json.dumps(
+                        [ev["proof"], ev["ts"]], sort_keys=True
+                    ))
                 req["status"] = "done"
                 req["proof"] = dict(ev.get("proof") or {})
                 req["done_at"] = ev.get("ts")
@@ -511,6 +531,10 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
             snap = ev["snapshot"]
             if req["kind"] == "rule" and snap["status"] not in ("open", "superseded"):
                 continue
+            if snap["status"] == "done" and json.dumps(
+                [snap.get("proof"), snap.get("done_at")], sort_keys=True
+            ) not in verified_done.get(req_id, []):
+                continue
             req["status"] = snap["status"]
             if "origins" in snap:
                 req["origins"] = list(snap["origins"])
@@ -601,6 +625,7 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
         "reviews": reviews,
         "contradictions": contradictions,
         "moves": moves,
+        "verified_done": verified_done,
     }
 
 
@@ -1032,6 +1057,7 @@ def _load_ledger_directive(control: Path, directive_id: str) -> tuple[dict[str, 
     if not ledger_path.exists():
         raise ValueError(f"directive {directive_id!r} cannot be verified: missing source ledger {ledger_path}")
     entry: dict[str, Any] | None = None
+    ledger_entries: list[dict[str, Any]] = []
     for line in ledger_path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             item = json.loads(line)
@@ -1039,8 +1065,12 @@ def _load_ledger_directive(control: Path, directive_id: str) -> tuple[dict[str, 
             continue
         if isinstance(item, dict) and item.get("schema") == devctx.SCHEMA and item.get("id") == directive_id:
             entry = item
+        if isinstance(item, dict) and item.get("schema") == devctx.SCHEMA:
+            ledger_entries.append(item)
     if entry is None or entry.get("kind") != "directive":
         raise ValueError(f"directive {directive_id!r} not found in source ledger")
+    if directive_id in devctx.retracted_directive_ids(ledger_entries):
+        raise ValueError(f"directive {directive_id!r} is retracted")
     meta = entry.get("directive")
     if not isinstance(meta, dict) or not _is_nonempty_str(meta.get("path")):
         raise ValueError(f"directive {directive_id!r} is missing full-text path metadata")
@@ -2093,6 +2123,10 @@ def restore_requirements(
                 )
             if req["kind"] == "rule" and snap_out["status"] not in ("open", "superseded"):
                 raise ValueError(f"rule {req_id!r} cannot be restored to status {snap_out['status']!r}")
+            if snap_out["status"] == "done" and json.dumps(
+                [snap_out.get("proof"), snap_out.get("done_at")], sort_keys=True
+            ) not in state["verified_done"].get(req_id, []):
+                raise ValueError(f"restore to done requires the task's prior verified proof for {req_id!r}")
             ev: dict[str, Any] = {
                 "schema": SCHEMA,
                 "op": "restore_snapshot",

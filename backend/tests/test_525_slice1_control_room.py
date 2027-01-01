@@ -326,6 +326,37 @@ def test_retract_directive_appends_without_mutating_history(tmp_path: Path) -> N
         devctx.retract_directive(env, recorded["id"], reason="   ")
 
 
+def test_retracted_directive_cannot_enter_commitment_intake(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    directive = devctx.record_directive(env, "1. Keep the task.", source="relay", supersedes=None)
+    devctx.retract_directive(env, directive["id"], reason="Withdrawn")
+    before = commitments.events_path(env.control).read_bytes() if commitments.events_path(env.control).exists() else b""
+    with pytest.raises(ValueError, match="retracted"):
+        commitments.intake_directive(env.control, directive["id"], [
+            {"point": "1", "link": "new", "requirement": {"text": "Keep the task."}},
+        ])
+    after = commitments.events_path(env.control).read_bytes() if commitments.events_path(env.control).exists() else b""
+    assert after == before
+
+
+def test_ledger_append_separates_interrupted_tail_without_erasing_it(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    interrupted = b'{"schema":"devctx.v1","id":"unfinished"\xe2'
+    env.ledger.write_bytes(interrupted)
+    note = devctx.make_entry(env, "note", "Keep evidence")
+    devctx.append_entry(env, note)
+    second_interrupted = b'{"schema":"devctx.v1","id":"second-unfinished"'
+    with open(env.ledger, "ab") as handle:
+        handle.write(second_interrupted)
+    directive = devctx.record_directive(env, "1. Continue safely.", source="relay", supersedes=None)
+    lines = env.ledger.read_bytes().splitlines(keepends=True)
+    assert lines[0] == interrupted + b"\n"
+    assert json.loads(lines[1])["id"] == note["id"]
+    assert lines[2] == second_interrupted + b"\n"
+    assert json.loads(lines[3])["id"] == directive["id"]
+    assert [entry["id"] for entry in devctx.read_ledger(env)] == [note["id"], directive["id"]]
+
+
 def test_directive_provenance_local_chat_valid_and_fail_closed(tmp_path: Path) -> None:
     env = _make_env(tmp_path)
     data_root = tmp_path / "data"
@@ -549,6 +580,45 @@ def test_replay_ignores_restore_snapshot_with_mismatched_revision() -> None:
     assert state["revisions"]["req-1"] == 2
 
 
+def test_restore_done_requires_prior_verified_proof_at_write_and_replay(tmp_path: Path) -> None:
+    control = tmp_path / "control"
+    req_id = "req-restore"
+    stamp = devctx.iso(T0)
+    add = {"schema": commitments.SCHEMA, "op": "add", "id": req_id, "kind": "task",
+           "text": "Ship work", "origins": ["L1"], "lane": "core", "ts": stamp}
+    proof = {"pr": 42, "pr_state": "MERGED", "guard": "scripts/check_example.py",
+             "surface": "non-ui", "test": "backend/tests/test_example.py::test_work"}
+    forged = {"schema": commitments.SCHEMA, "op": "restore_snapshot", "id": req_id,
+              "snapshot": {"status": "done", "proof": proof, "done_at": stamp},
+              "expected_revision": 1, "reason": "undo", "actor": "user", "ts": stamp}
+    assert commitments.replay([add, forged])["requirements"][req_id]["status"] == "open"
+    path = commitments.events_path(control)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(add) + "\n", encoding="utf-8")
+    snap = {"id": req_id, "status": "done", "proof": proof, "done_at": stamp}
+    with pytest.raises(ValueError, match="prior verified proof"):
+        commitments.restore_requirements(control, [snap], expected_revisions={req_id: 1},
+                                         reason="undo", actor="user", now=T0)
+    assert commitments.load_state(control)[0]["requirements"][req_id]["status"] == "open"
+
+    done = {"schema": commitments.SCHEMA, "op": "done", "id": req_id, "proof": proof, "ts": stamp}
+    reopen = {"schema": commitments.SCHEMA, "op": "reopen", "id": req_id, "ts": stamp}
+    proofless_done = {**done, "proof": {"pr": 42}}
+    assert commitments.replay([add, proofless_done, reopen, {**forged, "expected_revision": 3}])[
+        "requirements"
+    ][req_id]["status"] == "open"
+    path.write_text("".join(json.dumps(ev) + "\n" for ev in (add, done, reopen)), encoding="utf-8")
+    different_proof = {**snap, "proof": {**proof, "pr": 43}}
+    with pytest.raises(ValueError, match="prior verified proof"):
+        commitments.restore_requirements(control, [different_proof], expected_revisions={req_id: 3},
+                                         reason="undo", actor="user", now=T0)
+    restored, _ = commitments.restore_requirements(control, [snap], expected_revisions={req_id: 3},
+                                                    reason="undo reopen", actor="user", now=T0)
+    assert restored[0]["op"] == "restore_snapshot"
+    assert commitments.load_state(control)[0]["requirements"][req_id]["proof"] == proof
+    assert commitments.load_state(control)[0]["requirements"][req_id]["status"] == "done"
+
+
 # ---------------------------------------------------------------------------
 # 3. relay_continuity_probes, common, supervisor: verified wake, doorbell, ID tracking
 
@@ -578,6 +648,23 @@ def test_human_input_after_requires_verified_provenance(tmp_path: Path) -> None:
     # Retracted verified directive does NOT wake.
     retraction = devctx.retract_directive(env, lc_dir["id"], reason="Withdrawn", author="maintainer")
     assert rc_probes.human_input_after([lc_dir, retraction], since, data_root=data_root) is False
+
+
+def test_unknown_source_matching_relay_text_cannot_ring_wait(tmp_path: Path) -> None:
+    sup, clock, control = _make_supervisor(tmp_path)
+    env = _make_env(tmp_path, clock.now())
+    unknown = devctx.record_directive(env, "Matching relay text.", source="chat", supersedes=None)
+    relay_texts = [_write_relay_prompt(env, "s-unknown", "Matching relay text.")]
+    sup.host.read_ledger = lambda: [unknown]
+    sup.host.read_relay_texts = lambda: relay_texts
+    sup.state["phase"] = "waiting"
+    sup.state["directives_seen_at"] = devctx.iso(clock.now())
+    rc_common.touch_wake_doorbell(control, unknown["id"], unknown["ts"])
+    assert rc_probes.human_input_after([unknown], unknown["ts"], relay_texts=relay_texts,
+                                       delivered_ids=set()) is False
+    assert sup._wake_doorbell_triggered() is False
+    assert sup._sleep(3.0) is False
+    assert sum(clock.slept) >= 3.0
 
 
 def test_wake_doorbell_atomic_write_and_read(tmp_path: Path) -> None:
