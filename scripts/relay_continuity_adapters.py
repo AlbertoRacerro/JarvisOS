@@ -316,10 +316,12 @@ class RelayAdapter:
         out, err = texts if len(texts) == 2 else ("", "")
         diagnostics = (err or "")[-8192:]
         session_id = None
+        continued_from = None
         errors: list[str] = []
         try:
             data = json.loads(out)
             session_id = data.get("session_id")
+            continued_from = data.get("continued_from_session_id")
             errors = [str(data.get(k)) for k in ("run_error", "error", "stop_reason") if data.get(k)]
         except (json.JSONDecodeError, TypeError, AttributeError):
             pass
@@ -349,10 +351,8 @@ class RelayAdapter:
                     prior = self.sessions_dir() / launch_parent / "selected-model.json"
                     if json.loads(prior.read_text(encoding="utf-8")) != record:
                         raise ValueError("resume_model_mismatch")
-                    if session_id != launch_parent:
-                        context = own_turns[0].read_text(encoding="utf-8").splitlines()
-                        if f"- This run continues prior relay session: {launch_parent}" not in context:
-                            raise ValueError("resume_session_mismatch")
+                    if session_id != launch_parent and continued_from != launch_parent:
+                        raise ValueError("resume_session_mismatch")
                 if session_id != launch_parent:
                     with target.open("x", encoding="utf-8") as handle:
                         handle.write(json.dumps(record) + "\n")

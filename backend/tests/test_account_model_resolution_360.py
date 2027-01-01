@@ -257,11 +257,11 @@ def test_relay_codex_exact_model_and_resume_record(tmp_path: Path, monkeypatch: 
         def wait(self, timeout=None):
             return 0
 
-    session_id = "test-session"
+    result = {"session_id": "test-session"}
 
     def popen(args, **kwargs):
         spawned.append(args)
-        kwargs["stdout"].write(json.dumps({"session_id": session_id}))
+        kwargs["stdout"].write(json.dumps(result))
         return Proc()
 
     monkeypatch.setattr(rc.RelayAdapter.start.__globals__["subprocess"], "Popen", popen)
@@ -276,18 +276,19 @@ def test_relay_codex_exact_model_and_resume_record(tmp_path: Path, monkeypatch: 
     assert adapter.finish(proc).raw_ok
     assert json.loads((repo / ".agent-relay/sessions/test-session/selected-model.json").read_text()) == {
         "model": "gpt-6.1-sol"}
-    # Relay --continue opens a child session and names the parent in its prompt.
+    # Relay --continue opens a child session and names the parent in its JSON result.
     child = turn.parents[2] / "child"
     child_turn = child / "turns/turn-001"
     child_turn.mkdir(parents=True)
     resumed = "rc-20261124T000001Z-12345678"
     task = f"[relay-continuity resume {resumed}]"
     (child_turn / "prompt.md").write_text(
-        f"header\n## Task\n{task}\n\n- This run continues prior relay session: test-session\n")
-    session_id = "child"
+        f"header\n## Task\n{task}\n")
+    result = {"session_id": "child", "continued_from_session_id": "test-session"}
     proc = adapter.start("codex", "test-session", task, 1)
     assert adapter.finish(proc).raw_ok
     assert json.loads((child / "selected-model.json").read_text()) == {"model": "gpt-6.1-sol"}
+    result = {"session_id": "test-session"}
     newer = "rc-20261124T000001Z-abcdef12"
     (turn / "prompt.md").write_text(f"header\n## Task\n[relay-continuity attempt {newer}]\n")
     proc = adapter.start("codex", None, f"[relay-continuity attempt {newer}]\ntask", 1)
