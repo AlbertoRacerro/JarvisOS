@@ -48,6 +48,7 @@ class RunResult:
     raw_ok: bool
     diagnostics: str = ""
     timed_out: bool = False
+    model_record_failed: bool = False
 
 
 class CatalogRefused(OSError):
@@ -129,6 +130,12 @@ class RelayAdapter:
         self._argon_reading[agent] = (time.monotonic(), result)
         return result
 
+    def requires_model_record(self, agent: str, profile: str) -> bool:
+        env = {**os.environ, **(self.env or {})}
+        return agent not in NATIVE_AGENTS and (
+            (agent == "codex" and profile == "specialist") or relay_argon.account_models.enabled(env)
+        )
+
     def start(self, agent: str, parent: str | None, task: str, turns: int,
               resume: str | None = None, resume_model: str | None = None,
               coordinator_profile: str = "standard") -> subprocess.Popen:
@@ -141,7 +148,6 @@ class RelayAdapter:
             raise CatalogRefused(exc.reason) from exc
         # Spec 486: a specialist role (Codex on Astra) always resolves through the account catalog; the global
         # flag keeps its meaning for every other agent, so Claude stays usable as coordinator without it.
-        catalog_codex = role_name.endswith("_specialist")
         resolved_model = None
         if agent in NATIVE_AGENTS:
             if relay_argon.account_models.enabled(env):
@@ -173,7 +179,7 @@ class RelayAdapter:
                 raise
             args = [sys.executable, str(Path(relay_argon.__file__)), "--repo", str(self.repo), "--session", session, "--agent", agent]
         else:
-            if catalog_codex or relay_argon.account_models.enabled(env):
+            if self.requires_model_record(agent, coordinator_profile):
                 if agent != "codex":
                     raise CatalogRefused("catalog_unavailable")
                 binary = shutil.which("codex")
@@ -331,16 +337,16 @@ class RelayAdapter:
         if selected is not None and (not isinstance(session_id, str)
                                      or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id)):
             diag = f"model_record_failed\n{diagnostics}" if diagnostics else "model_record_failed"
-            return RunResult(None, getattr(proc, "returncode", None), False, diag)
+            return RunResult(None, getattr(proc, "returncode", None), False, diag, model_record_failed=True)
         if selected is not None:
             try:
                 session = self.sessions_dir() / session_id
                 if launch_nonce is None:
                     raise ValueError("launch_nonce_missing")
                 marker = re.compile(r"\[relay-continuity (?:attempt|resume) (rc-[0-9TZ]+-[0-9a-f]+)\]")
-                own_turns = [p for p in (session / "turns").glob("turn-*/prompt.md")
-                             if task_marker(p.read_text(encoding="utf-8", errors="replace"), marker) == launch_nonce]
-                if len(own_turns) != 1:
+                # Relay repeats the original task in every turn. Only the opening prompt establishes ownership.
+                opening = session / "turns" / "turn-001" / "prompt.md"
+                if task_marker(opening.read_text(encoding="utf-8"), marker) != launch_nonce:
                     raise ValueError("launch_nonce_mismatch")
                 target = session / "selected-model.json"
                 record = {"model": selected}
@@ -354,10 +360,14 @@ class RelayAdapter:
                     if session_id != launch_parent and continued_from != launch_parent:
                         raise ValueError("resume_session_mismatch")
                 if session_id != launch_parent:
-                    with target.open("x", encoding="utf-8") as handle:
-                        handle.write(json.dumps(record) + "\n")
+                    try:
+                        with target.open("x", encoding="utf-8") as handle:
+                            handle.write(json.dumps(record) + "\n")
+                    except FileExistsError:
+                        if launch_parent is None or json.loads(target.read_text(encoding="utf-8")) != record:
+                            raise
             except (OSError, ValueError):
-                return RunResult(session_id, getattr(proc, "returncode", None), False, "model_record_failed")
+                return RunResult(session_id, getattr(proc, "returncode", None), False, "model_record_failed", model_record_failed=True)
 
         if timed_out:
             wall_diag = f"turn wall limit ({int(wall_limit)}s) exceeded"
@@ -392,7 +402,7 @@ class RelayAdapter:
 
 def task_marker(prompt: str, marker: re.Pattern[str]) -> str | None:
     """Nonce of the attempt marker that is the first line of the prompt's `## Task` section, if any."""
-    head, sep, rest = prompt.partition("\n## Task\n")
+    _, sep, rest = prompt.partition("\n## Task\n")
     if not sep:
         return None
     first = next((line for line in rest.splitlines() if line.strip()), "")

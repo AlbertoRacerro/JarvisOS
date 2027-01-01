@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from test_agy_worker_221 import Env, worker
 from test_relay_argon_223 import stream, write_native
+from test_relay_continuity import Env as SupervisorEnv
 from test_relay_continuity import rc
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "account_model_resolution.py"
@@ -284,10 +285,22 @@ def test_relay_codex_exact_model_and_resume_record(tmp_path: Path, monkeypatch: 
     task = f"[relay-continuity resume {resumed}]"
     (child_turn / "prompt.md").write_text(
         f"header\n## Task\n{task}\n")
+    second = child_turn.with_name("turn-002")
+    second.mkdir()
+    (second / "prompt.md").write_text(f"header\n## Task\n\n{task}\n")
     result = {"session_id": "child", "continued_from_session_id": "test-session"}
     proc = adapter.start("codex", "test-session", task, 1)
     assert adapter.finish(proc).raw_ok
     assert json.loads((child / "selected-model.json").read_text()) == {"model": "gpt-6.1-sol"}
+    proc = adapter.start("codex", "test-session", task, 2)
+    assert adapter.finish(proc).raw_ok
+    (child / "selected-model.json").write_text('{"model":"gpt-6-sol"}')
+    proc = adapter.start("codex", "test-session", task, 2)
+    assert adapter.finish(proc).model_record_failed
+    (child / "selected-model.json").write_text('{"model":"gpt-6.1-sol"}')
+    (child_turn / "prompt.md").write_text("header\n## Task\nother task\n")
+    proc = adapter.start("codex", "test-session", task, 2)
+    assert adapter.finish(proc).model_record_failed
     # A different parent must never inherit the selected model.
     unrelated = child.with_name("unrelated")
     unrelated_turn = unrelated / "turns/turn-001"
@@ -308,7 +321,7 @@ def test_relay_codex_exact_model_and_resume_record(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(rc.relay_argon.account_models, "catalog", lambda *a, **kw: frozenset({"gpt-6-sol"}))
     with pytest.raises(OSError, match="model_not_authorized"):
         adapter.start("codex", "test-session", "resume", 1)
-    assert len(spawned) == 4
+    assert len(spawned) == 7
 
 
 def test_worker_exact_selection_refuses_catalog_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -369,3 +382,55 @@ def test_resolved_model_for_refuses_empty_exact(monkeypatch: pytest.MonkeyPatch)
                         lambda *a, **kw: frozenset({"gemini-4-argon-low"}))
     with pytest.raises(rc.relay_argon.Refused, match="model_not_authorized"):
         rc.relay_argon.resolved_model_for("argon", "unused", {}, exact="")
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("returned_id", ["20261124-000000-child", None])
+def test_supervisor_rejects_unrecorded_session(tmp_path, monkeypatch, restart, returned_id):
+    env = SupervisorEnv(tmp_path)
+    adapter = rc.RelayAdapter(env.repo)
+    env.host.relay = adapter
+    sup = env.supervisor()
+    sup.state["permissions_digest"] = env.perm["v"]
+    monkeypatch.setattr(sup, "_pre_launch_probe", lambda: None)
+    monkeypatch.setenv("JARVISOS_ACCOUNT_MODEL_RESOLUTION", "1")
+    monkeypatch.setattr(rc.relay_argon.account_models, "catalog", lambda *a, **kw: frozenset({"gpt-6-sol"}))
+    globals_ = adapter.start.__globals__
+    monkeypatch.setattr(globals_["shutil"], "which", lambda name: "/fake/codex")
+    monkeypatch.setattr(rc.devctx, "pid_start", lambda pid: None)
+
+    class Proc:
+        pid = 123
+        returncode = 0
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    def popen(args, **kwargs):
+        session = adapter.sessions_dir() / "20261124-000000-child"
+        turn = session / "turns/turn-001"
+        turn.mkdir(parents=True)
+        (turn / "prompt.md").write_text("header\n## Task\n" + args[args.index("-t") + 1])
+        (session / "selected-model.json").write_text('{"model":"gpt-6-sol"}')
+        kwargs["stdout"].write(json.dumps({"session_id": returned_id}))
+        return Proc()
+
+    monkeypatch.setattr(globals_["subprocess"], "Popen", popen)
+    monkeypatch.setattr(adapter, "find_by_nonce", lambda *a: pytest.fail("unexpected nonce recovery"))
+    if restart:
+        monkeypatch.setattr(sup, "_reap", lambda: None)
+    result = sup._launch("codex", "[relay-continuity attempt {nonce}]\ntask", None)
+    if restart:
+        assert result == "stopped"
+        sup = env.supervisor()
+        sup.state = env.store.load()
+        sup._resolve_pending()
+    assert sup.state["hold"]["reason"] == "attempt_unresolved"
+    assert sup.state["head_session"] is None
+    assert sup.state["pending"] is None
+    settle = json.loads(env.store.journal_path.read_text().splitlines()[-1])
+    assert settle["outcome"] == "unresolved"
+    assert settle["session"] is None
