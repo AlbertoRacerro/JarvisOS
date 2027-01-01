@@ -2127,18 +2127,20 @@ function ComposerPairing() {
     setVerified(Boolean(headers["X-Jarvis-Composer-Token"]));
   }, []);
   useEffect(() => { void check(); }, [check]);
-  return <>
+  return <div className="jarvis-composer-pairing">
     <span role="status">{verified === null ? "Verifica della sessione…" : verified
       ? "Sessione verificata"
       : "Sessione non verificata. Puoi usare la chat, ma per registrare direttive o modificare la coda devi verificare la sessione."}</span>
+    {verified === false && <span id="composer-pairing-instructions">Seleziona il file composer-bootstrap.token nella cartella ~/.local/state/jarvisos.</span>}
     {!verified && <button type="button" className="jarvis-link-button" disabled={verified === null}
+      aria-describedby={verified === false ? "composer-pairing-instructions" : undefined}
       onClick={() => picker.current?.click()}>
-      Seleziona composer-bootstrap.token nella cartella ~/.local/state/jarvisos
+      Seleziona file
     </button>}
     <input ref={picker} type="file" hidden accept=".token" onChange={event => {
       const file = event.currentTarget.files?.[0];
       event.currentTarget.value = "";
       if (file) void check(file);
     }} />
-  </>;
+  </div>;
 }

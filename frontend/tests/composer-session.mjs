@@ -1,11 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { composerHeaders } from "../src/api/composerSession.ts";
+import { readFileSync } from "node:fs";
 
 const origin = "http://127.0.0.1:8081";
 globalThis.location = new URL(origin);
 const bootstrap = "b".repeat(43);
 const file = new File([bootstrap + "\n"], "composer-bootstrap.token");
+
+test("pairing guidance wraps separately from the accessible short action", () => {
+  const source = readFileSync(new URL("../src/components/ai/useJarvisSidecar.tsx", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../src/components/ai/JarvisSidecar.css", import.meta.url), "utf8");
+  assert.match(source, /verified === false && <span id="composer-pairing-instructions">Seleziona il file composer-bootstrap\.token nella cartella ~\/\.local\/state\/jarvisos\.<\/span>/);
+  assert.match(source, /aria-describedby=\{verified === false \? "composer-pairing-instructions" : undefined\}/);
+  assert.match(source, />\s*Seleziona file\s*<\/button>/);
+  assert.match(css, /\.jarvis-composer-pairing\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/);
+});
 
 test("pair once, resume with cookie and return only the paired header", async () => {
   const calls = [];

@@ -182,6 +182,7 @@
 .jarvis-link-button:hover:not(:disabled),
 .jarvis-link-button:focus-visible { text-decoration: underline; }
 .jarvis-link-button:disabled { color: var(--color-text-muted); cursor: default; }
+.jarvis-composer-pairing { display: grid; justify-items: start; gap: 2px; flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
 .jarvis-escalate { display: inline-flex; align-items: center; }
 .jarvis-escalate .jarvis-escalate__more { min-width: 20px; min-height: 22px; padding: 0 4px; font-size: 10px; color: var(--color-accent-foreground); }
 
