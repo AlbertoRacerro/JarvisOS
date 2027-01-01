@@ -104,7 +104,10 @@ def _control_dir(*, for_write: bool = False) -> Path:
             "live_directives_disabled",
             "JARVISOS_LIVE_DIRECTIVES_ENABLED must be '1' for directive or queue writes.",
         )
-    return Path(raw).expanduser()
+    control = Path(raw).expanduser()
+    if for_write and not control.is_absolute():
+        raise ControlDirError("control_dir_unconfigured", "JARVIS_CONTROL_DIR must be an explicit absolute path.")
+    return control
 
 
 def _devctx_env(control: Path) -> Any:
@@ -384,6 +387,22 @@ def _default_intake_entries(cm: Any, verbatim: str) -> tuple[list[dict[str, Any]
     ], None
 
 
+def _validate_intake_authority(cm: Any, verbatim: str, entries: list[dict[str, Any]] | None) -> None:
+    """A model may arrange coverage, but cannot supply new obligation wording."""
+    if entries is None:
+        return
+    points = dict(cm.extract_numbered_points_with_text(verbatim))
+    for entry in entries:
+        if entry.get("link") not in ("new", "replaces"):
+            continue
+        requirement = entry.get("requirement")
+        source = points.get(str(entry.get("point")), verbatim if not points else None)
+        if not isinstance(requirement, dict) or source is None or requirement.get("text") != source:
+            raise ValueError("intake requirement text must equal its human verbatim point")
+        if set(requirement) - {"kind", "text", "lane"}:
+            raise ValueError("intake requirement contains model supplied obligation metadata")
+
+
 def _directive_request_semantics(action: DirectiveRecordAction) -> dict[str, Any]:
     return {
         "assistant_advisory": action.assistant_advisory,
@@ -495,6 +514,27 @@ def _execute_directive_record(
     full_content = _format_directive_content(maintainer_verbatim, action.assistant_advisory)
     full_bytes = full_content.encode("utf-8")
     full_sha256 = _sha256_hex(full_bytes)
+    data_root = os.environ.get("JARVISOS_DATA_ROOT") or None
+    preflight = devctx._verify_local_chat_provenance(
+        {"interaction_id": interaction_id, "verbatim_sha256": verbatim_sha256,
+         "verbatim_bytes": verbatim_bytes}, full_bytes, data_root,
+    )
+    if not preflight.startswith("local-chat-verified ("):
+        outcome.state = "refused"
+        outcome.reason_code = "unverified_provenance"
+        outcome.reason = preflight
+        outcome.undo_available = False
+        _save_outcome(outcome, undo_snapshot=meta)
+        return outcome
+    try:
+        _validate_intake_authority(cm, maintainer_verbatim, action.intake_entries)
+    except ValueError as exc:
+        outcome.state = "refused"
+        outcome.reason_code = "intake_authority_rejected"
+        outcome.reason = str(exc)
+        outcome.undo_available = False
+        _save_outcome(outcome, undo_snapshot=meta)
+        return outcome
 
     conflicts, open_questions, sources_status, supervisor_snapshot, warnings = _read_live_sources(
         control, env, cm, devctx, maintainer_verbatim
@@ -550,6 +590,15 @@ def _execute_directive_record(
         )
         connection.commit()
 
+    provenance_verdict = devctx.directive_provenance(ledger_entry, [], data_root=data_root)
+    if not provenance_verdict.startswith("local-chat-verified ("):
+        outcome.state = "refused"
+        outcome.reason_code = "unverified_provenance"
+        outcome.reason = provenance_verdict
+        outcome.undo_available = True
+        _save_outcome(outcome, undo_snapshot=meta)
+        return outcome
+
     # Step 2: Ensure commitments.intake_directive ran (idempotent via state["intakes"]).
     state_before, _ = cm.load_state(control)
     reqs_before = state_before["requirements"]
@@ -564,20 +613,29 @@ def _execute_directive_record(
             declared_points = action.declared_points
         else:
             entries, declared_points = _default_intake_entries(cm, maintainer_verbatim)
-        pre_targets: dict[str, dict[str, Any]] = {}
+        pre_targets: dict[str, dict[str, Any]] = dict(meta.get("pre_targets") or {})
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
             if entry.get("link") == "covered":
                 cid = str(entry.get("covered_by") or "").strip()
                 if cid in reqs_before:
-                    pre_targets[cid] = _snapshot_of(reqs_before[cid])
+                    pre_targets.setdefault(cid, _snapshot_of(reqs_before[cid]))
             elif entry.get("link") == "replaces":
                 for rid in entry.get("replaces") or []:
                     rkey = str(rid).strip()
                     if rkey in reqs_before:
-                        pre_targets[rkey] = _snapshot_of(reqs_before[rkey])
-        before_ids = set(reqs_before.keys())
+                        pre_targets.setdefault(rkey, _snapshot_of(reqs_before[rkey]))
+        before_ids = set(meta.get("before_ids") or reqs_before.keys())
+        meta["pre_targets"] = pre_targets
+        meta["before_ids"] = sorted(before_ids)
+        meta["stage"] = "intake_prepared"
+        with open_sqlite_connection() as connection:
+            connection.execute(
+                "UPDATE workspace_actions SET undo_snapshot_json=?, updated_at=? WHERE id=? AND workspace_id=?",
+                (_canonical(meta), _now(), outcome.action_id, workspace_id),
+            )
+            connection.commit()
         try:
             cm.intake_directive(
                 control,
@@ -623,31 +681,38 @@ def _execute_directive_record(
             _save_outcome(outcome, undo_snapshot=meta)
             return outcome
 
-        state_after, _ = cm.load_state(control)
-        reqs_after = state_after["requirements"]
-        revs_after = state_after["revisions"]
-        restore_snapshots = []
-        expected_revisions = {}
-        for tid, prior_snap in pre_targets.items():
-            if tid in reqs_after:
-                restore_snapshots.append(prior_snap)
-                expected_revisions[tid] = int(revs_after.get(tid, reqs_after[tid].get("revision", 1)))
-        for new_id in sorted(set(reqs_after.keys()) - before_ids):
-            restore_snapshots.append(_superseded_snapshot_for_new(reqs_after[new_id]))
-            expected_revisions[new_id] = int(revs_after.get(new_id, reqs_after[new_id].get("revision", 1)))
+        state_before, _ = cm.load_state(control)
+    intake_links = copy.deepcopy(state_before["intakes"].get(directive_id, {}).get("entries") or [])
+    if not meta.get("intake_committed"):
+        reqs_after = state_before["requirements"]
+        revs_after = state_before["revisions"]
+        pre_targets = meta.get("pre_targets") or {}
+        before_ids = set(meta.get("before_ids") or [])
+        restore_snapshots = [snap for rid, snap in pre_targets.items() if rid in reqs_after]
+        expected_revisions = {
+            rid: int(revs_after[rid]) for rid in pre_targets if rid in reqs_after
+        }
+        created_ids = sorted(
+            rid for rid, req in reqs_after.items()
+            if rid not in before_ids and directive_id in (req.get("origins") or [])
+        )
+        for rid in created_ids:
+            restore_snapshots.append(_superseded_snapshot_for_new(reqs_after[rid]))
+            expected_revisions[rid] = int(revs_after[rid])
         meta["restore_snapshots"] = restore_snapshots
         meta["expected_revisions"] = expected_revisions
-        meta["created_req_ids"] = sorted(set(reqs_after.keys()) - before_ids)
-        intake_links = copy.deepcopy(state_after["intakes"].get(directive_id, {}).get("entries") or entries)
-    else:
-        intake_links = copy.deepcopy(state_before["intakes"].get(directive_id, {}).get("entries") or [])
+        meta["created_req_ids"] = created_ids
 
     meta["intake_committed"] = intake_committed
     meta["stage"] = "intake_committed"
+    with open_sqlite_connection() as connection:
+        connection.execute(
+            "UPDATE workspace_actions SET undo_snapshot_json=?, updated_at=? WHERE id=? AND workspace_id=?",
+            (_canonical(meta), _now(), outcome.action_id, workspace_id),
+        )
+        connection.commit()
 
-    # Step 3: Verify provenance strictly via Slice 1 devctx.directive_provenance before waking.
-    data_root = os.environ.get("JARVISOS_DATA_ROOT") or None
-    provenance_verdict = devctx.directive_provenance(ledger_entry, [], data_root=data_root)
+    # Step 3: Wake only after the verified, durable intake.
     wake_outcome = _maybe_touch_wake_doorbell(
         control=control,
         directive_id=directive_id,
@@ -706,7 +771,7 @@ def _execute_directive_record(
 
 
 def reconcile_pending_directives(workspace_id: str | None = None) -> list[str]:
-    """Resume any stranded ``pending_directive`` rows after a crash between stores."""
+    """Resume stranded directive writes and undos in the explicit control directory."""
     control = _control_dir(for_write=True)
     reconciled: list[str] = []
     with open_sqlite_connection() as connection:
@@ -737,6 +802,22 @@ def reconcile_pending_directives(workspace_id: str | None = None) -> list[str]:
             meta=meta,
         )
         reconciled.append(outcome.action_id)
+    with open_sqlite_connection() as connection:
+        if workspace_id:
+            undo_rows = connection.execute(
+                "SELECT * FROM workspace_actions WHERE workspace_id=? AND surface='queue' AND state='undoing'",
+                (workspace_id,),
+            ).fetchall()
+        else:
+            undo_rows = connection.execute(
+                "SELECT * FROM workspace_actions WHERE surface='queue' AND state='undoing'"
+            ).fetchall()
+    for row in undo_rows:
+        meta = json.loads(row["undo_snapshot_json"] or "{}")
+        if meta.get("kind") != _DIRECTIVE_OP:
+            continue
+        _finish_directive_undo(str(row["workspace_id"]), ActionOutcome.model_validate_json(row["outcome_json"]), meta, control)
+        reconciled.append(str(row["id"]))
     return reconciled
 
 
@@ -1301,6 +1382,69 @@ def apply_queue(workspace_id: str, outcome: ActionOutcome, request: ActionReques
     return outcome
 
 
+def _finish_directive_undo(
+    workspace_id: str, outcome: ActionOutcome, snap: dict[str, Any], control: Path,
+) -> ActionOutcome:
+    """Replay undo stages from committed register and ledger evidence."""
+    from app.modules.workspace_actions.service import ActionError, _save_outcome
+
+    cm = _load_commitments()
+    devctx = _load_devctx()
+    actor = f"local-chat-undo:{outcome.action_id}"
+    restore_snapshots = snap.get("restore_snapshots") or []
+    expected_revisions = {str(k): int(v) for k, v in (snap.get("expected_revisions") or {}).items()}
+    restored_committed = not restore_snapshots
+    try:
+        if restore_snapshots:
+            events, _ = cm.read_events(control)
+            restored = {str(ev.get("id")) for ev in events if ev.get("op") == "restore_snapshot" and ev.get("actor") == actor}
+            targets = {str(item["id"]) for item in restore_snapshots}
+            if restored and restored != targets:
+                raise ValueError("undo restore events are incomplete")
+            if not restored:
+                cm.restore_requirements(
+                    control, restore_snapshots, expected_revisions=expected_revisions,
+                    reason="Annullamento direttiva da chat locale", actor=actor,
+                )
+            restored_committed = True
+        directive_id = str(snap["directive_id"])
+        env = _devctx_env(control)
+        ledger = devctx.read_ledger(env)
+        retraction = next(
+            (entry for entry in ledger if entry.get("kind") == "directive_retraction"
+             and directive_id in (entry.get("supersedes") or [])
+             and (entry.get("author") == actor)), None,
+        )
+        if retraction is None:
+            exposed = _is_exposed_to_running_turn(directive_id)
+            retraction = devctx.retract_directive(
+                env, directive_id, reason="Annullamento direttiva da chat locale",
+                author=actor, exposed_to_running_turn=exposed,
+            )
+        else:
+            exposed = bool((retraction.get("meta") or {}).get("exposed_to_running_turn"))
+    except ValueError as exc:
+        outcome.state = "undoing" if restored_committed else "applied"
+        outcome.reason_code = "undo_conflict" if "conflict" in str(exc).lower() else "undo_failed"
+        outcome.reason = str(exc)
+        _save_outcome(outcome, undo_snapshot=snap)
+        raise ActionError(outcome.reason_code, str(exc), 409) from exc
+
+    _export_live_md_if_configured(cm, control)
+    outcome.state = "undone"
+    outcome.undo_available = False
+    if isinstance(outcome.receipt, dict):
+        outcome.receipt = {
+            **outcome.receipt, "undo_status": "undone",
+            "exposed_to_running_turn": exposed, "retraction_id": str(retraction["id"]),
+        }
+    outcome.summary = f"Annullata: {outcome.summary}"
+    if exposed:
+        outcome.summary += " (nota: un turno del supervisor era in esecuzione)."
+    _save_outcome(outcome, undo_snapshot=snap)
+    return outcome
+
+
 def undo_queue(workspace_id: str, outcome: ActionOutcome, row: Any) -> ActionOutcome:
     from app.modules.workspace_actions.service import ActionError, _save_outcome
 
@@ -1322,6 +1466,9 @@ def undo_queue(workspace_id: str, outcome: ActionOutcome, row: Any) -> ActionOut
         connection.commit()
     if not claimed:
         raise ActionError("undo_unavailable", "Questa azione è già in annullamento.", 409)
+
+    if snap.get("kind") == _DIRECTIVE_OP and snap.get("directive_id"):
+        return _finish_directive_undo(workspace_id, outcome, snap, control)
 
     cm = _load_commitments()
     restore_snapshots = snap.get("restore_snapshots") or []

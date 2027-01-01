@@ -66,6 +66,7 @@ from app.modules.studio.routes import router as studio_router
 from app.modules.studio_runtime.routes import router as studio_runtime_router
 from app.modules.voice.routes import router as voice_router
 from app.modules.voice.service import get_dictation_owner
+from app.modules.workspace_actions.queue_actions import reconcile_pending_directives
 from app.modules.workspace_actions.routes import router as workspace_actions_router
 from app.modules.workspaces.design_components import router as design_components_router
 from app.modules.workspaces.design_datasheet import router as design_datasheet_router
@@ -172,6 +173,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await asyncio.to_thread(recover_cfd_runs)
         await asyncio.to_thread(recover_research_jobs)
         await asyncio.to_thread(recover_consults)
+        if (
+            os.environ.get("JARVIS_CONTROL_DIR", "").strip()
+            and os.environ.get("JARVISOS_DATA_ROOT", "").strip()
+            and os.environ.get("JARVISOS_LIVE_DIRECTIVES_ENABLED") == "1"
+        ):
+            await asyncio.to_thread(reconcile_pending_directives)
         await asyncio.to_thread(_warm_pbr_imports)
         from app.modules.local_ai.runtime import away_worker
         from app.modules.local_ai.runtime.model_registry import start_configured_model

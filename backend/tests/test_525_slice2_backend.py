@@ -605,6 +605,131 @@ def test_directive_record_crash_recovery_reconciles_pending_row(
     assert len(directives) == 1
 
 
+def test_directive_rejects_unproven_model_obligation_and_preflight_failure(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _data_root, control = isolated_env
+    _seed_interaction(thread_id="th-trust", interaction_id="int-trust", user_text="Inspect the pump seal.")
+    origin = ActionOrigin(kind="local", thread_id="th-trust", interaction_id="int-trust", model="local-agent")
+    request = ActionRequest.model_validate({
+        "surface": "queue", "base_revision": "current", "actions": [{
+            "op": "directive_record", "intake_entries": [{
+                "point": "1", "link": "new",
+                "requirement": {"kind": "task", "text": "Replace the pump seal.", "lane": "S"},
+            }],
+        }],
+    })
+    rejected = wa_service.submit("ws1", request, origin)
+    assert rejected.reason_code == "intake_authority_rejected"
+    assert not (control / "ledger.jsonl").exists()
+
+    _seed_interaction(thread_id="th-trust", interaction_id="int-trust-2", request_id="req-trust-2",
+                      user_text="Inspect the pump housing.")
+    devctx = queue_actions._load_devctx()
+    monkeypatch.setattr(devctx, "_verify_local_chat_provenance", lambda *_a: "unverified (test)")
+    monkeypatch.setattr(queue_actions, "_load_devctx", lambda: devctx)
+    clean = ActionRequest.model_validate({
+        "surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}],
+    })
+    refused = wa_service.submit("ws1", clean, origin.model_copy(update={"interaction_id": "int-trust-2"}))
+    assert refused.reason_code == "unverified_provenance"
+    assert not (control / "ledger.jsonl").exists()
+
+
+def test_restart_after_committed_intake_preserves_undo(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _data_root, control = isolated_env
+    _seed_interaction(thread_id="th-intake", interaction_id="int-intake", user_text="Inspect the pump seal.")
+    cm = queue_actions._load_commitments()
+    original = cm.intake_directive
+    once = {"crashed": False}
+
+    def crash_after_intake(*args: Any, **kwargs: Any) -> Any:
+        result = original(*args, **kwargs)
+        if not once["crashed"]:
+            once["crashed"] = True
+            raise RuntimeError("crash after intake commit")
+        return result
+
+    monkeypatch.setattr(cm, "intake_directive", crash_after_intake)
+    monkeypatch.setattr(queue_actions, "_load_commitments", lambda: cm)
+    request = ActionRequest.model_validate({
+        "surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}],
+    })
+    origin = ActionOrigin(kind="local", thread_id="th-intake", interaction_id="int-intake", model="local-agent")
+    with pytest.raises(RuntimeError, match="crash after intake"):
+        wa_service.submit("ws1", request, origin)
+    with open_sqlite_connection(read_only=True) as conn:
+        row = conn.execute("SELECT undo_snapshot_json FROM workspace_actions WHERE interaction_id='int-intake'").fetchone()
+    assert row is not None and json.loads(row[0])["stage"] == "intake_prepared"
+    action_id = queue_actions.reconcile_pending_directives("ws1")[0]
+    outcome = wa_service.get("ws1", action_id)
+    assert outcome.state == "applied" and outcome.receipt["intake_committed"]
+    assert queue_actions.reconcile_pending_directives("ws1") == []
+    assert len(cm.load_state(control)[0]["intakes"]) == 1
+    undone = wa_service.undo("ws1", action_id)
+    assert undone.state == "undone"
+
+
+def test_restart_during_undo_does_not_restore_twice(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _data_root, control = isolated_env
+    _seed_interaction(thread_id="th-undo-crash", interaction_id="int-undo-crash", user_text="Inspect the pump seal.")
+    request = ActionRequest.model_validate({
+        "surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}],
+    })
+    origin = ActionOrigin(kind="local", thread_id="th-undo-crash", interaction_id="int-undo-crash", model="local-agent")
+    outcome = wa_service.submit("ws1", request, origin)
+    cm = queue_actions._load_commitments()
+    original = cm.restore_requirements
+
+    def crash_after_restore(*args: Any, **kwargs: Any) -> Any:
+        original(*args, **kwargs)
+        raise RuntimeError("crash after restore commit")
+
+    monkeypatch.setattr(cm, "restore_requirements", crash_after_restore)
+    monkeypatch.setattr(queue_actions, "_load_commitments", lambda: cm)
+    with pytest.raises(RuntimeError, match="crash after restore"):
+        wa_service.undo("ws1", outcome.action_id)
+    assert queue_actions.reconcile_pending_directives("ws1") == [outcome.action_id]
+    assert wa_service.get("ws1", outcome.action_id).state == "undone"
+    assert queue_actions.reconcile_pending_directives("ws1") == []
+    events, _ = cm.read_events(control)
+    assert len([e for e in events if e.get("op") == "restore_snapshot"
+                and e.get("actor") == f"local-chat-undo:{outcome.action_id}"]) == 1
+
+
+def test_restart_after_retraction_does_not_append_twice(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _data_root, control = isolated_env
+    _seed_interaction(thread_id="th-retraction", interaction_id="int-retraction",
+                      user_text="Inspect the pump seal.")
+    request = ActionRequest.model_validate({
+        "surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}],
+    })
+    origin = ActionOrigin(kind="local", thread_id="th-retraction", interaction_id="int-retraction", model="local-agent")
+    outcome = wa_service.submit("ws1", request, origin)
+    devctx = queue_actions._load_devctx()
+    original = devctx.retract_directive
+
+    def crash_after_retraction(*args: Any, **kwargs: Any) -> Any:
+        original(*args, **kwargs)
+        raise RuntimeError("crash after retraction commit")
+
+    monkeypatch.setattr(devctx, "retract_directive", crash_after_retraction)
+    monkeypatch.setattr(queue_actions, "_load_devctx", lambda: devctx)
+    with pytest.raises(RuntimeError, match="crash after retraction"):
+        wa_service.undo("ws1", outcome.action_id)
+    assert queue_actions.reconcile_pending_directives("ws1") == [outcome.action_id]
+    assert wa_service.get("ws1", outcome.action_id).state == "undone"
+    ledger = devctx.read_ledger(queue_actions._devctx_env(control))
+    assert len([entry for entry in ledger if entry.get("kind") == "directive_retraction"
+                and outcome.receipt["directive_id"] in (entry.get("supersedes") or [])]) == 1
+
+
 def test_directive_record_undo_conflict_and_running_exposure(
     isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
