@@ -250,6 +250,16 @@ def test_req1_unverified_initial_status_validation_and_open_counting(mig_env) ->
     assert any(it["proof_summary"] == "Prova da verificare" for it in proj["open_items"])
 
 
+def test_missing_relay_prompt_cannot_supersede_directive(mig_env) -> None:
+    env = mig_env["env"]
+    original = devctx.record_directive(env, "Keep beta guard.", source="test", supersedes=None, author="test")
+    env.now += timedelta(minutes=1)
+    replacement = devctx.record_directive(
+        env, "Replace beta guard.", source="relay s1", supersedes=[original["id"]], author="test",
+    )
+    assert devctx.superseded_directive_ids([original, replacement], [], control=env.control) == set()
+
+
 def test_ac1_100_percent_coverage_fail_closed_and_formats(mig_env, tmp_path: Path) -> None:
     env, control = mig_env["env"], mig_env["control"]
 
@@ -263,10 +273,14 @@ def test_ac1_100_percent_coverage_fail_closed_and_formats(mig_env, tmp_path: Pat
         env, "1. Old superseded ask.", source="test", supersedes=None, author="test",
     )
     env.now = env.now + timedelta(minutes=1)
+    prompt = env.relay_sessions / "s1" / "turns" / "turn-001" / "prompt.md"
+    prompt.parent.mkdir(parents=True)
+    prompt.write_text(
+        "- Enable offline solver deterministic mode.\n- Snapshot ledger archive nightly.", encoding="utf-8",
+    )
     d2 = devctx.record_directive(
-        env,
-        "- Enable offline solver deterministic mode.\n- Snapshot ledger archive nightly.",
-        source="test", supersedes=[d_sup["id"]], author="test",
+        env, prompt.read_text(encoding="utf-8"),
+        source="relay s1", supersedes=[d_sup["id"]], author="test",
     )
     env.now = env.now + timedelta(minutes=1)
     d_future = devctx.record_directive(
