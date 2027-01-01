@@ -109,6 +109,7 @@ def test_guard_recheck_reopens_only_missing(fixture):
     ])
     commit(repo)
     (repo / "backend/tests/test_guard.py").unlink()
+    (repo / "backend/tests/test_missing.py").write_text("def test_resurrected(): pass\n")
     assert [x["id"] for x in c.verify_guards(control, repo, apply=True)] == ["R-2"]
     assert c.verify_guards(control, repo, apply=True) == []
     state, _ = c.load_state(control)
@@ -187,9 +188,7 @@ def test_guard_recheck_symbol_and_repository(tmp_path, guard, monkeypatch):
         run = subprocess.run
 
         def fail_read(args, **kwargs):
-            if "show" in args and args[-1].endswith(":" + guard.split("::")[0]):
-                raise subprocess.CalledProcessError(128, args)
-            if "ls-tree" in args and args[-1] == guard:
+            if ("cat-file" if "::" in guard else "ls-tree") in args:
                 raise subprocess.CalledProcessError(128, args)
             return run(args, **kwargs)
 
@@ -197,6 +196,7 @@ def test_guard_recheck_symbol_and_repository(tmp_path, guard, monkeypatch):
         with pytest.raises(FileNotFoundError):
             c.verify_guards(control, repo, apply=True)
         assert log.read_bytes() == original
+    path.write_text("def test_missing(): pass\n")
     assert [item["id"] for item in c.verify_guards(control, repo, apply=True)] == ["R-1"]
     requirements = c.load_state(control)[0]["requirements"]
     assert requirements["R-1"]["status"] == "open"
@@ -240,21 +240,87 @@ def test_guard_requires_committed_evidence(fixture, guard):
     assert log.read_bytes() == original
 
     if guard.startswith("cap:"):
-        doc = repo / "docs/MODULES.md"
-        full = (ROOT / "docs/MODULES.md").read_text()
-        for manifest in (ROOT / "backend/app/modules").rglob("module.toml"):
-            target = repo / manifest.relative_to(ROOT)
-            target.parent.mkdir(parents=True)
-            target.write_bytes(manifest.read_bytes())
-        row = next(line for line in full.splitlines() if line.startswith("| `backend/app/modules/"))
-        doc.write_text(row + "\n")
+        dispatcher = repo / "backend/app/modules/agents/hermes/supervisor.py"
+        dispatcher.parent.mkdir(parents=True)
+        dispatcher.write_text("def dispatch_tool(tool): pass\n")
         commit(repo)
-        doc.write_text(full)
         with pytest.raises(FileNotFoundError):
             c.verify_guards(control, repo, apply=True)
         assert log.read_bytes() == original
+        (dispatcher.parents[1] / "module.toml").write_bytes(
+            (ROOT / "backend/app/modules/agents/module.toml").read_bytes()
+        )
     commit(repo)
     assert [item["id"] for item in c.verify_guards(control, repo, apply=True)] == ["R-1"]
+
+
+def test_nightly_uses_committed_capabilities_despite_stale_table(fixture, monkeypatch):
+    control, repo = fixture
+    ts = c.iso(datetime.now(UTC))
+    dispatcher = repo / "backend/app/modules/agents/hermes/supervisor.py"
+    dispatcher.parent.mkdir(parents=True)
+    (dispatcher.parents[1] / "module.toml").write_bytes(
+        (ROOT / "backend/app/modules/agents/module.toml").read_bytes()
+    )
+    (dispatcher.parents[1] / "worker.py").write_text("pass\n")
+    dispatcher.write_text(
+        "def dispatch_tool(tool):\n"
+        "    if tool.capability_id == 'jarvis.present':\n"
+        "        import app.modules.agents.worker\n"
+    )
+    (repo / "frontend/src/api").mkdir(parents=True)
+    (repo / "frontend/src/api/module.toml").write_bytes((ROOT / "frontend/src/api/module.toml").read_bytes())
+    doc = repo / "docs/MODULES.md"
+    full = (ROOT / "docs/MODULES.md").read_text()
+    row = next(line for line in full.splitlines() if line.startswith("| `backend/app/modules/agents`"))
+    doc.write_text("\n".join(line for line in full.splitlines()
+                             if not line.startswith("| `backend/app/modules/") or line == row) + "\n")
+    commit(repo)
+    dispatcher.write_text("def dispatch_tool(tool): pass\n")
+    guards = ("cap:present", "capability:removed", "backend/app/modules/agents", "frontend/src/api")
+    for number, guard in enumerate(guards, 1):
+        append(control, [
+            {"op": "add", "id": f"R-{number}", "kind": "task", "text": guard, "ts": ts},
+            {"op": "done", "id": f"R-{number}", "proof": {"guard": guard}, "ts": ts},
+        ])
+    run = subprocess.run
+
+    def advance_head(args, **kwargs):
+        result = run(args, **kwargs)
+        if "rev-parse" in args:
+            monkeypatch.setattr(subprocess, "run", run)
+            commit(repo)
+        return result
+
+    monkeypatch.setattr(subprocess, "run", advance_head)
+    assert [item["id"] for item in c.verify_guards(control, repo, apply=True)] == ["R-2"]
+    assert [item["id"] for item in c.verify_guards(control, repo)] == ["R-1"]
+
+
+def test_nightly_batches_guards_and_preserves_legacy_proofs(fixture, monkeypatch):
+    control, repo = fixture
+    commit(repo)
+    ts = c.iso(datetime.now(UTC))
+    proofs = [{}, {"guard": ""}, {"pr": 1}]
+    proofs.extend({"guard": f"backend/tests/test_{number}.py"} for number in range(50))
+    for number, proof in enumerate(proofs, 1):
+        append(control, [
+            {"op": "add", "id": f"R-{number}", "kind": "task", "text": "Task", "ts": ts},
+            {"op": "done", "id": f"R-{number}", "proof": proof, "ts": ts},
+        ])
+    run = subprocess.run
+    calls = []
+
+    def record(args, **kwargs):
+        calls.append(args)
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", record)
+    missing = c.verify_guards(control, repo, apply=True)
+    assert [item["id"] for item in missing] == [f"R-{n}" for n in range(1, len(proofs) + 1) if n != 3]
+    assert len(calls) == 3
+    assert c.verify_guards(control, repo, apply=True) == []
+    assert c.load_state(control)[0]["requirements"]["R-3"]["status"] == "done"
 
 
 def test_guard_recheck_without_register_does_not_create_it(fixture):

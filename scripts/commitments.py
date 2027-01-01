@@ -12,6 +12,7 @@ import copy
 import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import math
 import os
@@ -19,6 +20,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -56,20 +58,20 @@ _GUARD_FILE_RE = re.compile(
 )
 
 
-def _load_devctx() -> Any:
-    if "devctx" in sys.modules:
-        return sys.modules["devctx"]
-    path = Path(__file__).resolve().parent / "devctx.py"
-    spec = importlib.util.spec_from_file_location("devctx", path)
+def _load_script(name: str) -> Any:
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().parent / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load devctx from {path}")
+        raise RuntimeError(f"cannot load {name} from {path}")
     mod = importlib.util.module_from_spec(spec)
-    sys.modules["devctx"] = mod
+    sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
 
 
-devctx = _load_devctx()
+devctx = _load_script("devctx")
 
 
 def now_utc() -> datetime:
@@ -1252,7 +1254,7 @@ def _resolve_repo_file(repo: Path, rel: str) -> Path | None:
     return full if full.is_file() else None
 
 
-def _read_repo_text(repo: Path, rel: str, *, ref: str | None = None, strict: bool = False) -> str | None:
+def _read_repo_text(repo: Path, rel: str, *, ref: str | None = None) -> str | None:
     """Read a repo-relative file from the working tree or a specific git ref."""
     if ref is None:
         file_path = _resolve_repo_file(repo, rel)
@@ -1261,27 +1263,11 @@ def _read_repo_text(repo: Path, rel: str, *, ref: str | None = None, strict: boo
     if candidate.is_absolute() or rel.startswith(("/", "\\")) or ".." in candidate.parts:
         return None
     posix = PurePosixPath(rel.replace("\\", "/")).as_posix()
-    if not strict:
-        proc = subprocess.run(
-            ["git", "show", f"{ref}:{posix}"],
-            cwd=repo, capture_output=True, text=True, check=False,
-        )
-        return proc.stdout if proc.returncode == 0 else None
-    if ".." in PurePosixPath(posix).parts:
-        raise FileNotFoundError(f"invalid repository path: {posix}")
-    entry = subprocess.run(
-        ["git", "-c", "protocol.allow=never", "--literal-pathspecs", "ls-tree", "-z", "--full-tree", ref, "--", posix],
-        cwd=repo, capture_output=True, check=True,
-    )
-    if not entry.stdout:
-        return None
-    if not entry.stdout.startswith(b"100"):
-        raise FileNotFoundError(f"unreadable repository file: {posix}")
     proc = subprocess.run(
-        ["git", "-c", "protocol.allow=never", "show", f"{ref}:{posix}"],
-        cwd=repo, capture_output=True, check=True,
+        ["git", "show", f"{ref}:{posix}"],
+        cwd=repo, capture_output=True, text=True, check=False,
     )
-    return proc.stdout.decode("utf-8")
+    return proc.stdout if proc.returncode == 0 else None
 
 
 def _symbol_exists_in_text(text: str, suffix: str, symbol: str, *, strict: bool = False) -> bool:
@@ -1354,8 +1340,8 @@ def _verify_named_test_ref(repo: Path, test_ref: str, *, ref: str | None = None)
     return rel_path
 
 
-def _read_capability_rows(repo: Path, *, ref: str | None = None, strict: bool = False) -> tuple[set[str], set[str]]:
-    text = _read_repo_text(repo, "docs/MODULES.md", ref=ref, strict=strict)
+def _read_capability_rows(repo: Path, *, ref: str | None = None) -> tuple[set[str], set[str]]:
+    text = _read_repo_text(repo, "docs/MODULES.md", ref=ref)
     if text is None:
         return set(), set()
     mod_paths: set[str] = set()
@@ -1371,57 +1357,107 @@ def _read_capability_rows(repo: Path, *, ref: str | None = None, strict: bool = 
     return mod_paths, ai_caps
 
 
-def _require_complete_capability_map(repo: Path, ref: str) -> None:
-    text = _read_repo_text(repo, "docs/MODULES.md", ref=ref, strict=True) or ""
-    paths = subprocess.run(
-        ["git", "-c", "protocol.allow=never", "ls-tree", "-r", "-z", "--name-only", ref],
-        cwd=repo, capture_output=True, check=True,
-    ).stdout.decode("utf-8").split("\0")
-    expected = {path.removesuffix("/module.toml") for path in paths if path.endswith("/module.toml")}
-    backend = {path for path in expected if path.startswith("backend/app/modules/")}
-    table = text.partition("## Backend modules: capability map\n")[2]
-    rows, end, _ = table.partition("\n### Not wired: backend-only and orphan items")
-    actual = set()
-    for line in rows.splitlines():
-        if line.startswith("| `"):
-            match = _MODULE_CAP_ROW.match(line)
-            if not match or line.count("|") != 12 or not match.group(2).strip():
-                raise FileNotFoundError("incomplete capability row")
-            actual.add(match.group(1))
-    if not end or not backend or actual != backend:
-        raise FileNotFoundError("incomplete capability map")
+def _guard_snapshot(repo: Path, guards: list[str]) -> tuple[dict[str, bytes], tuple[set[str], set[str]]]:
+    """Read selected regular blobs by object ID from one pinned tree."""
+    def git(*args: str, data: bytes = b"") -> bytes:
+        return subprocess.run(
+            ["git", "--no-replace-objects", "-c", "protocol.allow=never", *args],
+            cwd=repo, input=data, capture_output=True, check=True,
+        ).stdout
+
+    head = git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
+    wanted = {"frontend/package.json", "backend/app/main.py"}
+    need_capabilities = False
+    for guard in guards:
+        path, _ = _split_file_and_symbol(guard.strip())
+        if _GUARD_FILE_RE.search(path):
+            posix = PurePosixPath(path.replace("\\", "/"))
+            if posix.is_absolute() or ".." in posix.parts:
+                raise FileNotFoundError("invalid guard path")
+            wanted.add(posix.as_posix())
+        elif guard.strip():
+            need_capabilities = True
+
+    objects = {}
+    for entry in git("ls-tree", "-r", "-z", "--full-tree", head).split(b"\0"):
+        if not entry:
+            continue
+        metadata, raw_path = entry.split(b"\t", 1)
+        path = os.fsdecode(raw_path)
+        if path not in wanted and not (need_capabilities and _capability_source(path)):
+            continue
+        mode, kind, oid = metadata.split()
+        if kind != b"blob" or not mode.startswith(b"100"):
+            raise FileNotFoundError(f"unreadable repository file: {path}")
+        objects[path] = oid
+
+    batch = io.BytesIO(git("cat-file", "--batch", data=b"".join(oid + b"\n" for oid in objects.values())))
+    sources = {}
+    for path, oid in objects.items():
+        header = batch.readline().split()
+        if len(header) != 3 or header[:2] != [oid, b"blob"]:
+            raise FileNotFoundError(f"unreadable repository file: {path}")
+        size = int(header[2])
+        content = batch.read(size)
+        if len(content) != size or batch.read(1) != b"\n":
+            raise FileNotFoundError(f"incomplete repository file: {path}")
+        sources[path] = content
+    capabilities = _committed_capabilities(sources) if need_capabilities else (set(), set())
+    return sources, capabilities
+
+
+def _capability_source(path: str) -> bool:
+    return path.endswith("/module.toml") or (path.startswith("backend/app/") and path.endswith(".py"))
+
+
+def _committed_capabilities(sources: dict[str, bytes]) -> tuple[set[str], set[str]]:
+    generator = _load_script("gen_modules")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for path, content in sources.items():
+            if _capability_source(path):
+                if ".." in PurePosixPath(path).parts:
+                    raise FileNotFoundError("invalid capability source path")
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+        return generator.guard_capabilities(root)
 
 
 class _MissingGuard(ValueError):
     """The referenced guard is absent from the inspected tree."""
 
 
-def _verify_guard_ref(repo: Path, guard: str, *, ref: str | None = None, strict: bool = False) -> str | None:
+def _verify_guard_ref(repo: Path, guard: str, *, ref: str | None = None, snapshot: dict[str, bytes] | None = None,
+                      capabilities: tuple[set[str], set[str]] | None = None) -> str | None:
     """Validate --guard as an existing test/check ref or capability row. Returns repo file path if file-backed."""
     cleaned = (guard or "").strip()
     if not cleaned:
         raise ValueError("done requires a valid non-empty --guard reference")
 
-    mod_paths, ai_caps = _read_capability_rows(repo, ref=ref, strict=strict)
+    mod_paths, ai_caps = capabilities if capabilities is not None else _read_capability_rows(repo, ref=ref)
     cap_name = cleaned.removeprefix("cap:").removeprefix("capability:").strip()
     if cleaned in mod_paths or cap_name in mod_paths or cap_name in ai_caps:
         return None
 
     rel_path, symbol = _split_file_and_symbol(cleaned)
     if not _GUARD_FILE_RE.search(rel_path):
-        if strict:
+        if snapshot is not None:
             if not cap_name or not (mod_paths or ai_caps):
                 raise FileNotFoundError("guard capability evidence unavailable")
-            _require_complete_capability_map(repo, ref)
             raise _MissingGuard(f"guard capability {cap_name!r} not found")
         raise ValueError(
             f"guard {guard!r} is neither a recognized test/check script path nor a capability row"
         )
-    text = _read_repo_text(repo, rel_path, ref=ref, strict=strict)
+    if snapshot is None:
+        text = _read_repo_text(repo, rel_path, ref=ref)
+    else:
+        content = snapshot.get(PurePosixPath(rel_path.replace("\\", "/")).as_posix())
+        text = content.decode("utf-8") if content is not None else None
     if text is None:
         loc = f"ref {ref}" if ref else f"repo {repo}"
         raise _MissingGuard(f"guard file {rel_path!r} does not exist in {loc}")
-    if symbol and not _symbol_exists_in_text(text, Path(rel_path).suffix, symbol, strict=strict):
+    if symbol and not _symbol_exists_in_text(text, Path(rel_path).suffix, symbol, strict=snapshot is not None):
         raise _MissingGuard(f"guard symbol {symbol!r} not found in {rel_path}")
     return rel_path
 
@@ -2248,52 +2284,39 @@ def review_intake(control: Path, directive_id: str, data: Any, *, now: datetime 
     return _locked_mutate(control, _op)
 
 
-def _guard_head(repo: Path) -> str:
-    head = subprocess.run(
-        ["git", "-c", "protocol.allow=never", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo,
-        capture_output=True, check=True,
-    ).stdout.decode("ascii").strip()
-    manifest = _read_repo_text(repo, "frontend/package.json", ref=head, strict=True)
-    try:
-        package = json.loads(manifest or "")
-    except (ValueError, RecursionError):
-        package = None
-    if not isinstance(package, dict) or package.get("name") != "jarvisos-frontend":
-        raise FileNotFoundError(f"guard repository unavailable: {repo}")
-    main = _read_repo_text(repo, "backend/app/main.py", ref=head, strict=True)
-    if not main or "from fastapi import FastAPI" not in main:
-        raise FileNotFoundError(f"guard backend unavailable: {repo}")
-    return head
-
-
 def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: datetime | None = None) -> list[dict[str, str]]:
     ts = iso(now or now_utc())
 
     def inspect(state: dict[str, Any]) -> list[dict[str, str]]:
-        missing = []
-        head = None
+        tasks = []
         for req in state["requirements"].values():
             if req["kind"] != "task" or req["status"] != "done":
                 continue
             proof = req.get("proof") or {}
             if proof and "guard" not in proof:
                 continue
-            guard = str(proof.get("guard") or "")
-            try:
-                _verify_guard_ref(repo, guard)
-            except ValueError:
-                if not guard.strip():
-                    continue
-            else:
-                continue
-            try:
-                if head is None:
-                    head = _guard_head(repo)
-                _verify_guard_ref(repo, guard, ref=head, strict=True)
-            except (subprocess.CalledProcessError, UnicodeError, OSError) as exc:
-                raise FileNotFoundError(f"guard repository unavailable: {repo}") from exc
-            except _MissingGuard:
+            tasks.append((req, str(proof.get("guard") or "")))
+
+        missing = []
+        if not tasks:
+            return missing
+        try:
+            snapshot, capabilities = _guard_snapshot(repo, [guard for _, guard in tasks])
+            package = json.loads(snapshot.get("frontend/package.json", b"").decode("utf-8"))
+            if not isinstance(package, dict) or package.get("name") != "jarvisos-frontend":
+                raise FileNotFoundError("invalid frontend")
+            if "from fastapi import FastAPI" not in snapshot.get("backend/app/main.py", b"").decode("utf-8"):
+                raise FileNotFoundError("invalid backend")
+            for req, guard in tasks:
+                try:
+                    if guard.strip():
+                        _verify_guard_ref(repo, guard, snapshot=snapshot, capabilities=capabilities)
+                        continue
+                except _MissingGuard:
+                    pass
                 missing.append({"id": req["id"], "text": req["text"], "guard": guard})
+        except (subprocess.CalledProcessError, ValueError, SyntaxError, RecursionError, OSError) as exc:
+            raise FileNotFoundError(f"guard repository unavailable: {repo}") from exc
         return missing
 
     if not apply:

@@ -729,6 +729,35 @@ def _detect_e2e_walks(
     return {owner: sorted(files) for owner, files in walks.items()}
 
 
+def dispatcher_branches(graph: ImportGraph) -> tuple[Path, dict[str, set[Path]]]:
+    dispatcher = graph.root / "backend/app/modules/agents/hermes/supervisor.py"
+    branches = _dispatch_branches(graph, dispatcher, "dispatch_tool") if dispatcher.is_file() else {}
+    return dispatcher, branches
+
+
+def direct_capabilities(branches: dict[str, list[str]], owners: list[str]) -> dict[str, list[str]]:
+    direct = {owner: [] for owner in owners}
+    for cap, files in sorted(branches.items()):
+        for owner in {_owner(rel, owners) for rel in files}:
+            if owner is not None:
+                direct[owner].append(cap)
+    return direct
+
+
+def guard_capabilities(root: Path) -> tuple[set[str], set[str]]:
+    """Resolve the module paths and direct capability names used by the capability map."""
+    if missing_manifests(root):
+        raise ValueError("missing module manifests")
+    modules = {load_manifest(path, root)["path"] for path in find_manifests(root)}
+    owners = sorted(path for path in modules if path.startswith(GENERATED_ENTRYPOINTS))
+    graph = ImportGraph(root)
+    dispatcher, branches = dispatcher_branches(graph)
+    if not owners or not dispatcher.is_file():
+        raise ValueError("missing capability sources")
+    direct = direct_capabilities({cap: [graph.rel(path) for path in files] for cap, files in branches.items()}, owners)
+    return modules, {cap.removeprefix("jarvis.") for caps in direct.values() for cap in caps}
+
+
 def build_map(root: Path = ROOT, routes: list[Route] | None = None) -> CapabilityMap:
     graph = ImportGraph(root)
     routes = _app_routes(root) if routes is None else routes
@@ -754,8 +783,7 @@ def build_map(root: Path = ROOT, routes: list[Route] | None = None) -> Capabilit
         route_map[(route.method, route.path)] = {
             "method": route.method, "path": route.path, "file": route.file, "state": state,
             "callers": sorted(set(callers))}
-    dispatcher = root / "backend/app/modules/agents/hermes/supervisor.py"
-    branches = _dispatch_branches(graph, dispatcher, "dispatch_tool") if dispatcher.is_file() else {}
+    dispatcher, branches = dispatcher_branches(graph)
     wired_roots: dict[Path, str] = {dispatcher: "ai:dispatch_tool"} if branches else {}
     for capability, files in sorted(branches.items()):
         for path in files:
@@ -966,13 +994,14 @@ def render(root: Path = ROOT, map_: CapabilityMap | None = None) -> str:
         "| Path | Status | Purpose | Routes (UI / all) | AI capabilities | Files wired / backend-only / orphan | Tested | E2E flow | Public case | Alpha target | LOC |",
         "| --- | --- | --- | ---: | --- | ---: | --- | --- | --- | --- | ---: |",
     ]
+    direct_by_owner = direct_capabilities(map_.ai_branches, owners)
     for entry in backend:
         path = entry["path"]
         routes = [r for r in map_.routes.values() if _owner(r["file"], owners) == path]
         ui = sum(1 for r in routes if r["state"] in {"ui", "ui-probable"})
         files = [f for rel, f in map_.files.items() if _owner(rel, owners) == path]
         counts = [sum(1 for f in files if f["state"] == state) for state in ("wired", "backend-only", "orphan")]
-        direct = sorted(cap for cap, files_ in map_.ai_branches.items() if any(_owner(r, owners) == path for r in files_))
+        direct = direct_by_owner[path]
         indirect = sum(1 for cap, reached in map_.ai_tools.items()
                        if cap not in direct and any(_owner(r, owners) == path for r in reached))
         tool_cell = ", ".join(f"`{cap.removeprefix('jarvis.')}`" for cap in direct) or "—"
