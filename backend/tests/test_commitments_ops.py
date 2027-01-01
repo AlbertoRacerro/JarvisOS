@@ -26,6 +26,12 @@ c = load("commitments", ROOT / "scripts/commitments.py")
 observe = load("relay_observe", ROOT / "scripts/relay_observe.py")
 
 
+def commit(repo: Path):
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture"],
+                   cwd=repo, check=True)
+
+
 def write_checkout_markers(repo: Path):
     (repo / "backend/app").mkdir(parents=True)
     (repo / "backend/app/main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n")
@@ -97,11 +103,18 @@ def test_guard_recheck_reopens_only_missing(fixture):
                      {"op": "done", "id": "R-1", "proof": {"guard": "backend/tests/test_guard.py"}, "ts": ts},
                      {"op": "add", "id": "R-2", "kind": "task", "text": "Guardia mancante", "ts": ts},
                      {"op": "done", "id": "R-2", "proof": {"guard": "backend/tests/test_missing.py"}, "ts": ts}])
+    append(control, [
+        {"op": "add", "id": "R-3", "kind": "task", "text": "Symbol", "ts": ts},
+        {"op": "done", "id": "R-3", "proof": {"guard": "backend/tests/test_guard.py::test_guard"}, "ts": ts},
+    ])
+    commit(repo)
+    (repo / "backend/tests/test_guard.py").unlink()
     assert [x["id"] for x in c.verify_guards(control, repo, apply=True)] == ["R-2"]
     assert c.verify_guards(control, repo, apply=True) == []
     state, _ = c.load_state(control)
     assert state["requirements"]["R-1"]["status"] == "done"
     assert state["requirements"]["R-2"]["status"] == "open"
+    assert state["requirements"]["R-3"]["status"] == "done"
 
 
 @pytest.mark.parametrize(("proof", "override", "status"), [
@@ -154,30 +167,40 @@ def test_guard_recheck_symbol_and_repository(tmp_path, guard, monkeypatch):
             c.verify_guards(control, repo, apply=True)
         assert log.read_bytes() == original
     write_checkout_markers(repo)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    with pytest.raises(FileNotFoundError):
+        c.verify_guards(control, repo, apply=True)
     manifest = repo / "frontend/package.json"
     valid = manifest.read_bytes()
     for invalid in (b'{"name":"other-app"}', b'{}', b'[]', b'{', b'\xff'):
         manifest.write_bytes(invalid)
-        with pytest.raises(FileNotFoundError):
-            c.verify_guards(control, repo, apply=True)
-        assert log.read_bytes() == original
-    manifest.write_bytes(valid)
-    with monkeypatch.context() as patch:
-        read_text = Path.read_text
-
-        def deny_manifest(path, *args, **kwargs):
-            if path == manifest:
-                raise PermissionError
-            return read_text(path, *args, **kwargs)
-
-        patch.setattr(Path, "read_text", deny_manifest)
+        commit(repo)
+        manifest.write_bytes(valid)
         with pytest.raises(FileNotFoundError):
             c.verify_guards(control, repo, apply=True)
         assert log.read_bytes() == original
     path = repo / "backend/tests/test_a.py"
     path.parent.mkdir(parents=True)
     path.write_text("def test_present(): pass\n")
+    commit(repo)
+    with monkeypatch.context() as patch:
+        run = subprocess.run
+
+        def fail_read(args, **kwargs):
+            if "show" in args and args[-1].endswith(":" + guard.split("::")[0]):
+                raise subprocess.CalledProcessError(128, args)
+            if "ls-tree" in args and args[-1] == guard:
+                raise subprocess.CalledProcessError(128, args)
+            return run(args, **kwargs)
+
+        patch.setattr(subprocess, "run", fail_read)
+        with pytest.raises(FileNotFoundError):
+            c.verify_guards(control, repo, apply=True)
+        assert log.read_bytes() == original
     assert [item["id"] for item in c.verify_guards(control, repo, apply=True)] == ["R-1"]
+    requirements = c.load_state(control)[0]["requirements"]
+    assert requirements["R-1"]["status"] == "open"
+    assert requirements["R-2"]["status"] == "done"
 
 
 def test_guard_recheck_without_register_does_not_create_it(fixture):

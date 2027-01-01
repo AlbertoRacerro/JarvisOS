@@ -1243,7 +1243,7 @@ def _resolve_repo_file(repo: Path, rel: str) -> Path | None:
     return full if full.is_file() else None
 
 
-def _read_repo_text(repo: Path, rel: str, *, ref: str | None = None) -> str | None:
+def _read_repo_text(repo: Path, rel: str, *, ref: str | None = None, strict: bool = False) -> str | None:
     """Read a repo-relative file from the working tree or a specific git ref."""
     if ref is None:
         file_path = _resolve_repo_file(repo, rel)
@@ -1252,21 +1252,39 @@ def _read_repo_text(repo: Path, rel: str, *, ref: str | None = None) -> str | No
     if candidate.is_absolute() or rel.startswith(("/", "\\")) or ".." in candidate.parts:
         return None
     posix = PurePosixPath(rel.replace("\\", "/")).as_posix()
-    proc = subprocess.run(
-        ["git", "show", f"{ref}:{posix}"],
-        cwd=repo, capture_output=True, text=True, check=False,
+    if not strict:
+        proc = subprocess.run(
+            ["git", "show", f"{ref}:{posix}"],
+            cwd=repo, capture_output=True, text=True, check=False,
+        )
+        return proc.stdout if proc.returncode == 0 else None
+    if ".." in PurePosixPath(posix).parts:
+        raise FileNotFoundError(f"invalid repository path: {posix}")
+    entry = subprocess.run(
+        ["git", "-c", "protocol.allow=never", "--literal-pathspecs", "ls-tree", "-z", "--full-tree", ref, "--", posix],
+        cwd=repo, capture_output=True, check=True,
     )
-    return proc.stdout if proc.returncode == 0 else None
+    if not entry.stdout:
+        return None
+    if not entry.stdout.startswith(b"100"):
+        raise FileNotFoundError(f"unreadable repository file: {posix}")
+    proc = subprocess.run(
+        ["git", "-c", "protocol.allow=never", "show", f"{ref}:{posix}"],
+        cwd=repo, capture_output=True, check=True,
+    )
+    return proc.stdout.decode("utf-8")
 
 
-def _symbol_exists_in_text(text: str, suffix: str, symbol: str) -> bool:
+def _symbol_exists_in_text(text: str, suffix: str, symbol: str, *, strict: bool = False) -> bool:
     parts = [p.strip() for p in symbol.split("::") if p.strip()]
     if not parts:
         return False
     if suffix == ".py":
         try:
             tree = ast.parse(text)
-        except SyntaxError:
+        except SyntaxError as exc:
+            if strict:
+                raise FileNotFoundError("unreadable Python guard source") from exc
             return False
         body: list[ast.stmt] = tree.body
         for idx, name in enumerate(parts):
@@ -1327,8 +1345,8 @@ def _verify_named_test_ref(repo: Path, test_ref: str, *, ref: str | None = None)
     return rel_path
 
 
-def _read_capability_rows(repo: Path, *, ref: str | None = None) -> tuple[set[str], set[str]]:
-    text = _read_repo_text(repo, "docs/MODULES.md", ref=ref)
+def _read_capability_rows(repo: Path, *, ref: str | None = None, strict: bool = False) -> tuple[set[str], set[str]]:
+    text = _read_repo_text(repo, "docs/MODULES.md", ref=ref, strict=strict)
     if text is None:
         return set(), set()
     mod_paths: set[str] = set()
@@ -1344,28 +1362,36 @@ def _read_capability_rows(repo: Path, *, ref: str | None = None) -> tuple[set[st
     return mod_paths, ai_caps
 
 
-def _verify_guard_ref(repo: Path, guard: str, *, ref: str | None = None) -> str | None:
+class _MissingGuard(ValueError):
+    """The referenced guard is absent from the inspected tree."""
+
+
+def _verify_guard_ref(repo: Path, guard: str, *, ref: str | None = None, strict: bool = False) -> str | None:
     """Validate --guard as an existing test/check ref or capability row. Returns repo file path if file-backed."""
     cleaned = (guard or "").strip()
     if not cleaned:
         raise ValueError("done requires a valid non-empty --guard reference")
 
-    mod_paths, ai_caps = _read_capability_rows(repo, ref=ref)
+    mod_paths, ai_caps = _read_capability_rows(repo, ref=ref, strict=strict)
     cap_name = cleaned.removeprefix("cap:").removeprefix("capability:").strip()
     if cleaned in mod_paths or cap_name in mod_paths or cap_name in ai_caps:
         return None
 
     rel_path, symbol = _split_file_and_symbol(cleaned)
     if not _GUARD_FILE_RE.search(rel_path):
+        if strict:
+            if not cap_name or not (mod_paths or ai_caps):
+                raise FileNotFoundError("guard capability evidence unavailable")
+            raise _MissingGuard(f"guard capability {cap_name!r} not found")
         raise ValueError(
             f"guard {guard!r} is neither a recognized test/check script path nor a capability row"
         )
-    text = _read_repo_text(repo, rel_path, ref=ref)
+    text = _read_repo_text(repo, rel_path, ref=ref, strict=strict)
     if text is None:
         loc = f"ref {ref}" if ref else f"repo {repo}"
-        raise ValueError(f"guard file {rel_path!r} does not exist in {loc}")
-    if symbol and not _symbol_exists_in_text(text, Path(rel_path).suffix, symbol):
-        raise ValueError(f"guard symbol {symbol!r} not found in {rel_path}")
+        raise _MissingGuard(f"guard file {rel_path!r} does not exist in {loc}")
+    if symbol and not _symbol_exists_in_text(text, Path(rel_path).suffix, symbol, strict=strict):
+        raise _MissingGuard(f"guard symbol {symbol!r} not found in {rel_path}")
     return rel_path
 
 
@@ -2191,15 +2217,19 @@ def review_intake(control: Path, directive_id: str, data: Any, *, now: datetime 
     return _locked_mutate(control, _op)
 
 
-def _is_guard_checkout(repo: Path) -> bool:
-    manifest = repo / "frontend/package.json"
-    if not (repo / "backend/app/main.py").is_file() or not manifest.is_file():
-        return False
+def _guard_head(repo: Path) -> str:
+    head = subprocess.run(
+        ["git", "-c", "protocol.allow=never", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo,
+        capture_output=True, check=True,
+    ).stdout.decode("ascii").strip()
+    manifest = _read_repo_text(repo, "frontend/package.json", ref=head, strict=True)
     try:
-        package = json.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return False
-    return isinstance(package, dict) and package.get("name") == "jarvisos-frontend"
+        package = json.loads(manifest or "")
+    except (ValueError, RecursionError):
+        package = None
+    if not isinstance(package, dict) or package.get("name") != "jarvisos-frontend":
+        raise FileNotFoundError(f"guard repository unavailable: {repo}")
+    return head
 
 
 def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: datetime | None = None) -> list[dict[str, str]]:
@@ -2207,6 +2237,7 @@ def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: dateti
 
     def inspect(state: dict[str, Any]) -> list[dict[str, str]]:
         missing = []
+        head = None
         for req in state["requirements"].values():
             if req["kind"] != "task" or req["status"] != "done":
                 continue
@@ -2217,8 +2248,17 @@ def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: dateti
             try:
                 _verify_guard_ref(repo, guard)
             except ValueError:
-                if not missing and not _is_guard_checkout(repo):
-                    raise FileNotFoundError(f"guard repository unavailable: {repo}") from None
+                if not guard.strip():
+                    continue
+            else:
+                continue
+            try:
+                if head is None:
+                    head = _guard_head(repo)
+                _verify_guard_ref(repo, guard, ref=head, strict=True)
+            except (subprocess.CalledProcessError, UnicodeError, OSError) as exc:
+                raise FileNotFoundError(f"guard repository unavailable: {repo}") from exc
+            except _MissingGuard:
                 missing.append({"id": req["id"], "text": req["text"], "guard": guard})
         return missing
 
