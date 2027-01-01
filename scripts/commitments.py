@@ -2191,6 +2191,17 @@ def review_intake(control: Path, directive_id: str, data: Any, *, now: datetime 
     return _locked_mutate(control, _op)
 
 
+def _is_guard_checkout(repo: Path) -> bool:
+    manifest = repo / "frontend/package.json"
+    if not (repo / "backend/app/main.py").is_file() or not manifest.is_file():
+        return False
+    try:
+        package = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(package, dict) and package.get("name") == "jarvisos-frontend"
+
+
 def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: datetime | None = None) -> list[dict[str, str]]:
     ts = iso(now or now_utc())
 
@@ -2202,12 +2213,12 @@ def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: dateti
             proof = req.get("proof") or {}
             if proof and "guard" not in proof:
                 continue
-            if not repo.is_dir():
-                raise FileNotFoundError(f"guard repository unavailable: {repo}")
             guard = str(proof.get("guard") or "")
             try:
                 _verify_guard_ref(repo, guard)
             except ValueError:
+                if not missing and not _is_guard_checkout(repo):
+                    raise FileNotFoundError(f"guard repository unavailable: {repo}") from None
                 missing.append({"id": req["id"], "text": req["text"], "guard": guard})
         return missing
 

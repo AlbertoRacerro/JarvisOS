@@ -26,10 +26,18 @@ c = load("commitments", ROOT / "scripts/commitments.py")
 observe = load("relay_observe", ROOT / "scripts/relay_observe.py")
 
 
+def write_checkout_markers(repo: Path):
+    (repo / "backend/app").mkdir(parents=True)
+    (repo / "backend/app/main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n")
+    (repo / "frontend").mkdir()
+    (repo / "frontend/package.json").write_text('{"name": "jarvisos-frontend"}\n')
+
+
 @pytest.fixture()
 def fixture(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()
+    write_checkout_markers(repo)
     subprocess.run(["git", "init", "-q", "-b", "master"], cwd=repo, check=True)
     (repo / "backend/tests").mkdir(parents=True)
     (repo / "backend/tests/test_guard.py").write_text("def test_guard(): pass\n", encoding="utf-8")
@@ -123,7 +131,7 @@ def test_guard_replay(tmp_path, proof, override, status):
 
 
 @pytest.mark.parametrize("guard", ["backend/tests/test_missing.py", "backend/tests/test_a.py::test_missing"])
-def test_guard_recheck_symbol_and_repository(tmp_path, guard):
+def test_guard_recheck_symbol_and_repository(tmp_path, guard, monkeypatch):
     control = tmp_path / "control"
     repo = tmp_path / "repo"
     ts = c.iso(datetime.now(UTC))
@@ -135,8 +143,37 @@ def test_guard_recheck_symbol_and_repository(tmp_path, guard):
         {"op": "add", "id": "R-2", "kind": "task", "text": "Legacy", "ts": ts},
         {"op": "done", "id": "R-2", "proof": {"pr": 1}, "ts": ts},
     ])
-    with pytest.raises(FileNotFoundError):
-        c.verify_guards(control, repo, apply=True)
+    log = c.events_path(control)
+    original = log.read_bytes()
+    for layout in ("absent", "empty", "unrelated"):
+        if layout == "empty":
+            repo.mkdir()
+        if layout == "unrelated":
+            (repo / "README.md").write_text("Another project\n")
+        with pytest.raises(FileNotFoundError):
+            c.verify_guards(control, repo, apply=True)
+        assert log.read_bytes() == original
+    write_checkout_markers(repo)
+    manifest = repo / "frontend/package.json"
+    valid = manifest.read_bytes()
+    for invalid in (b'{"name":"other-app"}', b'{}', b'[]', b'{', b'\xff'):
+        manifest.write_bytes(invalid)
+        with pytest.raises(FileNotFoundError):
+            c.verify_guards(control, repo, apply=True)
+        assert log.read_bytes() == original
+    manifest.write_bytes(valid)
+    with monkeypatch.context() as patch:
+        read_text = Path.read_text
+
+        def deny_manifest(path, *args, **kwargs):
+            if path == manifest:
+                raise PermissionError
+            return read_text(path, *args, **kwargs)
+
+        patch.setattr(Path, "read_text", deny_manifest)
+        with pytest.raises(FileNotFoundError):
+            c.verify_guards(control, repo, apply=True)
+        assert log.read_bytes() == original
     path = repo / "backend/tests/test_a.py"
     path.parent.mkdir(parents=True)
     path.write_text("def test_present(): pass\n")
