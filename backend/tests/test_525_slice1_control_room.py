@@ -1089,6 +1089,36 @@ def test_answer_needs_original_human_input(tmp_path: Path, author: str) -> None:
     assert rc.human_input_after(entries, since, relay_texts=[_write_relay_prompt(env, "answer", answer["text"])])
 
 
+def test_fresh_mission_delivers_pending_before_authority_once(tmp_path: Path) -> None:
+    sup, clock, control = _make_supervisor(tmp_path)
+    env = _make_env(tmp_path, clock.now())
+    bodies = ["Pending instruction A.", "Mission authority B."]
+    first, authority = [devctx.record_directive(env, body, source="relay", supersedes=None)
+                        for body in bodies]
+    assert first["ts"] == authority["ts"]
+    prompts = [_write_relay_prompt(env, label, body) for label, body in zip(("a", "b"), bodies, strict=True)]
+    sup.host.read_relay_texts = lambda: prompts
+    sup.host.session_context = lambda key: rc.session_context_block(control, env, key)
+    sup.mission = {"id": "m-20261231T120000Z-abc123", "authority": authority["id"],
+                   "tasks": [{"text": "Continue work"}]}
+    sup.state["mission"] = {"id": sup.mission["id"], "next": 0, "total": 1, "done": [], "asked": False, "told": []}
+    sup.state["directives_seen_at"] = first["ts"]
+    clock.current += timedelta(seconds=1)
+    sup._launch("claude", "Start {nonce}", previous=None)
+    task = sup.host.relay.launches[0]["task"]
+    assert [task.count(body) for body in bodies] == [1, 1]
+    ids = {first["id"], authority["id"]}
+    launches = [json.loads(line) for line in sup.store.journal_path.read_text().splitlines()
+                if json.loads(line)["event"] == "launch"]
+    assert sorted(launches[0]["directives"]) == sorted(ids)
+    assert sup._delivered_directive_ids() == ids
+    sup.state.update(head_session="sess-2", agent="claude")
+    sup._launch("claude", "[relay-continuity resume {nonce}]\nContinue.",
+                rc.TurnReport(outcome="success", agent="claude", detail=""))
+    assert sup.host.relay.launches[1]["parent"] == "sess-2"
+    assert all(body not in sup.host.relay.launches[1]["task"] for body in bodies)
+
+
 def test_fresh_launch_without_authority_delivers_pending_once(tmp_path: Path) -> None:
     sup, clock, control = _make_supervisor(tmp_path)
     env = _make_env(tmp_path)

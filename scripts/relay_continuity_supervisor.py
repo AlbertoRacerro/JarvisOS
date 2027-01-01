@@ -2471,18 +2471,22 @@ class Supervisor:
                             session_journal["directives"] = fields.get("directives", [])
                     except Exception as exc:  # noqa: BLE001 - session context is optional; the turn still launches
                         self.host.log(f"session context skipped: {type(exc).__name__}")
-            if not fresh or not session_journal.get("directives"):
-                since = self._directives_since()
-                self.state["directives_seen_at"] = since  # kept if this launch fails: its journal line must not become the mark
-                delivered = self._delivered_directive_ids()
-                block, new_ids = new_directives_block(
-                    self._read_ledger(), since, delivered_ids=delivered,
-                    relay_texts=self._read_relay_texts(), data_root=self._data_root(), control=self.host.ledger_control,
-                    authority=self.mission["authority"] if self.mission is not None else None,
-                )
-                if block:
-                    text += "\n\n" + block
-                    session_journal["directives"] = new_ids
+            attached = session_journal.get("directives") or []
+            since = self._directives_since()
+            if since is None and attached:
+                # A first mission has no prior turn. Keep its standing context bounded by authority.
+                since = ledger_mark
+            self.state["directives_seen_at"] = since  # Keep the scan boundary if launch fails.
+            delivered = self._delivered_directive_ids()
+            delivered.update(attached)
+            block, new_ids = new_directives_block(
+                self._read_ledger(), since, delivered_ids=delivered,
+                relay_texts=self._read_relay_texts(), data_root=self._data_root(), control=self.host.ledger_control,
+                authority=self.mission["authority"] if self.mission is not None else None,
+            )
+            if block:
+                text += "\n\n" + block
+                session_journal["directives"] = [*attached, *new_ids]
             if self.host.worker_routing is not None:
                 try:
                     text += "\n\n" + self.host.worker_routing()
