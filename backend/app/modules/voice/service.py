@@ -21,6 +21,41 @@ class VoiceError(RuntimeError):
     pass
 
 
+class Cancellation:
+    """Bind a disconnect to one recording, even when the worker is reused."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._process: subprocess.Popen[str] | None = None
+
+    def cancel(self) -> bool:
+        """Return whether a worker may still be using the upload."""
+        with self._lock:
+            self._cancelled = True
+            if self._process is None:
+                return False
+            self._process.kill()
+            return True
+
+    def check_upload(self, audio: str | Path) -> None:
+        with self._lock:
+            if self._cancelled:
+                raise VoiceError("Dictation cancelled.")
+            if not Path(audio).stat().st_size:
+                raise VoiceError("The recording is empty.")
+
+    def bind(self, process: subprocess.Popen[str]) -> None:
+        with self._lock:
+            if self._cancelled:
+                raise VoiceError("Dictation cancelled.")
+            self._process = process
+
+    def release(self) -> None:
+        with self._lock:
+            self._process = None
+
+
 class VoiceStatus(BaseModel):
     state: Literal["unavailable", "idle", "loading", "ready"]
 
@@ -77,20 +112,23 @@ class DictationOwner:
         finally:
             self._loading = False
 
-    def transcribe(self, audio: bytes | str | Path) -> Transcript:
+    def transcribe(self, audio: bytes | str | Path, cancellation: Cancellation | None = None) -> Transcript:
         if isinstance(audio, bytes) and not audio:
             raise VoiceError("The recording is empty.")
         if isinstance(audio, bytes):
             with tempfile.NamedTemporaryFile(suffix=".audio") as handle:
                 handle.write(audio)
                 handle.flush()
-                return self.transcribe(handle.name)
-        if not Path(audio).stat().st_size:
-            raise VoiceError("The recording is empty.")
+                return self.transcribe(handle.name, cancellation)
         with self._lock:
-            process = self._ensure()
-            reply = self._ask(process, {"path": str(audio)})
-            self._schedule_unload()
+            cancellation = cancellation or Cancellation()
+            cancellation.check_upload(audio)
+            try:
+                process = self._ensure(cancellation)
+                reply = self._ask(process, {"path": str(audio)})
+                self._schedule_unload()
+            finally:
+                cancellation.release()
         if "error" in reply:
             raise VoiceError("The recording could not be transcribed.")
         return Transcript.model_validate(reply)
@@ -128,9 +166,12 @@ class DictationOwner:
                     process.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     process.kill()
+                    process.wait()
 
-    def _ensure(self) -> subprocess.Popen[str]:
+    def _ensure(self, cancellation: Cancellation | None = None) -> subprocess.Popen[str]:
         if self._process is not None and self._process.poll() is None:
+            if cancellation is not None:
+                cancellation.bind(self._process)
             self._schedule_unload()
             return self._process
         configured = _configured()
@@ -142,6 +183,12 @@ class DictationOwner:
         self._process = subprocess.Popen(
             [str(python), "-u", str(worker), str(model)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, env=_environment())
+        if cancellation is not None:
+            try:
+                cancellation.bind(self._process)
+            except VoiceError:
+                self._unload()
+                raise
         self._ready = self._read(self._process, LOAD_SECONDS).get("ready") is True
         self._schedule_unload()
         return self._process

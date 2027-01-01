@@ -10,6 +10,7 @@ import json
 import sys
 import time
 from collections.abc import Iterator
+from itertools import chain
 from typing import Any
 
 import av
@@ -28,7 +29,7 @@ def read_audio(path: str) -> Iterator[Any]:
         resampler = av.AudioResampler(format="flt", layout="mono", rate=RATE)
         frames: list[Any] = []
         size = 0
-        for frame in container.decode(audio=0):
+        for frame in chain(container.decode(audio=0), [None]):
             for part in resampler.resample(frame):
                 samples = part.to_ndarray()[0]
                 frames.append(samples)
@@ -39,10 +40,6 @@ def read_audio(path: str) -> Iterator[Any]:
                         first, audio = split_piece(audio)
                         yield first
                     frames, size = [audio], len(audio)
-        for part in resampler.resample(None):
-            samples = part.to_ndarray()[0]
-            frames.append(samples)
-            size += len(samples)
         if size:
             yield np.concatenate(frames)
 
@@ -71,8 +68,7 @@ def main() -> None:
             samples = 0
             for piece in read_audio(json.loads(line)["path"]):
                 samples += len(piece)
-                if len(piece) > RATE // 4 and float(np.abs(piece).max()) > 0.003:
-                    words.append(str(model.recognize(piece, sample_rate=RATE)).strip())
+                words.append(str(model.recognize(piece, sample_rate=RATE)).strip())
                 print(json.dumps({"progress": samples}), file=replies, flush=True)
             reply: dict[str, Any] = {"text": " ".join(word for word in words if word), "audio_seconds": round(samples / RATE, 1),
                                      "elapsed_seconds": round(time.monotonic() - started, 2)}
