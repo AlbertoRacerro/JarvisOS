@@ -257,9 +257,11 @@ def test_relay_codex_exact_model_and_resume_record(tmp_path: Path, monkeypatch: 
         def wait(self, timeout=None):
             return 0
 
+    session_id = "test-session"
+
     def popen(args, **kwargs):
         spawned.append(args)
-        kwargs["stdout"].write(json.dumps({"session_id": "test-session"}))
+        kwargs["stdout"].write(json.dumps({"session_id": session_id}))
         return Proc()
 
     monkeypatch.setattr(rc.RelayAdapter.start.__globals__["subprocess"], "Popen", popen)
@@ -274,6 +276,18 @@ def test_relay_codex_exact_model_and_resume_record(tmp_path: Path, monkeypatch: 
     assert adapter.finish(proc).raw_ok
     assert json.loads((repo / ".agent-relay/sessions/test-session/selected-model.json").read_text()) == {
         "model": "gpt-6.1-sol"}
+    # Relay --continue opens a child session and names the parent in its prompt.
+    child = turn.parents[2] / "child"
+    child_turn = child / "turns/turn-001"
+    child_turn.mkdir(parents=True)
+    resumed = "rc-20261124T000001Z-12345678"
+    task = f"[relay-continuity resume {resumed}]"
+    (child_turn / "prompt.md").write_text(
+        f"header\n## Task\n{task}\n\n- This run continues prior relay session: test-session\n")
+    session_id = "child"
+    proc = adapter.start("codex", "test-session", task, 1)
+    assert adapter.finish(proc).raw_ok
+    assert json.loads((child / "selected-model.json").read_text()) == {"model": "gpt-6.1-sol"}
     newer = "rc-20261124T000001Z-abcdef12"
     (turn / "prompt.md").write_text(f"header\n## Task\n[relay-continuity attempt {newer}]\n")
     proc = adapter.start("codex", None, f"[relay-continuity attempt {newer}]\ntask", 1)
@@ -283,7 +297,7 @@ def test_relay_codex_exact_model_and_resume_record(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(rc.relay_argon.account_models, "catalog", lambda *a, **kw: frozenset({"gpt-6-sol"}))
     with pytest.raises(OSError, match="model_not_authorized"):
         adapter.start("codex", "test-session", "resume", 1)
-    assert len(spawned) == 2
+    assert len(spawned) == 3
 
 
 def test_worker_exact_selection_refuses_catalog_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

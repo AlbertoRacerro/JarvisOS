@@ -333,8 +333,6 @@ class RelayAdapter:
         if selected is not None:
             try:
                 session = self.sessions_dir() / session_id
-                if launch_parent is not None and session_id != launch_parent:
-                    raise ValueError("resume_session_mismatch")
                 if launch_nonce is None:
                     raise ValueError("launch_nonce_missing")
                 marker = re.compile(r"\[relay-continuity (?:attempt|resume) (rc-[0-9TZ]+-[0-9a-f]+)\]")
@@ -346,10 +344,16 @@ class RelayAdapter:
                 record = {"model": selected}
                 if coordinator_profile != "standard":
                     record["coordinator_profile"] = coordinator_profile
+                # Relay --continue creates a new session with the prior session in its context.
                 if launch_parent is not None:
-                    if json.loads(target.read_text(encoding="utf-8")) != record:
+                    prior = self.sessions_dir() / launch_parent / "selected-model.json"
+                    if json.loads(prior.read_text(encoding="utf-8")) != record:
                         raise ValueError("resume_model_mismatch")
-                else:
+                    if session_id != launch_parent:
+                        context = own_turns[0].read_text(encoding="utf-8").splitlines()
+                        if f"- This run continues prior relay session: {launch_parent}" not in context:
+                            raise ValueError("resume_session_mismatch")
+                if session_id != launch_parent:
                     with target.open("x", encoding="utf-8") as handle:
                         handle.write(json.dumps(record) + "\n")
             except (OSError, ValueError):
