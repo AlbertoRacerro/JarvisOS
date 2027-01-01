@@ -2726,7 +2726,7 @@ def _parse_iso_utc(raw: str) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
-def _read_ledger_directives(control: Path) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], set[str]]:
+def _read_ledger_directives(control: Path) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, set[str]]]:
     ledger_path = control / "ledger.jsonl"
     if not ledger_path.is_file():
         raise ValueError(f"cannot migrate: missing source ledger {ledger_path}")
@@ -2738,7 +2738,6 @@ def _read_ledger_directives(control: Path) -> tuple[list[dict[str, Any]], dict[s
             continue
         if isinstance(item, dict) and item.get("schema") == devctx.SCHEMA:
             entries.append(item)
-    superseded_ids = {ref for item in entries for ref in (item.get("supersedes") or []) if isinstance(ref, str)}
     directives_ordered: list[dict[str, Any]] = []
     directives_by_id: dict[str, dict[str, Any]] = {}
     for item in entries:
@@ -2746,7 +2745,22 @@ def _read_ledger_directives(control: Path) -> tuple[list[dict[str, Any]], dict[s
             did = item["id"]
             directives_by_id[did] = item
             directives_ordered.append(item)
-    return directives_ordered, directives_by_id, superseded_ids
+    replacements: dict[str, set[str]] = {did: set() for did in devctx.retracted_directive_ids(entries)}
+    candidates = [item for item in directives_ordered if item.get("supersedes") and item["id"] not in replacements]
+    if candidates:
+        sessions = devctx.default_env().relay_sessions
+        relay_texts = [
+            (str(path), path.read_text(encoding="utf-8", errors="replace"))
+            for path in sessions.glob("*/turns/*/prompt.md")
+        ] if sessions else []
+        for candidate in candidates:
+            targets = devctx.superseded_directive_ids(
+                [candidate], relay_texts,
+                data_root=os.environ.get("JARVISOS_DATA_ROOT") or None, control=control,
+            )
+            for target in targets:
+                replacements.setdefault(target, set()).add(candidate["id"])
+    return directives_ordered, directives_by_id, replacements
 
 
 def _load_mapping_bundle(mapping_source: Path) -> tuple[list[dict[str, Any]], str, str | None]:
@@ -3062,13 +3076,13 @@ def _plan_migration(
     cutoff_ts: str | None,
     ts: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    directives_ordered, directives_by_id, superseded_ids = _read_ledger_directives(control)
+    directives_ordered, directives_by_id, replacements = _read_ledger_directives(control)
     cutoff_dt = _parse_iso_utc(cutoff_ts) if cutoff_ts else None
 
     active_directives: list[dict[str, Any]] = []
     for item in directives_ordered:
         did = item["id"]
-        if did in superseded_ids:
+        if did in replacements:
             continue
         if cutoff_dt is not None:
             item_dt = _parse_iso_utc(str(item.get("ts") or ""))
@@ -3087,11 +3101,13 @@ def _plan_migration(
         did = norm["directive_id"]
         if did not in directives_by_id:
             raise ValueError(f"mapping cites unknown directive {did!r}")
-        if did in superseded_ids:
+        if did in replacements:
             if not norm["superseded_resolution"]:
                 raise ValueError(f"mapping cites superseded directive {did!r} without explicit resolution")
             if norm["superseded_by"] and norm["superseded_by"] not in directives_by_id:
                 raise ValueError(f"superseded directive {did!r} cites unknown superseded_by {norm['superseded_by']!r}")
+            if norm["superseded_by"] and norm["superseded_by"] not in replacements[did]:
+                raise ValueError(f"directive {did!r} has no verified replacement {norm['superseded_by']!r}")
             continue
         if norm["superseded_resolution"]:
             raise ValueError(f"active directive {did!r} cannot be marked as superseded resolution")
