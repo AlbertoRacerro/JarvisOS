@@ -336,7 +336,10 @@ def _matching_directive_file(directives_dir: Path, suffix: str, raw: bytes, dige
 
 def record_directive(env: Env, content: str, *, source: str | None, supersedes: list[str] | None,
                      author: str | None = None, answers: list[str] | None = None,
-                     idempotency_key: str | None = None) -> dict[str, Any]:
+                     idempotency_key: str | None = None,
+                     interaction_id: str | None = None,
+                     verbatim_sha256: str | None = None,
+                     verbatim_bytes: int | None = None) -> dict[str, Any]:
     """Record a directive verbatim. `answers` names open questions it settles: they are closed by superseding."""
     raw = content.encode("utf-8")
     if not raw.strip():
@@ -351,14 +354,18 @@ def record_directive(env: Env, content: str, *, source: str | None, supersedes: 
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             return _record_directive_locked(env, handle, content, raw, digest, source, supersedes,
-                                            author, answers, idempotency_key)
+                                            author, answers, idempotency_key,
+                                            interaction_id, verbatim_sha256, verbatim_bytes)
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def _record_directive_locked(env: Env, handle: Any, content: str, raw: bytes, digest: str,
                              source: str | None, supersedes: list[str] | None, author: str | None,
-                             answers: list[str] | None, idempotency_key: str | None) -> dict[str, Any]:
+                             answers: list[str] | None, idempotency_key: str | None,
+                             interaction_id: str | None = None,
+                             verbatim_sha256: str | None = None,
+                             verbatim_bytes: int | None = None) -> dict[str, Any]:
     ledger = read_ledger(env)
     if idempotency_key is not None:
         if not isinstance(idempotency_key, str) or not idempotency_key.strip():
@@ -370,7 +377,13 @@ def _record_directive_locked(env: Env, handle: Any, content: str, raw: bytes, di
             if isinstance(d_info, dict) and d_info.get("idempotency_key") == idempotency_key:
                 if d_info.get("sha256") == digest:
                     requested_refs = list(dict.fromkeys([*(supersedes or []), *(answers or [])]))
-                    if d_info.get("source") != source or existing.get("supersedes") != requested_refs:
+                    if (
+                        d_info.get("source") != source
+                        or existing.get("supersedes") != requested_refs
+                        or d_info.get("interaction_id") != interaction_id
+                        or d_info.get("verbatim_sha256") != verbatim_sha256
+                        or d_info.get("verbatim_bytes") != verbatim_bytes
+                    ):
                         raise ValueError(f"idempotency_key {idempotency_key!r} conflicts with existing directive metadata")
                     try:
                         if Path(d_info["path"]).read_bytes() != raw:
@@ -411,6 +424,12 @@ def _record_directive_locked(env: Env, handle: Any, content: str, raw: bytes, di
     directive_meta: dict[str, Any] = {"path": str(path), "sha256": digest, "bytes": len(raw), "source": source}
     if idempotency_key is not None:
         directive_meta["idempotency_key"] = idempotency_key
+    if interaction_id is not None:
+        directive_meta["interaction_id"] = interaction_id
+    if verbatim_sha256 is not None:
+        directive_meta["verbatim_sha256"] = verbatim_sha256
+    if verbatim_bytes is not None:
+        directive_meta["verbatim_bytes"] = verbatim_bytes
     entry = make_entry(env, "directive", title or "(untitled directive)", status="accepted",
                        supersedes=supersedes, author=author, directive=directive_meta)
     handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
@@ -782,8 +801,12 @@ def _verify_local_chat_provenance(
     if not db_path.is_file():
         return "unverified (local-chat database missing)"
     try:
-        uri = f"{db_path.resolve().as_uri()}?mode=ro"
-        with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+        backend_dir = str(Path(__file__).resolve().parents[1] / "backend")
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from app.core.database import open_sqlite_connection
+
+        with open_sqlite_connection(db_path, read_only=True) as conn:
             row = conn.execute(
                 "SELECT origin_kind, verbatim_sha256, verbatim_bytes, user_text "
                 "FROM ai_thread_interactions WHERE id = ?",
