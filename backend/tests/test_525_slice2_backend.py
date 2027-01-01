@@ -500,7 +500,7 @@ def test_directive_record_verbatim_separation_receipt_idempotency_and_seam_fail_
         b"## maintainer_verbatim\n" + adv_text.encode("utf-8")
         + b"\n\n---\n## assistant_advisory\n" + adv_advisory.encode("utf-8")
     )
-    assert not (control / "continuity" / "wake-doorbell.json").exists()
+    assert (control / "continuity" / "wake-doorbell.json").is_file()
 
 
 def test_directive_record_secret_and_unverified_refused(isolated_env: tuple[Path, Path]) -> None:
