@@ -12,10 +12,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-MAX_AUDIO_BYTES = 40 * 1024 * 1024
 IDLE_SECONDS = 300
 LOAD_SECONDS = 90.0
-ANSWER_SECONDS = 180.0
+ANSWER_IDLE_SECONDS = 180.0
 
 
 class VoiceError(RuntimeError):
@@ -78,15 +77,19 @@ class DictationOwner:
         finally:
             self._loading = False
 
-    def transcribe(self, audio: bytes) -> Transcript:
-        if not audio:
+    def transcribe(self, audio: bytes | str | Path) -> Transcript:
+        if isinstance(audio, bytes) and not audio:
             raise VoiceError("The recording is empty.")
-        with self._lock:
-            process = self._ensure()
+        if isinstance(audio, bytes):
             with tempfile.NamedTemporaryFile(suffix=".audio") as handle:
                 handle.write(audio)
                 handle.flush()
-                reply = self._ask(process, {"path": handle.name})
+                return self.transcribe(handle.name)
+        if not Path(audio).stat().st_size:
+            raise VoiceError("The recording is empty.")
+        with self._lock:
+            process = self._ensure()
+            reply = self._ask(process, {"path": str(audio)})
             self._schedule_unload()
         if "error" in reply:
             raise VoiceError("The recording could not be transcribed.")
@@ -151,7 +154,16 @@ class DictationOwner:
         except OSError as exc:
             self._unload()
             raise VoiceError("Dictation stopped. Try again.") from exc
-        return self._read(process, ANSWER_SECONDS)
+        samples = 0
+        while True:
+            reply = self._read(process, ANSWER_IDLE_SECONDS)
+            if "progress" not in reply:
+                return reply
+            progress = reply["progress"]
+            if type(progress) is not int or progress <= samples:
+                self._unload()
+                raise VoiceError("Dictation stopped. Try again.")
+            samples = progress
 
     def _read(self, process: subprocess.Popen[str], seconds: float) -> dict[str, Any]:
         assert process.stdout is not None
@@ -159,10 +171,13 @@ class DictationOwner:
         limit.daemon = True
         limit.start()
         try:
+            # Read through the same buffer even when several replies arrive in one pipe write.
             line = process.stdout.readline()
         finally:
             limit.cancel()
         try:
+            if not line.endswith("\n"):
+                raise ValueError("Incomplete worker reply")
             reply = json.loads(line)
         except ValueError as exc:
             self._unload()
