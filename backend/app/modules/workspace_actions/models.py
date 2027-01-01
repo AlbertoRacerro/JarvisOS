@@ -559,7 +559,7 @@ class QueueMoveAction(BaseModel):
     lane: str = Field(min_length=1, max_length=32)
     first: bool = False
     after: str | None = Field(default=None, max_length=64)
-    reason: str = Field(min_length=1, max_length=4000)
+    reason: str = Field(min_length=1)
 
 
 class QueueSetStateAction(BaseModel):
@@ -567,19 +567,19 @@ class QueueSetStateAction(BaseModel):
     op: Literal["queue_set_state"]
     req_id: str = Field(min_length=1, max_length=64)
     queue_state: Literal["active", "paused"]
-    reason: str = Field(default="", max_length=4000)
+    reason: str = ""
 
 
 class QueueAddAction(BaseModel):
     model_config = _STRICT
     op: Literal["queue_add"]
     kind: Literal["task", "rule"] = "task"
-    text: str = Field(min_length=1, max_length=400)
+    text: str = Field(min_length=1)
     lane: str = Field(default="S", min_length=1, max_length=32)
     first: bool = False
     after: str | None = Field(default=None, max_length=64)
-    done_criterion: str = Field(default="", max_length=300)
-    specs: list[str] = Field(default_factory=list, max_length=8)
+    done_criterion: str = ""
+    specs: list[str] = Field(default_factory=list)
 
 
 class QueueCloseAction(BaseModel):
@@ -587,16 +587,34 @@ class QueueCloseAction(BaseModel):
     op: Literal["queue_close"]
     req_id: str = Field(min_length=1, max_length=64)
     mode: Literal["done", "partial_done", "supersede"]
-    reason: str = Field(min_length=1, max_length=4000)
-    completed_text: str | None = Field(default=None, max_length=400)
-    remaining_text: str | None = Field(default=None, max_length=400)
+    reason: str = Field(min_length=1)
+    completed_text: str | None = None
+    remaining_text: str | None = None
     pr: int | None = None
-    test_ref: str | None = Field(default=None, max_length=200)
-    guard: str | None = Field(default=None, max_length=200)
+    test_ref: str | None = None
+    guard: str | None = None
+
+
+class DirectiveRecordAction(BaseModel):
+    """Record a verified direct-human composer message as a non-authorizing directive.
+
+    Human verbatim text is always read server-side from ``ai_thread_interactions``;
+    the model can never supply or override ``source``, ``issuer``, ``consent``,
+    ``author``, or ``maintainer_verbatim``.
+    """
+
+    model_config = _STRICT
+    op: Literal["directive_record"]
+    assistant_advisory: str | None = None
+    supersedes: list[str] = Field(default_factory=list)
+    answers: list[str] = Field(default_factory=list)
+    intake_entries: list[dict[str, Any]] | None = None
+    declared_points: list[str] | None = None
+    rationale: str | None = None
 
 
 QueueAction = Annotated[
-    QueueMoveAction | QueueSetStateAction | QueueAddAction | QueueCloseAction,
+    QueueMoveAction | QueueSetStateAction | QueueAddAction | QueueCloseAction | DirectiveRecordAction,
     Field(discriminator="op"),
 ]
 
@@ -671,8 +689,8 @@ class ActionRequest(BaseModel):
         | MemoryAction
         | LocalFileAction
         | ShellExecAction
-    ] = Field(min_length=1, max_length=40)
-    rationale: str | None = Field(default=None, max_length=4000)
+    ] = Field(min_length=1)
+    rationale: str | None = None
 
     @model_validator(mode="after")
     def actions_match_surface(self) -> ActionRequest:
@@ -689,7 +707,7 @@ class ActionRequest(BaseModel):
         new_base_ops = {"render_sketch", "create_draft"}
         development_ops = {"add_roadmap_item", "add_reminder"}
         decisions_ops = {"record_decision", "set_decision_state", "record_value", "open_question", "close_question", "set_requirement"}
-        queue_ops = {"queue_move", "queue_set_state", "queue_add", "queue_close"}
+        queue_ops = {"queue_move", "queue_set_state", "queue_add", "queue_close", "directive_record"}
         memory_ops = {"memory_update"}
         local_file_ops = {"file_patch", "file_create"}
         local_shell_ops = {"shell_exec"}
@@ -828,6 +846,7 @@ class ActionOutcome(BaseModel):
     request_digest: str
     request: dict[str, object]  # canonical request, shown only under Technical details
     undo_available: bool = False
+    receipt: dict[str, Any] | None = None
     sketch: CadSketchOutcome | None = None
     created_at: str
     updated_at: str

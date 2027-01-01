@@ -39,6 +39,7 @@ def control_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, P
     control = tmp_path / "control"
     control.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("JARVIS_CONTROL_DIR", str(control))
+    monkeypatch.setenv("JARVISOS_LIVE_DIRECTIVES_ENABLED", "1")
     initialize_database()
     with open_sqlite_connection() as conn:
         conn.execute(
@@ -47,6 +48,10 @@ def control_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, P
             (NOW, NOW),
         )
         conn.commit()
+    from app.modules.ai.models import AISettingsUpdate
+    from app.modules.ai.settings import ensure_ai_settings, update_ai_settings
+    ensure_ai_settings()
+    update_ai_settings(AISettingsUpdate(provider_mode="local_llamacpp"))
     cm = _load_commitments()
     return cm, control
 
@@ -149,10 +154,32 @@ def test_queue_move_and_pause_are_immediate_with_undo(control_env: tuple[Any, Pa
     assert state_after["requirements"][t1]["queue_state"] == "active"
 
 
-def test_queue_add_and_close_require_confirmation_and_warn_duplicates(control_env: tuple[Any, Path]) -> None:
+def test_queue_add_and_close_require_confirmation_and_warn_duplicates(
+    control_env: tuple[Any, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     cm, control = control_env
     t1, _t2, _t3 = _seed_tasks(cm, control)
     origin = ActionOrigin(kind="local", thread_id="th1", interaction_id="in2", model="local-agent")
+    from app.modules.workspace_actions import queue_actions
+
+    orig_partial = cm.partial_done
+    monkeypatch.setattr(
+        cm,
+        "partial_done",
+        lambda *args, **kwargs: orig_partial(
+            *args,
+            gh=lambda _a: {
+                "state": "MERGED",
+                "title": f"Partial completion for {t1}",
+                "body": f"Covers {t1}",
+                "headRefName": "feat/partial",
+                "mergedAt": NOW,
+                "mergeCommit": {"oid": "b" * 40},
+            },
+            **kwargs,
+        ),
+    )
+    monkeypatch.setattr(queue_actions, "_load_commitments", lambda: cm)
 
     # Propose adding a near-duplicate task
     add_req = ActionRequest.model_validate({
@@ -181,7 +208,23 @@ def test_queue_add_and_close_require_confirmation_and_warn_duplicates(control_en
     after_apply, _ = cm.load_state(control)
     assert len(after_apply["requirements"]) == 4
 
-    # Propose partial_done close on t1
+    # Propose partial_done close on t1 WITHOUT proof -> refused (spec 525 removes proof-less closures)
+    no_proof_req = ActionRequest.model_validate({
+        "surface": "queue",
+        "base_revision": "current",
+        "actions": [{
+            "op": "queue_close",
+            "req_id": t1,
+            "mode": "partial_done",
+            "reason": "No proof supplied",
+            "completed_text": "Boundary mesh validation",
+            "remaining_text": "Boundary mesh export",
+        }],
+    })
+    refused_close = wa_service.submit("ws1", no_proof_req, origin)
+    assert refused_close.state == "refused" and refused_close.reason_code == "proof_required"
+
+    # Confirm-tier queue_close with proof stays proposed until explicit Apply (never auto-applied)
     close_req = ActionRequest.model_validate({
         "surface": "queue",
         "base_revision": "current",
@@ -192,16 +235,27 @@ def test_queue_add_and_close_require_confirmation_and_warn_duplicates(control_en
             "reason": "PR #902",
             "completed_text": "Boundary mesh validation",
             "remaining_text": "Boundary mesh export",
+            "pr": 902,
+            "test_ref": "backend/tests/test_queue_and_concise_chat.py::test_partial_done_splits_atomically_in_place",
+            "guard": "backend/tests/test_commitments_ops.py",
         }],
     })
     close_prop = wa_service.submit("ws1", close_req, origin)
-    assert close_prop.state == "applied" and close_prop.undo_available is True
+    assert close_prop.state == "proposed" and close_prop.tier == "confirm"
+    assert cm.load_state(control)[0]["requirements"][t1]["status"] == "open"
+
+    applied_close = wa_service.apply("ws1", close_prop.action_id)
+    assert applied_close.state == "applied" and applied_close.undo_available is True
     after_close, _ = cm.load_state(control)
     assert after_close["requirements"][t1]["status"] == "superseded"
 
-    # Undo: what was left is archived, and the item is there again as it was written.
-    assert wa_service.undo("ws1", close_prop.action_id).state == "undone"
-    texts = [r["text"] for r in cm.load_state(control)[0]["requirements"].values()
+    # Undo restores original t1 ID/status without minting a new ID or side-effect archive rule.
+    assert wa_service.undo("ws1", applied_close.action_id).state == "undone"
+    restored_reqs = cm.load_state(control)[0]["requirements"]
+    assert restored_reqs[t1]["status"] == "open"
+    assert restored_reqs[t1]["superseded_by"] is None
+    assert not any(r["kind"] == "rule" and "Archivio" in r["text"] for r in restored_reqs.values())
+    texts = [r["text"] for r in restored_reqs.values()
              if r["kind"] == "task" and r["status"] not in {"superseded", "done"}]
     assert after_close["requirements"][t1]["text"] in texts and "Boundary mesh export" not in texts
 

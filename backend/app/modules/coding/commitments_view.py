@@ -44,7 +44,11 @@ def _earliest_event(path: Path) -> str | None:
 
 
 def _register(control: Path | None) -> tuple[Path, Path, Any]:
-    control = control or Path(os.environ.get("JARVIS_CONTROL_DIR", Path.home() / "jarvis-control/work")).expanduser()
+    if control is None:
+        raw = os.environ.get("JARVIS_CONTROL_DIR", "").strip()
+        if not raw:
+            raise ValueError("register unavailable")
+        control = Path(raw).expanduser()
     path = control / "commitments" / "events.jsonl"
     if not path.is_file() or path.stat().st_size > _MAX_EVENTS_BYTES:
         raise ValueError("register unavailable")

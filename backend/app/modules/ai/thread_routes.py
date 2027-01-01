@@ -16,6 +16,7 @@ from app.modules.ai.cloud_escalation import (
     escalate_interaction,
     list_cloud_escalations,
 )
+from app.modules.ai.composer_session import verify_composer_request
 from app.modules.ai.egress_persistence import EgressStateError
 from app.modules.ai.kept_answers import KeepAnswer, KeptAnswerError, KeptAnswerRead, drop_kept, keep_answer, list_kept
 from app.modules.ai.live_usage import (
@@ -544,6 +545,7 @@ def submit_ai_thread_interaction(
     workspace_id: str,
     request: Request,
 ) -> AIThreadSubmitRead:
+    composer_verified = verify_composer_request(request)
     try:
         return submit_interaction(
             workspace_id=workspace_id,
@@ -551,6 +553,7 @@ def submit_ai_thread_interaction(
             payload=payload,
             app_state=request.app.state,
             route_availability=[route.model_dump() for route in read_conversation_options(request).routes],
+            composer_verified=composer_verified,
         )
     except AIThreadNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

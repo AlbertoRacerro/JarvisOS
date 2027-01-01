@@ -3731,8 +3731,8 @@ class HermesSupervisor:
         """`ways`: this is a conversation, with the ways of working its message asks for; None keeps the fixed format."""
         if self.session is None:
             raise RuntimeError("no bound Hermes session")
-        if not prompt or len(prompt) > MAX_USER_PROMPT_CHARS:
-            raise ValueError(f"Hermes turn prompt must be 1..{MAX_USER_PROMPT_CHARS} characters")
+        if not prompt:
+            raise ValueError("Hermes turn prompt must not be empty")
         if images:
             note = {"source": "jarvis:attached-images", "content": (
                 f"{len(images)} image(s) from the user are attached to this message and you can see them. "

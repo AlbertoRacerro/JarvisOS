@@ -1738,11 +1738,11 @@ def _submit_environment(
 
 
 def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
-    """The local chat does what it was asked and asks for no click: the user reads it in the answer and can undo it.
-
-    What a cloud model wants to change still waits."""
+    """Apply immediate local actions; keep confirm-tier queue actions proposed until confirmation."""
     outcome = _submit(workspace_id, request, origin)
     if origin.kind != "local" or outcome.state != "proposed":
+        return outcome
+    if outcome.surface == "queue" and outcome.tier == "confirm":
         return outcome
     try:
         return apply(workspace_id, outcome.action_id)
@@ -1792,7 +1792,9 @@ def _submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> 
             origin,
         )
     # The same command later in a turn is asked to look again: a test after a correction, a log that grew.
-    if origin.kind == "local" and request.surface != "local_shell":
+    # directive_record owns its own cross-store idempotency, conflict detection, and pending_directive recovery.
+    is_directive_record = request.surface == "queue" and any(a.op == "directive_record" for a in request.actions)
+    if origin.kind == "local" and request.surface != "local_shell" and not is_directive_record:
         previous = find_local_duplicate(workspace_id, str(origin.interaction_id), request)
         if previous is not None:
             # One local turn may repeat an identical tool call; it must not
@@ -2316,6 +2318,7 @@ def find_local_duplicate(workspace_id: str, interaction_id: str, request: Action
     with open_sqlite_connection() as connection:
         row = connection.execute(
             "SELECT outcome_json FROM workspace_actions WHERE workspace_id=? AND interaction_id=? AND request_digest=? "
+            "AND state != 'pending_directive' "
             "AND json_extract(origin_json, '$.kind')='local' ORDER BY created_at LIMIT 1",
             (workspace_id, interaction_id, digest),
         ).fetchone()

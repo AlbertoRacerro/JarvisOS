@@ -32,6 +32,86 @@ LOCAL_PROVIDER_MODES = frozenset({
     "llamacpp",
 })
 
+REAL_LOCAL_PROVIDER_MODES = frozenset({
+    "local",
+    "local_llamacpp",
+    "local_ollama",
+    "ollama",
+    "llamacpp",
+})
+
+
+def _is_fake_route_string(candidate: str) -> bool:
+    stripped = candidate.strip().lower()
+    return stripped == "fake" or stripped.endswith(":fake")
+
+
+def is_synthetic_route(
+    route_class: str | None = None,
+    grant: CapabilityGrantRef | None = None,
+    role_id: str | None = None,
+) -> bool:
+    """Return True for synthetic/fake routes or fake provider mode (fail closed)."""
+    if grant is not None:
+        grant_route = grant.constraints.get("route_class")
+        if isinstance(grant_route, str) and _is_fake_route_string(grant_route):
+            return True
+        if grant_route is None:
+            try:
+                from app.modules.ai.settings import get_ai_settings
+
+                provider_mode = str(getattr(get_ai_settings(), "provider_mode", "") or "").lower()
+                return provider_mode == "fake"
+            except Exception:
+                return False
+        return False
+
+    if route_class is not None:
+        if not isinstance(route_class, str):
+            return False
+        candidate = route_class.strip()
+        if _is_fake_route_string(candidate):
+            return True
+        if candidate == "hermes:agent":
+            try:
+                from app.modules.ai.settings import get_ai_settings
+
+                settings = get_ai_settings()
+                role_routes = getattr(settings, "hermes_role_routes", {}) or {}
+                role_key = role_id.strip() if isinstance(role_id, str) and role_id.strip() else "isaac"
+                role_route = role_routes.get(role_key)
+                if role_route and isinstance(role_route, str):
+                    return _is_fake_route_string(role_route)
+                if role_key != "isaac":
+                    isaac_route = role_routes.get("isaac")
+                    if isaac_route and isinstance(isaac_route, str):
+                        return _is_fake_route_string(isaac_route)
+                provider_mode = str(getattr(settings, "provider_mode", "") or "").lower()
+                return provider_mode == "fake"
+            except Exception:
+                return False
+        return False
+
+    try:
+        from app.modules.ai.settings import get_ai_settings
+
+        provider_mode = str(getattr(get_ai_settings(), "provider_mode", "") or "").lower()
+        return provider_mode == "fake"
+    except Exception:
+        return False
+
+
+def is_real_local_route(
+    route_class: str | None = None,
+    grant: CapabilityGrantRef | None = None,
+    role_id: str | None = None,
+) -> bool:
+    """True only for non-synthetic local compute routes (excludes ``fake`` and ``*:fake``)."""
+    return (
+        not is_synthetic_route(route_class=route_class, grant=grant, role_id=role_id)
+        and is_local_route(route_class=route_class, grant=grant, role_id=role_id, allow_synthetic=False)
+    )
+
 _KNOWN_SECRET_RE = re.compile(
     r"(sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[A-Za-z0-9_.-]+)"
 )
@@ -66,23 +146,36 @@ def is_local_route(
     route_class: str | None = None,
     grant: CapabilityGrantRef | None = None,
     role_id: str | None = None,
+    *,
+    allow_synthetic: bool = True,
 ) -> bool:
-    """Strictly server-owned route classification: local routes bypass cloud egress restrictions."""
+    """Strictly server-owned route classification: local routes bypass cloud egress restrictions.
+
+    When ``allow_synthetic=False`` (used by directive intake and queue write paths),
+    ``fake``, ``*:fake``, and ``provider_mode == "fake"`` are explicitly rejected.
+    """
+    allowed_modes = LOCAL_PROVIDER_MODES if allow_synthetic else REAL_LOCAL_PROVIDER_MODES
     if grant is not None:
         # A Hermes grant must carry an explicit, consistent server-owned route.
         # Neither provider defaults nor a caller-supplied route can repair it.
         grant_route = grant.constraints.get("route_class")
         is_local_constraint = grant.constraints.get("is_local")
-        return (isinstance(grant_route, str)
-                and (grant_route == "fake" or
-                     (grant_route.startswith("local:") and bool(grant_route[6:].strip())
-                      and grant_route == grant_route.strip()))
-                and is_local_constraint is True)
+        if not isinstance(grant_route, str) or is_local_constraint is not True:
+            return False
+        if _is_fake_route_string(grant_route):
+            return allow_synthetic and (grant_route == "fake" or grant_route.startswith("local:"))
+        return (
+            grant_route.startswith("local:")
+            and bool(grant_route[6:].strip())
+            and grant_route == grant_route.strip()
+        )
 
     if route_class is not None:
         if isinstance(route_class, str):
             candidate = route_class.strip()
-            if candidate.startswith("local:") or candidate == "fake":
+            if _is_fake_route_string(candidate):
+                return allow_synthetic and (candidate == "fake" or candidate.startswith("local:"))
+            if candidate.startswith("local:"):
                 return True
             if candidate == "hermes:agent":
                 try:
@@ -93,14 +186,18 @@ def is_local_route(
                     role_key = role_id.strip() if isinstance(role_id, str) and role_id.strip() else "isaac"
                     role_route = role_routes.get(role_key)
                     if role_route and isinstance(role_route, str):
-                        return role_route.startswith("local:") or role_route == "fake"
+                        if _is_fake_route_string(role_route):
+                            return allow_synthetic
+                        return role_route.startswith("local:")
                     if role_key != "isaac":
                         isaac_route = role_routes.get("isaac")
                         if isaac_route and isinstance(isaac_route, str):
-                            return isaac_route.startswith("local:") or isaac_route == "fake"
+                            if _is_fake_route_string(isaac_route):
+                                return allow_synthetic
+                            return isaac_route.startswith("local:")
                     provider_mode = str(getattr(settings, "provider_mode", "") or "").lower()
                     if provider_mode:
-                        return provider_mode in LOCAL_PROVIDER_MODES
+                        return provider_mode in allowed_modes
                 except Exception:
                     pass
                 return False
@@ -112,7 +209,7 @@ def is_local_route(
 
         settings = get_ai_settings()
         provider_mode = str(getattr(settings, "provider_mode", "") or "").lower()
-        return provider_mode in LOCAL_PROVIDER_MODES
+        return provider_mode in allowed_modes
     except Exception:
         return False
 

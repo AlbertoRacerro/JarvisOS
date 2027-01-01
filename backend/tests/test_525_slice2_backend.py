@@ -1,0 +1,742 @@
+"""Offline unit & integration tests for spec 525 slice 2 (backend trust boundary, intake, policy)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from app.core.database import initialize_database, open_sqlite_connection
+from app.core.schema import CURRENT_SCHEMA_MIGRATION_ID, SCHEMA_AI_THREAD_DIRECTIVE_PROVENANCE_MIGRATION_ID
+from app.main import create_app
+from app.modules.agents.hermes import broker_mcp, dev_read_tool
+from app.modules.agents.hermes.ip_boundary import is_local_route, is_real_local_route, is_synthetic_route
+from app.modules.agents.hermes.queue_tool import dispatch_queue_act_tool, dispatch_queue_read_tool
+from app.modules.ai.agent_contracts import CapabilityGrantRef, CapabilityScope, StructuredToolCall
+from app.modules.ai.composer_session import (
+    COMPOSER_SESSION_COOKIE,
+    COMPOSER_TOKEN_HEADER,
+    ORIGIN_DIRECT_HUMAN_COMPOSER,
+    ORIGIN_DOCUMENT_ONLY,
+    ORIGIN_SYNTHETIC,
+    ORIGIN_UNVERIFIED_HTTP,
+)
+from app.modules.ai.models import AISettingsUpdate
+from app.modules.ai.settings import ensure_ai_settings, update_ai_settings
+from app.modules.ai.thread_models import AIThreadSubmit
+from app.modules.coding import commitments_view, relay_monitor
+from app.modules.workspace_actions import queue_actions
+from app.modules.workspace_actions import service as wa_service
+from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
+
+NOW = "2027-01-01T06:00:00Z"
+
+
+@pytest.fixture
+def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    data_root = tmp_path / "data"
+    control_dir = tmp_path / "control"
+    data_root.mkdir(parents=True, exist_ok=True)
+    control_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("JARVISOS_DATA_ROOT", str(data_root))
+    monkeypatch.setenv("JARVIS_CONTROL_DIR", str(control_dir))
+    monkeypatch.setenv("JARVISOS_LIVE_DIRECTIVES_ENABLED", "1")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    initialize_database()
+    ensure_ai_settings()
+    update_ai_settings(AISettingsUpdate(provider_mode="local_llamacpp"))
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            "INSERT INTO workspaces (id, name, slug, description, created_at, updated_at) "
+            "VALUES ('ws1', 'Workspace 1', 'ws1', 'Slice 2 test', ?, ?)",
+            (NOW, NOW),
+        )
+        conn.commit()
+    return data_root, control_dir
+
+
+def _seed_interaction(
+    *,
+    thread_id: str = "th-1",
+    interaction_id: str = "int-1",
+    request_id: str = "req-1",
+    user_text: str = "Keep the CFD solver deterministic and report every proof.",
+    origin_kind: str | None = ORIGIN_DIRECT_HUMAN_COMPOSER,
+    verbatim_sha256: str | None = None,
+    verbatim_bytes: int | None = None,
+) -> tuple[str, int]:
+    raw = user_text.encode("utf-8")
+    sha = hashlib.sha256(raw).hexdigest() if verbatim_sha256 is None else verbatim_sha256
+    nbytes = len(raw) if verbatim_bytes is None else verbatim_bytes
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO ai_threads (id, workspace_id, title, created_at, last_activity_at) "
+            "VALUES (?, 'ws1', 'Thread', ?, ?)",
+            (thread_id, NOW, NOW),
+        )
+        from app.modules.ai.token_flow_service import create_flow_in_transaction
+
+        flow_id = create_flow_in_transaction(
+            conn,
+            task_kind="general",
+            requested_route_class="local:llamacpp",
+            workspace_id="ws1",
+        )
+        idx = int(
+            conn.execute(
+                "SELECT COALESCE(MAX(interaction_index), -1) + 1 FROM ai_thread_interactions WHERE thread_id=?",
+                (thread_id,),
+            ).fetchone()[0]
+        )
+        conn.execute(
+            "INSERT INTO ai_thread_interactions "
+            "(id, thread_id, request_id, request_digest, interaction_index, user_text, flow_id, "
+            "persistence_state, origin_kind, verbatim_sha256, verbatim_bytes, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 'captured', ?, ?, ?, ?, ?)",
+            (
+                interaction_id,
+                thread_id,
+                request_id,
+                f"sha256:{sha}",
+                idx,
+                user_text,
+                flow_id,
+                origin_kind,
+                sha,
+                nbytes,
+                NOW,
+                NOW,
+            ),
+        )
+        conn.commit()
+    return sha, nbytes
+
+
+def _stub_run_ai_task(*_args: Any, **_kwargs: Any) -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        ledger_id="job-stub",
+        response=SimpleNamespace(text="ok"),
+        output_text="ok",
+        finish_reason="stop",
+        provider_id="local_llamacpp",
+        model_id="local-test",
+        execution_class="local_compute",
+        selected_route_class="local:llamacpp",
+        route_class="local:llamacpp",
+        usage_source="stub",
+        input_tokens=1,
+        output_tokens=1,
+        cost_estimate_usd=0.0,
+        latency_ms=1,
+        flow_id=None,
+        terminal_attempt_id=None,
+        state="completed",
+    )
+
+
+def _read_origin_row(interaction_id: str) -> tuple[Any, ...]:
+    with open_sqlite_connection(read_only=True) as conn:
+        row = conn.execute(
+            "SELECT origin_kind, verbatim_sha256, verbatim_bytes, user_text "
+            "FROM ai_thread_interactions WHERE id = ?",
+            (interaction_id,),
+        ).fetchone()
+    assert row is not None
+    return tuple(row)
+
+
+# --- 1. Composer session & HTTP trust boundary ------------------------------------------------------------------------
+
+
+def test_migration_0054_is_current() -> None:
+    assert SCHEMA_AI_THREAD_DIRECTIVE_PROVENANCE_MIGRATION_ID == "0054_ai_thread_directive_provenance"
+    assert CURRENT_SCHEMA_MIGRATION_ID == "0054_ai_thread_directive_provenance"
+
+
+def test_composer_session_cookie_and_cross_site_rejection(isolated_env: tuple[Path, Path]) -> None:
+    app = create_app()
+    assert isinstance(app.state.composer_token_secret, bytes)
+    assert len(app.state.composer_token_secret) >= 32
+    client = TestClient(app)
+
+    res = client.get("/ai/composer-session")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["header_name"] == COMPOSER_TOKEN_HEADER
+    assert body["token"]
+    assert res.headers.get("cache-control") == "no-store"
+    set_cookie = res.headers.get("set-cookie", "").lower()
+    assert COMPOSER_SESSION_COOKIE in set_cookie
+    assert "httponly" in set_cookie
+    assert "samesite=strict" in set_cookie
+
+    cross = client.get("/ai/composer-session", headers={"Sec-Fetch-Site": "cross-site"})
+    assert cross.status_code == 403
+    bad_origin = client.get("/ai/composer-session", headers={"Origin": "https://evil.example"})
+    assert bad_origin.status_code == 403
+
+
+def test_submit_interaction_origin_kind_fails_closed(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.modules.ai.thread_service.run_ai_task", _stub_run_ai_task)
+    app = create_app()
+    client = TestClient(app)
+    thread = client.post("/ai/threads", json={"workspace_id": "ws1", "title": "Main chat"}).json()
+    tid = thread["id"]
+
+    # Helper to submit and inspect DB origin_kind.
+    def post_msg(req_id: str, prompt: str, *, route: str = "local:llamacpp", headers: dict[str, str] | None = None,
+                 cookies: dict[str, str] | None = None) -> str:
+        c = TestClient(app)
+        if cookies:
+            for k, v in cookies.items():
+                c.cookies.set(k, v)
+        resp = c.post(
+            f"/ai/threads/{tid}/interactions?workspace_id=ws1",
+            json={"request_id": req_id, "prompt": prompt, "route_class": route},
+            headers=headers or {},
+        )
+        assert resp.status_code == 200, resp.text
+        return str(resp.json()["interaction"]["id"])
+
+    # Obtain legitimate cookie + token pair.
+    sess = client.get("/ai/composer-session")
+    token = sess.json()["token"]
+    cookie_val = client.cookies.get(COMPOSER_SESSION_COOKIE)
+    assert cookie_val
+
+    # Valid direct human composer submission -> direct_human_composer with exact SHA-256 and bytes.
+    good_text = "Prioritize the hydraulic balance check.\nPreserve full text."
+    good_id = post_msg(
+        "ok-1", good_text,
+        headers={COMPOSER_TOKEN_HEADER: token, "Sec-Fetch-Site": "same-origin"},
+        cookies={COMPOSER_SESSION_COOKIE: cookie_val},
+    )
+    origin_kind, sha, nbytes, stored = _read_origin_row(good_id)
+    assert origin_kind == ORIGIN_DIRECT_HUMAN_COMPOSER
+    assert sha == hashlib.sha256(good_text.encode("utf-8")).hexdigest()
+    assert nbytes == len(good_text.encode("utf-8"))
+    assert stored == good_text
+
+    # Arbitrary POST without cookie/token -> unverified_http.
+    no_auth_id = post_msg("no-auth", "Injected directive.")
+    assert _read_origin_row(no_auth_id)[0] == ORIGIN_UNVERIFIED_HTTP
+
+    # Header/nonce alone without cookie -> unverified_http.
+    header_only_id = post_msg("hdr-only", "Header only.", headers={COMPOSER_TOKEN_HEADER: token})
+    assert _read_origin_row(header_only_id)[0] == ORIGIN_UNVERIFIED_HTTP
+
+    # Cookie alone without header -> unverified_http.
+    cookie_only_id = post_msg("cookie-only", "Cookie only.", cookies={COMPOSER_SESSION_COOKIE: cookie_val})
+    assert _read_origin_row(cookie_only_id)[0] == ORIGIN_UNVERIFIED_HTTP
+
+    # Tampered token -> unverified_http.
+    bad_tok_id = post_msg(
+        "bad-tok", "Bad token.",
+        headers={COMPOSER_TOKEN_HEADER: "0" * 64},
+        cookies={COMPOSER_SESSION_COOKIE: cookie_val},
+    )
+    assert _read_origin_row(bad_tok_id)[0] == ORIGIN_UNVERIFIED_HTTP
+
+    # Cross-site Sec-Fetch-Site -> unverified_http.
+    xs_id = post_msg(
+        "cross-site", "Cross site.",
+        headers={COMPOSER_TOKEN_HEADER: token, "Sec-Fetch-Site": "cross-site"},
+        cookies={COMPOSER_SESSION_COOKIE: cookie_val},
+    )
+    assert _read_origin_row(xs_id)[0] == ORIGIN_UNVERIFIED_HTTP
+
+    # route_class == local:fake -> synthetic.
+    fake_id = post_msg(
+        "fake-route", "Fake route.", route="local:fake",
+        headers={COMPOSER_TOKEN_HEADER: token},
+        cookies={COMPOSER_SESSION_COOKIE: cookie_val},
+    )
+    assert _read_origin_row(fake_id)[0] == ORIGIN_SYNTHETIC
+
+    # provider_mode == fake -> synthetic.
+    update_ai_settings(AISettingsUpdate(provider_mode="fake"))
+    fake_mode_id = post_msg(
+        "fake-mode", "Fake mode.",
+        headers={COMPOSER_TOKEN_HEADER: token},
+        cookies={COMPOSER_SESSION_COOKIE: cookie_val},
+    )
+    assert _read_origin_row(fake_mode_id)[0] == ORIGIN_SYNTHETIC
+    update_ai_settings(AISettingsUpdate(provider_mode="local_llamacpp"))
+
+    # JARVISOS_LIVE_DIRECTIVES_ENABLED unset -> unverified_http.
+    monkeypatch.delenv("JARVISOS_LIVE_DIRECTIVES_ENABLED", raising=False)
+    disabled_id = post_msg(
+        "disabled-env", "Disabled env.",
+        headers={COMPOSER_TOKEN_HEADER: token},
+        cookies={COMPOSER_SESSION_COOKIE: cookie_val},
+    )
+    assert _read_origin_row(disabled_id)[0] == ORIGIN_UNVERIFIED_HTTP
+    monkeypatch.setenv("JARVISOS_LIVE_DIRECTIVES_ENABLED", "1")
+
+    # Document-only prompt on non-hermes route is rejected (422) without reserving a row.
+    monkeypatch.setenv("JARVISOS_DOCUMENT_ROOTS", json.dumps({"work": str(isolated_env[0])}))
+    doc_resp = client.post(
+        f"/ai/threads/{tid}/interactions?workspace_id=ws1",
+        json={"request_id": "doc-non-hermes", "prompt": "Quali direttive restano aperte?", "route_class": "local:llamacpp"},
+        headers={COMPOSER_TOKEN_HEADER: token},
+        cookies={COMPOSER_SESSION_COOKIE: cookie_val},
+    )
+    assert doc_resp.status_code == 422
+
+    # Document-only prompt on hermes:agent is reserved with origin_kind == document_only.
+    def _stub_hermes(**kwargs: Any) -> Any:
+        from app.modules.ai.thread_models import AIThreadSubmitRead
+        from app.modules.ai.thread_service import _read_interaction
+
+        return AIThreadSubmitRead(
+            interaction=_read_interaction(
+                workspace_id=kwargs["workspace_id"],
+                thread_id=kwargs["thread_id"],
+                interaction_id=kwargs["interaction_id"],
+            )
+        )
+
+    monkeypatch.setattr("app.modules.ai.thread_service._submit_hermes_interaction", _stub_hermes)
+    doc_id = post_msg(
+        "doc-turn", "Quali direttive restano aperte?", route="hermes:agent",
+        headers={COMPOSER_TOKEN_HEADER: token},
+        cookies={COMPOSER_SESSION_COOKIE: cookie_val},
+    )
+    assert _read_origin_row(doc_id)[0] == ORIGIN_DOCUMENT_ONLY
+
+    # add_note_to_running_turn never writes ai_thread_interactions.
+    with open_sqlite_connection(read_only=True) as conn:
+        before_count = conn.execute("SELECT COUNT(*) FROM ai_thread_interactions").fetchone()[0]
+    note_resp = client.post(f"/ai/threads/{tid}/note", json={"text": "Running note"})
+    assert note_resp.status_code == 200
+    with open_sqlite_connection(read_only=True) as conn:
+        after_count = conn.execute("SELECT COUNT(*) FROM ai_thread_interactions").fetchone()[0]
+    assert after_count == before_count
+
+
+# --- 2. ip_boundary fake route separation & fail-closed control dir ---------------------------------------------------
+
+
+def test_ip_boundary_separates_fake_routes(isolated_env: tuple[Path, Path]) -> None:
+    now = datetime.now(UTC)
+    fake_grant = CapabilityGrantRef(
+        grant_id="g-fake", capability_id="jarvis.queue_act", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id="ws1"),
+        constraints={"route_class": "fake", "is_local": True},
+        issued_at=now, expires_at=now + timedelta(minutes=5),
+    )
+    local_fake_grant = fake_grant.model_copy(
+        update={"grant_id": "g-lfake", "constraints": {"route_class": "local:fake", "is_local": True}}
+    )
+    real_local_grant = fake_grant.model_copy(
+        update={"grant_id": "g-real", "constraints": {"route_class": "local:llamacpp", "is_local": True}}
+    )
+
+    assert is_synthetic_route(grant=fake_grant) is True
+    assert is_synthetic_route(grant=local_fake_grant) is True
+    assert is_synthetic_route(route_class="local:fake") is True
+    assert is_synthetic_route(route_class="fake") is True
+    assert is_real_local_route(grant=fake_grant) is False
+    assert is_real_local_route(grant=local_fake_grant) is False
+    assert is_real_local_route(grant=real_local_grant) is True
+    assert is_local_route(grant=fake_grant, allow_synthetic=False) is False
+    assert is_local_route(grant=fake_grant, allow_synthetic=True) is True  # backward compat
+
+    call = StructuredToolCall(
+        call_id="c-fake", capability_id="jarvis.queue_act", grant_id="g-fake",
+        correlation_id="corr-f", requested_at=now, deadline_at=now + timedelta(minutes=1),
+        arguments={"actions": [{"op": "directive_record"}]},
+    )
+    assert dispatch_queue_act_tool(call, "ws1", "err", grant=fake_grant, interaction_id="i1") == (None, "capability_denied")
+    assert dispatch_queue_act_tool(call, "ws1", "err", grant=local_fake_grant, interaction_id="i1") == (None, "capability_denied")
+
+
+def test_unset_control_dir_and_disabled_env_fail_closed(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_interaction(thread_id="th-fc", interaction_id="int-fc", request_id="r-fc")
+    monkeypatch.delenv("JARVIS_CONTROL_DIR", raising=False)
+
+    # Read projections return unavailable/empty instead of touching Path.home().
+    assert commitments_view.local_counts() == {"available": False}
+    assert commitments_view.projection()["available"] is False
+
+    now = datetime.now(UTC)
+    read_grant = CapabilityGrantRef(
+        grant_id="g-r", capability_id="jarvis.queue_read", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id="ws1"),
+        constraints={"route_class": "local:llamacpp", "is_local": True},
+        issued_at=now, expires_at=now + timedelta(minutes=5),
+    )
+    read_call = StructuredToolCall(
+        call_id="c-r", capability_id="jarvis.queue_read", grant_id="g-r",
+        correlation_id="corr-r", requested_at=now, deadline_at=now + timedelta(minutes=1),
+        arguments={},
+    )
+    res, _ = dispatch_queue_read_tool(read_call, "ws1", "err", grant=read_grant)
+    assert res is not None and res["available"] is False and res["reason_code"] == "control_dir_unconfigured"
+
+    # Write path refuses when JARVIS_CONTROL_DIR is unset.
+    origin = ActionOrigin(kind="local", thread_id="th-fc", interaction_id="int-fc", model="local-agent")
+    req = ActionRequest.model_validate({"surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}]})
+    out = wa_service.submit("ws1", req, origin)
+    assert out.state == "refused" and out.reason_code == "control_dir_unconfigured"
+
+    # Write path also refuses when JARVISOS_LIVE_DIRECTIVES_ENABLED != "1".
+    monkeypatch.setenv("JARVIS_CONTROL_DIR", str(isolated_env[1]))
+    monkeypatch.delenv("JARVISOS_LIVE_DIRECTIVES_ENABLED", raising=False)
+    out2 = wa_service.submit("ws1", req, origin)
+    assert out2.state == "refused" and out2.reason_code == "live_directives_disabled"
+
+
+# --- 3. Unified directive intake, strict schema, secrets, idempotency, crash recovery & undo --------------------------
+
+
+def test_directive_record_rejects_model_authority_fields() -> None:
+    for forbidden in ("source", "issuer", "consent", "maintainer_verbatim", "author"):
+        with pytest.raises(ValidationError):
+            ActionRequest.model_validate({
+                "surface": "queue",
+                "base_revision": "current",
+                "actions": [{"op": "directive_record", forbidden: "spoofed"}],
+            })
+
+
+def test_directive_record_verbatim_separation_receipt_idempotency_and_seam_fail_closed(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _data_root, control = isolated_env
+    # Long verbatim > 200,000 chars preserves full bytes with zero truncation.
+    long_body = ("Verify every CFD residual and keep full provenance. " * 4200).strip()
+    assert len(long_body) > 200_000
+    sha, nbytes = _seed_interaction(thread_id="th-dir", interaction_id="int-dir-1", request_id="r1", user_text=long_body)
+    origin = ActionOrigin(kind="local", thread_id="th-dir", interaction_id="int-dir-1", model="local-agent")
+
+    monkeypatch.setattr(relay_monitor, "recent_snapshot", lambda: {"state": "paused", "reason": "cycle_pause"})
+
+    req = ActionRequest.model_validate({
+        "surface": "queue",
+        "base_revision": "current",
+        "actions": [{"op": "directive_record"}],
+    })
+    out = wa_service.submit("ws1", req, origin)
+    assert out.state == "applied"
+    assert out.tier == "immediate"
+    assert out.undo_available is True
+    receipt = out.receipt
+    assert receipt is not None
+    assert receipt["authorizes_operations"] is False
+    assert receipt["grants_permissions"] == []
+    assert receipt["advisory_is_authoritative"] is False
+    assert receipt["maintainer_verbatim"] == long_body
+    assert receipt["verbatim_sha256"] == sha
+    assert receipt["verbatim_bytes"] == nbytes
+    assert receipt["assistant_advisory"] is None
+    assert receipt["intake_committed"] is True
+
+    # Directive file keeps exact verbatim header and bytes.
+    raw_file = Path(receipt["directive_path"]).read_bytes()
+    assert raw_file == b"## maintainer_verbatim\n" + long_body.encode("utf-8")
+    assert receipt["directive_sha256"] == hashlib.sha256(raw_file).hexdigest()
+
+    # Slice 1 record_directive does not yet accept interaction_id/verbatim_sha256/verbatim_bytes,
+    # so directive_provenance MUST fail closed and wake doorbell MUST NOT be written.
+    assert receipt["provenance_status"] == "unverified (local-chat missing interaction_id)"
+    assert receipt["wake_outcome"] == "skipped_unverified"
+    assert not (control / "continuity" / "wake-doorbell.json").exists()
+
+    # Identical retry returns the original directive ID with zero duplicate ledger entries.
+    replay = wa_service.submit("ws1", req, origin)
+    assert replay.action_id == out.action_id
+    assert replay.receipt and replay.receipt["directive_id"] == receipt["directive_id"]
+    ledger_lines = (control / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+    assert sum(1 for ln in ledger_lines if json.loads(ln).get("kind") == "directive") == 1
+
+    # Conflicting replay fails closed.
+    conflict_req = ActionRequest.model_validate({
+        "surface": "queue",
+        "base_revision": "current",
+        "actions": [{"op": "directive_record", "assistant_advisory": "Different advisory"}],
+    })
+    conflict = wa_service.submit("ws1", conflict_req, origin)
+    assert conflict.state == "refused" and conflict.reason_code == "idempotency_conflict"
+
+    # With assistant_advisory present: file preserves byte-exact separation, and because Slice 1
+    # commitments._load_ledger_directive does not yet strip the advisory section, intake fails closed
+    # without inventing an obligation from model prose and without waking the supervisor.
+    adv_text = "Keep the mesh report concise."
+    adv_advisory = "Model note: non-authoritative summary."
+    _seed_interaction(thread_id="th-dir", interaction_id="int-dir-adv", request_id="r-adv", user_text=adv_text)
+    adv_out = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({
+            "surface": "queue",
+            "base_revision": "current",
+            "actions": [{"op": "directive_record", "assistant_advisory": adv_advisory}],
+        }),
+        ActionOrigin(kind="local", thread_id="th-dir", interaction_id="int-dir-adv", model="local-agent"),
+    )
+    assert adv_out.state == "refused" and adv_out.reason_code == "intake_failed"
+    assert adv_out.receipt is not None
+    assert adv_out.receipt["intake_committed"] is False
+    assert adv_out.receipt["advisory_is_authoritative"] is False
+    assert adv_out.receipt["wake_outcome"] == "skipped_intake_failed"
+    adv_raw = Path(adv_out.receipt["directive_path"]).read_bytes()
+    assert adv_raw == (
+        b"## maintainer_verbatim\n" + adv_text.encode("utf-8")
+        + b"\n\n---\n## assistant_advisory\n" + adv_advisory.encode("utf-8")
+    )
+    assert not (control / "continuity" / "wake-doorbell.json").exists()
+
+
+def test_directive_record_secret_and_unverified_refused(isolated_env: tuple[Path, Path]) -> None:
+    _data_root, control = isolated_env
+    # Unverified interaction origin refused with zero ledger writes.
+    _seed_interaction(
+        thread_id="th-u", interaction_id="int-u", request_id="ru",
+        user_text="Run unverified directive.", origin_kind=ORIGIN_UNVERIFIED_HTTP,
+    )
+    bad_out = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({"surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}]}),
+        ActionOrigin(kind="local", thread_id="th-u", interaction_id="int-u", model="local-agent"),
+    )
+    assert bad_out.state == "refused" and bad_out.reason_code == "unverified_provenance"
+    assert not (control / "ledger.jsonl").exists()
+
+    # Secret inside verbatim refused before any file write or raw secret persistence.
+    secret = "sk-1234567890abcdef1234567890abcdef"
+    _seed_interaction(
+        thread_id="th-s", interaction_id="int-s", request_id="rs",
+        user_text=f"Use API key {secret} for egress.",
+    )
+    sec_out = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({"surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}]}),
+        ActionOrigin(kind="local", thread_id="th-s", interaction_id="int-s", model="local-agent"),
+    )
+    assert sec_out.state == "refused" and sec_out.reason_code == "secret_detected"
+    assert not (control / "ledger.jsonl").exists()
+    assert not (control / "directives").exists()
+    assert secret not in json.dumps(sec_out.model_dump())
+
+
+def test_directive_record_wake_doorbell_never_interrupts(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _data_root, control = isolated_env
+    devctx = queue_actions._load_devctx()
+    # Stub directive_provenance to simulate a Slice 1 verified local-chat verdict.
+    monkeypatch.setattr(devctx, "directive_provenance", lambda *_a, **_k: "local-chat-verified (stub)")
+    monkeypatch.setattr(queue_actions, "_load_devctx", lambda: devctx)
+
+    for label, snap, expected_wake, expect_file in (
+        ("running", {"phase": "running"}, "deferred_running", False),
+        ("held", {"phase": "held"}, "deferred_held", False),
+        ("stop", {"phase": "waiting", "reason": "maintainer_stop", "maintainer_stop": True}, "suppressed_maintainer_stop", False),
+        ("waiting", {"phase": "waiting", "reason": "cycle_pause"}, "doorbell_touched", True),
+    ):
+        bell = control / "continuity" / "wake-doorbell.json"
+        if bell.exists():
+            bell.unlink()
+        iid = f"int-w-{label}"
+        _seed_interaction(thread_id="th-w", interaction_id=iid, request_id=f"rw-{label}", user_text=f"Directive for {label}")
+        monkeypatch.setattr(relay_monitor, "recent_snapshot", lambda s=snap: s)
+        out = wa_service.submit(
+            "ws1",
+            ActionRequest.model_validate({"surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}]}),
+            ActionOrigin(kind="local", thread_id="th-w", interaction_id=iid, model="local-agent"),
+        )
+        assert out.state == "applied" and out.receipt is not None
+        assert out.receipt["wake_outcome"] == expected_wake
+        assert bell.exists() is expect_file
+
+
+def test_directive_record_crash_recovery_reconciles_pending_row(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _data_root, control = isolated_env
+    _seed_interaction(thread_id="th-cr", interaction_id="int-cr", request_id="rcr", user_text="Recover across crash cleanly.")
+    devctx = queue_actions._load_devctx()
+    orig_record = devctx.record_directive
+    calls = {"count": 0}
+
+    def flaky_record(*args: Any, **kwargs: Any) -> Any:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise RuntimeError("simulated crash before ledger append")
+        return orig_record(*args, **kwargs)
+
+    monkeypatch.setattr(devctx, "record_directive", flaky_record)
+    monkeypatch.setattr(queue_actions, "_load_devctx", lambda: devctx)
+
+    req = ActionRequest.model_validate({"surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}]})
+    origin = ActionOrigin(kind="local", thread_id="th-cr", interaction_id="int-cr", model="local-agent")
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        wa_service.submit("ws1", req, origin)
+
+    # Row stays pending_directive in SQLite; reconcile completes it cleanly with zero duplicates.
+    with open_sqlite_connection(read_only=True) as conn:
+        state_row = conn.execute("SELECT state FROM workspace_actions WHERE interaction_id='int-cr'").fetchone()
+    assert state_row is not None and state_row[0] == "pending_directive"
+
+    reconciled = queue_actions.reconcile_pending_directives("ws1")
+    assert len(reconciled) == 1
+    out = wa_service.get("ws1", reconciled[0])
+    assert out.state == "applied" and out.receipt and out.receipt["intake_committed"] is True
+    # Retrying submit returns the reconciled outcome without duplicating ledger entries.
+    again = wa_service.submit("ws1", req, origin)
+    assert again.action_id == out.action_id
+    directives = [ln for ln in (control / "ledger.jsonl").read_text(encoding="utf-8").splitlines() if json.loads(ln)["kind"] == "directive"]
+    assert len(directives) == 1
+
+
+def test_directive_record_undo_conflict_and_running_exposure(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _data_root, control = isolated_env
+    cm = queue_actions._load_commitments()
+    _seed_interaction(thread_id="th-un", interaction_id="int-un", request_id="run1", user_text="Track safe undo disclosure.")
+    monkeypatch.setattr(relay_monitor, "recent_snapshot", lambda: {"phase": "running"})
+
+    out = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({"surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}]}),
+        ActionOrigin(kind="local", thread_id="th-un", interaction_id="int-un", model="local-agent"),
+    )
+    assert out.state == "applied" and out.receipt is not None
+    did = out.receipt["directive_id"]
+    state, _ = cm.load_state(control)
+    created_id = next(rid for rid, r in state["requirements"].items() if did in (r.get("origins") or []))
+
+    # Simulate a later edit to the same commitment -> undo must fail closed with undo_conflict.
+    cm.set_queue_state(control, created_id, queue_state="paused", reason="Later edit")
+    with pytest.raises(wa_service.ActionError) as exc_info:
+        wa_service.undo("ws1", out.action_id)
+    assert exc_info.value.code == "undo_conflict"
+    assert cm.load_state(control)[0]["requirements"][created_id]["queue_state"] == "paused"
+
+    # Fresh directive without later edits -> undo restores, appends retraction, discloses running exposure.
+    _seed_interaction(thread_id="th-un", interaction_id="int-un2", request_id="run2", user_text="Second directive for clean undo.")
+    out2 = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({"surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}]}),
+        ActionOrigin(kind="local", thread_id="th-un", interaction_id="int-un2", model="local-agent"),
+    )
+    undone = wa_service.undo("ws1", out2.action_id)
+    assert undone.state == "undone" and undone.receipt is not None
+    assert undone.receipt["undo_status"] == "undone"
+    assert undone.receipt["exposed_to_running_turn"] is True
+    assert undone.receipt["retraction_id"]
+    entries = [json.loads(ln) for ln in (control / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert any(e["kind"] == "directive_retraction" and out2.receipt["directive_id"] in e["supersedes"] for e in entries)
+    assert not any(r["kind"] == "rule" and "Archivio" in r["text"] for r in cm.load_state(control)[0]["requirements"].values())
+
+
+def test_lifted_caps_and_continuation(isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    _data_root, control = isolated_env
+    cm = queue_actions._load_commitments()
+    for i in range(65):
+        cm.add_requirement(control, kind="task", lane="B", text=f"Task {i:03d} " + ("x" * 450), origins=["test"])
+
+    # AIThreadSubmit accepts > 200,000 chars.
+    big = AIThreadSubmit(request_id="big-1", prompt="a" * 205_000)
+    assert len(big.prompt) == 205_000
+
+    # ActionRequest accepts > 40 actions, > 400 char text, > 4,000 char reason, > 8 specs.
+    many_adds = [
+        {"op": "queue_add", "text": "t" * 500, "done_criterion": "d" * 400, "specs": [f"s{j}" for j in range(12)]}
+        for _ in range(42)
+    ]
+    req = ActionRequest.model_validate({"surface": "queue", "base_revision": "current", "rationale": "r" * 4500, "actions": many_adds})
+    assert len(req.actions) == 42
+
+    # queue_read supports limit > 60 and offset continuation.
+    now = datetime.now(UTC)
+    grant = CapabilityGrantRef(
+        grant_id="g-qr", capability_id="jarvis.queue_read", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id="ws1"),
+        constraints={"route_class": "local:llamacpp", "is_local": True},
+        issued_at=now, expires_at=now + timedelta(minutes=5),
+    )
+    page1, _ = dispatch_queue_read_tool(
+        StructuredToolCall(
+            call_id="c-p1", capability_id="jarvis.queue_read", grant_id="g-qr",
+            correlation_id="cp1", requested_at=now, deadline_at=now + timedelta(minutes=1),
+            arguments={"limit": 30, "offset": 0},
+        ),
+        "ws1", "err", grant=grant,
+    )
+    assert page1 and len(page1["items"]) == 30 and page1["has_more"] is True and page1["next_offset"] == 30
+    all_page, _ = dispatch_queue_read_tool(
+        StructuredToolCall(
+            call_id="c-all", capability_id="jarvis.queue_read", grant_id="g-qr",
+            correlation_id="call", requested_at=now, deadline_at=now + timedelta(minutes=1),
+            arguments={"limit": 100},
+        ),
+        "ws1", "err", grant=grant,
+    )
+    assert all_page and len(all_page["items"]) == 65 and all_page["has_more"] is False
+
+    # dev_read directives supports offset continuation without truncation.
+    monkeypatch.setattr(dev_read_tool, "_ledger_path", lambda _r: control / "ledger.jsonl")
+    (control / "ledger.jsonl").write_text(
+        "\n".join(json.dumps({"id": f"L{i}", "kind": "note", "ts": NOW, "text": "n" * 600}) for i in range(5)) + "\n",
+        encoding="utf-8",
+    )
+    dres, _ = dev_read_tool.dispatch_dev_read_tool(
+        StructuredToolCall(
+            call_id="c-dr", capability_id="jarvis.dev_read", grant_id="g-qr",
+            correlation_id="cdr", requested_at=now, deadline_at=now + timedelta(minutes=1),
+            arguments={"op": "directives", "limit": 2, "offset": 1},
+        ),
+        "ws1", "err",
+    )
+    assert dres and dres["total"] == 5 and dres["has_more"] is True and dres["next_offset"] == 3
+    assert len(dres["items"][0]["text"]) == 600
+
+    # broker_mcp tool schemas omit old hard caps and include directive_record.
+    act_schema = broker_mcp._QUEUE_ACT_TOOL["inputSchema"]
+    assert "maxItems" not in act_schema["properties"]["actions"]
+    ops = [item["properties"]["op"]["const"] for item in act_schema["properties"]["actions"]["items"]["oneOf"]]
+    assert "directive_record" in ops
+    assert "maximum" not in broker_mcp._QUEUE_READ_TOOL["inputSchema"]["properties"]["limit"]
+
+
+def test_cross_directive_supersession_requires_confirmation(isolated_env: tuple[Path, Path]) -> None:
+    _data_root, control = isolated_env
+    cm = queue_actions._load_commitments()
+    old_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Old task text", origins=["test"])
+    _seed_interaction(thread_id="th-sup", interaction_id="int-sup", request_id="rsup", user_text="Replace old task with new task.")
+    req = ActionRequest.model_validate({
+        "surface": "queue",
+        "base_revision": "current",
+        "actions": [{
+            "op": "directive_record",
+            "intake_entries": [{
+                "point": "1",
+                "link": "replaces",
+                "replaces": [old_ev["id"]],
+                "reason": "Superseded by maintainer",
+                "requirement": {"kind": "task", "text": "Replace old task with new task.", "lane": "B"},
+            }],
+        }],
+    })
+    out = wa_service.submit("ws1", req, ActionOrigin(kind="local", thread_id="th-sup", interaction_id="int-sup", model="local-agent"))
+    assert out.state == "proposed" and out.tier == "confirm"
+    assert cm.load_state(control)[0]["requirements"][old_ev["id"]]["status"] == "open"
+    applied = wa_service.apply("ws1", out.action_id)
+    assert applied.state == "applied"
+    assert cm.load_state(control)[0]["requirements"][old_ev["id"]]["status"] == "superseded"

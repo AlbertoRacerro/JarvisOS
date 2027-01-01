@@ -18,6 +18,7 @@ from app.core.spa_static import SpaStaticFiles, derive_reserved_roots
 from app.core.vault import load_vault
 from app.modules.agents.hermes.routes import router as hermes_router
 from app.modules.agents.hermes.session_pool import HermesSessionPool, configured_supervisor
+from app.modules.ai.composer_session import mint_composer_secret
 from app.modules.ai.local_file_open_routes import router as local_file_open_router
 from app.modules.ai.memory_routes import router as memory_search_router
 from app.modules.ai.routes import router as ai_router
@@ -227,6 +228,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     app.state.hermes_supervisor = HermesSessionPool(configured_supervisor)
+    app.state.composer_token_secret = mint_composer_secret()
 
     app.add_middleware(
         CORSMiddleware,
