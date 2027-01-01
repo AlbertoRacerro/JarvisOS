@@ -203,6 +203,60 @@ def test_guard_recheck_symbol_and_repository(tmp_path, guard, monkeypatch):
     assert requirements["R-2"]["status"] == "done"
 
 
+def test_legacy_reopen_allows_one_new_completion(tmp_path):
+    control = tmp_path / "control"
+    ts = c.iso(datetime.now(UTC))
+    proof = {"guard": "backend/tests/test_guard.py"}
+    append(control, [
+        {"op": "add", "id": "R-1", "kind": "task", "text": "Task", "ts": ts},
+        {"op": "done", "id": "R-1", "proof": {"pr": 1}, "ts": ts},
+        {"op": "reopen", "id": "R-1", "reason": "guard missing: ",
+         "reopened_by": "nightly_guard_check", "ts": ts},
+        {"op": "done", "id": "R-1", "proof": proof, "ts": ts},
+        {"op": "done", "id": "R-1", "proof": {"pr": 2}, "ts": ts},
+    ])
+    task = c.load_state(control)[0]["requirements"]["R-1"]
+    assert task["status"] == "done"
+    assert task["proof"] == proof
+
+
+@pytest.mark.parametrize("guard", ["backend/tests/test_missing.py", "cap:removed"])
+def test_guard_requires_committed_evidence(fixture, guard):
+    control, repo = fixture
+    ts = c.iso(datetime.now(UTC))
+    append(control, [
+        {"op": "add", "id": "R-1", "kind": "task", "text": "Task", "ts": ts},
+        {"op": "done", "id": "R-1", "proof": {"guard": guard}, "ts": ts},
+    ])
+    log = c.events_path(control)
+    original = log.read_bytes()
+    main = repo / "backend/app/main.py"
+    source = main.read_text()
+    main.unlink()
+    commit(repo)
+    main.write_text(source)
+    with pytest.raises(FileNotFoundError):
+        c.verify_guards(control, repo, apply=True)
+    assert log.read_bytes() == original
+
+    if guard.startswith("cap:"):
+        doc = repo / "docs/MODULES.md"
+        full = (ROOT / "docs/MODULES.md").read_text()
+        for manifest in (ROOT / "backend/app/modules").rglob("module.toml"):
+            target = repo / manifest.relative_to(ROOT)
+            target.parent.mkdir(parents=True)
+            target.write_bytes(manifest.read_bytes())
+        row = next(line for line in full.splitlines() if line.startswith("| `backend/app/modules/"))
+        doc.write_text(row + "\n")
+        commit(repo)
+        doc.write_text(full)
+        with pytest.raises(FileNotFoundError):
+            c.verify_guards(control, repo, apply=True)
+        assert log.read_bytes() == original
+    commit(repo)
+    assert [item["id"] for item in c.verify_guards(control, repo, apply=True)] == ["R-1"]
+
+
 def test_guard_recheck_without_register_does_not_create_it(fixture):
     control, repo = fixture
     assert c.verify_guards(control, repo, apply=True) == []

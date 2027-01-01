@@ -299,6 +299,7 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
     moves: list[dict[str, Any]] = []
     seen_contradictions: set[tuple[str | None, str, str]] = set()
 
+    legacy_reopens: set[str] = set()
     for ev in _filter_committed_tx(events):
         if _validate_event(ev) is not None:
             continue
@@ -350,7 +351,11 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
 
         elif op == "done":
             req = requirements.get(ev.get("id", ""))
-            if req and req["kind"] == "task" and req["status"] in ("open", "unverified"):
+            if req and req["kind"] == "task" and (
+                req["status"] in ("open", "unverified")
+                or (req["status"] == "done" and req["id"] in legacy_reopens)
+            ):
+                legacy_reopens.discard(req["id"])
                 req["status"] = "done"
                 req["proof"] = dict(ev.get("proof") or {})
                 req["done_at"] = ev.get("ts")
@@ -366,7 +371,11 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                     and req["proof"]
                     and "guard" not in req["proof"]
                 ):
+                    # Keep the original completion visible, but accept the next
+                    # completion written while the old reducer considered it open.
+                    legacy_reopens.add(req["id"])
                     continue
+                legacy_reopens.discard(req["id"])
                 req["status"] = "open"
                 req["reopen_reason"] = ev.get("reason", "")
                 req["touched_at"] = ev.get("ts", req["touched_at"])
@@ -1362,6 +1371,27 @@ def _read_capability_rows(repo: Path, *, ref: str | None = None, strict: bool = 
     return mod_paths, ai_caps
 
 
+def _require_complete_capability_map(repo: Path, ref: str) -> None:
+    text = _read_repo_text(repo, "docs/MODULES.md", ref=ref, strict=True) or ""
+    paths = subprocess.run(
+        ["git", "-c", "protocol.allow=never", "ls-tree", "-r", "-z", "--name-only", ref],
+        cwd=repo, capture_output=True, check=True,
+    ).stdout.decode("utf-8").split("\0")
+    expected = {path.removesuffix("/module.toml") for path in paths if path.endswith("/module.toml")}
+    backend = {path for path in expected if path.startswith("backend/app/modules/")}
+    table = text.partition("## Backend modules: capability map\n")[2]
+    rows, end, _ = table.partition("\n### Not wired: backend-only and orphan items")
+    actual = set()
+    for line in rows.splitlines():
+        if line.startswith("| `"):
+            match = _MODULE_CAP_ROW.match(line)
+            if not match or line.count("|") != 12 or not match.group(2).strip():
+                raise FileNotFoundError("incomplete capability row")
+            actual.add(match.group(1))
+    if not end or not backend or actual != backend:
+        raise FileNotFoundError("incomplete capability map")
+
+
 class _MissingGuard(ValueError):
     """The referenced guard is absent from the inspected tree."""
 
@@ -1382,6 +1412,7 @@ def _verify_guard_ref(repo: Path, guard: str, *, ref: str | None = None, strict:
         if strict:
             if not cap_name or not (mod_paths or ai_caps):
                 raise FileNotFoundError("guard capability evidence unavailable")
+            _require_complete_capability_map(repo, ref)
             raise _MissingGuard(f"guard capability {cap_name!r} not found")
         raise ValueError(
             f"guard {guard!r} is neither a recognized test/check script path nor a capability row"
@@ -2229,6 +2260,9 @@ def _guard_head(repo: Path) -> str:
         package = None
     if not isinstance(package, dict) or package.get("name") != "jarvisos-frontend":
         raise FileNotFoundError(f"guard repository unavailable: {repo}")
+    main = _read_repo_text(repo, "backend/app/main.py", ref=head, strict=True)
+    if not main or "from fastapi import FastAPI" not in main:
+        raise FileNotFoundError(f"guard backend unavailable: {repo}")
     return head
 
 
