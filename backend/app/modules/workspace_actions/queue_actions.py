@@ -521,6 +521,9 @@ def _execute_directive_record(
                 answers=list(action.answers) or None,
                 author="maintainer (local-chat)",
                 idempotency_key=idempotency_key,
+                interaction_id=interaction_id,
+                verbatim_sha256=verbatim_sha256,
+                verbatim_bytes=verbatim_bytes,
             )
     except ValueError as exc:
         err_text = str(exc)

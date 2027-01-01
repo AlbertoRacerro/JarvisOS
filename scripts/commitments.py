@@ -1051,7 +1051,20 @@ def _load_ledger_directive(control: Path, directive_id: str) -> tuple[dict[str, 
     expected_sha = meta.get("sha256")
     if expected_sha and hashlib.sha256(raw_bytes).hexdigest() != expected_sha:
         raise ValueError(f"directive {directive_id!r} full-text sha256 mismatch")
-    full_text = raw_bytes.decode("utf-8", errors="replace")
+    verbatim_header = b"## maintainer_verbatim\n"
+    advisory_marker = b"\n\n---\n## assistant_advisory\n"
+    if raw_bytes.startswith(verbatim_header):
+        byte_count = meta.get("verbatim_bytes")
+        if isinstance(byte_count, int) and not isinstance(byte_count, bool) and byte_count >= 0:
+            body_bytes = raw_bytes[len(verbatim_header):len(verbatim_header) + byte_count]
+            remainder = raw_bytes[len(verbatim_header) + byte_count:]
+            if remainder and not remainder.startswith(advisory_marker):
+                raise ValueError(f"directive {directive_id!r} has an invalid assistant_advisory boundary")
+        else:
+            body_bytes = raw_bytes[len(verbatim_header):].split(advisory_marker, 1)[0]
+        full_text = body_bytes.decode("utf-8", errors="replace")
+    else:
+        full_text = raw_bytes.decode("utf-8", errors="replace")
     if not full_text.strip():
         raise ValueError(f"directive {directive_id!r} full-text file is empty")
     return entry, full_text

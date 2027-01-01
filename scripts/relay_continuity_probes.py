@@ -1,6 +1,7 @@
 """Interrupted external operation probes for relay_continuity (spec 265)."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import re
@@ -120,16 +121,50 @@ def parse_nothing_else(text: str) -> str | None:
     return None
 
 
+def _human_answer_author(author: object) -> bool:
+    name = str(author or "")
+    if name.startswith("relay-") or name == "maintainer (local)":
+        return False
+    session = re.fullmatch(r"(\S+) pid \d+", name)
+    return session is None or session.group(1) not in devctx.AGENT_NAMES
+
+
+def _directive_file_matches(info: dict[str, Any]) -> bool:
+    raw_path = info.get("path")
+    expected_sha = info.get("sha256")
+    if not isinstance(raw_path, str) or not raw_path or not isinstance(expected_sha, str) or not expected_sha:
+        return False
+    try:
+        raw = Path(raw_path).read_bytes()
+    except OSError:
+        return False
+    return hashlib.sha256(raw).hexdigest() == expected_sha
+
+
 def _is_verified_directive(
     entry: dict[str, Any],
     relay_texts: list[tuple[str, str]],
     *,
     data_root: Path | str | None = None,
 ) -> bool:
-    if entry.get("kind") != "directive" or not isinstance(entry.get("directive"), dict):
+    if entry.get("kind") != "directive":
         return False
+    info = entry.get("directive")
+    if not isinstance(info, dict):
+        return str(entry.get("author") or "").startswith("maintainer")
+    source = info.get("source")
+    if source == "local-chat":
+        verdict = devctx.directive_provenance(entry, relay_texts, data_root=data_root)
+        return verdict.startswith("local-chat-verified (")
+    if source == "relay":
+        verdict = devctx.directive_provenance(entry, relay_texts, data_root=data_root)
+        return verdict.startswith("relay-verified (")
+    if isinstance(source, str) and source.lower() == "slack":
+        return str(entry.get("author") or "").startswith("maintainer") and _directive_file_matches(info)
+    if source is None:
+        return _directive_file_matches(info)
     verdict = devctx.directive_provenance(entry, relay_texts, data_root=data_root)
-    return verdict.startswith(("relay-verified (", "local-chat-verified ("))
+    return verdict.startswith("relay-verified (")
 
 
 def human_input_after(
@@ -140,29 +175,39 @@ def human_input_after(
     data_root: Path | str | None = None,
     delivered_ids: set[str] | frozenset[str] | None = None,
 ) -> bool:
-    """Whether the ledger holds a provenance-verified maintainer directive or answer after `since`."""
+    """Whether the ledger holds a provenance-verified maintainer directive or authentic answer after `since`."""
     if not since and delivered_ids is None:
         return False
     retracted = devctx.retracted_directive_ids(entries)
     superseded = {ref for item in entries for ref in item.get("supersedes") or []}
     texts = relay_texts if relay_texts is not None else []
+    answerable_ids: set[str] = set()
     for entry in entries:
         kind = entry.get("kind")
         entry_id = entry.get("id")
+        entry_ts = str(entry.get("ts") or "")
         if kind == "directive":
-            if not isinstance(entry_id, str) or entry_id in retracted or entry_id in superseded:
+            if isinstance(entry_id, str) and (entry_id in retracted or entry_id in superseded):
                 continue
-            entry_ts = str(entry.get("ts") or "")
             is_new_directive = (
-                (entry_id not in delivered_ids and (not since or entry_ts >= since))
+                (isinstance(entry_id, str) and entry_id not in delivered_ids and (not since or entry_ts >= since))
                 if delivered_ids is not None
                 else (bool(since) and entry_ts > since)
             )
             if is_new_directive and _is_verified_directive(entry, texts, data_root=data_root):
                 return True
-        # A decision's author and text are ledger claims, not a protected human
-        # origin. Existing answer writers need an independent origin receipt before
-        # decisions can wake a supervisor through this provenance gate.
+        elif kind == "decision" and bool(since) and entry_ts > since:
+            author = str(entry.get("author") or "")
+            text = str(entry.get("text") or "")
+            if author in ("maintainer (Slack)", "maintainer (Jarvis UI)") and text.startswith("Maintainer answer to question "):
+                return True
+            if _human_answer_author(entry.get("author")) and any(
+                ref in answerable_ids
+                for ref in re.findall(r"(?<![A-Za-z0-9])L\d{14}-[0-9a-f]{4}(?![A-Za-z0-9])", text)
+            ):
+                return True
+        if kind in ("blocker", "question"):
+            answerable_ids.add(str(entry_id or ""))
     return False
 
 

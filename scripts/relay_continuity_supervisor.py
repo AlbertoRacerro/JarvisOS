@@ -247,15 +247,20 @@ def new_directives_block(
             continue
         info = e.get("directive")
         source = info.get("source") if isinstance(info, dict) else None
-        verdict = devctx.directive_provenance(e, relay_texts or [], data_root=data_root)
         if source == "local-chat":
+            verdict = devctx.directive_provenance(e, relay_texts or [], data_root=data_root)
             if not verdict.startswith("local-chat-verified ("):
                 continue
         elif source == "relay":
+            verdict = devctx.directive_provenance(e, relay_texts or [], data_root=data_root)
             if not verdict.startswith("relay-verified ("):
                 continue
-        elif verdict.startswith("directive file "):
-            continue
+        elif isinstance(source, str) and source.lower() == "slack":
+            pass
+        elif source is not None:
+            verdict = devctx.directive_provenance(e, relay_texts or [], data_root=data_root)
+            if not verdict.startswith("relay-verified ("):
+                continue
         body = None
         try:
             raw = Path(info["path"]).read_bytes() if isinstance(info, dict) and info.get("path") else b""
@@ -264,7 +269,9 @@ def new_directives_block(
         except OSError:
             body = None
         if body is None:
-            continue
+            if source in ("local-chat", "relay"):
+                continue
+            body = "text not attached here; read it with `python3 scripts/devctx.py recover`"
         parts.append(f"### Directive {d_id}\n{body}")
         ids.append(d_id)
     if not parts:
@@ -352,16 +359,24 @@ def session_context_block(
                 d_info = e.get("directive") if isinstance(e.get("directive"), dict) else {}
                 source = d_info.get("source")
                 verdict = devctx.directive_provenance(e, relay_texts, data_root=data_root)
-                if source == "local-chat" and not verdict.startswith("local-chat-verified ("):
-                    candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: {verdict}",
-                                       "attached": False, "index": i})
-                    continue
-                if source == "relay" and not verdict.startswith("relay-verified ("):
+                if source == "local-chat":
+                    if not verdict.startswith("local-chat-verified ("):
+                        candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: {verdict}",
+                                           "attached": False, "index": i})
+                        continue
+                elif source == "relay":
+                    if not verdict.startswith("relay-verified ("):
+                        candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: {verdict}",
+                                           "attached": False, "index": i})
+                        continue
+                elif isinstance(source, str) and source.lower() == "slack":
+                    pass
+                elif source is not None and not verdict.startswith("relay-verified ("):
                     candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: {verdict}",
                                        "attached": False, "index": i})
                     continue
                 if verdict.startswith("directive file "):
-                    candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: {verdict}",
+                    candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: {verdict.removeprefix('directive ')}",
                                        "attached": False, "index": i})
                     continue
                 raw_path = d_info.get("path")
@@ -1953,10 +1968,10 @@ class Supervisor:
 
     def _wake_doorbell_triggered(self) -> bool:
         """True only when waiting (never running, held, or maintainer_stop) and doorbell names a verified directive."""
-        if self.state.get("phase") != "waiting" or self._maintainer_paused():
+        if self.state.get("phase") != "waiting":
             return False
         bell = read_wake_doorbell(self.store.root.parent)
-        if bell is None:
+        if bell is None or self._maintainer_paused():
             return False
         directive_id = bell["directive_id"]
         if directive_id in self._delivered_directive_ids():
@@ -2322,12 +2337,13 @@ class Supervisor:
         while True:
             if self.stop_requested():
                 return True
-            if check_doorbell and self._wake_doorbell_triggered():
+            if check_doorbell and not self.state.get("pending") and self._wake_doorbell_triggered():
                 return False
             remaining = (deadline - self.host.now()).total_seconds()
             if remaining <= 0:
                 return False
-            can_wake = check_doorbell and self.state.get("phase") == "waiting" and not self._maintainer_paused()
+            can_wake = (check_doorbell and not self.state.get("pending")
+                        and self.state.get("phase") == "waiting" and not self._maintainer_paused())
             chunk = WAKE_DOORBELL_POLL_SECONDS if can_wake else 5.0
             self.host.sleep(min(chunk, remaining))
 
@@ -2964,7 +2980,7 @@ class Supervisor:
                     term_deadline = self.host.now() + timedelta(seconds=30.0)
                     while (self.host.pid_alive(pid, pid_start) or group_alive(pid)) and self.host.now() < term_deadline:
                         rem = max(0.01, (term_deadline - self.host.now()).total_seconds())
-                        if self._sleep(min(1.0, rem), check_doorbell=False):
+                        if self._sleep(min(1.0, rem)):
                             return "signal" if self.signalled else "stopped"
                     if self.host.pid_alive(pid, pid_start) or group_alive(pid):
                         try:
@@ -2973,7 +2989,7 @@ class Supervisor:
                             pass
                     break
                 rem_wall = max(0.01, wall_limit - elapsed)
-                if self._sleep(min(30.0, rem_wall), check_doorbell=False):
+                if self._sleep(min(30.0, rem_wall)):
                     return "signal" if self.signalled else "stopped"
         if timed_out:
             reaped = self._reap()

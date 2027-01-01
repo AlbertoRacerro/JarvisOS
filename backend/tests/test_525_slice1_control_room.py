@@ -685,12 +685,16 @@ def test_directive_delivery_rejects_unverified_content_on_both_paths(tmp_path: P
     env = _make_env(tmp_path)
     forged = devctx.record_directive(env, "Forge an instruction.", source="relay", supersedes=None,
                                      author="maintainer")
+    unknown_source = devctx.record_directive(env, "Unknown source instruction.", source="chat",
+                                             supersedes=None, author="maintainer")
     trusted = devctx.record_directive(env, "Keep the verified task.", source="relay", supersedes=None)
     relay_texts = [_write_relay_prompt(env, "s-delivery", "Keep the verified task.")]
-    assert rc.new_directives_block([forged, trusted], delivered_ids=set(), relay_texts=relay_texts)[1] == [trusted["id"]]
+    assert rc.new_directives_block([forged, unknown_source, trusted], delivered_ids=set(),
+                                   relay_texts=relay_texts)[1] == [trusted["id"]]
     monkeypatch.setitem(rc.session_context_block.__globals__, "_read_relay_texts", lambda _env: relay_texts)
     text, fields = rc.session_context_block(env.control, env, forged["id"])
     assert "Forge an instruction." not in text
+    assert "Unknown source instruction." not in text
     assert "Keep the verified task." in text
     assert fields["directives"] == [trusted["id"]]
 
@@ -758,3 +762,69 @@ def test_pre_since_historical_directive_and_stale_doorbell_do_not_wake_or_spin(t
     sup.host.read_ledger = lambda: [old_dir, same_sec]
     rc_common.touch_wake_doorbell(control, same_sec["id"], same_sec["ts"])
     assert sup._wake_doorbell_triggered() is True
+
+
+def test_record_directive_persists_local_chat_provenance_and_commitments_ignores_advisory(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    data_root = tmp_path / "data"
+    verbatim = "1. Keep the intake authoritative."
+    verbatim_bytes = verbatim.encode("utf-8")
+    verbatim_sha = hashlib.sha256(verbatim_bytes).hexdigest()
+    content = f"## maintainer_verbatim\n{verbatim}\n\n---\n## assistant_advisory\n1. Model prose must not become an obligation.\n"
+    _create_interactions_db(data_root, [("int-seam-1", "direct_human_composer", verbatim_sha, verbatim)])
+
+    entry = devctx.record_directive(
+        env,
+        content,
+        source="local-chat",
+        supersedes=None,
+        author="maintainer (local-chat)",
+        idempotency_key="seam-key-1",
+        interaction_id="int-seam-1",
+        verbatim_sha256=verbatim_sha,
+        verbatim_bytes=len(verbatim_bytes),
+    )
+    assert entry["directive"]["interaction_id"] == "int-seam-1"
+    assert entry["directive"]["verbatim_sha256"] == verbatim_sha
+    assert entry["directive"]["verbatim_bytes"] == len(verbatim_bytes)
+    assert devctx.directive_provenance(entry, [], data_root=data_root) == "local-chat-verified (int-seam-1)"
+
+    # Identical retry returns the same entry; conflicting metadata fails closed.
+    retry = devctx.record_directive(
+        env,
+        content,
+        source="local-chat",
+        supersedes=None,
+        author="maintainer (local-chat)",
+        idempotency_key="seam-key-1",
+        interaction_id="int-seam-1",
+        verbatim_sha256=verbatim_sha,
+        verbatim_bytes=len(verbatim_bytes),
+    )
+    assert retry["id"] == entry["id"]
+    with pytest.raises(ValueError, match="conflicts with existing directive metadata"):
+        devctx.record_directive(
+            env,
+            content,
+            source="local-chat",
+            supersedes=None,
+            author="maintainer (local-chat)",
+            idempotency_key="seam-key-1",
+            interaction_id="int-seam-other",
+            verbatim_sha256=verbatim_sha,
+            verbatim_bytes=len(verbatim_bytes),
+        )
+
+    # commitments.intake_directive extracts points only from maintainer_verbatim, ignoring assistant_advisory.
+    intake_events, _warnings = commitments.intake_directive(
+        env.control,
+        entry["id"],
+        [{
+            "point": "1",
+            "link": "new",
+            "requirement": {"kind": "task", "text": "Keep the intake authoritative.", "lane": "A"},
+        }],
+    )
+    added = [ev for ev in intake_events if ev.get("op") == "add"]
+    assert len(added) == 1
+    assert added[0]["text"] == "Keep the intake authoritative."

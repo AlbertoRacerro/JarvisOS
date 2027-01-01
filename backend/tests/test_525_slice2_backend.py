@@ -451,11 +451,11 @@ def test_directive_record_verbatim_separation_receipt_idempotency_and_seam_fail_
     assert raw_file == b"## maintainer_verbatim\n" + long_body.encode("utf-8")
     assert receipt["directive_sha256"] == hashlib.sha256(raw_file).hexdigest()
 
-    # Slice 1 record_directive does not yet accept interaction_id/verbatim_sha256/verbatim_bytes,
-    # so directive_provenance MUST fail closed and wake doorbell MUST NOT be written.
-    assert receipt["provenance_status"] == "unverified (local-chat missing interaction_id)"
-    assert receipt["wake_outcome"] == "skipped_unverified"
-    assert not (control / "continuity" / "wake-doorbell.json").exists()
+    # Slice 1 record_directive persists interaction_id/verbatim_sha256/verbatim_bytes,
+    # so directive_provenance verifies against read-only SQLite and touches the wake doorbell.
+    assert receipt["provenance_status"] == "local-chat-verified (int-dir-1)"
+    assert receipt["wake_outcome"] == "doorbell_touched"
+    assert (control / "continuity" / "wake-doorbell.json").is_file()
 
     # Identical retry returns the original directive ID with zero duplicate ledger entries.
     replay = wa_service.submit("ws1", req, origin)
@@ -473,9 +473,9 @@ def test_directive_record_verbatim_separation_receipt_idempotency_and_seam_fail_
     conflict = wa_service.submit("ws1", conflict_req, origin)
     assert conflict.state == "refused" and conflict.reason_code == "idempotency_conflict"
 
-    # With assistant_advisory present: file preserves byte-exact separation, and because Slice 1
-    # commitments._load_ledger_directive does not yet strip the advisory section, intake fails closed
-    # without inventing an obligation from model prose and without waking the supervisor.
+    # With assistant_advisory present: file preserves byte-exact separation, and Slice 1
+    # commitments._load_ledger_directive strips assistant_advisory so intake commits ONLY
+    # the authoritative maintainer_verbatim text without turning model prose into an obligation.
     adv_text = "Keep the mesh report concise."
     adv_advisory = "Model note: non-authoritative summary."
     _seed_interaction(thread_id="th-dir", interaction_id="int-dir-adv", request_id="r-adv", user_text=adv_text)
@@ -488,11 +488,13 @@ def test_directive_record_verbatim_separation_receipt_idempotency_and_seam_fail_
         }),
         ActionOrigin(kind="local", thread_id="th-dir", interaction_id="int-dir-adv", model="local-agent"),
     )
-    assert adv_out.state == "refused" and adv_out.reason_code == "intake_failed"
+    assert adv_out.state == "applied"
     assert adv_out.receipt is not None
-    assert adv_out.receipt["intake_committed"] is False
+    assert adv_out.receipt["intake_committed"] is True
     assert adv_out.receipt["advisory_is_authoritative"] is False
-    assert adv_out.receipt["wake_outcome"] == "skipped_intake_failed"
+    assert adv_out.receipt["assistant_advisory"] == adv_advisory
+    assert adv_out.receipt["provenance_status"] == "local-chat-verified (int-dir-adv)"
+    assert adv_out.receipt["wake_outcome"] == "doorbell_touched"
     adv_raw = Path(adv_out.receipt["directive_path"]).read_bytes()
     assert adv_raw == (
         b"## maintainer_verbatim\n" + adv_text.encode("utf-8")
