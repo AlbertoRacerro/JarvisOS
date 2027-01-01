@@ -1054,14 +1054,22 @@ def _load_ledger_directive(control: Path, directive_id: str) -> tuple[dict[str, 
     verbatim_header = b"## maintainer_verbatim\n"
     advisory_marker = b"\n\n---\n## assistant_advisory\n"
     if raw_bytes.startswith(verbatim_header):
+        after_header = raw_bytes[len(verbatim_header):]
         byte_count = meta.get("verbatim_bytes")
-        if isinstance(byte_count, int) and not isinstance(byte_count, bool) and byte_count >= 0:
-            body_bytes = raw_bytes[len(verbatim_header):len(verbatim_header) + byte_count]
-            remainder = raw_bytes[len(verbatim_header) + byte_count:]
+        if byte_count is not None:
+            if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count < 0:
+                raise ValueError(f"directive {directive_id!r} has invalid verbatim_bytes metadata")
+            if byte_count > len(after_header):
+                raise ValueError(f"directive {directive_id!r} verbatim_bytes exceeds directive file length")
+            body_bytes = after_header[:byte_count]
+            remainder = after_header[byte_count:]
             if remainder and not remainder.startswith(advisory_marker):
                 raise ValueError(f"directive {directive_id!r} has an invalid assistant_advisory boundary")
+            expected_vsha = meta.get("verbatim_sha256")
+            if expected_vsha is not None and hashlib.sha256(body_bytes).hexdigest() != expected_vsha:
+                raise ValueError(f"directive {directive_id!r} verbatim_sha256 mismatch")
         else:
-            body_bytes = raw_bytes[len(verbatim_header):].split(advisory_marker, 1)[0]
+            body_bytes = after_header.split(advisory_marker, 1)[0]
         full_text = body_bytes.decode("utf-8", errors="replace")
     else:
         full_text = raw_bytes.decode("utf-8", errors="replace")

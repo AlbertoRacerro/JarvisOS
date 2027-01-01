@@ -828,3 +828,29 @@ def test_record_directive_persists_local_chat_provenance_and_commitments_ignores
     added = [ev for ev in intake_events if ev.get("op") == "add"]
     assert len(added) == 1
     assert added[0]["text"] == "Keep the intake authoritative."
+
+    # Supervisor delivery strips assistant_advisory on both new_directives_block and session_context_block.
+    block, delivered_ids = rc.new_directives_block([entry], delivered_ids=set(), data_root=data_root)
+    assert delivered_ids == [entry["id"]]
+    assert "Keep the intake authoritative." in block
+    assert "Model prose must not become an obligation." not in block
+    assert "assistant_advisory" not in block
+
+    # Spoofed source="chat" cannot borrow Relay provenance even when matching a Relay prompt substring.
+    relay_pair = _write_relay_prompt(env, "s-borrow", "Keep the intake authoritative.")
+    spoofed = devctx.record_directive(env, "Keep the intake authoritative.", source="chat", supersedes=None, author="maintainer")
+    assert rc_probes.human_input_after([spoofed], devctx.iso(T0 - timedelta(minutes=1)), relay_texts=[relay_pair]) is False
+    assert rc.new_directives_block([spoofed], delivered_ids=set(), relay_texts=[relay_pair]) == ("", [])
+
+    # Forged author="chat" decision referencing a question does NOT wake.
+    q = devctx.make_entry(env, "question", "Need input?", author="coord")
+    forged_dec = devctx.make_entry(env, "decision", f"Answering {q['id']}", author="chat")
+    assert rc_probes.human_input_after([q, forged_dec], devctx.iso(T0 - timedelta(minutes=1))) is False
+
+    # Oversized verbatim_bytes in commitments._load_ledger_directive fails closed instead of swallowing advisory prose.
+    ledger_lines = (env.control / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+    tampered = json.loads(ledger_lines[0])
+    tampered["directive"]["verbatim_bytes"] = 99999
+    (env.control / "ledger.jsonl").write_text(json.dumps(tampered) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="exceeds directive file length"):
+        commitments._load_ledger_directive(env.control, entry["id"])

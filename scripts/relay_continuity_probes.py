@@ -122,11 +122,10 @@ def parse_nothing_else(text: str) -> str | None:
 
 
 def _human_answer_author(author: object) -> bool:
-    name = str(author or "")
-    if name.startswith("relay-") or name == "maintainer (local)":
+    name = str(author or "").strip()
+    if not name or name.startswith("relay-"):
         return False
-    session = re.fullmatch(r"(\S+) pid \d+", name)
-    return session is None or session.group(1) not in devctx.AGENT_NAMES
+    return name.lower() in ("unknown", "maintainer", "maintainer (slack)", "maintainer (jarvis-ui)", "maintainer (jarvis ui)")
 
 
 def _directive_file_matches(info: dict[str, Any]) -> bool:
@@ -151,7 +150,7 @@ def _is_verified_directive(
         return False
     info = entry.get("directive")
     if not isinstance(info, dict):
-        return str(entry.get("author") or "").startswith("maintainer")
+        return str(entry.get("author") or "").strip() == "maintainer"
     source = info.get("source")
     if source == "local-chat":
         verdict = devctx.directive_provenance(entry, relay_texts, data_root=data_root)
@@ -160,11 +159,11 @@ def _is_verified_directive(
         verdict = devctx.directive_provenance(entry, relay_texts, data_root=data_root)
         return verdict.startswith("relay-verified (")
     if isinstance(source, str) and source.lower() == "slack":
-        return str(entry.get("author") or "").startswith("maintainer") and _directive_file_matches(info)
+        return str(entry.get("author") or "").strip().lower() == "maintainer (slack)" and _directive_file_matches(info)
     if source is None:
         return _directive_file_matches(info)
-    verdict = devctx.directive_provenance(entry, relay_texts, data_root=data_root)
-    return verdict.startswith("relay-verified (")
+    # Any other explicit source (e.g., "chat", "tool", "web") fails closed; never borrow Relay provenance.
+    return False
 
 
 def human_input_after(
@@ -199,7 +198,7 @@ def human_input_after(
         elif kind == "decision" and bool(since) and entry_ts > since:
             author = str(entry.get("author") or "")
             text = str(entry.get("text") or "")
-            if author in ("maintainer (Slack)", "maintainer (Jarvis UI)") and text.startswith("Maintainer answer to question "):
+            if author.lower() in ("maintainer (slack)", "maintainer (jarvis-ui)", "maintainer (jarvis ui)") and text.startswith("Maintainer answer to question "):
                 return True
             if _human_answer_author(entry.get("author")) and any(
                 ref in answerable_ids

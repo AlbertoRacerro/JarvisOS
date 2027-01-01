@@ -219,6 +219,25 @@ BRIEF_HEADER = (
 DIRECTIVES_HEADER = "Standing maintainer directives for this mission (full text, oldest first):"
 
 
+def _extract_directive_body(raw: bytes, info: dict[str, Any]) -> str | None:
+    """Decode authoritative directive text, stripping non-authoritative assistant_advisory on local-chat files."""
+    if info.get("source") == "local-chat":
+        header = b"## maintainer_verbatim\n"
+        advisory_marker = b"\n\n---\n## assistant_advisory\n"
+        if not raw.startswith(header):
+            return None
+        after_header = raw[len(header):]
+        byte_count = info.get("verbatim_bytes")
+        if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count < 0 or byte_count > len(after_header):
+            return None
+        body_bytes = after_header[:byte_count]
+        remainder = after_header[byte_count:]
+        if remainder and not remainder.startswith(advisory_marker):
+            return None
+        return body_bytes.decode("utf-8", errors="replace").strip()
+    return raw.decode("utf-8", errors="replace").strip()
+
+
 def new_directives_block(
     ledger: list[dict[str, Any]],
     since: str | None = None,
@@ -256,16 +275,16 @@ def new_directives_block(
             if not verdict.startswith("relay-verified ("):
                 continue
         elif isinstance(source, str) and source.lower() == "slack":
-            pass
-        elif source is not None:
-            verdict = devctx.directive_provenance(e, relay_texts or [], data_root=data_root)
-            if not verdict.startswith("relay-verified ("):
+            if str(e.get("author") or "").strip().lower() != "maintainer (slack)":
                 continue
+        elif source is not None:
+            # Unknown explicit source fails closed; never borrow Relay provenance.
+            continue
         body = None
         try:
             raw = Path(info["path"]).read_bytes() if isinstance(info, dict) and info.get("path") else b""
             if raw and hashlib.sha256(raw).hexdigest() == info.get("sha256"):
-                body = raw.decode("utf-8", errors="replace").strip()
+                body = _extract_directive_body(raw, info)
         except OSError:
             body = None
         if body is None:
@@ -370,9 +389,12 @@ def session_context_block(
                                            "attached": False, "index": i})
                         continue
                 elif isinstance(source, str) and source.lower() == "slack":
-                    pass
-                elif source is not None and not verdict.startswith("relay-verified ("):
-                    candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: {verdict}",
+                    if str(e.get("author") or "").strip().lower() != "maintainer (slack)":
+                        candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: unverified slack author",
+                                           "attached": False, "index": i})
+                        continue
+                elif source is not None:
+                    candidates.append({"id": d_id, "text": f"Directive {d_id} not attached: unverified source {source}",
                                        "attached": False, "index": i})
                     continue
                 if verdict.startswith("directive file "):
@@ -412,13 +434,21 @@ def session_context_block(
                                 "index": i,
                             })
                         else:
-                            d_text = content_bytes.decode(encoding="utf-8", errors="replace").strip()
-                            candidates.append({
-                                "id": d_id,
-                                "text": f"### Directive {d_id}\n{d_text}",
-                                "attached": True,
-                                "index": i,
-                            })
+                            d_text = _extract_directive_body(content_bytes, d_info)
+                            if d_text is None:
+                                candidates.append({
+                                    "id": d_id,
+                                    "text": f"Directive {d_id} not attached: invalid verbatim boundary",
+                                    "attached": False,
+                                    "index": i,
+                                })
+                            else:
+                                candidates.append({
+                                    "id": d_id,
+                                    "text": f"### Directive {d_id}\n{d_text}",
+                                    "attached": True,
+                                    "index": i,
+                                })
 
             if candidates:
                 lines = [DIRECTIVES_HEADER, *(c["text"] for c in candidates)]
