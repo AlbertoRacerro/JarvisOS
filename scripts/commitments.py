@@ -2726,7 +2726,9 @@ def _parse_iso_utc(raw: str) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
-def _read_ledger_directives(control: Path) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, set[str]]]:
+def _read_ledger_directives(
+    control: Path, repo: Path | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, set[str]]]:
     ledger_path = control / "ledger.jsonl"
     if not ledger_path.is_file():
         raise ValueError(f"cannot migrate: missing source ledger {ledger_path}")
@@ -2748,7 +2750,7 @@ def _read_ledger_directives(control: Path) -> tuple[list[dict[str, Any]], dict[s
     replacements: dict[str, set[str]] = {did: set() for did in devctx.retracted_directive_ids(entries)}
     candidates = [item for item in directives_ordered if item.get("supersedes") and item["id"] not in replacements]
     if candidates:
-        sessions = devctx.default_env().relay_sessions
+        sessions = devctx.default_env(repo).relay_sessions
         relay_texts = [
             (str(path), path.read_text(encoding="utf-8", errors="replace"))
             for path in sessions.glob("*/turns/*/prompt.md")
@@ -3075,8 +3077,9 @@ def _plan_migration(
     batch_id: str | None,
     cutoff_ts: str | None,
     ts: str,
+    repo: Path | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    directives_ordered, directives_by_id, replacements = _read_ledger_directives(control)
+    directives_ordered, directives_by_id, replacements = _read_ledger_directives(control, repo)
     cutoff_dt = _parse_iso_utc(cutoff_ts) if cutoff_ts else None
 
     active_directives: list[dict[str, Any]] = []
@@ -3435,6 +3438,7 @@ def migrate_history(
     batch_id: str | None = None,
     cutoff_ts: str | None = None,
     now: datetime | None = None,
+    repo: Path | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Import active historical directives into the register with 100% coverage and atomic tx safety."""
     ts = iso(now or now_utc())
@@ -3447,7 +3451,7 @@ def migrate_history(
                 [],
             )
         _, report = _plan_migration(
-            control, state, mapping_source, batch_id=batch_id, cutoff_ts=cutoff_ts, ts=ts,
+            control, state, mapping_source, batch_id=batch_id, cutoff_ts=cutoff_ts, ts=ts, repo=repo,
         )
         if dry_run:
             report["dry_run"] = True
@@ -3458,7 +3462,7 @@ def migrate_history(
 
     def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
         pending_events, report = _plan_migration(
-            control, state, mapping_source, batch_id=batch_id, cutoff_ts=cutoff_ts, ts=ts,
+            control, state, mapping_source, batch_id=batch_id, cutoff_ts=cutoff_ts, ts=ts, repo=repo,
         )
         planned_report.update(report)
         return pending_events
@@ -4296,6 +4300,7 @@ def main(argv: list[str] | None = None) -> int:
             report, warnings = migrate_history(
                 control,
                 args.mapping_source,
+                repo=args.repo,
                 dry_run=args.dry_run,
                 batch_id=args.batch_id,
                 cutoff_ts=args.cutoff_ts,

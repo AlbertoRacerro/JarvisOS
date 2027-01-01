@@ -157,15 +157,15 @@ def mig_env(tmp_path: Path, monkeypatch):
     gh = FakeGH()
     env = devctx.Env(repo=repo, control=control, relay_sessions=relay, gh=gh, processes=lambda: [], gpu=lambda: None)
     monkeypatch.setenv("JARVISOS_DATA_ROOT", str(tmp_path / "data"))
-    monkeypatch.setattr(devctx, "default_env", lambda: env)
+    monkeypatch.setattr(devctx, "default_env", lambda repo=None: env)
     return {"env": env, "repo": repo, "control": control, "gh": gh, "base": base}
 
 
-def _run_cli(control: Path, repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _run_cli(control: Path, repo: Path, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ, JARVIS_CONTROL_DIR=str(control))
     return subprocess.run(
         [sys.executable, str(COMMITMENTS_SCRIPT), "--control", str(control), "--repo", str(repo), *args],
-        cwd=repo,
+        cwd=cwd or repo,
         env=env,
         capture_output=True,
         text=True,
@@ -251,6 +251,40 @@ def test_req1_unverified_initial_status_validation_and_open_counting(mig_env) ->
     proj = projection(control, repo, now=env.now)
     assert proj["counts"]["open"] == 2
     assert any(it["proof_summary"] == "Prova da verificare" for it in proj["open_items"])
+
+
+def test_migration_cli_uses_selected_repo_relay_evidence(mig_env, tmp_path: Path) -> None:
+    env = mig_env["env"]
+    wrong = tmp_path / "wrong"
+    _git(tmp_path, "init", "-q", str(wrong))
+    worktree = tmp_path / "linked"
+    _git(env.repo, "worktree", "add", "-q", "--detach", str(worktree))
+    original = devctx.record_directive(env, "Keep guard.", source="test", supersedes=None)
+    env.now += timedelta(minutes=1)
+    prompt = env.repo / ".agent-relay/sessions/s1/turns/t1/prompt.md"
+    prompt.parent.mkdir(parents=True)
+    prompt.write_text("Replace guard.")
+    replacement = devctx.record_directive(
+        env, prompt.read_text(), source="relay s1", supersedes=[original["id"]],
+    )
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text(json.dumps([
+        {"directive_id": original["id"], "resolution": "superseded", "superseded_by": replacement["id"]},
+        {"directive_id": replacement["id"], "points": [
+            {"point": "p1", "link": "new", "kind": "rule", "text": "Replace guard"},
+        ]},
+    ]))
+    args = ("migrate-history", str(mapping), "--json")
+    rejected = _run_cli(env.control, wrong, *args, cwd=env.repo)
+    assert rejected.returncode != 0
+    assert "active directive" in rejected.stderr
+    assert not commitments.events_path(env.control).exists()
+
+    applied = _run_cli(env.control, worktree, *args, cwd=wrong)
+    assert applied.returncode == 0, applied.stderr
+    assert json.loads(applied.stdout)["events_written"] > 0
+    state, _ = commitments.load_state(env.control)
+    assert set(state["intakes"]) == {replacement["id"]}
 
 
 def test_missing_relay_prompt_cannot_supersede_directive(mig_env) -> None:
