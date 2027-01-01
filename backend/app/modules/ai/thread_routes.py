@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
 from app.modules.ai.cloud_escalation import (
@@ -16,7 +16,7 @@ from app.modules.ai.cloud_escalation import (
     escalate_interaction,
     list_cloud_escalations,
 )
-from app.modules.ai.composer_session import verify_composer_request
+from app.modules.ai.composer_session import COMPOSER_TOKEN_HEADER, verify_composer_request
 from app.modules.ai.egress_persistence import EgressStateError
 from app.modules.ai.kept_answers import KeepAnswer, KeptAnswerError, KeptAnswerRead, drop_kept, keep_answer, list_kept
 from app.modules.ai.live_usage import (
@@ -544,8 +544,11 @@ def submit_ai_thread_interaction(
     payload: AIThreadSubmit,
     workspace_id: str,
     request: Request,
+    response: Response,
 ) -> AIThreadSubmitRead:
     composer_verified = verify_composer_request(request)
+    if COMPOSER_TOKEN_HEADER in request.headers and not composer_verified:
+        response.headers["X-Jarvis-Composer-Verified"] = "false"
     try:
         return submit_interaction(
             workspace_id=workspace_id,

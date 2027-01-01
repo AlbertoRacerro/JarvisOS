@@ -4,7 +4,6 @@ owner = "maintainer"
 
 # Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
 [backend_only]
-"GET /ai/composer-session" = "Spec 525 slice 2 endpoint; frontend composer consumer lands in slice 3"
 "GET /ai/sensitivity/derivatives/{derivative_id}" = "pending maintainer decision (480)"
 "POST /ai/jarvis/context/preview" = "pending maintainer decision (480)"
 "POST /ai/provider-smoke/run" = "pending maintainer decision (480)"

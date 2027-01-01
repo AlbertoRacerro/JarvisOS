@@ -34,8 +34,8 @@ from app.modules.ai.composer_session import (
 from app.modules.ai.models import AISettingsUpdate
 from app.modules.ai.routes import read_composer_session
 from app.modules.ai.settings import ensure_ai_settings, update_ai_settings
-from app.modules.ai.thread_models import AIThreadCreate, AIThreadNote, AIThreadSubmit
-from app.modules.ai.thread_routes import add_note_to_running_turn
+from app.modules.ai.thread_models import AIConversationOptions, AIThreadCreate, AIThreadNote, AIThreadSubmit
+from app.modules.ai.thread_routes import add_note_to_running_turn, submit_ai_thread_interaction
 from app.modules.ai.thread_service import AIThreadError, create_thread, submit_interaction
 from app.modules.coding import commitments_view, relay_monitor
 from app.modules.workspace_actions import queue_actions
@@ -191,6 +191,33 @@ def test_composer_bootstrap_missing_or_short_fails_closed(
         read_composer_session(_request(app, headers={COMPOSER_BOOTSTRAP_HEADER: "short"}), Response())
     assert denied.value.status_code == 403
     assert denied.value.detail["code"] == "composer_bootstrap_required"
+
+
+def test_restart_between_session_and_chat_reports_unverified(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.modules.ai.thread_service.run_ai_task", _stub_run_ai_task)
+    monkeypatch.setattr(
+        "app.modules.ai.thread_routes.read_conversation_options",
+        lambda request: AIConversationOptions(routes=[], availability="unavailable"),
+    )
+    app = create_app()
+    thread = create_thread(AIThreadCreate(workspace_id="ws1", title="Chat"))
+    pairing = Response()
+    session = read_composer_session(_request(app, headers={COMPOSER_BOOTSTRAP_HEADER: BOOTSTRAP_TOKEN}), pairing)
+    request = _request(
+        app, headers={COMPOSER_TOKEN_HEADER: session.token},
+        cookies={COMPOSER_SESSION_COOKIE: _session_cookie(pairing)},
+    )
+    assert verify_composer_request(request)
+    app.state.composer_token_secret = b"r" * 32
+    response = Response()
+    result = submit_ai_thread_interaction(
+        thread.id, AIThreadSubmit(request_id="restart", prompt="Hello", route_class="local:llamacpp"),
+        "ws1", request, response,
+    )
+    assert response.headers["X-Jarvis-Composer-Verified"] == "false"
+    assert _read_origin_row(result.interaction.id)[0] == ORIGIN_UNVERIFIED_HTTP
 
 
 def test_submit_interaction_origin_kind_fails_closed(

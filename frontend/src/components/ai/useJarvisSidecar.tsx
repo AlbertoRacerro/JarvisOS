@@ -1,8 +1,8 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { ArrowsInLineHorizontal, ArrowsInSimple, ArrowsOutLineHorizontal, ArrowUp, ChatCircleDots, Copy, Info, PencilSimple, X } from "@phosphor-icons/react";
 
 import { API_BASE_URL } from "../../api/client";
-import { composerHeaders } from "../../api/composerSession";
+import { composerHeaders, composerVerified, subscribeComposerSession } from "../../api/composerSession";
 import type { KnowledgeContextPreview } from "../../api/knowledgeActions";
 import { announceDesignCfdChanged } from "../../api/designProject";
 import { applyWorkspaceAction, dismissWorkspaceAction, getSurfaceBrief, getWorkspaceAction, undoWorkspaceAction, WorkspaceActionRequestError, type ActionOutcome, type SurfaceRef } from "../../api/workspaceActions";
@@ -2120,13 +2120,8 @@ export function useJarvisSidecar(
 
 function ComposerPairing() {
   const picker = useRef<HTMLInputElement>(null);
-  const [verified, setVerified] = useState<boolean | null>(null);
-  const check = useCallback(async (file?: File) => {
-    setVerified(null);
-    const headers = await composerHeaders(API_BASE_URL, file);
-    setVerified(Boolean(headers["X-Jarvis-Composer-Token"]));
-  }, []);
-  useEffect(() => { void check(); }, [check]);
+  const verified = useSyncExternalStore(subscribeComposerSession, composerVerified);
+  useEffect(() => { void composerHeaders(API_BASE_URL); }, []);
   return <div className="jarvis-composer-pairing">
     <span role="status">{verified === null ? "Verifica della sessione…" : verified
       ? "Sessione verificata"
@@ -2140,7 +2135,7 @@ function ComposerPairing() {
     <input ref={picker} type="file" hidden accept=".token" onChange={event => {
       const file = event.currentTarget.files?.[0];
       event.currentTarget.value = "";
-      if (file) void check(file);
+      if (file) void composerHeaders(API_BASE_URL, file);
     }} />
   </div>;
 }
