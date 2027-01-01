@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 from datetime import UTC, datetime, timedelta
@@ -17,9 +18,10 @@ from app.modules.agents.hermes.local_documents import read_documents
 from app.modules.agents.hermes.queue_tool import dispatch_queue_act_tool, dispatch_queue_read_tool
 from app.modules.agents.hermes.verification import verify_answer
 from app.modules.agents.hermes.ways import needs_number_check
-from app.modules.ai.agent_contracts import CapabilityGrantRef, CapabilityScope, StructuredToolCall
+from app.modules.ai.agent_contracts import AgentSessionRef, CapabilityGrantRef, CapabilityScope, StructuredToolCall
 from app.modules.workspace_actions import service as wa_service
 from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
+from tests.queue_support import seed_interaction
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "commitments.py"
 NOW = "2026-12-27T01:00:00Z"
@@ -125,9 +127,74 @@ def test_export_live_markdown_renders_active_and_paused(control_env: tuple[Any, 
 
 
 # --- Blocco A: workspace_actions queue tiering (immediate + Undo vs 1-click confirm) ---------------------------------
+@pytest.mark.parametrize("action", [
+    {"op": "queue_move", "lane": "A", "first": True, "reason": "Priorità utente"},
+    {"op": "queue_set_state", "queue_state": "paused"},
+])
+@pytest.mark.parametrize("invalid", [
+    {"origin_kind": None}, {"verbatim_sha256": "0" * 64}, {"verbatim_bytes": 1},
+])
+def test_immediate_queue_rejects_unverified_interaction(control_env, action, invalid):
+    cm, control = control_env
+    task, *_ = _seed_tasks(cm, control)
+    seed_interaction(**invalid)
+    before = cm.load_state(control)
+    request = ActionRequest.model_validate({
+        "surface": "queue", "base_revision": "current", "actions": [{**action, "req_id": task}],
+    })
+    origin = ActionOrigin(kind="local", thread_id="th-1", interaction_id="int-1", model="local-agent")
+    result = wa_service.submit("ws1", request, origin)
+    assert result.state == "refused" and result.reason_code == "unverified_provenance"
+    assert wa_service.submit("ws1", request, origin).action_id == result.action_id
+    assert cm.load_state(control) == before
+
+
+@pytest.mark.parametrize("op", ["queue_add", "queue_close"])
+@pytest.mark.parametrize("change", ["missing", "replacement", "origin", "legacy"])
+def test_confirmation_requires_original_interaction(control_env, op, change):
+    cm, control = control_env
+    task, *_ = _seed_tasks(cm, control)
+    action = (
+        {"op": op, "lane": "B", "text": "Inspect the pump"}
+        if op == "queue_add" else {"op": op, "req_id": task, "mode": "supersede", "reason": "Obsolete"}
+    )
+    request = ActionRequest.model_validate({"surface": "queue", "base_revision": "current", "actions": [action]})
+    origin = ActionOrigin(kind="local", thread_id="th-1", interaction_id="int-1")
+    before = cm.load_state(control)
+    refused = wa_service.submit("ws1", request, origin)
+    assert refused.reason_code == "unverified_provenance"
+    assert wa_service.submit("ws1", request, origin).action_id == refused.action_id
+    seed_interaction()
+    proposal = wa_service.submit("ws1", request, origin)
+    assert (proposal.state, proposal.tier) == ("proposed", "confirm")
+    assert wa_service.submit("ws1", request, origin).action_id == proposal.action_id
+    with open_sqlite_connection() as conn:
+        if change == "missing":
+            conn.execute("DELETE FROM ai_thread_interactions WHERE id='int-1'")
+        elif change == "replacement":
+            raw = b"Different message"
+            conn.execute(
+                "UPDATE ai_thread_interactions SET user_text=?, verbatim_sha256=?, verbatim_bytes=? WHERE id='int-1'",
+                (raw.decode(), hashlib.sha256(raw).hexdigest(), len(raw)),
+            )
+        elif change == "origin":
+            conn.execute("UPDATE ai_thread_interactions SET origin_kind=NULL WHERE id='int-1'")
+        else:
+            conn.execute("UPDATE workspace_actions SET undo_snapshot_json=NULL WHERE id=?", (proposal.action_id,))
+        conn.commit()
+    if change in ("missing", "origin"):
+        retry = wa_service.submit("ws1", request, origin)
+        assert retry.reason_code == "unverified_provenance"
+        assert wa_service.submit("ws1", request, origin).action_id == retry.action_id
+    result = wa_service.apply("ws1", proposal.action_id)
+    assert (result.state, result.reason_code) == ("refused", "unverified_provenance")
+    assert cm.load_state(control) == before
+
+
 def test_queue_move_and_pause_are_immediate_with_undo(control_env: tuple[Any, Path]) -> None:
     cm, control = control_env
     t1, t2, _t3 = _seed_tasks(cm, control)
+    seed_interaction(thread_id="th1", interaction_id="in1", user_text="Move the second task first and pause the first.")
     origin = ActionOrigin(kind="local", thread_id="th1", interaction_id="in1", model="local-agent")
 
     req = ActionRequest.model_validate({
@@ -139,6 +206,15 @@ def test_queue_move_and_pause_are_immediate_with_undo(control_env: tuple[Any, Pa
         ],
     })
     outcome = wa_service.submit("ws1", req, origin)
+    assert wa_service.submit("ws1", req, origin).action_id == outcome.action_id
+    wrong_thread = origin.model_copy(update={"thread_id": "other"})
+    assert wa_service.submit("ws1", req, wrong_thread).reason_code == "unverified_provenance"
+    with open_sqlite_connection() as conn:
+        conn.execute("UPDATE ai_thread_interactions SET verbatim_bytes=0 WHERE id='in1'")
+        conn.commit()
+    refused = wa_service.submit("ws1", req, origin)
+    assert refused.reason_code == "unverified_provenance"
+    assert wa_service.submit("ws1", req, origin).action_id == refused.action_id
     assert outcome.state == "applied"
     assert outcome.tier == "immediate"
     assert outcome.undo_available is True
@@ -159,6 +235,7 @@ def test_queue_add_and_close_require_confirmation_and_warn_duplicates(
 ) -> None:
     cm, control = control_env
     t1, _t2, _t3 = _seed_tasks(cm, control)
+    seed_interaction(thread_id="th1", interaction_id="in2")
     origin = ActionOrigin(kind="local", thread_id="th1", interaction_id="in2", model="local-agent")
     from app.modules.workspace_actions import queue_actions
 
@@ -193,7 +270,7 @@ def test_queue_add_and_close_require_confirmation_and_warn_duplicates(
             "first": True,
         }],
     })
-    proposed = wa_service._submit("ws1", add_req, origin)  # what waits for a click: the local chat applies at once
+    proposed = wa_service.submit("ws1", add_req, origin)
     assert proposed.state == "proposed"
     assert proposed.tier == "confirm"
     assert proposed.reason and t1 in proposed.reason
@@ -333,6 +410,13 @@ def test_queue_guards_local_only_mixed_tier_and_secrets(control_env: tuple[Any, 
         deadline_at=now + timedelta(minutes=1),
         arguments={"actions": [{"op": "queue_set_state", "req_id": t1, "queue_state": "paused"}]},
     )
+    refused, _ = dispatch_queue_act_tool(act_call, "ws1", "err", grant=act_grant, interaction_id="in-act-1")
+    assert refused and refused["reason_code"] == "unverified_provenance"
+    seed_interaction(thread_id="th1", interaction_id="in-act-1", user_text="Pause the first task.")
+    act_call = act_call.model_copy(update={"session_ref": AgentSessionRef(
+        jarvis_thread_id="th1", hermes_session_id="session", profile_id="profile",
+        workspace_id="ws1", generation=1, upstream_revision="test",
+    )})
     act_res, _ = dispatch_queue_act_tool(act_call, "ws1", "err", grant=act_grant, interaction_id="in-act-1")
     assert act_res and act_res["applied"] is True and act_res["undo_available"] is True
 

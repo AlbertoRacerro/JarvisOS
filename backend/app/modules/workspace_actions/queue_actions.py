@@ -503,6 +503,12 @@ def _execute_directive_record(
     maintainer_verbatim, verbatim_sha256, verbatim_bytes, verify_err = _load_verified_interaction(
         workspace_id, thread_id, interaction_id
     )
+    if verify_err is None and (
+        origin.kind != "local" or origin != outcome.origin
+        or origin.thread_id != thread_id or origin.interaction_id != interaction_id
+        or verbatim_sha256 != meta.get("verbatim_sha256") or verbatim_bytes != meta.get("verbatim_bytes")
+    ):
+        verify_err = "Original directive interaction changed."
     if verify_err is not None or maintainer_verbatim is None or verbatim_sha256 is None or verbatim_bytes is None:
         outcome.state = "refused"
         outcome.reason_code = "unverified_provenance"
@@ -983,7 +989,7 @@ def _submit_directive_record(workspace_id: str, request: ActionRequest, origin: 
 
 
 def submit_queue(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
-    from app.modules.workspace_actions.service import _outcome, _store
+    from app.modules.workspace_actions.service import _outcome, _store, find_local_duplicate
 
     if queue_has_secret(request):
         redacted = redact_queue_request(request)
@@ -1056,6 +1062,26 @@ def submit_queue(workspace_id: str, request: ActionRequest, origin: ActionOrigin
             ),
             request, origin,
         )
+
+    _, verified_sha, _, verify_err = _load_verified_interaction(
+        workspace_id, origin.thread_id, origin.interaction_id or ""
+    )
+    if verify_err is not None:
+        return _store(
+            _outcome(
+                workspace_id, request, origin, "refused", "none",
+                "Modifica alla coda rifiutata.",
+                reason=verify_err,
+                reason_code="unverified_provenance",
+            ),
+            request, origin,
+        )
+
+    previous = find_local_duplicate(
+        workspace_id, str(origin.interaction_id), request, thread_id=origin.thread_id, verified_sha=verified_sha
+    )
+    if previous is not None:
+        return previous
 
     cm = _load_commitments()
     state, _ = cm.load_state(control)
@@ -1214,10 +1240,11 @@ def submit_queue(workspace_id: str, request: ActionRequest, origin: ActionOrigin
             reason="; ".join(warnings_text) if warnings_text else None,
         ),
         request, origin,
+        undo_snapshot={"verbatim_sha256": verified_sha},
     )
 
 
-def apply_queue(workspace_id: str, outcome: ActionOutcome, request: ActionRequest) -> ActionOutcome:
+def apply_queue(workspace_id: str, outcome: ActionOutcome, request: ActionRequest, row: Any) -> ActionOutcome:
     from app.modules.workspace_actions.service import ActionError, _save_outcome
 
     if is_synthetic_route():
@@ -1268,6 +1295,32 @@ def apply_queue(workspace_id: str, outcome: ActionOutcome, request: ActionReques
         connection.commit()
     if not claimed:
         raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
+
+    origin = ActionOrigin.model_validate_json(row["origin_json"])
+    try:
+        metadata = json.loads(row["undo_snapshot_json"] or "{}")
+    except json.JSONDecodeError:
+        metadata = {}
+    verify_err = "Provenienza originale della proposta non verificata."
+    if (
+        origin.kind == "local" and origin.interaction_id
+        and origin == outcome.origin
+        and row["tier"] == outcome.tier == "confirm"
+        and origin.thread_id == row["thread_id"]
+        and origin.interaction_id == row["interaction_id"]
+        and isinstance(metadata, dict) and metadata.get("verbatim_sha256")
+    ):
+        _, verified_sha, _, verify_err = _load_verified_interaction(
+            workspace_id, origin.thread_id, origin.interaction_id
+        )
+        if verify_err is None and verified_sha != metadata["verbatim_sha256"]:
+            verify_err = "Il messaggio originale è cambiato dopo la proposta."
+    if verify_err is not None:
+        outcome.state = "refused"
+        outcome.reason_code = "unverified_provenance"
+        outcome.reason = verify_err
+        _save_outcome(outcome)
+        return outcome
 
     cm = _load_commitments()
     prior_by_id: dict[str, dict[str, Any]] = {}
