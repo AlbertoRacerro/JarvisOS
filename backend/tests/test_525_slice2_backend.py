@@ -1391,6 +1391,7 @@ def test_finding5_confirmation_shows_targets_and_supervisor_ignores_retracted_re
     rc_common.touch_wake_doorbell(control, d1_id)
     host_stub = SimpleNamespace(
         read_ledger=lambda: devctx.read_ledger(env),
+        ledger_control=control,
         read_relay_texts=lambda: [],
         data_root=data_root,
         log=lambda _msg: None,

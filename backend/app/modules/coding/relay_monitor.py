@@ -375,6 +375,6 @@ def answer_question(question_id: str, option_index: int | None = None, custom_te
         return {"state": "refused", "reason": "secret_detected"}
     now = datetime.now(UTC)
     result = ro.record_answer(root, repo, question_id, answer[len(prefix):], source="Jarvis UI",
-                              author="maintainer (jarvis-ui)")
+                              author="maintainer (jarvis-ui)", jarvis_ui_verified=True)
     _SHARED.forget()
     return {**result, "snapshot": snapshot(now=now)} if result["state"] == "ok" else result

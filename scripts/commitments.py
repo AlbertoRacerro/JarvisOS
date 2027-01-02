@@ -12,6 +12,7 @@ import copy
 import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import math
 import os
@@ -19,6 +20,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -56,20 +58,20 @@ _GUARD_FILE_RE = re.compile(
 )
 
 
-def _load_devctx() -> Any:
-    if "devctx" in sys.modules:
-        return sys.modules["devctx"]
-    path = Path(__file__).resolve().parent / "devctx.py"
-    spec = importlib.util.spec_from_file_location("devctx", path)
+def _load_script(name: str) -> Any:
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().parent / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load devctx from {path}")
+        raise RuntimeError(f"cannot load {name} from {path}")
     mod = importlib.util.module_from_spec(spec)
-    sys.modules["devctx"] = mod
+    sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
 
 
-devctx = _load_devctx()
+devctx = _load_script("devctx")
 
 
 def now_utc() -> datetime:
@@ -94,6 +96,18 @@ def _is_nonempty_str(val: Any) -> bool:
 
 def _is_str_list(val: Any) -> bool:
     return isinstance(val, list) and all(isinstance(x, str) for x in val)
+
+
+def _done_evidence(event: dict[str, Any]) -> dict[str, Any]:
+    # Transaction framing is assigned after validation.
+    return {key: value for key, value in event.items() if key != "tx"}
+
+
+def _validated_done(control: Path, event: dict[str, Any]) -> dict[str, Any]:
+    """Only call after proof validation, under the events lock."""
+    devctx.record_evidence(control, "commitments/validated-done", _done_evidence(event),
+                           json.dumps(event["proof"], sort_keys=True))
+    return event
 
 
 def _validate_event(item: Any) -> str | None:
@@ -349,23 +363,26 @@ def read_events(control: Path) -> tuple[list[dict[str, Any]], list[str]]:
     return _parse_events_lines(path.read_text(encoding="utf-8", errors="replace"))
 
 
-def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
-    """Pure state derivation from an ordered list of commitment events."""
+def replay(events: list[dict[str, Any]], *, control: Path | None = None) -> dict[str, Any]:
+    """Derive state from committed events. Without the validation store, done cannot be restored."""
     requirements: dict[str, dict[str, Any]] = {}
     revisions: dict[str, int] = {}
     lanes: dict[str, list[str]] = {}
     intakes: dict[str, dict[str, Any]] = {}
     reviews: list[dict[str, Any]] = []
+    verified_done: dict[str, list[str]] = {}
     contradictions: list[dict[str, Any]] = []
     moves: list[dict[str, Any]] = []
     seen_contradictions: set[tuple[str | None, str, str]] = set()
 
+    legacy_reopens: set[str] = set()
     for ev in _filter_committed_tx(events):
         if _validate_event(ev) is not None:
             continue
         op = ev.get("op")
         if op == "add":
             req_id = ev["id"]
+            verified_done.pop(req_id, None)
             kind = ev["kind"]
             lane = ev.get("lane") if kind == "task" else None
             lane_key = (lane or DEFAULT_LANE) if kind == "task" else None
@@ -414,7 +431,16 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
         elif op == "done":
             req_id = ev.get("id", "")
             req = requirements.get(req_id)
-            if req and req["kind"] == "task" and req["status"] in ("open", "unverified"):
+            if req and req["kind"] == "task" and (
+                req["status"] in ("open", "unverified")
+                or (req["status"] == "done" and req_id in legacy_reopens)
+            ):
+                legacy_reopens.discard(req_id)
+                receipt = devctx.read_evidence(control, "commitments/validated-done", _done_evidence(ev))
+                if receipt is not None and receipt == json.dumps(ev.get("proof"), sort_keys=True):
+                    verified_done.setdefault(req_id, []).append(json.dumps(
+                        [ev["proof"], ev["ts"]], sort_keys=True
+                    ))
                 req["status"] = "done"
                 req["proof"] = dict(ev.get("proof") or {})
                 req["done_at"] = ev.get("ts")
@@ -426,6 +452,18 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
             req_id = ev.get("id", "")
             req = requirements.get(req_id)
             if req and req["kind"] == "task" and req["status"] in ("done", "unverified"):
+                if (
+                    req["status"] == "done"
+                    and ev.get("reopened_by") == "nightly_guard_check"
+                    and ev.get("reason") == "guard missing: "
+                    and req["proof"]
+                    and "guard" not in req["proof"]
+                ):
+                    # Keep the original completion visible, but accept the next
+                    # completion written while the old reducer considered it open.
+                    legacy_reopens.add(req["id"])
+                    continue
+                legacy_reopens.discard(req["id"])
                 req["status"] = "open"
                 req["reopen_reason"] = ev.get("reason", "")
                 req["touched_at"] = ev.get("ts", req["touched_at"])
@@ -512,6 +550,10 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 continue
             snap = ev["snapshot"]
             if req["kind"] == "rule" and snap["status"] not in ("open", "superseded"):
+                continue
+            if snap["status"] == "done" and json.dumps(
+                [snap.get("proof"), snap.get("done_at")], sort_keys=True
+            ) not in verified_done.get(req_id, []):
                 continue
             req["status"] = snap["status"]
             if "origins" in snap:
@@ -603,15 +645,16 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
         "reviews": reviews,
         "contradictions": contradictions,
         "moves": moves,
+        "verified_done": verified_done,
     }
 
 
 def load_state(control: Path) -> tuple[dict[str, Any], list[str]]:
     events, warnings = read_events(control)
-    return replay(events), warnings
+    return replay(events, control=control), warnings
 
 
-def write_rules_copies(control: Path) -> None:
+def write_rules_copies(control: Path, repo: Path | None = None) -> None:
     """Keep the rules in force readable by every assistant the maintainer talks to, outside this repository too.
 
     `<control>/commitments/rules-copies.txt` names one file per line. Each is rewritten whole whenever the register or the
@@ -621,7 +664,7 @@ def write_rules_copies(control: Path) -> None:
         return
     state, _ = load_state(control)
     rules = [r for r in state["requirements"].values() if r["kind"] == "rule" and r["status"] != "superseded"]
-    directives, _, replaced = _read_ledger_directives(control) if (control / "ledger.jsonl").is_file() else ([], {}, set())
+    directives, _, replaced = _read_ledger_directives(control, repo=repo) if (control / "ledger.jsonl").is_file() else ([], {}, set())
     waiting = [d for d in directives if d["id"] not in state["intakes"] and d["id"] not in replaced]
     lines = [f"# Rules in force: {len(rules)} (written by scripts/commitments.py at {iso(now_utc())}; do not edit)", ""]
     lines += [f"- {' / '.join(r['text'].splitlines())} [{r['id']}, {', '.join(r.get('origins') or [])}]" for r in reversed(rules)]
@@ -639,7 +682,7 @@ def write_rules_copies(control: Path) -> None:
             print(f"warning: rules not copied to {target}: {type(exc).__name__}", file=sys.stderr)
 
 
-def refresh_rules_copies(control: Path) -> bool:
+def refresh_rules_copies(control: Path, repo: Path | None = None) -> bool:
     """Rewrite the copies when the register or the ledger is newer than one of them. The supervisor records directives from
     a sandbox that does not see the folders outside: the observer on the host calls this at each round."""
     targets = events_path(control).parent / "rules-copies.txt"
@@ -650,17 +693,19 @@ def refresh_rules_copies(control: Path) -> bool:
     copied = [p.stat().st_mtime if p.is_file() else 0.0 for p in names]
     if not copied or min(copied) > max(written):
         return False
-    write_rules_copies(control)
+    write_rules_copies(control, repo=repo)
     return True
 
 
 def _locked_mutate(
     control: Path,
     fn: Callable[[dict[str, Any]], list[dict[str, Any]]],
+    *,
+    repo: Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     changed = _append_locked(control, fn)
     if changed[0]:
-        write_rules_copies(control)
+        write_rules_copies(control, repo=repo)
     return changed
 
 
@@ -676,7 +721,7 @@ def _append_locked(
             handle.seek(0)
             raw_bytes = handle.read()
             events, warnings = _parse_events_lines(raw_bytes.decode("utf-8", errors="replace"))
-            state = replay(events)
+            state = replay(events, control=control)
             new_events = fn(state)
             if new_events:
                 if len(new_events) > 1:
@@ -1034,6 +1079,7 @@ def _load_ledger_directive(control: Path, directive_id: str) -> tuple[dict[str, 
     if not ledger_path.exists():
         raise ValueError(f"directive {directive_id!r} cannot be verified: missing source ledger {ledger_path}")
     entry: dict[str, Any] | None = None
+    ledger_entries: list[dict[str, Any]] = []
     for line in ledger_path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             item = json.loads(line)
@@ -1041,8 +1087,12 @@ def _load_ledger_directive(control: Path, directive_id: str) -> tuple[dict[str, 
             continue
         if isinstance(item, dict) and item.get("schema") == devctx.SCHEMA and item.get("id") == directive_id:
             entry = item
+        if isinstance(item, dict) and item.get("schema") == devctx.SCHEMA:
+            ledger_entries.append(item)
     if entry is None or entry.get("kind") != "directive":
         raise ValueError(f"directive {directive_id!r} not found in source ledger")
+    if directive_id in devctx.retracted_directive_ids(ledger_entries):
+        raise ValueError(f"directive {directive_id!r} is retracted")
     meta = entry.get("directive")
     if not isinstance(meta, dict) or not _is_nonempty_str(meta.get("path")):
         raise ValueError(f"directive {directive_id!r} is missing full-text path metadata")
@@ -1537,26 +1587,34 @@ def intake_directive(
     if not did:
         raise ValueError("directive_id must not be empty")
 
-    _, full_text = _load_ledger_directive(control, did)
-    entries, point_map, recorded_points, legacy_units, legacy_strict_count, point_texts = _prepare_intake_plan(
-        full_text, intake_data, declared_points=declared_points,
-    )
-    ts = iso(now or now_utc())
-
-    def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
-        return _build_intake_events(
-            state,
-            did,
-            entries,
-            point_map,
-            recorded_points,
-            legacy_units,
-            legacy_strict_count,
-            point_texts,
-            ts=ts,
+    # Always acquire ledger before events. Retractions hold the exclusive ledger
+    # lock, so the checked directive stays active through the register fsync.
+    try:
+        ledger = (control / "ledger.jsonl").open("rb")
+    except FileNotFoundError as exc:
+        raise ValueError("missing source ledger") from exc
+    with ledger:
+        fcntl.flock(ledger, fcntl.LOCK_SH)
+        _, full_text = _load_ledger_directive(control, did)
+        entries, point_map, recorded_points, legacy_units, legacy_strict_count, point_texts = _prepare_intake_plan(
+            full_text, intake_data, declared_points=declared_points,
         )
+        ts = iso(now or now_utc())
 
-    return _locked_mutate(control, _op)
+        def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
+            return _build_intake_events(
+                state,
+                did,
+                entries,
+                point_map,
+                recorded_points,
+                legacy_units,
+                legacy_strict_count,
+                point_texts,
+                ts=ts,
+            )
+
+        return _locked_mutate(control, _op)
 
 
 # ---------------------------------------------------------------------------
@@ -1598,14 +1656,16 @@ def _read_repo_text(repo: Path, rel: str, *, ref: str | None = None) -> str | No
     return proc.stdout if proc.returncode == 0 else None
 
 
-def _symbol_exists_in_text(text: str, suffix: str, symbol: str) -> bool:
+def _symbol_exists_in_text(text: str, suffix: str, symbol: str, *, strict: bool = False) -> bool:
     parts = [p.strip() for p in symbol.split("::") if p.strip()]
     if not parts:
         return False
     if suffix == ".py":
         try:
             tree = ast.parse(text)
-        except SyntaxError:
+        except SyntaxError as exc:
+            if strict:
+                raise FileNotFoundError("unreadable Python guard source") from exc
             return False
         body: list[ast.stmt] = tree.body
         for idx, name in enumerate(parts):
@@ -1683,28 +1743,108 @@ def _read_capability_rows(repo: Path, *, ref: str | None = None) -> tuple[set[st
     return mod_paths, ai_caps
 
 
-def _verify_guard_ref(repo: Path, guard: str, *, ref: str | None = None) -> str | None:
+def _guard_snapshot(repo: Path, guards: list[str]) -> tuple[dict[str, bytes], tuple[set[str], set[str]]]:
+    """Read selected regular blobs by object ID from one pinned tree."""
+    def git(*args: str, data: bytes = b"") -> bytes:
+        return subprocess.run(
+            ["git", "--no-replace-objects", "-c", "protocol.allow=never", *args],
+            cwd=repo, input=data, capture_output=True, check=True,
+        ).stdout
+
+    head = git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
+    wanted = {"frontend/package.json", "backend/app/main.py"}
+    need_capabilities = False
+    for guard in guards:
+        path, _ = _split_file_and_symbol(guard.strip())
+        if _GUARD_FILE_RE.search(path):
+            posix = PurePosixPath(path.replace("\\", "/"))
+            if posix.is_absolute() or ".." in posix.parts:
+                raise FileNotFoundError("invalid guard path")
+            wanted.add(posix.as_posix())
+        elif guard.strip():
+            need_capabilities = True
+
+    objects = {}
+    for entry in git("ls-tree", "-r", "-z", "--full-tree", head).split(b"\0"):
+        if not entry:
+            continue
+        metadata, raw_path = entry.split(b"\t", 1)
+        path = os.fsdecode(raw_path)
+        if path not in wanted and not (need_capabilities and _capability_source(path)):
+            continue
+        mode, kind, oid = metadata.split()
+        if kind != b"blob" or not mode.startswith(b"100"):
+            raise FileNotFoundError(f"unreadable repository file: {path}")
+        objects[path] = oid
+
+    batch = io.BytesIO(git("cat-file", "--batch", data=b"".join(oid + b"\n" for oid in objects.values())))
+    sources = {}
+    for path, oid in objects.items():
+        header = batch.readline().split()
+        if len(header) != 3 or header[:2] != [oid, b"blob"]:
+            raise FileNotFoundError(f"unreadable repository file: {path}")
+        size = int(header[2])
+        content = batch.read(size)
+        if len(content) != size or batch.read(1) != b"\n":
+            raise FileNotFoundError(f"incomplete repository file: {path}")
+        sources[path] = content
+    capabilities = _committed_capabilities(sources) if need_capabilities else (set(), set())
+    return sources, capabilities
+
+
+def _capability_source(path: str) -> bool:
+    return path.endswith("/module.toml") or (path.startswith("backend/app/") and path.endswith(".py"))
+
+
+def _committed_capabilities(sources: dict[str, bytes]) -> tuple[set[str], set[str]]:
+    generator = _load_script("gen_modules")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for path, content in sources.items():
+            if _capability_source(path):
+                if ".." in PurePosixPath(path).parts:
+                    raise FileNotFoundError("invalid capability source path")
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+        return generator.guard_capabilities(root)
+
+
+class _MissingGuard(ValueError):
+    """The referenced guard is absent from the inspected tree."""
+
+
+def _verify_guard_ref(repo: Path, guard: str, *, ref: str | None = None, snapshot: dict[str, bytes] | None = None,
+                      capabilities: tuple[set[str], set[str]] | None = None) -> str | None:
     """Validate --guard as an existing test/check ref or capability row. Returns repo file path if file-backed."""
     cleaned = (guard or "").strip()
     if not cleaned:
         raise ValueError("done requires a valid non-empty --guard reference")
 
-    mod_paths, ai_caps = _read_capability_rows(repo, ref=ref)
+    mod_paths, ai_caps = capabilities if capabilities is not None else _read_capability_rows(repo, ref=ref)
     cap_name = cleaned.removeprefix("cap:").removeprefix("capability:").strip()
     if cleaned in mod_paths or cap_name in mod_paths or cap_name in ai_caps:
         return None
 
     rel_path, symbol = _split_file_and_symbol(cleaned)
     if not _GUARD_FILE_RE.search(rel_path):
+        if snapshot is not None:
+            if not cap_name or not (mod_paths or ai_caps):
+                raise FileNotFoundError("guard capability evidence unavailable")
+            raise _MissingGuard(f"guard capability {cap_name!r} not found")
         raise ValueError(
             f"guard {guard!r} is neither a recognized test/check script path nor a capability row"
         )
-    text = _read_repo_text(repo, rel_path, ref=ref)
+    if snapshot is None:
+        text = _read_repo_text(repo, rel_path, ref=ref)
+    else:
+        content = snapshot.get(PurePosixPath(rel_path.replace("\\", "/")).as_posix())
+        text = content.decode("utf-8") if content is not None else None
     if text is None:
         loc = f"ref {ref}" if ref else f"repo {repo}"
-        raise ValueError(f"guard file {rel_path!r} does not exist in {loc}")
-    if symbol and not _symbol_exists_in_text(text, Path(rel_path).suffix, symbol):
-        raise ValueError(f"guard symbol {symbol!r} not found in {rel_path}")
+        raise _MissingGuard(f"guard file {rel_path!r} does not exist in {loc}")
+    if symbol and not _symbol_exists_in_text(text, Path(rel_path).suffix, symbol, strict=snapshot is not None):
+        raise _MissingGuard(f"guard symbol {symbol!r} not found in {rel_path}")
     return rel_path
 
 
@@ -2043,9 +2183,11 @@ def mark_done(
             raise ValueError(f"requirement {req_id!r} is superseded")
         if req["status"] == "done":
             raise ValueError(f"requirement {req_id!r} is already done")
-        return [{"schema": SCHEMA, "op": "done", "id": req_id, "proof": proof, "ts": ts}]
+        if req != req_snapshot:
+            raise ValueError(f"requirement {req_id!r} changed during proof validation")
+        return [_validated_done(control, {"schema": SCHEMA, "op": "done", "id": req_id, "proof": proof, "ts": ts})]
 
-    events, warnings = _locked_mutate(control, _op)
+    events, warnings = _locked_mutate(control, _op, repo=repo)
     return events[0], warnings
 
 
@@ -2292,6 +2434,10 @@ def restore_requirements(
                 )
             if req["kind"] == "rule" and snap_out["status"] not in ("open", "superseded"):
                 raise ValueError(f"rule {req_id!r} cannot be restored to status {snap_out['status']!r}")
+            if snap_out["status"] == "done" and json.dumps(
+                [snap_out.get("proof"), snap_out.get("done_at")], sort_keys=True
+            ) not in state["verified_done"].get(req_id, []):
+                raise ValueError(f"restore to done requires the task's prior verified proof for {req_id!r}")
             ev: dict[str, Any] = {
                 "schema": SCHEMA,
                 "op": "restore_snapshot",
@@ -2361,6 +2507,8 @@ def partial_done(
             raise ValueError(f"unknown requirement {req_id!r}")
         if req["kind"] != "task" or req["status"] not in ("open", "unverified"):
             raise ValueError(f"requirement {req_id!r} is not an open or unverified task")
+        if req != req_snapshot:
+            raise ValueError(f"requirement {req_id!r} changed during proof validation")
         reserved: set[str] = set()
         done_id = _new_req_id(reqs, reserved)
         reserved.add(done_id)
@@ -2413,7 +2561,7 @@ def partial_done(
             "reason": f"Completata in parte ({done_id}); resta aperto solo il residuo",
             "ts": ts,
         }
-        evs: list[dict[str, Any]] = [add_done, ev_done, add_rem, ev_sup]
+        evs: list[dict[str, Any]] = [add_done, _validated_done(control, ev_done), add_rem, ev_sup]
         if req.get("queue_state") == "paused":
             evs.append({
                 "schema": SCHEMA,
@@ -2425,7 +2573,7 @@ def partial_done(
             })
         return evs
 
-    written, warnings = _locked_mutate(control, _op)
+    written, warnings = _locked_mutate(control, _op, repo=repo)
     done_id = written[0]["id"]
     rem_id = written[2]["id"]
     return {
@@ -3021,15 +3169,35 @@ def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: dateti
     ts = iso(now or now_utc())
 
     def inspect(state: dict[str, Any]) -> list[dict[str, str]]:
-        missing = []
+        tasks = []
         for req in state["requirements"].values():
             if req["kind"] != "task" or req["status"] != "done":
                 continue
-            guard = str((req.get("proof") or {}).get("guard") or "")
-            try:
-                _verify_guard_ref(repo, guard)
-            except ValueError:
+            proof = req.get("proof") or {}
+            if proof and "guard" not in proof:
+                continue
+            tasks.append((req, str(proof.get("guard") or "")))
+
+        missing = []
+        if not tasks:
+            return missing
+        try:
+            snapshot, capabilities = _guard_snapshot(repo, [guard for _, guard in tasks])
+            package = json.loads(snapshot.get("frontend/package.json", b"").decode("utf-8"))
+            if not isinstance(package, dict) or package.get("name") != "jarvisos-frontend":
+                raise FileNotFoundError("invalid frontend")
+            if "from fastapi import FastAPI" not in snapshot.get("backend/app/main.py", b"").decode("utf-8"):
+                raise FileNotFoundError("invalid backend")
+            for req, guard in tasks:
+                try:
+                    if guard.strip():
+                        _verify_guard_ref(repo, guard, snapshot=snapshot, capabilities=capabilities)
+                        continue
+                except _MissingGuard:
+                    pass
                 missing.append({"id": req["id"], "text": req["text"], "guard": guard})
+        except (subprocess.CalledProcessError, ValueError, SyntaxError, RecursionError, OSError) as exc:
+            raise FileNotFoundError(f"guard repository unavailable: {repo}") from exc
         return missing
 
     if not apply:
@@ -3044,7 +3212,7 @@ def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: dateti
                  "reason": f"guard missing: {item['guard']}", "reopened_by": "nightly_guard_check", "ts": ts}
                 for item in found]
 
-    _locked_mutate(control, _op)
+    _locked_mutate(control, _op, repo=repo)
     return found
 
 
@@ -3273,7 +3441,9 @@ def _parse_iso_utc(raw: str) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
-def _read_ledger_directives(control: Path) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], set[str]]:
+def _read_ledger_directives(
+    control: Path, repo: Path | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, set[str]]]:
     ledger_path = control / "ledger.jsonl"
     if not ledger_path.is_file():
         raise ValueError(f"cannot migrate: missing source ledger {ledger_path}")
@@ -3285,7 +3455,6 @@ def _read_ledger_directives(control: Path) -> tuple[list[dict[str, Any]], dict[s
             continue
         if isinstance(item, dict) and item.get("schema") == devctx.SCHEMA:
             entries.append(item)
-    superseded_ids = devctx.active_superseded_ids(entries)
     directives_ordered: list[dict[str, Any]] = []
     directives_by_id: dict[str, dict[str, Any]] = {}
     for item in entries:
@@ -3293,7 +3462,22 @@ def _read_ledger_directives(control: Path) -> tuple[list[dict[str, Any]], dict[s
             did = item["id"]
             directives_by_id[did] = item
             directives_ordered.append(item)
-    return directives_ordered, directives_by_id, superseded_ids
+    replacements: dict[str, set[str]] = {did: set() for did in devctx.retracted_directive_ids(entries)}
+    candidates = [item for item in directives_ordered if item.get("supersedes") and item["id"] not in replacements]
+    if candidates:
+        sessions = devctx.default_env(repo).relay_sessions
+        relay_texts = [
+            (str(path), path.read_text(encoding="utf-8", errors="replace"))
+            for path in sessions.glob("*/turns/*/prompt.md")
+        ] if sessions else []
+        for candidate in candidates:
+            targets = devctx.superseded_directive_ids(
+                [candidate], relay_texts,
+                data_root=os.environ.get("JARVISOS_DATA_ROOT") or None, control=control,
+            )
+            for target in targets:
+                replacements.setdefault(target, set()).add(candidate["id"])
+    return directives_ordered, directives_by_id, replacements
 
 
 def _load_mapping_bundle(mapping_source: Path) -> tuple[list[dict[str, Any]], str, str | None]:
@@ -3608,14 +3792,15 @@ def _plan_migration(
     batch_id: str | None,
     cutoff_ts: str | None,
     ts: str,
+    repo: Path | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    directives_ordered, directives_by_id, superseded_ids = _read_ledger_directives(control)
+    directives_ordered, directives_by_id, replacements = _read_ledger_directives(control, repo)
     cutoff_dt = _parse_iso_utc(cutoff_ts) if cutoff_ts else None
 
     active_directives: list[dict[str, Any]] = []
     for item in directives_ordered:
         did = item["id"]
-        if did in superseded_ids:
+        if did in replacements:
             continue
         if cutoff_dt is not None:
             item_dt = _parse_iso_utc(str(item.get("ts") or ""))
@@ -3634,11 +3819,13 @@ def _plan_migration(
         did = norm["directive_id"]
         if did not in directives_by_id:
             raise ValueError(f"mapping cites unknown directive {did!r}")
-        if did in superseded_ids:
+        if did in replacements:
             if not norm["superseded_resolution"]:
                 raise ValueError(f"mapping cites superseded directive {did!r} without explicit resolution")
             if norm["superseded_by"] and norm["superseded_by"] not in directives_by_id:
                 raise ValueError(f"superseded directive {did!r} cites unknown superseded_by {norm['superseded_by']!r}")
+            if norm["superseded_by"] and norm["superseded_by"] not in replacements[did]:
+                raise ValueError(f"directive {did!r} has no verified replacement {norm['superseded_by']!r}")
             continue
         if norm["superseded_resolution"]:
             raise ValueError(f"active directive {did!r} cannot be marked as superseded resolution")
@@ -3966,6 +4153,7 @@ def migrate_history(
     batch_id: str | None = None,
     cutoff_ts: str | None = None,
     now: datetime | None = None,
+    repo: Path | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Import active historical directives into the register with 100% coverage and atomic tx safety."""
     ts = iso(now or now_utc())
@@ -3978,7 +4166,7 @@ def migrate_history(
                 [],
             )
         _, report = _plan_migration(
-            control, state, mapping_source, batch_id=batch_id, cutoff_ts=cutoff_ts, ts=ts,
+            control, state, mapping_source, batch_id=batch_id, cutoff_ts=cutoff_ts, ts=ts, repo=repo,
         )
         if dry_run:
             report["dry_run"] = True
@@ -3989,12 +4177,12 @@ def migrate_history(
 
     def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
         pending_events, report = _plan_migration(
-            control, state, mapping_source, batch_id=batch_id, cutoff_ts=cutoff_ts, ts=ts,
+            control, state, mapping_source, batch_id=batch_id, cutoff_ts=cutoff_ts, ts=ts, repo=repo,
         )
         planned_report.update(report)
         return pending_events
 
-    written, warnings = _locked_mutate(control, _op)
+    written, warnings = _locked_mutate(control, _op, repo=repo)
     planned_report["dry_run"] = False
     planned_report["events_written"] = len(written)
     return planned_report, warnings
@@ -4476,7 +4664,9 @@ def verify_history(
             for done_ev in pending_done:
                 live_req = live_state["requirements"].get(done_ev["id"])
                 if live_req and live_req.get("kind") == "task" and live_req.get("status") == "unverified":
-                    to_append.append(done_ev)
+                    if live_req != state["requirements"].get(done_ev["id"]):
+                        raise ValueError("requirement changed during historical proof validation")
+                    to_append.append(_validated_done(control, done_ev))
             active_sigs = {
                 (c.get("req_id"), str(c.get("kind", "")), str(c.get("summary_it", "")))
                 for c in (live_state.get("contradictions") or [])
@@ -4489,7 +4679,7 @@ def verify_history(
                     to_append.append(contra)
             return to_append
 
-        written, lock_warnings = _locked_mutate(control, _op)
+        written, lock_warnings = _locked_mutate(control, _op, repo=repo)
         warnings.extend(lock_warnings)
         events_written = len(written)
         post_state, post_warnings = load_state(control)
@@ -4825,6 +5015,7 @@ def main(argv: list[str] | None = None) -> int:
             report, warnings = migrate_history(
                 control,
                 args.mapping_source,
+                repo=args.repo,
                 dry_run=args.dry_run,
                 batch_id=args.batch_id,
                 cutoff_ts=args.cutoff_ts,

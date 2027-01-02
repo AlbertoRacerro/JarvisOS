@@ -20,6 +20,8 @@ OBSERVE_SCRIPT = SCRIPTS_DIR / "relay_observe.py"
 
 
 def _load_module(name: str, path: Path):
+    if name in sys.modules:
+        return sys.modules[name]
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
@@ -132,7 +134,7 @@ class FakeGH:
 
 
 @pytest.fixture()
-def mig_env(tmp_path: Path):
+def mig_env(tmp_path: Path, monkeypatch):
     origin = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(origin)], check=True)
     repo = tmp_path / "repo"
@@ -143,6 +145,8 @@ def mig_env(tmp_path: Path):
         {
             "docs/specs/STATUS.md": STATUS_MD,
             "docs/MODULES.md": MODULES_MD,
+            "backend/app/main.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+            "frontend/package.json": '{"name": "jarvisos-frontend"}\n',
             "backend/tests/test_synth_mig.py": SYNTH_TEST_PY,
             "backend/tests/test_synth_ai.py": SYNTH_AI_TEST_PY,
         },
@@ -156,13 +160,16 @@ def mig_env(tmp_path: Path):
     relay.mkdir(parents=True)
     gh = FakeGH()
     env = devctx.Env(repo=repo, control=control, relay_sessions=relay, gh=gh, processes=lambda: [], gpu=lambda: None)
+    monkeypatch.setenv("JARVISOS_DATA_ROOT", str(tmp_path / "data"))
+    monkeypatch.setattr(devctx, "default_env", lambda repo=None: env)
     return {"env": env, "repo": repo, "control": control, "gh": gh, "base": base}
 
 
-def _run_cli(control: Path, repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _run_cli(control: Path, repo: Path, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ, JARVIS_CONTROL_DIR=str(control))
     return subprocess.run(
         [sys.executable, str(COMMITMENTS_SCRIPT), "--control", str(control), "--repo", str(repo), *args],
+        cwd=cwd or repo,
         env=env,
         capture_output=True,
         text=True,
@@ -250,6 +257,80 @@ def test_req1_unverified_initial_status_validation_and_open_counting(mig_env) ->
     assert any(it["proof_summary"] == "Prova da verificare" for it in proj["open_items"])
 
 
+def test_migration_cli_uses_selected_repo_relay_evidence(mig_env, tmp_path: Path) -> None:
+    env = mig_env["env"]
+    wrong = tmp_path / "wrong"
+    _git(tmp_path, "init", "-q", str(wrong))
+    worktree = tmp_path / "linked"
+    _git(env.repo, "worktree", "add", "-q", "--detach", str(worktree))
+    original = devctx.record_directive(env, "Keep guard.", source="test", supersedes=None)
+    env.now += timedelta(minutes=1)
+    prompt = env.repo / ".agent-relay/sessions/s1/turns/t1/prompt.md"
+    prompt.parent.mkdir(parents=True)
+    prompt.write_text("Replace guard.")
+    replacement = devctx.record_directive(
+        env, prompt.read_text(), source="relay s1", supersedes=[original["id"]],
+    )
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text(json.dumps([
+        {"directive_id": original["id"], "resolution": "superseded", "superseded_by": replacement["id"]},
+        {"directive_id": replacement["id"], "points": [
+            {"point": "p1", "link": "new", "kind": "rule", "text": "Replace guard"},
+        ]},
+    ]))
+    args = ("migrate-history", str(mapping), "--json")
+    rejected = _run_cli(env.control, wrong, *args, cwd=env.repo)
+    assert rejected.returncode != 0
+    assert "active directive" in rejected.stderr
+    assert not commitments.events_path(env.control).exists()
+
+    applied = _run_cli(env.control, worktree, *args, cwd=wrong)
+    assert applied.returncode == 0, applied.stderr
+    assert json.loads(applied.stdout)["events_written"] > 0
+    state, _ = commitments.load_state(env.control)
+    assert set(state["intakes"]) == {replacement["id"]}
+
+
+def test_missing_relay_prompt_cannot_supersede_directive(mig_env) -> None:
+    env = mig_env["env"]
+    original = devctx.record_directive(env, "Keep beta guard.", source="test", supersedes=None, author="test")
+    env.now += timedelta(minutes=1)
+    replacement = devctx.record_directive(
+        env, "Replace beta guard.", source="relay s1", supersedes=[original["id"]], author="test",
+    )
+    assert devctx.superseded_directive_ids([original, replacement], [], control=env.control) == set()
+
+    mapping = env.control / "mapping.json"
+    mapping.write_text(json.dumps([{"directive_id": original["id"], "resolution": "superseded"}]))
+    with pytest.raises(ValueError, match="active directive"):
+        commitments.migrate_history(env.control, mapping)
+    assert not commitments.events_path(env.control).exists()
+
+
+@pytest.mark.parametrize("kind", ["decision", "retracted", "modified"])
+def test_invalid_replacement_keeps_original_active(mig_env, kind):
+    env = mig_env["env"]
+    original = devctx.record_directive(env, "Keep guard.", source="test", supersedes=None)
+    env.now += timedelta(minutes=1)
+    prompt = env.relay_sessions / "s1" / "turns" / "t1" / "prompt.md"
+    prompt.parent.mkdir(parents=True)
+    prompt.write_text("Replace guard.")
+    if kind == "decision":
+        devctx.append_entry(env, devctx.make_entry(env, kind, "Replace guard.", supersedes=[original["id"]]))
+    else:
+        replacement = devctx.record_directive(env, "Replace guard.", source="relay s1", supersedes=[original["id"]])
+        if kind == "retracted":
+            env.now += timedelta(minutes=1)
+            devctx.retract_directive(env, replacement["id"], reason="Withdrawn")
+        else:
+            Path(replacement["directive"]["path"]).write_text("Changed.")
+    mapping = env.control / "mapping.json"
+    mapping.write_text(json.dumps([{"directive_id": original["id"], "resolution": "superseded"}]))
+    with pytest.raises(ValueError, match="active directive"):
+        commitments.migrate_history(env.control, mapping)
+    assert not commitments.events_path(env.control).exists()
+
+
 def test_ac1_100_percent_coverage_fail_closed_and_formats(mig_env, tmp_path: Path) -> None:
     env, control = mig_env["env"], mig_env["control"]
 
@@ -263,10 +344,14 @@ def test_ac1_100_percent_coverage_fail_closed_and_formats(mig_env, tmp_path: Pat
         env, "1. Old superseded ask.", source="test", supersedes=None, author="test",
     )
     env.now = env.now + timedelta(minutes=1)
+    prompt = env.relay_sessions / "s1" / "turns" / "turn-001" / "prompt.md"
+    prompt.parent.mkdir(parents=True)
+    prompt.write_text(
+        "- Enable offline solver deterministic mode.\n- Snapshot ledger archive nightly.", encoding="utf-8",
+    )
     d2 = devctx.record_directive(
-        env,
-        "- Enable offline solver deterministic mode.\n- Snapshot ledger archive nightly.",
-        source="test", supersedes=[d_sup["id"]], author="test",
+        env, prompt.read_text(encoding="utf-8"),
+        source="relay s1", supersedes=[d_sup["id"]], author="test",
     )
     env.now = env.now + timedelta(minutes=1)
     d_future = devctx.record_directive(
@@ -317,6 +402,12 @@ def test_ac1_100_percent_coverage_fail_closed_and_formats(mig_env, tmp_path: Pat
     ]), encoding="utf-8")
     with pytest.raises(ValueError, match="superseded directive.*without explicit resolution"):
         commitments.migrate_history(control, sup_unresolved, cutoff_ts=cutoff_ts)
+    assert not commitments.events_path(control).exists()
+
+    wrong_source = tmp_path / "wrong_source.json"
+    wrong_source.write_text(json.dumps([valid_d1, valid_d2, {**valid_sup_res, "superseded_by": d1["id"]}]))
+    with pytest.raises(ValueError, match="no verified replacement"):
+        commitments.migrate_history(control, wrong_source, cutoff_ts=cutoff_ts)
     assert not commitments.events_path(control).exists()
 
     # 4. Missing numbered point -> fails closed
