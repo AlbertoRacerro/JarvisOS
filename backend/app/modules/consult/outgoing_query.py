@@ -199,7 +199,8 @@ def _judged_together(me: _Waiting, *, instructions: str, sheet: str, private_wor
             outcome = (runner or run_ai_task)(
                 user_prompt=prompt, task_kind="general", route_class=_LOCAL_ROUTE, workspace_id=workspace_id,
                 max_output_tokens=answer_tokens * len(group), temperature=0.0, structured_output_schema=_BATCH_SCHEMA,
-                metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query", "give_up_after_s": 120})
+                metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query", "give_up_after_s": 120,
+                          "cache_prompt": False})
             response = outcome.response
             verdicts = json.loads(response.text or "" if response is not None else "")["verdicts"]
             by_number: dict[int, list[Any]] = {}
@@ -474,7 +475,8 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
                     outcome = (runner or run_ai_task)(user_prompt=prompt, task_kind="general", route_class=_LOCAL_ROUTE, workspace_id=workspace_id,
                                      max_output_tokens=answer_tokens, temperature=0.0,
                                      structured_output_schema=_QUERY_SCHEMA if show_sheet else _SCHEMA,
-                                     metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query", "give_up_after_s": 120})
+                                     metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query", "give_up_after_s": 120,
+                                               "cache_prompt": False})
                 response = outcome.response
                 answer = json.loads(response.text or "" if response is not None else "")
             changes = answer["changes"] if answer.get("tells_the_design", True) else []

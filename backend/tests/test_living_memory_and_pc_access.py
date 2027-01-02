@@ -735,6 +735,7 @@ def test_unified_background_capture_memory_agenda_decisions_pdf_and_study(
     ) -> SimpleNamespace:
         assert task_kind == "general"
         assert metadata.get("reasoning_effort") == "none"
+        assert metadata.get("cache_prompt") is False
         assert "reminders" in structured_output_schema["properties"]  # type: ignore[operator]
         payload = {
             "memory_updates": [{

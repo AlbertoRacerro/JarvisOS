@@ -103,7 +103,7 @@ def test_the_model_chooses_the_level_and_doubt_goes_up(said: str, level: str) ->
     seen: list[dict[str, Any]] = []
     earlier = [{"role": "user", "content": "airlift or pump?"}, {"role": "assistant", "content": "A pump."}]
     chosen = choose_effort("and why?", earlier, runner=_choice(json.dumps({"effort": said}), seen), route_class="local:x", workspace_id="w", session="s")
-    assert chosen == level and seen[0]["metadata"] == {"reasoning_effort": "none", "session": "s"}
+    assert chosen == level and seen[0]["metadata"] == {"reasoning_effort": "none", "session": "s", "cache_prompt": False}
     assert "airlift or pump?" in seen[0]["user_prompt"] and seen[0]["user_prompt"].endswith("and why?")
 
 

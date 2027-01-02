@@ -299,6 +299,7 @@ def test_the_check_corrects_and_the_next_question_knows(monkeypatch: pytest.Monk
     assert ran == ["bad\n", "good\n"] and "did not run" in seen[1]["user_prompt"]
     assert [(item.said, item.found) for item in done.findings] == [("5 W", "50 W")] and done.conclusion_holds is False
     assert "Efficiency is low." in seen[2]["user_prompt"] and seen[2]["metadata"]["session"] == checks.SESSION
+    assert all(call["metadata"]["cache_prompt"] is False for call in seen)
     assert "found 50 W" in checks.checked_block(thread)[0]["content"] and checks.checked_block(_thread()) == []
 
 

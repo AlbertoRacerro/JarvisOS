@@ -870,3 +870,29 @@ def test_recovery_drains_legacy_queue_beyond_current_capacity(monkeypatch: pytes
     assert all(research_jobs.get_job(ws, job_id).status == "completed" for job_id in job_ids)
     assert len(calls) == len(job_ids)
     assert research_jobs.get_job(ws, uncertain["job_id"]).status == "interrupted"
+
+
+def test_local_research_job_opts_out_of_prompt_cache() -> None:
+    ws = _workspace("Research Cache Opt Out")
+    seen: list[dict[str, object]] = []
+
+    def capture_runner(**kwargs: object) -> SimpleNamespace:
+        seen.append(dict(kwargs.get("metadata") or {}))  # type: ignore[arg-type]
+        return SimpleNamespace(status="succeeded", output_text="{}")
+
+    local_job = research_jobs.submit_job(
+        ws, "local cache opt out question", include_public_search=False, route_class="local:llamacpp", dispatch=False
+    )
+    research_jobs._execute_job(
+        ws, local_job.job_id, literature_searcher=lambda _ws, _q: [], ai_runner=capture_runner
+    )
+    non_local_job = research_jobs.submit_job(
+        ws, "non local research question", include_public_search=False, route_class="auto", dispatch=False
+    )
+    research_jobs._execute_job(
+        ws, non_local_job.job_id, literature_searcher=lambda _ws, _q: [], ai_runner=capture_runner
+    )
+    assert len(seen) == 2
+    assert seen[0]["cache_prompt"] is False
+    assert seen[0]["reasoning_effort"] == "none"
+    assert "cache_prompt" not in seen[1]
