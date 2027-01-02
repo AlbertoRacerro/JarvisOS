@@ -5,7 +5,8 @@ Copilot premium usage comes from the host gh CLI entitlement endpoint.
 Codex windows come from the CLI's status-only ``account/rateLimits/read`` method, without a model turn.
 Antigravity buckets come from the agy CLI's own ``/quota`` command run headless (``agy -p /quota --output-format
 json``), which starts no model turn and spends no quota. Automatic reads share a TTL cache; explicit refresh
-requests a new status reading. All sources are normalised here;
+requests a new status reading. A stale free-model source list is refreshed in a separate bounded process;
+the panel never starts a model turn. All sources are normalised here;
 an unreadable source is reported as not available, never estimated. Nothing in this module writes owner, mission, Relay or credential state, and no
 tool output, path or secret reaches the payload: only validated numbers, timestamps and short identifiers.
 """
@@ -20,6 +21,7 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -46,6 +48,8 @@ MIN_TTL_S, MAX_TTL_S = 60, 3600
 # An answered probe or a good job proves a free pool for a day (the same window as PROOF_VALID in scripts/worker_routing.py):
 # an hourly probe would spend the free allowances (Zen's is shared and about 200 requests a day, Gemini's 20).
 OK_PROOF_VALID_S = 24 * 3600
+FREE_LIST_TTL_S = 30 * 60  # same freshness window as worker_routing.LIST_TTL
+FREE_LIST_KINDS = frozenset({"openai_models", "openrouter_public", "opencode_zen", "gemini_free"})
 READ_TIMEOUT_S = 15
 
 FIVE_HOUR_IDS = {"five_hour", "5h", "session", "primary", "hourly"}
@@ -674,6 +678,19 @@ def _load_bridge_states(pools_path: Path | None) -> dict[str, str]:
     return result
 
 
+def _free_list_source_keys(raw: dict[str, Any]) -> list[str]:
+    """The cache keys used by the router for this pool's source."""
+    kind = raw.get("free_list")
+    base = raw.get("base_url")
+    if kind in ("openai_models", "gemini_free"):
+        if not isinstance(base, str) or not base:
+            return []
+        return list(dict.fromkeys((base, base.rstrip("/"))))
+    if kind in ("openrouter_public", "opencode_zen"):
+        return [str(kind)]
+    return []
+
+
 def _verify_free_pool_liveness_and_quality(
     raw: dict[str, Any],
     pools_doc: dict[str, Any],
@@ -697,7 +714,7 @@ def _verify_free_pool_liveness_and_quality(
     if exp is not None and exp <= now:
         return False
 
-    # 3. Source free-list check: model ID must be present in a fresh source list (read_at < 3600s)
+    # 3. Source free-list check: model ID must be present in a fresh source list (same TTL as the router)
     model_id = str(raw.get("model_id") or raw.get("model") or "")
     if not model_id:
         return False
@@ -707,17 +724,9 @@ def _verify_free_pool_liveness_and_quality(
     if not isinstance(sources, dict) or not sources:
         return False
 
-    candidate_keys: list[str] = []
-    fl = raw.get("free_list")
-    bu = raw.get("base_url")
-    if fl not in ("openai_models", "openrouter_public", "opencode_zen"):
+    candidate_keys = _free_list_source_keys(raw)
+    if not candidate_keys or raw.get("free_list") not in FREE_LIST_KINDS:
         return False
-    if fl == "openai_models":
-        if not bu:
-            return False
-        candidate_keys.extend([str(bu), str(bu).rstrip("/")])
-    else:
-        candidate_keys.append(str(fl))
 
     matching_source: dict[str, Any] | None = None
     for k in candidate_keys:
@@ -735,7 +744,7 @@ def _verify_free_pool_liveness_and_quality(
     src_read_at = _ts(matching_source.get("read_at"))
     if src_read_at is None:
         return False
-    if not (-60 <= (now - src_read_at).total_seconds() <= 3600):
+    if not (0 <= (now - src_read_at).total_seconds() < FREE_LIST_TTL_S):
         return False
 
     def _is_zero(val: Any) -> bool:
@@ -951,7 +960,77 @@ def normalize_free_model(
     return res
 
 
-def read_free_models(control_dir: Path | None = None, now: datetime | None = None) -> list[dict[str, Any]]:
+_FREE_REFRESH_LOCK = threading.Lock()
+_FREE_REFRESH_PENDING: set[Path] = set()
+_FREE_REFRESH_LAST_AT: dict[Path, float] = {}
+FREE_REFRESH_COOLDOWN_S = 60.0  # minimum interval between background refresh attempts per pools file
+
+
+def _free_lists_stale(pools: list[Any], lists_doc: dict[str, Any], now: datetime) -> bool:
+    sources = lists_doc.get("sources")
+    sources = sources if isinstance(sources, dict) else {}
+    for raw in pools:
+        if not isinstance(raw, dict):
+            continue
+        if not raw.get("name") or not (raw.get("model_id") or raw.get("model")):
+            continue
+        exp = _ts(raw.get("expires_at"))
+        if exp is not None and exp <= now:
+            continue
+        keys = _free_list_source_keys(raw)
+        if not keys:
+            continue
+        source = next((sources[k] for k in keys if isinstance(sources.get(k), dict)), None)
+        if source is None or not isinstance(source.get("ids"), list):
+            return True
+        read_at = _ts(source.get("read_at"))
+        if read_at is None or not (0 <= (now - read_at).total_seconds() < FREE_LIST_TTL_S):
+            return True
+    return False
+
+
+def _run_free_list_refresh(path: Path) -> None:
+    """Run the router's list-only refresh out of the request thread; never probe a model."""
+    resolved = path.resolve()
+    script = Path(__file__).resolve().parents[4] / "scripts" / "worker_routing.py"
+    env = os.environ.copy()
+    env["TEMP_POOLS_FILE"] = str(resolved)
+    try:
+        subprocess.run(
+            [sys.executable, str(script), "refresh-lists"],
+            cwd=tempfile.gettempdir(), env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            # cap: a dead source must not leave a background refresh running forever
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+    finally:
+        with _FREE_REFRESH_LOCK:
+            _FREE_REFRESH_PENDING.discard(resolved)
+
+
+def _schedule_free_list_refresh(path: Path) -> None:
+    resolved = path.resolve()
+    now_mono = time.monotonic()
+    with _FREE_REFRESH_LOCK:
+        if resolved in _FREE_REFRESH_PENDING:
+            return
+        last_at = _FREE_REFRESH_LAST_AT.get(resolved)
+        if last_at is not None and (now_mono - last_at) < FREE_REFRESH_COOLDOWN_S:
+            return
+        _FREE_REFRESH_LAST_AT[resolved] = now_mono
+        _FREE_REFRESH_PENDING.add(resolved)
+    try:
+        threading.Thread(target=_run_free_list_refresh, args=(resolved,), daemon=True,
+                         name="free-list-refresh").start()
+    except RuntimeError:
+        with _FREE_REFRESH_LOCK:
+            _FREE_REFRESH_PENDING.discard(resolved)
+
+
+def read_free_models(control_dir: Path | None = None, now: datetime | None = None, *,
+                     refresh: bool = False) -> list[dict[str, Any]]:
     moment = now or datetime.now(UTC)
     path = _resolve_temp_pools_path(control_dir)
     if path is None or not path.is_file():
@@ -971,6 +1050,8 @@ def read_free_models(control_dir: Path | None = None, now: datetime | None = Non
         return []
 
     lists_doc = _load_lists_doc(path)
+    if refresh and _free_lists_stale(pools, lists_doc, moment):
+        _schedule_free_list_refresh(path)
     bridge_states = _load_bridge_states(path)
     results: list[dict[str, Any]] = []
     for raw in pools:
@@ -1302,7 +1383,7 @@ def normalize(readings: dict[str, Any], now: datetime, *, read_at: datetime | No
 
     raw_free = readings.get("free_models")
     if raw_free is None:
-        free_models = read_free_models(now=now)
+        free_models = read_free_models(now=now, refresh=True)
     elif isinstance(raw_free, list):
         free_models = [m for item in raw_free if (m := normalize_free_model(item)) is not None]
     else:
