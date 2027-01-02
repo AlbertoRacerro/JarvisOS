@@ -61,6 +61,7 @@ from app.modules.ai.token_flow_evidence import AttemptEvidence
 from app.modules.ai.token_flow_runtime import (
     local_exception_evidence,
     local_response_evidence,
+    local_usage_overrides,
     no_execution_evidence,
     normalize_finish_reason,
     normalize_outcome_reason,
@@ -846,14 +847,17 @@ def _run_local_continuations(
             continuation,
         )
         ledger_response: AIResponse | None = response
-        input_tokens_override = None
-        output_tokens_override = None
+        usage = local_usage_overrides(evidence, response, request.prompt or "")
+        input_tokens_override = usage.input_tokens
+        output_tokens_override = usage.output_tokens
         if error_type in {"empty_response", "output_budget_exhausted"}:
             # Preserve usage and finish metadata while preventing an empty visible
             # body from becoming an output digest that cannot own a protected segment.
             ledger_response = None
-            input_tokens_override = response.usage.input_tokens
-            output_tokens_override = response.usage.output_tokens
+            if input_tokens_override is None:
+                input_tokens_override = response.usage.input_tokens
+            if output_tokens_override is None:
+                output_tokens_override = response.usage.output_tokens
         ledger_id = _write_ai_job(
             status=status,
             task_kind=task_kind,
@@ -1486,6 +1490,7 @@ def run_ai_task(
             effective_output_ceiling=attempt_max,
             fallback_index=attempt_index,
         )
+        usage = local_usage_overrides(evidence, response, request.prompt or "")
         meta = _chain_metadata(
             route_class=selected_route_class,
             attempt_index=attempt_index,
@@ -1510,6 +1515,8 @@ def run_ai_task(
             fallback_index=attempt_index,
             flow_id=flow_id,
             evidence=evidence,
+            input_tokens_override=usage.input_tokens,
+            output_tokens_override=usage.output_tokens,
         )
         last_outcome = _outcome_with_flow(
             AiTaskOutcome(

@@ -465,3 +465,58 @@ def test_hermes_supervisor_forwards_cache_read_tokens(
         db.execute("SELECT payload FROM events WHERE event_type='hermes.step_measurement'").fetchone()[0]
     )
     assert measured["cache_read_tokens"] == cache_read_tokens
+
+
+@pytest.mark.parametrize(
+    ("counts", "notes", "expected_input", "expected_output"),
+    [
+        ({"completion_tokens": 7}, False, None, 7),
+        ({"prompt_tokens": 12}, False, 12, 1),
+        ({"prompt_tokens": 0}, False, 0, 1),
+        ({"completion_tokens": 0}, False, None, 0),
+        ({"completion_tokens": 2}, True, None, 3),
+    ],
+)
+def test_run_ai_task_partial_local_usage(
+    counts: dict[str, int], notes: bool, expected_input: int | None, expected_output: int,
+) -> None:
+    initialize_database()
+    binding = ProviderBinding(
+        route_class="local:general", provider_id="local_llamacpp", model_id="local-model",
+        requires_network=False, max_output_tokens=128, execution_class="local_compute",
+        context_window_tokens=4096,
+    )
+    if notes:
+        chunks = iter([
+            'data: {"choices":[{"delta":{"reasoning_content":"note"}}]}\n\n',
+            'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+            f'data: {json.dumps({"usage": counts, "timings": {"cache_n": 3}})}\n\ndata: [DONE]\n\n',
+        ])
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, text=next(chunks)))
+    else:
+        payload = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": counts}
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+    adapter = LocalLlamaCppAdapter(client_factory=lambda: httpx.Client(transport=transport))
+    outcome = run_ai_task(
+        user_prompt="ping", task_kind="general", route_class="local:general",
+        adapters={"local_llamacpp": adapter}, bindings={"local:general": binding},
+        max_output_tokens=2, metadata={"session": "notes", "keeps_limit": "true"} if notes else {},
+    )
+    assert outcome.status == "success"
+    assert outcome.response is not None
+    usage = outcome.response.usage
+    assert usage.usage_source == AIUsageSource.mixed
+    assert usage.input_tokens == (expected_input or 0)
+    assert usage.output_tokens == (expected_output if "completion_tokens" in counts else 0)
+    with open_sqlite_connection(read_only=True) as conn:
+        row = conn.execute(
+            "SELECT input_tokens, output_tokens, cache_read_tokens, normalized_usage_source FROM ai_jobs WHERE id = ?",
+            (outcome.ledger_id,),
+        ).fetchone()
+    assert row["normalized_usage_source"] == "estimated"
+    assert row["cache_read_tokens"] is None
+    assert row["output_tokens"] == expected_output
+    if expected_input is None:
+        assert row["input_tokens"] > 0
+    else:
+        assert row["input_tokens"] == expected_input

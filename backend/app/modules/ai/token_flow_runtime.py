@@ -85,6 +85,8 @@ def local_response_evidence(
     usage_source = response.usage.usage_source.value
     if execution_class == "synthetic" and usage_source != AIUsageSource.estimated.value:
         raise ValueError("synthetic response usage must be estimated")
+    if execution_class == "local_compute" and usage_source == AIUsageSource.mixed.value:
+        usage_source = AIUsageSource.estimated.value
     if execution_class == "local_compute" and usage_source not in {
         AIUsageSource.actual.value,
         AIUsageSource.estimated.value,
@@ -200,3 +202,19 @@ def _local_execution_class(binding: ProviderBinding) -> str:
     if binding.execution_class not in {"synthetic", "local_compute"}:
         raise ValueError("local binding requires explicit synthetic or local_compute class")
     return binding.execution_class
+
+
+def local_usage_overrides(evidence: AttemptEvidence, response: AIResponse, prompt: str) -> AttemptUsageOverride:
+    if evidence.execution_class != "local_compute" or evidence.normalized_usage_source != "estimated":
+        return AttemptUsageOverride()
+    metadata = response.raw_provider_metadata or {}
+    usage = response.usage
+    if usage.usage_source != AIUsageSource.mixed and "prompt_count_supplied" not in metadata:
+        return AttemptUsageOverride()
+    input_tokens = usage.input_tokens
+    output_tokens = usage.output_tokens
+    if metadata.get("prompt_count_supplied", input_tokens > 0) is False:
+        input_tokens = max(input_tokens, estimate_tokens(prompt))
+    if metadata.get("completion_count_supplied", output_tokens > 0) is False:
+        output_tokens += estimate_tokens(response.text or "") if response.text else 0
+    return AttemptUsageOverride(input_tokens, output_tokens)

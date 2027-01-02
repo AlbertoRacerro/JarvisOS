@@ -409,6 +409,8 @@ class LocalLlamaCppAdapter:
             finish_reason=finish, safety_status="allowed",
             raw_provider_metadata={"reasoning_char_count": len(reasoning or think),
                                    "reasoning_tokens": reasoning_tokens,
+                                   "prompt_count_supplied": prompt_supplied,
+                                   "completion_count_supplied": completion_supplied,
                                    "timings": timings,
                                    "json_schema_fallback": schema_fallback},
             error=AIProviderError(code=AIProviderErrorCode.provider_response_invalid,
