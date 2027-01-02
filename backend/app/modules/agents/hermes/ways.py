@@ -115,7 +115,9 @@ CONVERSATION_RULES = (
     "their project. Think about the problem itself, then tell them what you found and what you would do.\n"
     "Use the tools whenever they help: nothing needs permission, and what you change can be undone. Say what you changed "
     "and what is worth a look.\n"
-    "There is a library of engineering formulas with their valid range (jarvis_formulas): look there before the web."
+    "There is a library of engineering formulas with their valid range (jarvis_formulas): look there before the web.\n"
+    "Reply in the user's language with natural technical terms; foreign words only for symbols, units, or names.\n"
+    "If key data are missing, align in plain prose without boilerplate and ask only what changes the choice."
 )
 CONVERSATION_FINAL = "Give your answer now with what you have."
 CONVERSATION_ANSWER_NOW = (  # the user pressed the button: the notes are written, so the answer is too
