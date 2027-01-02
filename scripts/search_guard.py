@@ -32,6 +32,7 @@ from app.modules.agents.hermes.ip_boundary import (  # noqa: E402
     sanitize_text,
 )
 from app.modules.ai.search_guard_summary import REASON_MESSAGES_IT  # noqa: E402
+from app.modules.consult.outgoing_query import is_asymmetric_band  # noqa: E402
 
 DEFAULT_GUARD_PORT = 8889
 DEFAULT_UPSTREAM_PORT = 8888
@@ -87,19 +88,19 @@ def matches_min_groups(
 
 _UNIT_PATTERN = r"[a-zA-Z°µ%][a-zA-Z°µ%0-9]*(?:/[a-zA-Z°µ%][a-zA-Z°µ%0-9]*)?"
 _RANGE_RE_A = re.compile(
-    rf"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:-|–|—|\bto\b)\s*(\d+(?:\.\d+)?)\s*({_UNIT_PATTERN})",
+    rf"(?:(?<![\w.])|(?<=[Øø]))(-?\d+(?:\.\d+)?)\s*(?:-|–|—|\bto\b)\s*(-?\d+(?:\.\d+)?)\s*({_UNIT_PATTERN})",
     re.IGNORECASE,
 )
 _RANGE_RE_B = re.compile(
-    rf"\b(?:between|from)\s+(\d+(?:\.\d+)?)\s*(?:and|to|-|–|—)\s*(\d+(?:\.\d+)?)\s*({_UNIT_PATTERN})",
+    rf"\b(?:between|from)\s+(-?\d+(?:\.\d+)?)\s*(?:and|to|-|–|—)\s*(-?\d+(?:\.\d+)?)\s*({_UNIT_PATTERN})",
     re.IGNORECASE,
 )
 _RANGE_RE_C = re.compile(
-    rf"(?<![\w.])(\d+(?:\.\d+)?)\s*({_UNIT_PATTERN})\s*(?:-|–|—|\bto\b)\s*(\d+(?:\.\d+)?)\s*({_UNIT_PATTERN})",
+    rf"(?:(?<![\w.])|(?<=[Øø]))(-?\d+(?:\.\d+)?)\s*({_UNIT_PATTERN})\s*(?:-|–|—|\bto\b)\s*(-?\d+(?:\.\d+)?)\s*({_UNIT_PATTERN})",
     re.IGNORECASE,
 )
 _DIM_RE = re.compile(
-    rf"(?<![\w.])(\d+(?:\.\d+)?)\s*({_UNIT_PATTERN})",
+    rf"(?:(?<![\w.])|(?<=[Øø]))(\d+(?:\.\d+)?)\s*({_UNIT_PATTERN})",
     re.IGNORECASE,
 )
 
@@ -110,30 +111,34 @@ def _normalize_unit(unit: str) -> str:
 
 
 def _mask_generic_ranges(text: str) -> str:
-    """Mask out numeric ranges spanning > 20% relative width so their endpoints aren't mistaken for exact dimensions."""
+    """Mask out generic ranges (> 20% relative width) and valid asymmetric widened bands."""
     masked = list(text)
 
-    def mask_span(start: int, end: int, v1_str: str, v2_str: str) -> None:
+    def mask_span(start: int, end: int, v1_str: str, v2_str: str, unit: str) -> None:
         try:
             v1 = float(v1_str)
             v2 = float(v2_str)
             low = min(v1, v2)
             high = max(v1, v2)
-            if low > 0 and (high - low) / low > 0.20:
+            if (
+                (low > 0 and (high - low) / low > 0.20)
+                or (high < 0 and (abs(low) - abs(high)) / abs(high) > 0.20)
+                or is_asymmetric_band(low, high, unit)
+            ):
                 for idx in range(start, end):
                     masked[idx] = " "
         except (ValueError, ZeroDivisionError):
             pass
 
     for m in _RANGE_RE_B.finditer(text):
-        mask_span(m.start(), m.end(), m.group(1), m.group(2))
+        mask_span(m.start(), m.end(), m.group(1), m.group(2), m.group(3))
 
     for m in _RANGE_RE_C.finditer(text):
         if _normalize_unit(m.group(2)) == _normalize_unit(m.group(4)):
-            mask_span(m.start(), m.end(), m.group(1), m.group(3))
+            mask_span(m.start(), m.end(), m.group(1), m.group(3), m.group(4))
 
     for m in _RANGE_RE_A.finditer(text):
-        mask_span(m.start(), m.end(), m.group(1), m.group(2))
+        mask_span(m.start(), m.end(), m.group(1), m.group(2), m.group(3))
 
     return "".join(masked)
 

@@ -6,8 +6,10 @@ which alone can tell whether a sentence gives the project away, does not answer.
 
 from __future__ import annotations
 
+import bisect
 import json
 import logging
+import math
 import re
 import sqlite3
 import threading
@@ -15,6 +17,7 @@ import time
 import urllib.parse
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 from app.core import packs, paths
@@ -49,8 +52,8 @@ _INSTRUCTIONS = (
     "and fouling in floating pipes\"): that only shows which kind of work this is, and it may be known.\n"
     "- What must not leave is the design itself: how the parts of this project are arranged, joined or driven, the solution it "
     "chose or invented told in enough detail to draw it. Widen it to the general problem or the general kind of device.\n"
-    "- Numbers of the design become a class or a wide range, as in a catalogue: 4.2 L/min becomes 1-10 L/min, 127 mm becomes "
-    "100-150 mm. The same for the conditions it works in. One standard commercial size may stay when the search is for that "
+    "- Numbers of the design become a class or a wide range, as in a catalogue: 4.2 L/min becomes 2.5-7.5 L/min, 127 mm becomes "
+    "100-250 mm. The same for the conditions it works in. One standard commercial size may stay when the search is for that "
     "very item. Cut a second dimension, a number of parts, a result obtained.\n"
     "- Cut every name of the project, of its people, of where it is tested, or that it gave to its own parts, and who asks or why (\"for our prototype\").\n"
     "- Look at the queries already sent: cut only a detail of the design that would complete its picture, never a field.\n"
@@ -88,7 +91,7 @@ _QUESTION_INSTRUCTIONS = (
     "every phenomenon, the materials, the kinds of parts, several together, what is hard and what is wanted. Leave all "
     "that as it is, and `changes` is empty: the experts need it.\n"
     "They must not know the design itself. Change only:\n"
-    "- its numbers: sizes, flows, pressures, working conditions, results become a wide range (4.2 L/min becomes 1-10 L/min); "
+    "- its numbers: sizes, flows, pressures, working conditions, results become a wide range (4.2 L/min becomes 2.5-7.5 L/min); "
     "how many pieces it has becomes \"several\" or nothing;\n"
     "- how its own parts are arranged, joined or driven, and the particular solution it invented, when told in detail: put "
     "the general kind of device or the function in its place (\"a robot with an inner ring, slanted wheels and bristles\" "
@@ -118,12 +121,24 @@ _QUANTITY = (
     r"(?:\s?[/·]\s?[a-zA-Zµ]{1,5}(?:\^?-?[1-3]|[²³])?)*(?!\w))"
 )
 _AND = r"\s*(?:,\s|;|\be\b|\bo\b|\band\b|\bor\b)\s*"
-_POINT = re.compile(rf"(?:(?<![\w.,^/])|(?<=[Øø])|(?<=DN))(-(?=\d))?((?:{_N}{_AND})*)(?:({_N})\s*(?:-|–|÷|\bto\b|\ba\b)\s*)?({_N})(\s*)({_QUANTITY})")
+_SCI_N = (r"(?:10(?:\^|\*\*)[+-]?\d+"
+          r"|\d+(?:[.,]\d+)*(?:(?:\s*(?:×|x|\*|·)\s*10(?:\^|\*\*)[+-]?\d+)|(?:[eE][+-]?\d+)))")
+_NUMBER = rf"(?:{_SCI_N}|{_N})"
+_POINT = re.compile(
+    rf"(?:(?<![\w.,^/])(?<![eE][+-])|(?<=[Øø])|(?<=DN))"
+    rf"((?:-?{_NUMBER}{_AND})*)(?:(-?{_NUMBER})\s*(?:-|–|÷|\bto\b|\ba\b)\s*)?"
+    rf"(-?{_NUMBER})(\s*)({_QUANTITY})"
+)
 _BARE_SIZE = re.compile(rf"([Øø]\s*|\bDN\s*)({_N})(?![-–\d]|\s*[-–])")
 _PH = re.compile(rf"\bpH\s*(?:di\s|of\s|=\s*)?({_N})(?:\s*[-–]\s*({_N}))?")
+_DIMENSIONLESS_N = (r"(?:10(?:\^|\*\*)[+-]?\d+|\d+(?:[.,]\d+)*"
+                    r"(?:(?:\s*(?:×|x|\*|·)\s*10(?:\^|\*\*)[+-]?\d+)|(?:[eE][+-]?\d+))?)")
+_DIMENSIONLESS = re.compile(
+    rf"(?<!\w)(?:(Re|Nu|Sh|Pr|Fr|Pe|Ma|Ca|St|Bi|Gr|Ra)(\s*(?:=|≈|~)\s*|\s+is\s+|\s+of\s+|\s+)|(We)(\s*(?:=|≈|~)\s*|\s+is\s+|\s+of\s+))"
+    rf"({_DIMENSIONLESS_N})(?:\s*(?:-|–|\bto\b)\s*({_DIMENSIONLESS_N}))?(?!\w|\.\d|\s*(?:%|°))")
 _COUNT = re.compile(r"(?<![\w.,/^×*+-])(\d{1,2})\s+(?=[^\W\d_]{3,})(?!(?:mil|bil|volte|times|anni|years|mesi|months|giorni|days|cicli|cycles)\w*)", re.I)
 _GRADE = re.compile(r"(?:\b[A-Z][A-Z\d]+|\b(?:nylon|type|tipo|grade|grado|class|classe|schedule|shore|versione?|step|fase))\s$", re.I | re.A)
-_TIMES = re.compile(rf"(?:{_N}\s*(?:x|×|\*)\s*)+(?={_N})")
+_TIMES = re.compile(rf"(?:{_N}\s*(?:x|×|\*)\s*)+(?!10(?:\^|\*\*))(?={_N})")
 _UNIT = re.compile(r"[^\d\s.,x×*/-]+[²³]?$")
 _STEEL = re.compile(r"\s*L\b(?!/)", re.I)
 _TOKEN = re.compile(r"[^\W_]+")
@@ -269,6 +284,8 @@ def loosen_numbers(query: str) -> str:
 
 
 def _value(number: str) -> float:
+    if number.startswith("-"):
+        return -_value(number[1:])
     if "/" in number:
         over, _, under = number.partition("/")
         return _value(over) / (float(under) or 1)
@@ -280,47 +297,328 @@ def _figure(value: float) -> str:
     return f"{float(f'{value:.1g}'):.10g}"
 
 
+_BAND_EDGES = (1.0, 2.5, 7.5, 15.0, 45.0, 100.0)
+_ZERO_BAND_EDGES = (1.5, 4.5, 15.0, 45.0, 150.0)
+_PERCENT_EDGES = (0.0, 2.0, 7.0, 20.0, 50.0, 100.0)
+_PH_EDGES = (0.0, 3.0, 5.5, 8.0, 10.5, 14.0)
+
+
+def _edge_figure(value: float) -> str:
+    """A fixed bucket edge written plainly in the normal range, or compact scientific notation at extremes."""
+    if value == 0:
+        return "0"
+    rounded = float(f"{value:.3g}")
+    if abs(rounded) < 1e-6 or abs(rounded) >= 1e9:
+        return f"{rounded:.3g}"
+    return format(Decimal(str(rounded)).normalize(), "f")
+
+
+def _join_band(low_text: str, high_text: str) -> str:
+    if low_text.startswith("-") or "e" in low_text.lower() or "e" in high_text.lower():
+        return f"{low_text} to {high_text}"
+    return f"{low_text}-{high_text}"
+
+
+def _fixed_band(value: float, *, upper: bool = False) -> tuple[float, float] | None:
+    """The preset band holding a positive value. The edges repeat every hundredfold (1, 2.5, 7.5, 15, 45, 100), so
+    neighbouring values in one band always give the same band, and every band spans at least a factor of two."""
+    if not math.isfinite(value) or value <= 0 or value < 1e-300 or value > 1e300:
+        return None
+    scale = 10.0 ** (math.floor(math.log10(value) * 0.5) * 2)
+    mantissa = value / scale
+    while mantissa >= 100:
+        mantissa /= 100
+        scale *= 100
+    while mantissa < 1:
+        mantissa *= 100
+        scale /= 100
+    for edge in _BAND_EDGES:
+        if math.isclose(mantissa, edge, rel_tol=1e-12, abs_tol=1e-15):
+            mantissa = edge
+            break
+    if upper:
+        if mantissa == 1.0:
+            mantissa = 100.0
+            scale /= 100.0
+        index = min(max(bisect.bisect_left(_BAND_EDGES, mantissa) - 1, 0), len(_BAND_EDGES) - 2)
+    else:
+        index = min(max(bisect.bisect_right(_BAND_EDGES, mantissa) - 1, 0), len(_BAND_EDGES) - 2)
+    return _BAND_EDGES[index] * scale, _BAND_EDGES[index + 1] * scale
+
+
+def _zero_band_edge(value: float) -> float | None:
+    """Upper magnitude edge on the offset 100x grid (1.5, 4.5, 15, 45, 150) so zero-endpoint ranges never leak round ends."""
+    if not math.isfinite(value) or value <= 0 or value < 1e-300 or value > 1e300:
+        return None
+    base = _ZERO_BAND_EDGES[0]
+    span = _ZERO_BAND_EDGES[-1] / base
+    scale = span ** math.floor(math.log(value / base, span))
+    mantissa = value / scale
+    while mantissa >= _ZERO_BAND_EDGES[-1]:
+        mantissa /= span
+        scale *= span
+    while mantissa < base:
+        mantissa *= span
+        scale /= span
+    for edge in _ZERO_BAND_EDGES:
+        if math.isclose(mantissa, edge, rel_tol=1e-12, abs_tol=1e-15):
+            mantissa = edge
+            break
+    if mantissa == base:
+        return _ZERO_BAND_EDGES[-1] * (scale / span)
+    index = min(max(bisect.bisect_left(_ZERO_BAND_EDGES, mantissa), 0), len(_ZERO_BAND_EDGES) - 1)
+    return _ZERO_BAND_EDGES[index] * scale
+
+
+def _on_repeating_edges(value: float, edges: tuple[float, ...]) -> bool:
+    """True when a positive finite value lies on a repeating 100x edge grid."""
+    if not math.isfinite(value) or value <= 0 or value < 1e-300 or value > 1e300:
+        return False
+    base = edges[0]
+    span = edges[-1] / base
+    scale = span ** math.floor(math.log(value / base, span))
+    mantissa = value / scale
+    while mantissa >= edges[-1] * (1.0 - 1e-9):
+        mantissa /= span
+        scale *= span
+    while mantissa < base * (1.0 - 1e-9):
+        mantissa *= span
+        scale /= span
+    return any(math.isclose(mantissa, edge, rel_tol=1e-9, abs_tol=1e-12) for edge in edges)
+
+
+def is_fixed_temp_band(low: float, high: float, unit: str) -> bool:
+    """True when [low, high] matches the fixed offset temperature bands (5 + 20k °C/K or 5 + 36k °F)."""
+    cleaned = "".join(unit.split())
+    if cleaned in {"°C", "°c", "K"}:
+        width = 20
+    elif cleaned in {"°F", "°f"}:
+        width = 36
+    else:
+        return False
+    if not (math.isfinite(low) and math.isfinite(high)) or high < low:
+        return False
+    if not (float(low).is_integer() and float(high).is_integer()):
+        return False
+    lo, hi = int(low), int(high)
+    return hi - lo >= width and (lo - 5) % width == 0 and (hi - 5) % width == 0
+
+
+def is_asymmetric_band(low: float, high: float, unit: str = "") -> bool:
+    """True when [low, high] is a valid widened band emitted by widen_numbers (temp, zero-endpoint, or zero-crossing)."""
+    if not (math.isfinite(low) and math.isfinite(high)):
+        return False
+    if low > high:
+        low, high = high, low
+    if unit and is_fixed_temp_band(low, high, unit):
+        return True
+    cleaned_unit = unit.strip()
+    if low == 0 and high > 0:
+        if cleaned_unit == "%":
+            return any(math.isclose(high, edge, rel_tol=1e-9, abs_tol=1e-12) for edge in _PERCENT_EDGES[1:])
+        return _on_repeating_edges(high, _ZERO_BAND_EDGES)
+    if low < 0 and high == 0:
+        return _on_repeating_edges(abs(low), _ZERO_BAND_EDGES)
+    if low < 0 < high:
+        return _on_repeating_edges(abs(low), _BAND_EDGES) and _on_repeating_edges(high, _BAND_EDGES)
+    return False
+
+
 def _around(low: float, high: float) -> str:
-    return f"{_figure(low / 2)}-{_figure(high * 2)}"
+    """A fixed asymmetric band holding the values, never a band built symmetrically around them."""
+    if low > high:
+        low, high = high, low
+    if not (math.isfinite(low) and math.isfinite(high)):
+        return "order-of-magnitude"
+    is_range = high > low
+    if high == 0 and low == 0:
+        return "0"
+    if high == 0 and low < 0:
+        neg_edge = _zero_band_edge(abs(low))
+        return "order-of-magnitude" if neg_edge is None else f"-{_edge_figure(neg_edge)} to 0"
+    if low == 0 and high > 0:
+        pos_edge = _zero_band_edge(high)
+        return "order-of-magnitude" if pos_edge is None else _join_band("0", _edge_figure(pos_edge))
+    if high < 0:
+        high_band = _fixed_band(abs(low), upper=is_range)
+        low_band = _fixed_band(abs(high), upper=False)
+        if high_band is None or low_band is None:
+            return "order-of-magnitude"
+        return f"-{_edge_figure(high_band[1])} to -{_edge_figure(low_band[0])}"
+    if low < 0:
+        neg_band = _fixed_band(abs(low), upper=True)
+        pos_band = _fixed_band(high, upper=True)
+        if neg_band is None or pos_band is None:
+            return "order-of-magnitude"
+        return f"-{_edge_figure(neg_band[1])} to {_edge_figure(pos_band[1])}"
+    low_band = _fixed_band(low, upper=False)
+    high_band = _fixed_band(high, upper=is_range)
+    if low_band is None or high_band is None:
+        return "order-of-magnitude"
+    return _join_band(_edge_figure(low_band[0]), _edge_figure(high_band[1]))
+
+
+def _temperature_band(low: float, high: float, unit: str) -> tuple[int, int]:
+    """Fixed temperature bands: twenty degrees, or their Fahrenheit width, offset so no band is centred on a common value."""
+    width = 36 if "F" in unit.upper() else 20
+    start = 5 + math.floor((low - 5) / width) * width
+    if high > low:
+        end = 5 + math.ceil((high - 5) / width) * width
+        if end <= start:
+            end = start + width
+    else:
+        end = start + width
+    return int(start), int(end)
+
+
+def _listed_band(value: float, edges: tuple[float, ...], *, upper: bool = False) -> tuple[float, float]:
+    """The preset band holding a value between fixed edges, clamped to the first and last bands."""
+    search = bisect.bisect_left(edges, value) if upper else bisect.bisect_right(edges, value)
+    index = min(max(search - 1, 0), len(edges) - 2)
+    return edges[index], edges[index + 1]
+
+
+def _parse_exponent(raw: str) -> int | None:
+    text = raw.strip()
+    negative = text.startswith("-")
+    digits = text.lstrip("+-").lstrip("0") or "0"
+    try:
+        return -int(digits) if negative else int(digits)
+    except ValueError:
+        return None
+
+
+def _dimensionless_value(token: str) -> float:
+    text = "".join(token.split())
+    power = re.fullmatch(r"(?:(\d+(?:[.,]\d+)*)(?:×|x|\*|·)?)?10(?:\^|\*\*)([+-]?\d+)", text)
+    if power:
+        coefficient = _value(power.group(1)) if power.group(1) else 1.0
+        if coefficient == 0:
+            return 0.0
+        if not math.isfinite(coefficient):
+            return math.nan
+        exp = _parse_exponent(power.group(2))
+        if exp is None:
+            return math.nan
+        effective_exp = exp + math.floor(math.log10(coefficient))
+        if effective_exp > 300 or effective_exp < -300:
+            return math.nan
+        return float(Decimal(str(coefficient)).scaleb(exp))
+    sci = re.fullmatch(r"(\d+(?:[.,]\d+)*)[eE]([+-]?\d+)", text)
+    if sci:
+        coefficient = _value(sci.group(1))
+        if coefficient == 0:
+            return 0.0
+        if not math.isfinite(coefficient):
+            return math.nan
+        exp = _parse_exponent(sci.group(2))
+        if exp is None:
+            return math.nan
+        effective_exp = exp + math.floor(math.log10(coefficient))
+        if effective_exp > 300 or effective_exp < -300:
+            return math.nan
+        return float(Decimal(str(coefficient)).scaleb(exp))
+    return _value(text)
+
+
+def _bucket_dimensionless(match: re.Match[str]) -> str:
+    """A dimensionless group keeps its symbol and takes the fixed band of its value; an already wide range stays."""
+    sym1, sep1, sym2, sep2, first, second = match.groups()
+    symbol = sym1 or sym2
+    separator = sep1 if sym1 else sep2
+    low = _dimensionless_value(first)
+    if not math.isfinite(low):
+        return f"{symbol} {separator.strip()} order-of-magnitude" if separator.strip() else f"{symbol} order-of-magnitude"
+    if second:
+        high = _dimensionless_value(second)
+        if not math.isfinite(high):
+            return f"{symbol} {separator.strip()} order-of-magnitude" if separator.strip() else f"{symbol} order-of-magnitude"
+        if low > 0 and high / low >= 2:
+            return match.group(0)
+        band = _around(min(low, high), max(low, high))
+    elif low > 0:
+        band = _around(low, low)
+    else:
+        return match.group(0)
+    words = separator.strip()
+    return f"{symbol} {words} {band}" if words else f"{symbol} {band}"
 
 
 def _plain(number: str) -> str:
-    return _figure(_value(number)) if re.search(r"[.,/]", number) else _round(number)
+    if re.search(r"[.,/]", number):
+        value = _value(number)
+        return f"{float(f'{value:.2g}'):.10g}"
+    return _round(number)
+
+
+def _format_quantity(ends: list[float], gap: str, unit: str) -> str:
+    low_val, high_val = min(ends), max(ends)
+    if unit.startswith("°") and unit != "°" or unit == "K":
+        start, end = _temperature_band(low_val, high_val, unit)
+        return f"{_join_band(str(start), str(end))}{gap}{unit}"
+    if unit == "%" and low_val >= 0 and high_val <= 100:
+        start = _listed_band(low_val, _PERCENT_EDGES)[0]
+        end = _listed_band(high_val, _PERCENT_EDGES, upper=len(ends) > 1)[1]
+        if end <= start:
+            end = _listed_band(high_val, _PERCENT_EDGES)[1]
+        return f"{_join_band(_edge_figure(start), _edge_figure(end))}{gap}{unit}"
+    return f"{_around(low_val, high_val)}{gap}{unit}"
+
+
+def _quantity_values(match: re.Match[str]) -> list[float]:
+    """Use the same signed endpoints for private matching and widening."""
+    listed, low, high, _, _ = match.groups()
+    tokens = re.findall(rf"-?{_NUMBER}", listed)
+    if low:
+        tokens.append(low)
+    tokens.append(high)
+    return [(-1 if token.startswith("-") else 1) * _dimensionless_value(token.removeprefix("-"))
+            for token in tokens]
 
 
 def widen_numbers(question: str) -> str:
-    """In a question a measure becomes the class it belongs to: 4.2 L/min is "2-8 L/min". A wide range stays."""
+    """In a question a measure becomes its fixed band: 4.2 L/min is "2.5-7.5 L/min". A wide range stays."""
 
     def widened(match: re.Match[str]) -> str:
-        minus, listed, low, high, gap, unit = match.groups()
+        listed, low, high, gap, unit = match.groups()
         before = ""
-        if low and re.fullmatch(r"(?:19|20)\d\d", low):  # "in 2026 a 3 m": a year, not the other end
-            before, low = match.group(0)[: match.start(4) - match.start()], None
-        values = [_value(number) for number in re.findall(_N, listed or "")]
-        top = _value(high)
-        if (unit == "L" and not gap and top >= 100) or (unit == "h" and top == 24):  # 316L; round the clock
+        ends = _quantity_values(match)
+        if not all(map(math.isfinite, ends)):
+            return f"order-of-magnitude{gap}{unit}"
+        if low and not listed and re.fullmatch(r"(?:19|20)\d\d", low):
+            before, low = match.string[match.start():match.start(3)], None
+            ends = ends[1:]
+        top = ends[-1]
+        if any(re.search(r"[eE^*×·x]", token) for token in (listed, low or "", high)):
+            return f"{before}{_format_quantity(ends, gap, unit)}"
+        if (unit == "L" and not gap and abs(top) >= 100) or (unit == "h" and top == 24):
             return match.group(0)
         if unit.startswith("°") and unit != "°" or unit == "K":
-            ends = [*values, *([_value(low)] if low else []), top]
-            if minus:  # "-5 a 30": the minus belongs to the first number only
-                ends[0] = -ends[0]
-            margin = 0 if len(ends) > 1 else 2.5
-            return (f"{before}{int((min(ends) - margin) // 5 * 5)}-{int(-(-(max(ends) + margin) // 5) * 5)}{gap}{unit}")
-        if low and not values and _value(low) and top / _value(low) >= 1.5:
-            return f"{_plain(low)}-{_plain(high)}{gap}{unit}"
-        ends = [*values, *([_value(low)] if low else []), top]
-        if unit == "%" and max(ends) <= 100:
-            return f"{_figure(min(ends) / 2)}-{_figure(min(100, max(ends) * 2))}{gap}{unit}"
-        return f"{before}{_around(min(ends), max(ends))}{gap}{unit}" if top else match.group(0)
+            return f"{before}{_format_quantity(ends, gap, unit)}"
+        if unit == "%" and min(ends) >= 0 and max(ends) <= 100:
+            return f"{before}{_format_quantity(ends, gap, unit)}"
+        if low and not listed and _value(low) > 0 and top / _value(low) >= 2:
+            plain_low, plain_high = _plain(low), _plain(high)
+            if _value(plain_low) > 0 and _value(plain_high) / _value(plain_low) >= 2:
+                return f"{plain_low}-{plain_high}{gap}{unit}"
+        if max(ends) > 0 or min(ends) < 0:
+            return f"{before}{_format_quantity(ends, gap, unit)}"
+        return match.group(0)
 
     def acid(match: re.Match[str]) -> str:
         ends = [_value(number) for number in match.groups() if number]
-        return f"pH {int(min(ends)) - 1}-{int(max(ends)) + 2}"
+        start = _listed_band(min(ends), _PH_EDGES)[0]
+        end = _listed_band(max(ends), _PH_EDGES, upper=len(ends) > 1)[1]
+        if end <= start:
+            end = _listed_band(max(ends), _PH_EDGES)[1]
+        return f"pH {_edge_figure(start)}-{_edge_figure(end)}"
 
     def counted(match: re.Match[str]) -> str:
         return match.group(0) if _GRADE.search(match.string[: match.start()][-14:]) else ""
 
-    text = _POINT.sub(widened, _TIMES.sub("", question))
+    text = _DIMENSIONLESS.sub(_bucket_dimensionless, question)
+    text = _TIMES.sub("", text)
+    text = _POINT.sub(widened, text)
     text = _BARE_SIZE.sub(lambda found: f"{found.group(1)}{_around(_value(found.group(2)), _value(found.group(2)))}", text)
     text = _COUNT.sub(counted, _PH.sub(acid, text))
     text = re.sub(r"\s+([,.;:?!])", r"\1", text)
@@ -328,8 +626,23 @@ def widen_numbers(question: str) -> str:
 
 
 def _measures(text: str) -> set[tuple[float, str]]:
-    return {(_value(number), match.group(6).lower()) for match in _POINT.finditer(text)
-            for number in re.findall(_N, match.group(0)[: match.start(6) - match.start()])}
+    found: set[tuple[float, str]] = set()
+    covered: list[tuple[int, int]] = []
+    for match in _DIMENSIONLESS.finditer(text):
+        covered.append(match.span())
+        sym1, _sep1, sym2, _sep2, first, second = match.groups()
+        symbol = (sym1 or sym2).lower()
+        for token in (first, second):
+            if token is not None:
+                val = _dimensionless_value(token)
+                if math.isfinite(val):
+                    found.add((val, symbol))
+    for match in _POINT.finditer(text):
+        if any(start <= match.start() < end or start < match.end() <= end for start, end in covered):
+            continue
+        unit_key = match.group(5).lower()
+        found.update((value, unit_key) for value in _quantity_values(match) if math.isfinite(value))
+    return found
 
 
 def has_quantity(text: str) -> bool:
