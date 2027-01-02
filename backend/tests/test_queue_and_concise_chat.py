@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from app.core.database import initialize_database, open_sqlite_connection
 from app.modules.agents.hermes.document_chat import document_request
 from app.modules.agents.hermes.document_counts import DocumentCounts, comparison_check

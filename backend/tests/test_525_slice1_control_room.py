@@ -1309,12 +1309,21 @@ def test_failed_launch_restores_directives_seen_at(tmp_path: Path, exc_factory: 
     sup, clock, control = _make_supervisor(tmp_path)
     env = _make_env(tmp_path, clock.now())
     authority = devctx.record_directive(env, "Authority directive.", source="relay", supersedes=None)
-    sup.host.read_relay_texts = lambda: [_write_relay_prompt(env, "auth", "Authority directive.")]
+    clock.current += timedelta(seconds=2)
+    env = _make_env(tmp_path, clock.now())
+    devctx.record_directive(env, "Directive before failed launch.", source="relay", supersedes=None)
+    relay_texts = [
+        _write_relay_prompt(env, "auth", "Authority directive."),
+        _write_relay_prompt(env, "prior", "Directive before failed launch."),
+    ]
+    sup.host.read_relay_texts = lambda: relay_texts
     sup.host.session_context = lambda key: rc.session_context_block(control, env, key)
     sup.mission = {"id": "m-20261231T120000Z-fail01", "authority": authority["id"],
                    "tasks": [{"text": "Continue work"}]}
     sup.state["mission"] = {"id": sup.mission["id"], "next": 0, "total": 1, "done": [], "asked": False, "told": []}
     assert sup.state.get("directives_seen_at") is None
+
+    real_start = sup.host.relay.start
 
     def fail_start(*args: Any, **kwargs: Any) -> Any:
         raise exc_factory()
@@ -1324,6 +1333,18 @@ def test_failed_launch_restores_directives_seen_at(tmp_path: Path, exc_factory: 
     sup._launch("claude", "Start {nonce}", previous=None)
     assert sup.state.get("directives_seen_at") is None
     assert sup.store.load().get("directives_seen_at") is None
+    assert sup._directives_since() is None
+
+    # A subsequent retry without session_context or mission must still deliver
+    # the directive recorded prior to the failed launch.
+    sup.host.relay.start = real_start
+    sup.host.session_context = None
+    sup.mission = None
+    sup.state["mission"] = None
+    clock.current += timedelta(seconds=5)
+    sup._launch("claude", "Start {nonce}", previous=None)
+    assert len(sup.host.relay.launches) == 1
+    assert "Directive before failed launch." in sup.host.relay.launches[0]["task"]
 
 
 def test_delivery_lock_creates_missing_control_dir(tmp_path: Path) -> None:

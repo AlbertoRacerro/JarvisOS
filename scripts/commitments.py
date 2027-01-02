@@ -680,7 +680,7 @@ def write_rules_copies(control: Path, repo: Path | None = None) -> None:
             print(f"warning: rules not copied to {target}: {type(exc).__name__}", file=sys.stderr)
 
 
-def refresh_rules_copies(control: Path) -> bool:
+def refresh_rules_copies(control: Path, repo: Path | None = None) -> bool:
     """Rewrite the copies when the register or the ledger is newer than one of them. The supervisor records directives from
     a sandbox that does not see the folders outside: the observer on the host calls this at each round."""
     targets = events_path(control).parent / "rules-copies.txt"
@@ -691,17 +691,19 @@ def refresh_rules_copies(control: Path) -> bool:
     copied = [p.stat().st_mtime if p.is_file() else 0.0 for p in names]
     if not copied or min(copied) > max(written):
         return False
-    write_rules_copies(control)
+    write_rules_copies(control, repo=repo)
     return True
 
 
 def _locked_mutate(
     control: Path,
     fn: Callable[[dict[str, Any]], list[dict[str, Any]]],
+    *,
+    repo: Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     changed = _append_locked(control, fn)
     if changed[0]:
-        write_rules_copies(control)
+        write_rules_copies(control, repo=repo)
     return changed
 
 
@@ -1996,7 +1998,7 @@ def mark_done(
             raise ValueError(f"requirement {req_id!r} changed during proof validation")
         return [_validated_done(control, {"schema": SCHEMA, "op": "done", "id": req_id, "proof": proof, "ts": ts})]
 
-    events, warnings = _locked_mutate(control, _op)
+    events, warnings = _locked_mutate(control, _op, repo=repo)
     return events[0], warnings
 
 
@@ -2377,7 +2379,7 @@ def partial_done(
             })
         return evs
 
-    written, warnings = _locked_mutate(control, _op)
+    written, warnings = _locked_mutate(control, _op, repo=repo)
     done_id = written[0]["id"]
     rem_id = written[2]["id"]
     return {
@@ -2618,7 +2620,7 @@ def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: dateti
                  "reason": f"guard missing: {item['guard']}", "reopened_by": "nightly_guard_check", "ts": ts}
                 for item in found]
 
-    _locked_mutate(control, _op)
+    _locked_mutate(control, _op, repo=repo)
     return found
 
 
@@ -3588,7 +3590,7 @@ def migrate_history(
         planned_report.update(report)
         return pending_events
 
-    written, warnings = _locked_mutate(control, _op)
+    written, warnings = _locked_mutate(control, _op, repo=repo)
     planned_report["dry_run"] = False
     planned_report["events_written"] = len(written)
     return planned_report, warnings
@@ -4085,7 +4087,7 @@ def verify_history(
                     to_append.append(contra)
             return to_append
 
-        written, lock_warnings = _locked_mutate(control, _op)
+        written, lock_warnings = _locked_mutate(control, _op, repo=repo)
         warnings.extend(lock_warnings)
         events_written = len(written)
         post_state, post_warnings = load_state(control)

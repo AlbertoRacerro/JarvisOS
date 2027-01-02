@@ -1911,7 +1911,7 @@ class Supervisor:
         retracted = devctx.retracted_directive_ids(entries)
         texts = self._read_relay_texts()
         superseded = devctx.superseded_directive_ids(
-            entries, texts, data_root=self._data_root(), control=self.host.ledger_control,
+            entries, texts, data_root=self._data_root(), control=control_dir,
         )
         if directive_id in retracted or directive_id in superseded:
             return False
@@ -1926,7 +1926,7 @@ class Supervisor:
             return False
         return human_input_after(
             [target], since, relay_texts=texts,
-            data_root=self._data_root(), delivered_ids=self._delivered_directive_ids(), control=self.host.ledger_control,
+            data_root=self._data_root(), delivered_ids=self._delivered_directive_ids(), control=control_dir,
         )
 
     def _directives_since(self) -> str | None:
@@ -1938,12 +1938,19 @@ class Supervisor:
             lines = self.store.journal_path.read_text(encoding="utf-8").splitlines()
         except OSError:
             return None
+        not_started: set[str] = set()
         for line in reversed(lines):
             try:
                 record = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if isinstance(record, dict) and record.get("event") == "launch":
+            if not isinstance(record, dict):
+                continue
+            event = record.get("event")
+            nonce = record.get("nonce")
+            if event == "settle" and isinstance(nonce, str) and record.get("outcome") == "not_started":
+                not_started.add(nonce)
+            elif event == "launch" and (not isinstance(nonce, str) or nonce not in not_started):
                 return record.get("started_at")
         return None
 
