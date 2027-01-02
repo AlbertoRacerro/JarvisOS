@@ -862,7 +862,8 @@ def test_lifted_caps_and_continuation(isolated_env: tuple[Path, Path], monkeypat
         "ws1", "err",
     )
     assert dres and dres["total"] == 5 and dres["has_more"] is True and dres["next_offset"] == 3
-    assert len(dres["items"][0]["text"]) == 600
+    assert "items" not in dres
+    assert len(dres["notes"][0]["text"]) == 600
 
     # broker_mcp tool schemas omit old hard caps and include directive_record.
     act_schema = broker_mcp._QUEUE_ACT_TOOL["inputSchema"]
