@@ -1042,14 +1042,14 @@ LIGHT_ROLE_LINE = (
 )
 
 
-def compact_system_message(messages: Any, system_prompt: str) -> Any:
-    """Replace the upstream Hermes system message on local routes, keeping a saved-plan tail."""
+def compact_system_message(messages: Any, system_prompt: str, *, keep_plan_tail: bool = True) -> Any:
+    """Replace the upstream Hermes system message on local routes, optionally keeping a saved-plan tail."""
     if not isinstance(messages, list) or not messages or not isinstance(messages[0], dict) \
             or messages[0].get("role") != "system":
         return messages
     content = messages[0].get("content")
     tail = ""
-    if isinstance(content, str) and _PLAN_HEADER in content:
+    if keep_plan_tail and isinstance(content, str) and _PLAN_HEADER in content:
         tail = "\n\n" + _PLAN_HEADER + content.split(_PLAN_HEADER, 1)[1]
     return [{**messages[0], "content": system_prompt + tail}, *messages[1:]]
 
@@ -2688,13 +2688,18 @@ class HermesSupervisor:
                             if isinstance(frame.get("messages"), list) and not self.turn_conversation:
                                 frame["messages"] = [*frame["messages"], {"role": "user", "content": hint_msg}]
 
-            if selected_route.startswith("local:") and answering:
-                frame["messages"] = compact_system_message(frame.get("messages", []), self.compact_system_prompt)
-            # Spec 524: on a local conversation the prefix the engine has read must not move.
-            # The plan goes on the end instead of into the system message, and the knowledge
-            # view enum is scoped by surface alone, never by this turn's prompt words.
+            # KV-cache stability: on a local conversation the prefix the engine has read must not move.
+            # Any worker_shim plan tail on messages[0] is stripped so messages[0] stays byte-identical,
+            # the plan goes on the end as a trailing user note, and the knowledge view enum stays at the
+            # full _ALLOWED_VIEWS_ORDER (never mutating on prompt keywords or dropping cross-surface views).
             kv_stable_local_conversation = bool(
                 self.turn_conversation and selected_route.startswith("local:"))
+            if selected_route.startswith("local:") and answering:
+                frame["messages"] = compact_system_message(
+                    frame.get("messages", []),
+                    self.compact_system_prompt,
+                    keep_plan_tail=not kv_stable_local_conversation,
+                )
             if answering and self.active_turn_plan and (
                     self.active_turn_plan.get("steps") or self.active_turn_plan.get("findings")):
                 window = bench_input_capacity(selected_route, frame.get("max_output_tokens"))[0] or 0
@@ -2703,14 +2708,16 @@ class HermesSupervisor:
                                                       preserve=self.bench_preserve_context,
                                                       append_as_trailing_note=kv_stable_local_conversation)
 
-            scope_frame_knowledge_views(
-                frame, question="" if kv_stable_local_conversation else self.active_turn_prompt)
-            from app.modules.agents.hermes.knowledge_read_tool import scope_knowledge_views
+            from app.modules.agents.hermes.knowledge_read_tool import _ALLOWED_VIEWS_ORDER, scope_knowledge_views
 
-            self.active_knowledge_views = scope_knowledge_views(
-                _surface_from_allowed_tools(frame.get("allowed_tools")),
-                "" if kv_stable_local_conversation else self.active_turn_prompt,
-            )
+            if kv_stable_local_conversation:
+                self.active_knowledge_views = list(_ALLOWED_VIEWS_ORDER)
+            else:
+                scope_frame_knowledge_views(frame, question=self.active_turn_prompt)
+                self.active_knowledge_views = scope_knowledge_views(
+                    _surface_from_allowed_tools(frame.get("allowed_tools")),
+                    self.active_turn_prompt,
+                )
             tools = _admitted_tools(frame)
             if private:
                 if is_pc_access_enabled():

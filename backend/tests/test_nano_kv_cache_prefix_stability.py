@@ -286,3 +286,94 @@ def test_local_conversation_relayed_system_identical_with_and_without_plan(monke
     assert "[Active turn plan]" in note["content"]
     assert "Check heat duty" in note["content"]
     assert "duty_kw: 150.5 kW (calc_step_1)" in note["content"]
+
+
+def test_local_conversation_strips_worker_shim_pre_injected_plan_from_system(monkeypatch: Any) -> None:
+    """Real Hermes runs inject the plan into messages[0] in worker_shim before relay_request."""
+    initialize_database()
+    messages = [
+        {"role": "system", "content": "Upstream Hermes.\n\n[Active turn plan]\nSteps:\n- [in_progress] s0: old"},
+        {"role": "user", "content": "Continue the calculation."},
+    ]
+
+    with_plan, _ = _relay(
+        monkeypatch, prompt="Continue the calculation.", turn_conversation=True, plan=PLAN, messages=messages)
+    without_plan, _ = _relay(
+        monkeypatch, prompt="Continue the calculation.", turn_conversation=True, plan=None, messages=[
+            {"role": "system", "content": "Upstream Hermes."},
+            {"role": "user", "content": "Continue the calculation."},
+        ])
+
+    assert with_plan["messages"][0] == without_plan["messages"][0]
+    assert "[Active turn plan]" not in with_plan["messages"][0]["content"]
+    plan_mentions = [m for m in with_plan["messages"] if "[Active turn plan]" in str(m.get("content", ""))]
+    assert len(plan_mentions) == 1
+    assert plan_mentions[0] == with_plan["messages"][-1]
+
+
+def test_local_conversation_surface_turn_keeps_full_stable_view_enum(monkeypatch: Any) -> None:
+    """A surface-scoped local conversation keeps all views so cross-surface queries still work."""
+    initialize_database()
+    monkeypatch.setattr(supervisor_module, "bench_input_capacity", lambda *_a, **_k: (None, None, None))
+    captured: list[dict[str, Any]] = []
+
+    def fake_runner(**kwargs: Any) -> Any:
+        captured.append(kwargs)
+        return SimpleNamespace(
+            status="success",
+            flow_id="flow-524-surf",
+            response=SimpleNamespace(
+                text='{"tool_calls":[{"name":"mcp__jarvis__jarvis_knowledge_read",'
+                     '"arguments":{"view":"version_pareto"}}]}',
+                finish_reason="stop",
+                usage=None,
+            ),
+        )
+
+    supervisor = HermesSupervisor(
+        sys.executable,
+        network_isolation=False,
+        route_for_task=lambda _: "local:llamacpp",
+        runner=fake_runner,
+    )
+    supervisor.session = AgentSessionRef(**_session_dict())
+    supervisor.active_turn_prompt = "Compare pareto versions"
+    supervisor.turn_conversation = True
+    monkeypatch.setattr(supervisor, "_send", lambda _payload: None)
+
+    names = _turn_tools("process", "Compare pareto versions")
+    frame = {
+        "id": "relay-524-surf",
+        "session_ref": _session_dict(),
+        "task_kind": "general",
+        "messages": [
+            {"role": "system", "content": "You are Hermes."},
+            {"role": "user", "content": "Compare pareto versions"},
+        ],
+        "tools": _broker_tools(names),
+        "allowed_tools": names,
+    }
+    supervisor._handle_relay(frame)
+    payload, _ = json.JSONDecoder().raw_decode(captured[0]["user_prompt"])
+    choices = _prompt_view_choices(payload)
+    assert choices == list(_ALLOWED_VIEWS_ORDER)
+    assert "version_pareto" in choices and "fmea_checklist" in choices
+    assert supervisor.active_knowledge_views == list(_ALLOWED_VIEWS_ORDER)
+
+
+def test_trailing_note_edge_cases_empty_single_and_assistant_quoting_header() -> None:
+    empty_res = inject_saved_plan([], PLAN, append_as_trailing_note=True)
+    assert empty_res == [{"role": "user", "content": format_turn_plan_summary(PLAN)}]
+
+    single = [{"role": "user", "content": "[Active turn plan]\nold"}]
+    single_res = inject_saved_plan(single, PLAN, append_as_trailing_note=True)
+    assert single_res[0] == single[0]
+    assert len(single_res) == 2
+
+    asst_quoting = [
+        {"role": "system", "content": "Steady."},
+        {"role": "assistant", "content": "I saw [Active turn plan] earlier."},
+    ]
+    asst_res = inject_saved_plan(asst_quoting, PLAN, append_as_trailing_note=True)
+    assert asst_res[:2] == asst_quoting
+    assert asst_res[-1] == {"role": "user", "content": format_turn_plan_summary(PLAN)}
