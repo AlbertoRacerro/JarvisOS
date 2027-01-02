@@ -649,3 +649,207 @@ def test_what_runs_outside_later_is_read_only_inside(monkeypatch: pytest.MonkeyP
         assert ["--ro-bind", str(tmp_path / name)] in pairs
     assert ["--bind", str(tmp_path / "src" / "JarvisOS" / ".git")] in pairs
     assert not any("worktrees" in argument for argument in arguments)
+
+
+def test_expanded_shell_diffs_summaries_and_undo_protect_synthetic_late_markers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from app.core.database import open_sqlite_connection
+    from app.modules.workspace_actions import undoable_run
+    from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
+
+    home = tmp_path / "home"
+    home.mkdir()
+    aside_dir = tmp_path / "aside"
+    aside_dir.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("JARVISOS_DATA_ROOT", str(tmp_path / "data"))
+    initialize_database()
+    ws = create_workspace(WorkspaceCreate(name="Secret Guard", slug="secret-guard"))
+
+    # Synthetic markers constructed at runtime (no real credentials).
+    late_api_marker = "SYNTH_LATE_API_" + "0123456789abcdef"
+    late_kv_marker = "SYNTH_LATE_KV_" + "fedcba9876543210"
+    late_key_body = "SYNTH_KEY_BODY_" + "abcdef0123456789"
+    late_gh_marker = "ghp_" + "s" * 28
+    begin_hdr = "-----BEGIN " + "RSA PRIVATE KEY-----"
+    end_hdr = "-----END " + "RSA PRIVATE KEY-----"
+    cmd_kv_marker = "SYNTH_CMD_TOKEN_" + "1122334455667788"
+
+    # 1. redact_shell_output protects S4, kv, and unclosed private keys in both preview and saved file.
+    payload = (
+        "head\n" + ("x" * 300) + "\n"
+        f"api_key={late_api_marker}\n"
+        f'my_secret = "{late_kv_marker} part2"\n'
+        f"tok={late_gh_marker}\n"
+        f"{begin_hdr}\n{late_key_body}\n"
+    )
+    preview, truncated = lsa.redact_shell_output(payload, 200)
+    assert truncated
+    for marker in (late_api_marker, late_kv_marker, "part2", late_gh_marker, late_key_body):
+        assert marker not in preview
+    whole = Path(preview.split("the whole output is in ")[1].split("]")[0])
+    try:
+        saved = whole.read_text(encoding="utf-8")
+        for marker in (late_api_marker, late_kv_marker, "part2", late_gh_marker, late_key_body):
+            assert marker not in saved
+    finally:
+        whole.unlink(missing_ok=True)
+
+    # 2. Expanded diffs past the old 20/40-file caps protect preexisting and late sensitive content.
+    steps: list[dict[str, Any]] = []
+    for idx in range(25):
+        target = home / f"doc_{idx:02d}.txt"
+        old_file = aside_dir / f"doc_{idx:02d}.txt"
+        if idx == 22:
+            old_text = "".join(f"line {n}\n" for n in range(130)) + f"api_key={late_api_marker}\n"
+            new_text = old_text + "after update\n"
+        elif idx == 23:
+            old_text = f"{begin_hdr}\n{late_key_body}\n" + "".join(f"kline {n}\n" for n in range(20)) + f"{end_hdr}\n"
+            new_text = old_text.replace("kline 15", "kline 15 changed")
+        elif idx == 24:
+            old_text = "alpha\n"
+            new_text = f'alpha\nservice_token = "{late_kv_marker} tail"\n'
+        else:
+            old_text = f"before {idx}\n"
+            new_text = f"after {idx}\n"
+        old_file.write_text(old_text, encoding="utf-8")
+        target.write_text(new_text, encoding="utf-8")
+        steps.append({"kind": "changed", "path": str(target), "aside": str(old_file), "looks": "x"})
+
+    # Also test a filename containing a synthetic marker.
+    secret_name = home / f"note_token={late_kv_marker}.txt"
+    secret_name.write_text("clean\n", encoding="utf-8")
+    steps.append({"kind": "created", "path": str(secret_name), "aside": str(aside_dir / "s"), "looks": "x"})
+
+    lines, diffs = undoable_run.tell_changes(steps)
+    assert len(lines) == 26 and len(diffs) == 26
+    all_lines = "\n".join(lines)
+    assert late_kv_marker not in all_lines
+    diff_by_name = dict(diffs)
+    assert diff_by_name["~/doc_22.txt"] == lsa.OMITTED_SECRET_DIFF
+    assert diff_by_name["~/doc_23.txt"] == lsa.OMITTED_SECRET_DIFF
+    assert late_kv_marker not in diff_by_name["~/doc_24.txt"] and "tail" not in diff_by_name["~/doc_24.txt"]
+    assert "[redacted]" in diff_by_name["~/doc_24.txt"]
+
+    # 3. submit_local_shell protects expanded diffs, command summary, stored request_json, and refused reason.
+    monkeypatch.setattr(
+        lsa,
+        "execute_shell_command",
+        lambda *_a, **_k: (
+            {
+                "exit_code": 0,
+                "timed_out": False,
+                "stdout": f"ok api_key={late_api_marker}",
+                "stderr": "",
+                "stdout_truncated": False,
+                "stderr_truncated": False,
+                "cwd": str(home),
+                "network_isolated": True,
+                "classification": "changes",
+                "not_undoable": [f"{home}/token={late_kv_marker}"],
+            },
+            steps,
+        ),
+    )
+    origin = ActionOrigin(kind="local", thread_id="t-sec", interaction_id="i-sec-1", model="local-agent")
+    req = ActionRequest.model_validate({
+        "surface": "local_shell",
+        "base_revision": "current",
+        "actions": [{"op": "shell_exec", "command": f"echo token={cmd_kv_marker}", "cwd": str(home)}],
+    })
+    outcome = lsa.submit_local_shell(ws.id, req, origin)
+    assert outcome.state == "applied"
+    assert cmd_kv_marker not in outcome.summary
+    with open_sqlite_connection(read_only=True) as conn:
+        row = conn.execute("SELECT request_json, outcome_json FROM workspace_actions WHERE id=?", (outcome.action_id,)).fetchone()
+    for blob in (row["request_json"], row["outcome_json"], outcome.model_dump_json()):
+        for marker in (late_api_marker, late_kv_marker, late_key_body, cmd_kv_marker):
+            assert marker not in blob
+
+    # 4. S4/ghp_ tokens in command are refused and redacted (including cwd when secret-like).
+    refused = lsa.submit_local_shell(
+        ws.id,
+        ActionRequest.model_validate({
+            "surface": "local_shell",
+            "base_revision": "current",
+            "actions": [{"op": "shell_exec", "command": f"echo {late_gh_marker}", "cwd": f"/tmp/{late_gh_marker}"}],
+        }),
+        ActionOrigin(kind="local", thread_id="t-sec", interaction_id="i-sec-2", model="local-agent"),
+    )
+    assert refused.state == "refused" and refused.reason_code == "secret_detected"
+    with open_sqlite_connection(read_only=True) as conn:
+        row2 = conn.execute("SELECT request_json, outcome_json FROM workspace_actions WHERE id=?", (refused.action_id,)).fetchone()
+    assert late_gh_marker not in row2["request_json"] and late_gh_marker not in row2["outcome_json"]
+
+    # 5. undo_local_shell protects late ChangedMeanwhile paths, full undo_failed errors, and legacy outcomes.
+    monkeypatch.setattr(lsa, "load_steps", lambda _s: steps)
+    monkeypatch.setattr(
+        lsa,
+        "take_back",
+        lambda _s: (_ for _ in ()).throw(
+            undoable_run.ChangedMeanwhile(f"a, b, c, {home}/late_token={late_kv_marker} api_key={late_api_marker}")
+        ),
+    )
+    with pytest.raises(wa_service.ActionError) as stale_exc:
+        wa_service.undo(ws.id, outcome.action_id)
+    assert late_kv_marker not in str(stale_exc.value) and late_api_marker not in str(stale_exc.value)
+
+    monkeypatch.setattr(
+        lsa,
+        "take_back",
+        lambda _s: (_ for _ in ()).throw(OSError("e" * 350 + f" api_key={late_api_marker}")),
+    )
+    with pytest.raises(wa_service.ActionError) as fail_exc:
+        wa_service.undo(ws.id, outcome.action_id)
+    assert late_api_marker not in str(fail_exc.value) and "[redacted]" in str(fail_exc.value)
+
+    # Legacy outcome row containing unredacted synthetic marker is sanitized during undo.
+    legacy = outcome.model_copy(update={
+        "summary": f"Comando eseguito (exit 0): echo token={cmd_kv_marker}",
+        "changes": [
+            outcome.changes[0].model_copy(update={"after": f"$ echo token={cmd_kv_marker}\nok"}),
+            outcome.changes[0].model_copy(update={"label": "~/legacy.txt", "after": f"+api_key={late_api_marker}"}),
+        ],
+    })
+    with open_sqlite_connection() as conn:
+        conn.execute("UPDATE workspace_actions SET outcome_json=? WHERE id=?", (legacy.model_dump_json(), outcome.action_id))
+        conn.commit()
+    monkeypatch.setattr(lsa, "take_back", lambda _s: None)
+    undone = wa_service.undo(ws.id, outcome.action_id)
+    assert undone.state == "undone"
+    assert cmd_kv_marker not in undone.summary and late_api_marker not in undone.model_dump_json()
+    assert undone.changes[1].after == lsa.OMITTED_SECRET_DIFF
+
+    # 6. Refused local_shell and local_file requests also redact KV secrets before persisting request_json.
+    refused_shell = lsa.submit_local_shell(
+        ws.id,
+        ActionRequest.model_validate({
+            "surface": "local_shell",
+            "base_revision": "current",
+            "rationale": f"run with token={cmd_kv_marker}",
+            "actions": [{"op": "shell_exec", "command": f"echo token={cmd_kv_marker}"}],
+        }),
+        ActionOrigin(kind="relay", thread_id="t-sec", interaction_id="i-sec-3", model="cloud-agent"),
+    )
+    assert refused_shell.state == "refused" and refused_shell.reason_code == "local_only"
+    with open_sqlite_connection(read_only=True) as conn:
+        row3 = conn.execute("SELECT request_json, outcome_json FROM workspace_actions WHERE id=?", (refused_shell.action_id,)).fetchone()
+    assert cmd_kv_marker not in row3["request_json"] and cmd_kv_marker not in row3["outcome_json"]
+
+    from app.modules.workspace_actions import local_file_actions as lfa
+
+    refused_file = lfa.submit_local_files(
+        ws.id,
+        ActionRequest.model_validate({
+            "surface": "local_files",
+            "base_revision": "current",
+            "rationale": f"write token={cmd_kv_marker}",
+            "actions": [{"op": "file_create", "path": str(home / "refused.txt"), "content": f"token={cmd_kv_marker}"}],
+        }),
+        ActionOrigin(kind="relay", thread_id="t-sec", interaction_id="i-sec-4", model="cloud-agent"),
+    )
+    assert refused_file.state == "refused" and refused_file.reason_code == "local_only"
+    with open_sqlite_connection(read_only=True) as conn:
+        row4 = conn.execute("SELECT request_json, outcome_json FROM workspace_actions WHERE id=?", (refused_file.action_id,)).fetchone()
+    assert cmd_kv_marker not in row4["request_json"] and cmd_kv_marker not in row4["outcome_json"]

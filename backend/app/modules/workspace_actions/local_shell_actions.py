@@ -19,7 +19,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Literal
 
-from app.modules.ai.sensitivity import deterministic_floor_trigger
+from app.modules.agents.hermes.ip_boundary import _KNOWN_SECRET_RE, _KV_SECRET_RE, _PRIVATE_KEY_RE
+from app.modules.ai.sensitivity import _SECRET_PATTERNS, deterministic_floor_trigger
 from app.modules.workspace_actions.internet_run import run_on_internet, way_out_folder, what_must_not_leave
 from app.modules.workspace_actions.models import (
     ActionOrigin,
@@ -43,7 +44,9 @@ from app.modules.workspace_actions.undoable_run import (
     without_places,
 )
 
+# cap: inline preview size; complete output is written verbatim to /tmp/jarvis-output/*.txt and its path is returned
 MAX_STDOUT_CHARS = 16_000
+# cap: inline preview size; complete output is written verbatim to /tmp/jarvis-output/*.txt and its path is returned
 MAX_STDERR_CHARS = 8_000
 DEFAULT_TIMEOUT_S = 600
 MAX_TIMEOUT_S = 3600
@@ -51,6 +54,7 @@ _LAST_SHELL_RESULTS: dict[str, dict[str, Any]] = {}
 
 
 def _remember_shell_result(action_id: str, payload: dict[str, Any]) -> None:
+    # cap: bounded in-memory handoff cache to prevent RAM leak if callers fail to pop shell results
     if len(_LAST_SHELL_RESULTS) >= 64:
         _LAST_SHELL_RESULTS.pop(next(iter(_LAST_SHELL_RESULTS)))
     _LAST_SHELL_RESULTS[action_id] = payload
@@ -106,6 +110,50 @@ _SECRET_OUTPUT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
 )
+_UNCLOSED_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----", re.I)
+OMITTED_SECRET_DIFF = "[omitted: secret-like content]"
+
+
+def _redact_kv_match(match: re.Match[str]) -> str:
+    quote, key, delim = match.group(1), match.group(2), match.group(3)
+    sep = "=" if delim == "=" else ": "
+    return f"{quote}{key}{quote}{sep}[redacted]"
+
+
+def has_secret_like(*texts: str | None) -> bool:
+    """Return True if any text triggers the S4 floor or matches known secret patterns."""
+    combined = "\n".join(text for text in texts if text)
+    if not combined:
+        return False
+    trigger = deterministic_floor_trigger(combined)
+    if trigger and trigger[0] == "S4":
+        return True
+    if _PRIVATE_KEY_RE.search(combined) or _KNOWN_SECRET_RE.search(combined) or _UNCLOSED_PRIVATE_KEY_RE.search(combined):
+        return True
+    return any(pat.search(combined) for pat in _SECRET_OUTPUT_PATTERNS)
+
+
+def redact_sensitive_text(text: str) -> str:
+    """Redact secret blocks, tokens, credentials, and key-value secrets inline."""
+    if not text:
+        return text
+    cleaned = _PRIVATE_KEY_RE.sub("[redacted]", text)
+    for pat in _SECRET_OUTPUT_PATTERNS:
+        cleaned = pat.sub("[redacted]", cleaned)
+    if match := _UNCLOSED_PRIVATE_KEY_RE.search(cleaned):
+        cleaned = cleaned[:match.start()] + "[redacted]"
+    cleaned = _KNOWN_SECRET_RE.sub("[redacted]", cleaned)
+    cleaned = _KV_SECRET_RE.sub(_redact_kv_match, cleaned)
+    for pat in _SECRET_PATTERNS:
+        cleaned = pat.sub("[redacted]", cleaned)
+    return cleaned
+
+
+def protect_diff(diff: str, *source_texts: str | None) -> str:
+    """Protect expanded diff text before persistence or presentation."""
+    if has_secret_like(*source_texts, diff):
+        return OMITTED_SECRET_DIFF
+    return redact_sensitive_text(diff)
 
 _BLOCKED_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)(?:^|[\s'\"/])(?:\.ssh|\.gnupg|\.aws|\.netrc|\.config/gh)(?:/|\b)"), "Accesso a credenziali di sistema bloccato."),
@@ -190,37 +238,36 @@ def clean_shell_env(base: dict[str, str] | None = None) -> dict[str, str]:
 
 def redact_shell_output(text: str, limit: int) -> tuple[str, bool]:
     """Without secrets. What is too long to show whole is kept whole in a file, and the text says which."""
-    cleaned = text
-    for pat in _SECRET_OUTPUT_PATTERNS:
-        cleaned = pat.sub("[redacted]", cleaned)
+    cleaned = redact_sensitive_text(text)
     truncated = len(cleaned) > limit
     if truncated:  # the end is where a command says how it went
         folder = Path("/tmp/jarvis-output")
         folder.mkdir(mode=0o700, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=folder, suffix=".txt", delete=False) as whole:
             whole.write(cleaned)
-        cleaned = (f"{cleaned[:limit // 2]}\n… [{len(cleaned) - limit} characters in between: the whole output is in "
-                   f"{whole.name}]\n{cleaned[-(limit - limit // 2):]}")
+        cleaned = (f"{cleaned[:limit // 2]}\n… [{len(cleaned) - limit} characters in between: the whole output is in "  # cap: head/tail preview; full output is in whole.name
+                   f"{whole.name}]\n{cleaned[-(limit - limit // 2):]}")  # cap: head/tail preview; full output is in whole.name
     return cleaned, truncated
 
 
 def local_shell_has_secret(request: ActionRequest) -> bool:
-    trigger = deterministic_floor_trigger(
-        "\n".join(
-            part
-            for part in (
-                _canonical([action.model_dump(mode="json") for action in request.actions]),
-                request.rationale,
-            )
-            if part
-        )
+    return has_secret_like(
+        _canonical([action.model_dump(mode="json") for action in request.actions]),
+        request.rationale,
     )
-    return bool(trigger and trigger[0] == "S4")
 
 
 def redact_local_shell_request(request: ActionRequest) -> ActionRequest:
     redacted = [
-        action.model_copy(update={"command": "[redacted]", "reason": None})
+        action.model_copy(
+            update={
+                "command": "[redacted]",
+                "cwd": "[redacted]" if action.cwd and has_secret_like(action.cwd) else (
+                    redact_sensitive_text(action.cwd) if action.cwd else None
+                ),
+                "reason": None,
+            }
+        )
         if isinstance(action, ShellExecAction)
         else action
         for action in request.actions
@@ -504,17 +551,19 @@ def execute_shell_command(command: str, *, cwd: Path, timeout_s: int = DEFAULT_T
         told.append(f"[Undo does not reach what it changed in {', '.join(outside)}]")
     stdout, out_trunc = redact_shell_output(run.stdout, MAX_STDOUT_CHARS)
     stderr, err_trunc = redact_shell_output(run.stderr, MAX_STDERR_CHARS)
+    safe_told = [redact_sensitive_text(part) for part in told]
+    safe_outside = [redact_sensitive_text(part) for part in outside]
     return {
         "exit_code": run.returncode,
         "timed_out": run.timed_out,
         "stdout": stdout,
-        "stderr": "\n".join(part for part in (stderr.strip(), *told) if part),
+        "stderr": "\n".join(part for part in (stderr.strip(), *safe_told) if part),
         "stdout_truncated": out_trunc,
         "stderr_truncated": err_trunc,
-        "cwd": cwd.as_posix(),
+        "cwd": redact_sensitive_text(cwd.as_posix()),
         "network_isolated": not internet,
         "classification": kind,
-        "not_undoable": outside,
+        "not_undoable": safe_outside,
     }, run.steps
 
 
@@ -537,20 +586,45 @@ def _run_directly(argv: list[str], *, cwd: Path, env: dict[str, str], timeout_s:
 
 
 def _shown(action: ShellExecAction, cwd: Path, result: dict[str, Any]) -> str:
-    parts = [f"$ {action.command}\n# {cwd.as_posix()}{'' if action.isolate_network else ' · internet'} · exit {result['exit_code']}"]
+    safe_cmd = redact_sensitive_text(action.command)
+    safe_cwd = redact_sensitive_text(cwd.as_posix())
+    parts = [f"$ {safe_cmd}\n# {safe_cwd}{'' if action.isolate_network else ' · internet'} · exit {result['exit_code']}"]
     if result["stdout"]:
-        parts.append(result["stdout"][:4000])
+        parts.append(redact_sensitive_text(str(result["stdout"])))
     if result["stderr"]:
-        parts.append(f"[stderr]\n{result['stderr'][:1500]}")
+        parts.append(f"[stderr]\n{redact_sensitive_text(str(result['stderr']))}")
     return "\n".join(parts)
+
+
+def _sanitize_stored_shell_request(request: ActionRequest) -> ActionRequest:
+    redacted_actions = []
+    changed = False
+    for action in request.actions:
+        if isinstance(action, ShellExecAction):
+            safe_command = redact_sensitive_text(action.command)
+            safe_cwd = redact_sensitive_text(action.cwd) if action.cwd is not None else None
+            safe_reason = redact_sensitive_text(action.reason) if action.reason is not None else None
+            if (safe_command, safe_cwd, safe_reason) != (action.command, action.cwd, action.reason):
+                changed = True
+                action = action.model_copy(update={"command": safe_command, "cwd": safe_cwd, "reason": safe_reason})
+        redacted_actions.append(action)
+    safe_rationale = redact_sensitive_text(request.rationale) if request.rationale is not None else None
+    if safe_rationale != request.rationale:
+        changed = True
+    if not changed:
+        return request
+    return request.model_copy(update={"rationale": safe_rationale, "actions": redacted_actions})
 
 
 def submit_local_shell(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
     from app.modules.workspace_actions.service import _outcome, _store
 
     def refused(summary: str, reason: str, code: str, shown: ActionRequest = request) -> ActionOutcome:
-        return _store(_outcome(workspace_id, shown, origin, "refused", "none", summary, reason=reason, reason_code=code),
-                      shown, origin)
+        safe_shown = _sanitize_stored_shell_request(shown)
+        safe_reason = redact_sensitive_text(reason)
+        safe_summary = redact_sensitive_text(summary)
+        return _store(_outcome(workspace_id, safe_shown, origin, "refused", "none", safe_summary, reason=safe_reason, reason_code=code),
+                      safe_shown, origin)
 
     if local_shell_has_secret(request):
         return refused("Comando shell rifiutato.", "The command contains a key or a password. The same command without it works.",
@@ -577,23 +651,28 @@ def submit_local_shell(workspace_id: str, request: ActionRequest, origin: Action
         return refused("Esecuzione shell non disponibile.", str(exc), "shell_isolation_unavailable")
 
     lines, differences = tell_changes(steps)
-    if lines:
-        result["files_changed"] = lines
+    safe_lines = [redact_sensitive_text(line) for line in lines]
+    safe_command = redact_sensitive_text(action.command)
+    safe_outside = [redact_sensitive_text(item) for item in result["not_undoable"]]
+    result["not_undoable"] = safe_outside
+    if safe_lines:
+        result["files_changed"] = safe_lines
     changes = [ChangeLine(label=result["cwd"], before=None, after=_shown(action, Path(result["cwd"]), result))]
-    if lines:
-        changes.append(ChangeLine(label="File toccati", before=None, after="\n".join(lines)))
-    if result["not_undoable"]:
-        changes.append(ChangeLine(label="Fuori dall'annulla", before=None, after="\n".join(result["not_undoable"])))
-    changes += [ChangeLine(label=name, before=None, after=text[:20_000]) for name, text in differences]
+    if safe_lines:
+        changes.append(ChangeLine(label="File toccati", before=None, after="\n".join(safe_lines)))
+    if safe_outside:
+        changes.append(ChangeLine(label="Fuori dall'annulla", before=None, after="\n".join(safe_outside)))
+    changes += [ChangeLine(label=redact_sensitive_text(name), before=None, after=protect_diff(text)) for name, text in differences]
+    stored_request = _sanitize_stored_shell_request(request)
     outcome = _outcome(
-        workspace_id, request, origin, "applied", "immediate",
-        f"Comando scaduto per timeout: {action.command[:100]}" if result["timed_out"]
-        else f"Comando eseguito (exit {result['exit_code']}): {action.command[:100]}",
+        workspace_id, stored_request, origin, "applied", "immediate",
+        f"Comando scaduto per timeout: {safe_command}" if result["timed_out"]
+        else f"Comando eseguito (exit {result['exit_code']}): {safe_command}",
         changes=changes,
     )
     outcome.result_revision = f"exit:{result['exit_code']}"
     outcome.undo_available = bool(steps)
-    stored = _store(outcome, request, origin, undo_snapshot={"command_steps": save_steps(steps)} if steps else None)
+    stored = _store(outcome, stored_request, origin, undo_snapshot={"command_steps": save_steps(steps)} if steps else None)
     _remember_shell_result(stored.action_id, result)
     if steps:
         forget_old()
@@ -607,9 +686,22 @@ def undo_local_shell(workspace_id: str, outcome: ActionOutcome, row: Any) -> Act
         steps = load_steps(str(json.loads(row["undo_snapshot_json"] or "{}").get("command_steps") or ""))
         take_back(steps)
     except ChangedMeanwhile as exc:
-        raise ActionError("stale", f"Modificati dopo questo comando: {exc}. Annulla prima le modifiche successive.", 409) from exc
+        raise ActionError("stale", f"Modificati dopo questo comando: {redact_sensitive_text(str(exc))}. Annulla prima le modifiche successive.", 409) from exc
     except (OSError, ValueError) as exc:
-        raise ActionError("undo_failed", f"Non si può più annullare: {str(exc)[:300]}", 409) from exc
+        raise ActionError("undo_failed", f"Non si può più annullare: {redact_sensitive_text(str(exc))}", 409) from exc
+    outcome.summary = redact_sensitive_text(outcome.summary)
+    if outcome.reason:
+        outcome.reason = redact_sensitive_text(outcome.reason)
+    protected_changes: list[ChangeLine] = []
+    for idx, line in enumerate(outcome.changes):
+        safe_label = redact_sensitive_text(line.label)
+        if idx == 0 or line.label in {"File toccati", "Fuori dall'annulla"}:
+            safe_after = redact_sensitive_text(line.after) if line.after is not None else None
+        else:
+            safe_after = protect_diff(line.after) if line.after is not None else None
+        safe_before = protect_diff(line.before) if line.before is not None else None
+        protected_changes.append(line.model_copy(update={"label": safe_label, "before": safe_before, "after": safe_after}))
+    outcome.changes = protected_changes
     outcome.state, outcome.undo_available, outcome.updated_at = "undone", False, _now()
     _save_outcome(outcome)
     return outcome

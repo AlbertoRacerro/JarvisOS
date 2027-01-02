@@ -143,8 +143,14 @@ def test_an_analysis_is_old_once_its_setup_changes(monkeypatch) -> None:
         assert [item.stale for item in subject._structure_numbers("w")] == [stale]
 
 
-def test_only_whole_lines_reach_the_chat() -> None:
-    from app.modules.workspace_actions.service import _whole_lines
+def test_full_requirements_brief_reaches_the_chat_without_line_truncation(client: TestClient, design, monkeypatch) -> None:
+    from app.modules.workspace_actions.models import SurfaceRef
+    from app.modules.workspace_actions.service import surface_brief
 
-    assert _whole_lines("one\ntwo\n", 6) == "one\n"
-    assert _whole_lines("one\n", 2) == "" and _whole_lines("one\n", -3) == ""
+    url, _ = design
+    workspace = url.split("/")[2]
+    long_block = "\n".join(f"- P-{index:02d} · Potenza <= 1000 W, margin 10%: MET" for index in range(120))
+    monkeypatch.setattr(subject, "describe", lambda *_: long_block)
+    text = surface_brief(workspace, SurfaceRef(route_id="design-versions")).text
+    assert long_block in text
+    assert text.endswith("without secrets or paths.")

@@ -226,8 +226,6 @@ def _format_part_dimensions(kind: str, params: dict) -> str:
 
 
 def _verify_and_build_draft_spec(workspace_id: str, action: RenderSketchAction | CreateDraftAction) -> tuple[dict, dict[str, dict], list[CadSketchPartSummary]]:
-    if len(action.parts) > 60:
-        raise ValueError("A CAD sketch or draft may contain at most 60 parts.")
     spec_cache: dict[str, dict] = {}
     sources_map: dict[str, dict] = {}
     part_summaries: list[CadSketchPartSummary] = []
@@ -395,7 +393,7 @@ def apply_bluecad_request(
         surface="bluecad",
         state="proposed" if tier == "confirm" else "applied",
         tier=tier,
-        summary="; ".join(summaries)[:400] or "BLUECAD action",
+        summary="; ".join(summaries) or "BLUECAD action",
         changes=lines,
         base_revision=request.base_revision,
         candidate_id=request.base_revision,
@@ -425,7 +423,7 @@ def create_draft_from_sketch(workspace_id: str, sketch_id: str) -> BluecadCandid
     metadata = load_sketch_metadata(workspace_id, sketch_id)
     spec = dict(metadata["spec"])
     if "draft" not in spec:
-        spec["draft"] = {"note": str(metadata.get("draft_note") or "Draft from sketch")[:400]}
+        spec["draft"] = {"note": str(metadata.get("draft_note") or "Draft from sketch")}
     canonical = canonicalize_geometry_spec(spec)
     origin = ActionOrigin(kind="local", thread_id="sketch-promote", interaction_id=sketch_id)
     child_id = _create_candidate(workspace_id, None, canonical, origin, f"sketch:{sketch_id}")

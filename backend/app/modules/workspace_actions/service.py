@@ -215,16 +215,13 @@ def _studio_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
         if _secret_like(contract_text, source):
             contract_text, snippet = "[omitted: secret-like content]", "[omitted: secret-like content]"
         else:
-            snippet = source[:2500]
-            if len(source) > 2500:
-                snippet += "\n[truncated; ask operator to edit large source in Studio]"
+            snippet = source
         # Only the proposal revision is shown: a model shown raw content hashes echoes them as base_revision.
         text += (f"Selected draft id={model['id']} category={model['category']} base_revision={revision} "
-                 f"(copy exactly into jarvis_studio_act).\nContract: {contract_text[:1800]}\n"
+                 f"(copy exactly into jarvis_studio_act).\nContract: {contract_text}\n"
                  f"Source: {snippet}\n")
         selected = [{"kind": "studio_model", "id": model["id"], "category": model["category"],
                      "name": model["name"]}]
-    text = text[:6000]
     payload: dict[str, Any] = {"surface": "studio", "route_id": ref.route_id, "workspace_id": workspace_id,
                "base_revision": revision, "draft_id": model["id"] if model else None,
                "candidate_id": None, "selected": selected, "summary": summary, "text": text,
@@ -240,13 +237,6 @@ def _requirements_text(connection: sqlite3.Connection, project_id: str) -> str:
     except Exception:  # the chat must open even when a stored result is damaged
         logging.getLogger(__name__).exception("Requirements not read for the chat")
         return "The project's requirements could not be read: say so if they matter for the answer.\n"
-
-
-def _whole_lines(text: str, room: int) -> str:
-    """As many whole lines as fit: half a requirement would say something else."""
-    if len(text) <= room:
-        return text
-    return text[:room].rsplit("\n", 1)[0] + "\n" if "\n" in text[:max(room, 0)] else ""
 
 
 def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
@@ -312,10 +302,7 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
         "Limits: 1-8 objectives; sense is minimize or maximize; weights >= 0 with at least one > 0; "
         "no duplicate KPI names; note <= 200 chars without secrets or paths."
     )
-    # The instructions always stay whole; the open component keeps at least what the requirements leave.
-    room = BRIEF_TEXT_LIMIT - len(text)
-    requirements = _whole_lines(requirements, min(2500, room))
-    text = ((_whole_lines(opened[1], room - len(requirements)) if opened else "") + requirements + text)[:BRIEF_TEXT_LIMIT]
+    text = (opened[1] if opened else "") + requirements + text
     actions = ["set_kpi_preferences"]
     limits = [
         "1-8 objectives; sense minimize or maximize; weights >= 0 with at least one > 0",
@@ -338,12 +325,11 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
 
 
 def _plant_requirements(workspace_id: str) -> str:
-    """The same lines on the plant page, shorter: its brief also carries the whole action vocabulary."""
+    """The project's requirement lines on the plant page."""
     with open_sqlite_connection(read_only=True) as connection:
         row = connection.execute("SELECT project_id FROM design_project_versions WHERE data_workspace_id = ? AND active = 1",
                                  (workspace_id,)).fetchone()
-        text = _requirements_text(connection, row["project_id"]) if row else ""
-    return _whole_lines(text, 900)
+        return _requirements_text(connection, row["project_id"]) if row else ""
 
 
 def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
@@ -480,7 +466,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
                 f"{item.get('object_tag')}:{item.get('quantity')}"
                 for item in limit_checks
                 if item.get("verdict") == "exceeded"
-            ][:3]
+            ]
             exceeded_detail = f" ({', '.join(exceeded_labels)})" if exceeded_labels else ""
             limit_summary = (
                 f"Quantity limits: {counts['exceeded']} exceeded{exceeded_detail}, "
@@ -538,7 +524,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
                     f"Results: {projection['results']['state']}\n{_plant_requirements(workspace_id)}"),
             objects=objects, document=document, selected_line=f"Selected: {selected_names or 'none'}\n",
             pbr_rows=pbr_rows, reaction_rows=reaction_rows, run_summary=run_summary,
-            selected_context=selected_context, limit_summary=compared + limit_summary, tail=tail)
+            selected_context=selected_context, checks_summary=compared + limit_summary, tail=tail)
         bounded_text = text
         actions = ["set_value", "set_unit_model", "set_unit_options", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "set_fluid", "add_unit", "add_feed", "add_product", "insert_unit_after", "connect", "disconnect", "mirror", "move", "rename", "delete", "group_units", "ungroup_units", "duplicate_group", "set_quantity_limits"]
         limits = [f"One typed reaction per reactor; {kinetics_explanation()}"]
@@ -597,7 +583,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
         summary += f" · selected: {part['part_id']} ({part['kind']})"
     if ignored:
         summary += "; unknown or foreign part selection ignored"
-    display_parts = [_bluecad_part_brief(item) for item in spec["parts"][:20]]
+    display_parts = [_bluecad_part_brief(item) for item in spec["parts"]]
     example_part = (selected[0] if selected else _bluecad_part_brief(spec["parts"][0]))["part_id"]
     text = (
         f"BLUECAD workspace {workspace_id}; candidate {candidate.id}; parts: "
@@ -611,7 +597,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
         "base candidate is never modified; "
         "each action creates a child candidate."
     )
-    bounded_text = text[:6000]
+    bounded_text = text
     actions = ["duplicate_part", "set_part_param", "move_part", "delete_part"]
     limits = [f"Supported GeometrySpec kinds: {', '.join(sorted(SUPPORTED_PART_KINDS))}",
               "base candidate is immutable; actions derive children"]
@@ -641,9 +627,6 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
         limits=limits,
         digest=_digest(payload),
     )
-
-
-BRIEF_TEXT_LIMIT = 6000  # SurfaceBrief.text max_length
 
 
 def _owner_rows(objects: list[dict], *, compact: bool) -> str:
@@ -683,6 +666,7 @@ def _verification_summary(workspace_id: str, card: dict) -> str:
 
 
 def _short_revision(revision: object) -> str:
+    # cap: short display label for revision identifier (same convention as head_sha[:8])
     return f"revision {str(revision).removeprefix('r-')[:8]}" if revision else "revision unknown"
 
 
@@ -725,7 +709,7 @@ def _pbr_brief_rows(workspace_id: str, pbr_units: list[dict], last_run: dict | N
     except Exception:  # noqa: BLE001
         cards = {}
     rows = []
-    for item in pbr_units[:6]:
+    for item in pbr_units:
         pin = item.get("model") or {}
         card = cards.get(pin.get("card_id"))
         if not pin:
@@ -748,7 +732,7 @@ def _pbr_brief_rows(workspace_id: str, pbr_units: list[dict], last_run: dict | N
                 errors = solve.get("errors")
                 ours = solve.get("failed_segment") == item["tag"] or item["tag"] in (solve.get("failed_units") or [])
                 if ours and isinstance(errors, dict) and errors.get("code"):
-                    meaning = _safe_surface_label(errors.get("message"), "", 240)
+                    meaning = _safe_surface_label(errors.get("message"), "")
                     row += (f" Last run {status}: the PBR failed with {_safe_surface_label(errors['code'], 'unknown')}"
                             f"{' (' + meaning + ')' if meaning else ''}.")
                 else:
@@ -792,7 +776,7 @@ def _shear_brief_rows(
         return []
     rows: list[str] = []
     steady_map = (run_result or {}).get("shear_exposure") or {}
-    for tag, res in sorted(steady_map.items())[:4]:
+    for tag, res in sorted(steady_map.items()):
         tau = res.get("shear_stress_pa")
         surv = res.get("surviving_fraction")
         rows.append(
@@ -806,7 +790,7 @@ def _shear_brief_rows(
     try:
         from app.modules.process_stack import dynamic_jobs
 
-        for job in dynamic_jobs.list_jobs(workspace_id, draft_id, limit=5):
+        for job in dynamic_jobs.list_jobs(workspace_id, draft_id):
             if job.get("status") != "succeeded":
                 continue
             dyn = dynamic_jobs.read_shear_exposure(workspace_id, draft_id, job["job_id"])
@@ -815,7 +799,7 @@ def _shear_brief_rows(
                 unit_bits = [
                     f"{t}:{u.get('status')}"
                     + (f"({u['shear_stress_pa']:.4g} Pa)" if isinstance(u.get("shear_stress_pa"), (int, float)) else "")
-                    for t, u in sorted((dyn.get("units") or {}).items())[:4]
+                    for t, u in sorted((dyn.get("units") or {}).items())
                 ]
                 rows.append(
                     f"Dynamic shear ({job['job_id'][:8]}): combined_culture_surviving_fraction={comb}, "
@@ -884,34 +868,19 @@ def _reaction_brief_rows(document: dict, last_run: dict | None) -> list[str]:
             state = "verified" if verification.get("verified") else "not verified"
             rows.append(f"{unit['tag']} reaction {reaction_id}: {law.get('form', 'power law')}, "
                         f"base {reaction.get('base_reactant', 'unknown')}; last run {state}.")
-    return rows[:12]
+    return rows
 
 
 def _fit_process_brief(*, header: str, objects: list[dict], document: dict, selected_line: str,
                        pbr_rows: list[str], reaction_rows: list[str], run_summary: str,
-                       selected_context: str, tail: str, limit_summary: str = "") -> str:
-    """Assemble the Process brief within the model-facing cap; the vocabulary tail is never truncated."""
-    def build(limit: int, compact: bool, rows: list[str], reactions: list[str], limits_line: str) -> str:
-        return (f"{header}Objects ({len(objects)}): {_compact_objects(objects, document, limit)}\n{selected_line}"
-                f"Unit owners: {_owner_rows(objects, compact=compact)}\n"
-                f"{chr(10).join(rows) + chr(10) if rows else ''}"
-                f"{chr(10).join(reactions) + chr(10) if reactions else ''}"
-                f"{limits_line}"
-                f"{run_summary}\n{selected_context}{tail}")
-
-    text = ""
-    for limit, compact, count, reaction_count, include_limits in (
-        (35, False, 6, 12, True),
-        (35, True, 6, 12, True),
-        (20, True, 6, 8, True),
-        (10, True, 4, 5, True),
-        (5, True, 2, 2, True),
-        (0, True, 1, 0, False),
-    ):
-        text = build(limit, compact, pbr_rows[:count], reaction_rows[:reaction_count], limit_summary if include_limits else "")
-        if len(text) <= BRIEF_TEXT_LIMIT:
-            return text
-    return text[:BRIEF_TEXT_LIMIT]
+                       selected_context: str, tail: str, checks_summary: str = "") -> str:
+    """Assemble the complete Process brief without dropping rows or objects."""
+    return (f"{header}Objects ({len(objects)}): {_compact_objects(objects, document)}\n{selected_line}"
+            f"Unit owners: {_owner_rows(objects, compact=False)}\n"
+            f"{chr(10).join(pbr_rows) + chr(10) if pbr_rows else ''}"
+            f"{chr(10).join(reaction_rows) + chr(10) if reaction_rows else ''}"
+            f"{checks_summary}"
+            f"{run_summary}\n{selected_context}{tail}")
 
 
 def _process_object_brief(item: dict) -> dict:
@@ -990,28 +959,26 @@ def _bluecad_part_brief(part: dict) -> dict:
     }
 
 
-def _safe_surface_label(value: object, fallback: str, limit: int = 80) -> str:
+def _safe_surface_label(value: object, fallback: str) -> str:
     """Keep owner labels readable without echoing paths or credential-like text."""
     if not isinstance(value, str):
         return fallback
     label = re.sub(r"(?:[A-Za-z]:\\|/)[^\s,;]+", "[path]", value)
     label = re.sub(r"(?i)\b(api[_ -]?key|token|password|secret)\s*[:=]\s*\S+", r"\1=[redacted]", label)
-    label = " ".join(label.split())[:limit].strip(" .,:;-")
+    label = " ".join(label.split()).strip(" .,:;-")
     return label or fallback
 
 
-def _compact_objects(objects: list[dict], document: dict, limit: int = 35) -> str:
+def _compact_objects(objects: list[dict], document: dict) -> str:
     by_id = document["objects"]
     rows = []
-    for item in objects[:limit]:
+    for item in objects:
         row = f"{item['tag']}:{item['type']}"
         if item["kind"] == "stream":
             source = by_id.get((item.get("source") or {}).get("unit"), {}).get("tag", "external")
             target = by_id.get((item.get("target") or {}).get("unit"), {}).get("tag", "external")
             row += f" ({source} → {target})"
         rows.append(row)
-    if len(objects) > limit:
-        rows.append(f"… {len(objects) - limit} more")
     return ", ".join(rows) or "none"
 
 
@@ -1190,7 +1157,7 @@ def _action_summary(request: ActionRequest, changes: list[ChangeLine]) -> str:
             summaries.append(f"Delete {action.target}")
         elif action.op == "set_kpi_preferences":
             summaries.append("Update KPI preferences")
-    return "; ".join(summaries)[:400] or "Workspace action"
+    return "; ".join(summaries) or "Workspace action"
 
 
 def _studio_proposal(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
@@ -1214,7 +1181,7 @@ def _studio_proposal(workspace_id: str, request: ActionRequest, origin: ActionOr
     except (studio.StudioError, ValidationError, ValueError) as exc:
         code = getattr(exc, "code", "studio_proposal_invalid")
         return _outcome(workspace_id, request, origin, "stale" if code.endswith("stale") else "refused",
-                        "none", "Studio proposal could not be prepared.", reason=str(exc)[:300],
+                        "none", "Studio proposal could not be prepared.", reason=str(exc),
                         reason_code=code)
     if before is None:
         old_source = (unit_scaffold(contract) if action.category == "process_unit" else
@@ -1555,7 +1522,7 @@ def _apply_versions(workspace_id: str, outcome: ActionOutcome, request: ActionRe
             fallback_reason = ("stale", "stale", str(exc))
         except (kpi_preferences.InvalidKpiPreferencesError, kpi_preferences.DesignProjectNotFoundError) as exc:
             connection.rollback()
-            fallback_reason = ("refused", getattr(exc, "code", "apply_failed"), str(exc)[:500])
+            fallback_reason = ("refused", getattr(exc, "code", "apply_failed"), str(exc))
         except Exception:
             connection.rollback()
             raise
@@ -1774,7 +1741,7 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
         if kept.state != "proposed":
             return kept
         code = exc.code if isinstance(exc, ActionError) else "invalid_change"
-        kept.state, kept.reason_code, kept.reason, kept.updated_at = "refused", code, str(exc)[:500], _now()
+        kept.state, kept.reason_code, kept.reason, kept.updated_at = "refused", code, str(exc), _now()
         _save_outcome(kept)
         return kept
 
@@ -2082,11 +2049,11 @@ def _study_template_proposal(workspace_id: str, request: ActionRequest, origin: 
         return _outcome(workspace_id, request, origin, "refused", "none", "Action was refused.",
                         reason=str(exc), reason_code="invalid_action", draft_id=draft_id)
     tag = _target(document, action.unit, "unit")["tag"]
-    previous = provenance["previous_template_digest"]
+    previous_digest = provenance["previous_template_digest"]
     turbulence = contract.turbulence_model or "no turbulence model"
     changes = [
         ChangeLine(label=f"{tag} CFD study template ({action.regime})",
-                   before=previous[:19] if previous else "none",
+                   before=previous_digest[:19] if previous_digest else "none",
                    after=(f"{provenance['template_digest'][:19]}: Re {contract.reynolds:.0f}, "
                           f"{contract.mean_velocity_m_s:.3g} m/s, mesh level {contract.mesh_level}, {turbulence}")),
         # Proposal-time fingerprint; Apply re-resolves and refuses as stale if either part moved.
@@ -2166,7 +2133,7 @@ def _apply_study_template(workspace_id: str, outcome: ActionOutcome, request: Ac
                             fallback_reason = (
                                 "stale" if exc.status_code == 409 else "refused",
                                 "stale" if exc.status_code == 409 else "apply_failed",
-                                str(exc.detail)[:500],
+                                str(exc.detail),
                             )
                         else:
                             recorded_revision = provenance["component_revision"] + 1
@@ -2635,7 +2602,7 @@ def _step_ops(document: dict, request: ActionRequest, workspace_id: str | None =
                 fields = sorted({".".join(str(part) for part in item["loc"]).replace("_", " ")
                                  or str(item["msg"]).removeprefix("Value error, ") for item in error.errors()})
                 raise ValueError(f"The reaction for {target['tag']} is incomplete or invalid: "
-                                 f"check {', '.join(fields[:6])}.") from None
+                                 f"check {', '.join(fields)}.") from None
             current = (document.get("reactions") or {}).get(action.reaction_id)
             ops.append(SetReactorReaction(op="set_reactor_reaction", unit=target["id"],
                                           reaction_id=action.reaction_id, reaction=reaction))
@@ -3044,9 +3011,9 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
                 )
             ]
         except env_profiles.EnvironmentProfileError as exc:
-            outcome.state, outcome.reason_code, outcome.reason = "refused", "invalid_action", str(exc)[:500]
+            outcome.state, outcome.reason_code, outcome.reason = "refused", "invalid_action", str(exc)
         except Exception as exc:
-            outcome.state, outcome.reason_code, outcome.reason = "refused", "apply_failed", str(exc)[:500]
+            outcome.state, outcome.reason_code, outcome.reason = "refused", "apply_failed", str(exc)
         _save_outcome(outcome)
         return outcome
     if outcome.surface == "bluecad":
@@ -3137,7 +3104,7 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
         except draft.DraftError as exc:
             outcome.state, outcome.reason_code, outcome.reason = "stale", exc.code, str(exc)
         except Exception as exc:
-            outcome.state, outcome.reason_code, outcome.reason = "refused", "apply_failed", str(exc)[:500]
+            outcome.state, outcome.reason_code, outcome.reason = "refused", "apply_failed", str(exc)
     _save_outcome(outcome)
     return outcome
 
@@ -3221,7 +3188,7 @@ def _undo_versions(workspace_id: str, outcome: ActionOutcome) -> ActionOutcome:
             raise
         except Exception as exc:
             connection.rollback()
-            raise ActionError("undo_failed", str(exc)[:500], 409) from exc
+            raise ActionError("undo_failed", str(exc), 409) from exc
 
 
 def _undo_study_template(workspace_id: str, outcome: ActionOutcome, row: sqlite3.Row) -> ActionOutcome:
@@ -3279,7 +3246,7 @@ def _undo_study_template(workspace_id: str, outcome: ActionOutcome, row: sqlite3
             raise
         except Exception as exc:
             connection.rollback()
-            raise ActionError("undo_failed", str(exc)[:500], 409) from exc
+            raise ActionError("undo_failed", str(exc), 409) from exc
 
 
 def _undo_studio(workspace_id: str, outcome: ActionOutcome, row: sqlite3.Row) -> ActionOutcome:
@@ -3345,7 +3312,7 @@ def _undo_studio(workspace_id: str, outcome: ActionOutcome, row: sqlite3.Row) ->
             raise
         except Exception as exc:
             connection.rollback()
-            raise ActionError("undo_failed", str(exc)[:500], 409) from exc
+            raise ActionError("undo_failed", str(exc), 409) from exc
 
 
 def undo(workspace_id: str, action_id: str) -> ActionOutcome:
@@ -3399,7 +3366,7 @@ def undo(workspace_id: str, action_id: str) -> ActionOutcome:
             env_profiles.delete_profile(workspace_id, outcome.result_revision or "")
         except Exception as exc:
             _save_outcome(outcome)
-            raise ActionError("undo_failed", str(exc)[:500], 409) from exc
+            raise ActionError("undo_failed", str(exc), 409) from exc
     elif outcome.surface == "bluecad":
         from app.modules.bluecad.ledger import archive_candidate
 
@@ -3410,7 +3377,7 @@ def undo(workspace_id: str, action_id: str) -> ActionOutcome:
             raise ActionError("undo_conflict", str(exc), 409) from exc
         except Exception as exc:
             _save_outcome(outcome)
-            raise ActionError("undo_failed", str(exc)[:500], 409) from exc
+            raise ActionError("undo_failed", str(exc), 409) from exc
     else:
         if not outcome.result_revision or not outcome.draft_id:
             _save_outcome(outcome)
@@ -3427,7 +3394,7 @@ def undo(workspace_id: str, action_id: str) -> ActionOutcome:
             raise
         except Exception as exc:
             _save_outcome(outcome)
-            raise ActionError("undo_failed", str(exc)[:500], 409) from exc
+            raise ActionError("undo_failed", str(exc), 409) from exc
     outcome.state, outcome.undo_available = "undone", False
     outcome.updated_at = _now()
     _save_outcome(outcome)
@@ -3457,7 +3424,7 @@ def _finalize_stale_undo(outcome: ActionOutcome, reason: str) -> None:
     outcome.state = "applied"
     outcome.undo_available = False
     outcome.reason_code = "stale"
-    outcome.reason = reason[:500]
+    outcome.reason = reason
     _save_outcome(outcome)
 
 

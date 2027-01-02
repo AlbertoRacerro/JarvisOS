@@ -81,7 +81,7 @@ def what_must_not_leave(command: str, workspace_id: str | None, what: str = "com
     if told is None:
         return f"The check of what leaves this computer did not answer, so the {what} did not {done}. It can be tried again."
     if told:
-        return f"The {what} tells something of the project ({told[:200]}), so it did not {done}. With general words or values it works."
+        return f"The {what} tells something of the project ({told}), so it did not {done}. With general words or values it works."
     return None
 
 
@@ -153,7 +153,7 @@ def _says_something(command: str) -> bool:
 
 
 def _only_fetches(words: list[str]) -> bool:
-    if words[:3] in (["python3", "-m", "pip"], ["python", "-m", "pip"]):
+    if len(words) >= 3 and words[0] in ("python3", "python") and words[1] == "-m" and words[2] == "pip":
         words = words[2:]
     name = " ".join(words[:2]) if words[0] == "git" else words[0].replace("pip3", "pip")
     known = next((entry for entry in _FETCH if entry[0] == name), None)
@@ -239,6 +239,7 @@ def _serve(client: socket.socket, connect: Callable[[str, int], socket.socket]) 
         head = b""
         while b"\r\n\r\n" not in head:
             data = client.recv(65_536)
+            # cap: prevents unbounded memory growth waiting for the HTTP header terminator (256 KiB exceeds standard HTTP headers)
             if not data or len(head) > 262_144:
                 return
             head += data

@@ -221,9 +221,10 @@ def test_brief_names_owners_card_verification_and_last_run() -> None:
     assert "no PBR result recorded (reason segment_failed)." in surface_brief(workspace_id, ref).text
 
 
-def test_brief_stays_within_the_6000_character_cap_with_35_objects_and_keeps_its_vocabulary() -> None:
+def test_brief_keeps_all_objects_and_vocabulary_with_35_plus_objects() -> None:
     workspace_id = new_workspace()
-    card = make_card(workspace_id, "A deliberately long model card name " * 2)
+    card_name = "A deliberately long model card name " * 2
+    card = make_card(workspace_id, card_name)
     ops: list[Any] = [*pbr_ops(model=False)]
     units = [(f"HX{index:02d}_" + "x" * 24, "DistillationColumn" if index % 2 else "HeatExchanger") for index in range(18)]
     for index, (tag, unit_type) in enumerate(units):
@@ -236,15 +237,21 @@ def test_brief_stays_within_the_6000_character_cap_with_35_objects_and_keeps_its
     state = draft.projection(workspace_id, state["draft_id"])
     brief = surface_brief(workspace_id, SurfaceRef(route_id="design-process", draft_id=state["draft_id"],
                                                    process_selection=[{"kind": "unit", "tag": "PBR"}]))
-    assert len(brief.text) <= 6000
+    assert len(brief.text) > 6000
     assert brief.text.endswith("run=true in jarvis_process_act solves the flowsheet.")
-    assert "Objects (" in brief.text and "set_unit_model" in brief.text and "(Photobioreactor)" in brief.text
+    assert f"Objects ({len(state['objects'])}):" in brief.text
+    for tag, _unit_type in units:
+        assert tag in brief.text
+    for index in range(18):
+        assert f"Stream_{index:02d}_" + "y" * 20 in brief.text
+    assert card_name.strip() in brief.text
+    assert "set_unit_model" in brief.text and "(Photobioreactor)" in brief.text
     assert "Selected unit owner: jarvis_bio; culture rule: pbr." in brief.text
     assert "set_unit_model" in brief.actions
     assert build_paths() is not None
 
 
-def test_brief_shrinks_its_lists_but_never_its_tail_when_the_cap_would_be_exceeded() -> None:
+def test_brief_keeps_all_rows_and_tail_without_truncation() -> None:
     from app.modules.workspace_actions import service
 
     workspace_id = new_workspace()
@@ -255,5 +262,16 @@ def test_brief_shrinks_its_lists_but_never_its_tail_when_the_cap_would_be_exceed
     huge_rows = ["R" * 900 for _ in range(6)]
     text = service._fit_process_brief(header="H\n", objects=objects, document=document, selected_line="S\n",
                                       pbr_rows=huge_rows, reaction_rows=[], run_summary="run", selected_context="", tail=tail)
-    assert len(text) <= 6000 and text.endswith(tail)
-    assert text.count("R" * 900) < 6
+    expected = (
+        "H\n"
+        f"Objects ({len(objects)}): {service._compact_objects(objects, document)}\n"
+        "S\n"
+        "Unit owners: PBR=jarvis_bio\n"
+        + "".join(f"{row}\n" for row in huge_rows)
+        + "run\n"
+        + tail
+    )
+    assert len(text) > 6000
+    assert text == expected
+    assert text.count("R" * 900) == 6
+    assert text.endswith(tail)

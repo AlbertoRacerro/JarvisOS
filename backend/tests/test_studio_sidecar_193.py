@@ -119,8 +119,8 @@ def test_invalid_contract_source_and_duplicate_local_turn(client):
     invalid_unit = submit(action(**{"contract": {"inputs": [{**INPUT, "unit": "not_a_unit_xyz"}],
                                                   "outputs": [OUTPUT]}}), interaction="unit")
     assert invalid_unit.state == "refused"
-    with pytest.raises(ValidationError):
-        ActionRequest(surface="studio", base_revision="new", actions=[action(source="x" * 65537)])
+    oversized = submit(action(source="x" * 65537), interaction="oversized-source")
+    assert oversized.state == "refused" and oversized.reason_code == "studio_source_invalid"
     first = submit(action(), interaction="same-turn")
     duplicate = submit(action(), interaction="same-turn")
     assert duplicate.action_id == first.action_id
@@ -213,13 +213,17 @@ def test_oversized_source_is_refused_before_any_storage(client):
     from app.modules.studio import service as studio
     from app.modules.studio.models import StudioError
 
-    with pytest.raises(ValidationError):
-        ActionRequest(surface="studio", base_revision="new", actions=[action(source="#" * 65537)])
+    # workspace_actions lifted its duplicate Pydantic max_length cap on StudioAction.source;
+    # Studio's own validate_proposed_source still refuses oversized source before any storage.
+    outcome = submit(action(source="#" * 65537), interaction="oversized-no-storage")
+    assert outcome.state == "refused" and outcome.reason_code == "studio_source_invalid"
     with pytest.raises(StudioError):
         studio.validate_proposed_source("calculation", "x", "q", {"inputs": [INPUT], "outputs": [OUTPUT]},
                                         SOURCE + "#" * 65536)
     with open_sqlite_connection() as connection:
-        assert connection.execute("SELECT COUNT(*) FROM workspace_actions WHERE surface='studio'").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM workspace_actions WHERE surface='studio'").fetchone()[0] == 1
+        assert connection.execute("SELECT state FROM workspace_actions WHERE surface='studio'").fetchone()[0] == "refused"
+        assert _studio_rows()[0] == 0
 
 
 def test_foreign_workspace_cannot_apply_or_read_draft(client):

@@ -25,7 +25,7 @@ from app.modules.modeling.models import DecisionLedgerState
 from app.modules.process_stack.quantity_limits import QuantityLimitInput
 
 _STRICT = ConfigDict(extra="forbid", allow_inf_nan=False)
-Tag = Annotated[str, Field(min_length=1, max_length=64)]
+Tag = Annotated[str, Field(min_length=1)]
 Surface = Literal[
     "process",
     "bluecad",
@@ -45,22 +45,22 @@ Surface = Literal[
 class ProcessSelection(BaseModel):
     model_config = _STRICT
     kind: Literal["unit", "stream"]
-    id: str | None = Field(default=None, max_length=64)
-    tag: str | None = Field(default=None, max_length=64)
+    id: str | None = None
+    tag: str | None = None
 
 
 class SurfaceRef(BaseModel):
     """What the frontend says is on screen. Never trusted: the brief re-derives it from owners."""
 
     model_config = _STRICT
-    route_id: str = Field(min_length=1, max_length=64)
-    draft_id: str | None = Field(default=None, max_length=64)
-    process_selection: list[ProcessSelection] = Field(default_factory=list, max_length=8)
-    candidate_id: str | None = Field(default=None, max_length=64)
-    bluecad_part_ids: list[str] = Field(default_factory=list, max_length=8)
-    studio_model_id: str | None = Field(default=None, max_length=64)
-    component_id: str | None = Field(default=None, max_length=64)
-    stage: str | None = Field(default=None, max_length=32, pattern=r"^[a-z0-9-]+$")
+    route_id: str = Field(min_length=1)
+    draft_id: str | None = None
+    process_selection: list[ProcessSelection] = Field(default_factory=list)
+    candidate_id: str | None = None
+    bluecad_part_ids: list[str] = Field(default_factory=list)
+    studio_model_id: str | None = None
+    component_id: str | None = None
+    stage: str | None = Field(default=None, pattern=r"^[a-z0-9-]+$")
 
 
 class SurfaceBrief(BaseModel):
@@ -75,7 +75,7 @@ class SurfaceBrief(BaseModel):
     candidate_id: str | None = None
     selected: list[dict[str, object]] = Field(default_factory=list)
     summary: str  # one line for the context chip
-    text: str = Field(max_length=6000)  # model-facing brief incl. vocabulary and limits
+    text: str  # model-facing brief incl. vocabulary and limits
     actions: list[str] = Field(default_factory=list)
     limits: list[str] = Field(default_factory=list)
     limit_checks: list[dict[str, object]] = Field(default_factory=list)
@@ -86,14 +86,14 @@ class SurfaceBrief(BaseModel):
 class Quantity(BaseModel):
     model_config = _STRICT
     value: float
-    unit: str = Field(max_length=24)
+    unit: str
 
 
 class SetValue(BaseModel):
     model_config = _STRICT
     op: Literal["set_value"]
     target: Tag
-    property: str = Field(min_length=1, max_length=64)
+    property: str = Field(min_length=1)
     value: Quantity | str | dict[str, float] | None
 
 
@@ -101,21 +101,21 @@ class SetUnitModel(BaseModel):
     model_config = _STRICT
     op: Literal["set_unit_model"]
     unit: Tag
-    card: str = Field(min_length=1, max_length=200)  # a model card id or its exact name
+    card: str = Field(min_length=1)  # a model card id or its exact name
 
 
 class SetUnitOptions(BaseModel):
     model_config = _STRICT
     op: Literal["set_unit_options"]
     unit: Tag
-    options: dict[str, str | bool | None] = Field(min_length=1, max_length=16)
+    options: dict[str, str | bool | None] = Field(min_length=1)
 
 
 class SetUnitHydraulics(BaseModel):
     model_config = _STRICT
     op: Literal["set_unit_hydraulics"]
     unit: Tag
-    reduced_model: str | None = Field(default=None, min_length=1, max_length=200)  # Studio version id; None = literature
+    reduced_model: str | None = Field(default=None, min_length=1)  # Studio version id; None = literature
     out_of_range: Literal["refuse", "warn"] = "refuse"
 
 
@@ -146,11 +146,11 @@ class SetReaction(BaseModel):
 class AddUnit(BaseModel):
     model_config = _STRICT
     op: Literal["add_unit"]
-    type: str = Field(min_length=1, max_length=48)
+    type: str = Field(min_length=1)
     tag: Tag | None = None
     near: Tag | None = None
-    mode: str | None = Field(default=None, max_length=48)
-    values: dict[str, Quantity] = Field(default_factory=dict, max_length=32)
+    mode: str | None = None
+    values: dict[str, Quantity] = Field(default_factory=dict)
 
 
 class AddFeed(BaseModel):
@@ -159,7 +159,7 @@ class AddFeed(BaseModel):
     model_config = _STRICT
     op: Literal["add_feed"]
     to: Tag
-    to_port: str | None = Field(default=None, max_length=32)
+    to_port: str | None = None
     tag: Tag | None = None
     values: dict[Literal["temperature", "pressure", "mass_flow", "molar_flow", "vapor_fraction"], Quantity] = Field(
         default_factory=dict)
@@ -171,7 +171,7 @@ class AddProduct(BaseModel):
 
     op: Literal["add_product"]
     source: Tag = Field(alias="from")
-    source_port: str | None = Field(default=None, alias="from_port", max_length=32)
+    source_port: str | None = Field(default=None, alias="from_port")
     tag: Tag | None = None
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, populate_by_name=True)
 
@@ -179,26 +179,26 @@ class AddProduct(BaseModel):
 class SetFluid(BaseModel):
     model_config = _STRICT
     op: Literal["set_fluid"]
-    compounds: list[str] | None = Field(default=None, min_length=1, max_length=12)
-    property_package: str | None = Field(default=None, max_length=64)
+    compounds: list[str] | None = Field(default=None, min_length=1)
+    property_package: str | None = None
 
 
 class InsertUnitAfter(BaseModel):
     model_config = _STRICT
     op: Literal["insert_unit_after"]
-    type: str = Field(min_length=1, max_length=48)
+    type: str = Field(min_length=1)
     after: Tag
     tag: Tag | None = None
-    mode: str | None = Field(default=None, max_length=48)
-    values: dict[str, Quantity] = Field(default_factory=dict, max_length=32)
+    mode: str | None = None
+    values: dict[str, Quantity] = Field(default_factory=dict)
 
 
 class Connect(BaseModel):
     op: Literal["connect"]
     source: Tag = Field(alias="from")
-    source_port: str | None = Field(default=None, alias="from_port", max_length=32)
+    source_port: str | None = Field(default=None, alias="from_port")
     to: Tag
-    to_port: str | None = Field(default=None, max_length=32)
+    to_port: str | None = None
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, populate_by_name=True)
 
 
@@ -239,8 +239,8 @@ class DeleteObject(BaseModel):
 class GroupUnitsAction(BaseModel):
     model_config = _STRICT
     op: Literal["group_units"]
-    name: str = Field(min_length=1, max_length=60)
-    members: list[Tag] = Field(min_length=1, max_length=12)
+    name: str = Field(min_length=1)
+    members: list[Tag] = Field(min_length=1)
     entry_unit: Tag
     entry_port: int = Field(default=0, ge=0, le=7)
     entry_kind: Literal["material", "energy"] = "material"
@@ -253,13 +253,13 @@ class GroupUnitsAction(BaseModel):
 class UngroupUnitsAction(BaseModel):
     model_config = _STRICT
     op: Literal["ungroup_units"]
-    group: str = Field(min_length=1, max_length=60)
+    group: str = Field(min_length=1)
 
 
 class DuplicateGroupAction(BaseModel):
     model_config = _STRICT
     op: Literal["duplicate_group"]
-    target: str = Field(min_length=1, max_length=60)
+    target: str = Field(min_length=1)
     mode: Literal["series", "parallel"] = "series"
     copies: int = Field(default=1, ge=1, le=20)
 
@@ -268,7 +268,7 @@ class SetQuantityLimitsAction(BaseModel):
     model_config = _STRICT
     op: Literal["set_quantity_limits"]
     target: Tag
-    limits: dict[str, QuantityLimitInput | None] = Field(min_length=1, max_length=32)
+    limits: dict[str, QuantityLimitInput | None] = Field(min_length=1)
 
 
 ProcessAction = Annotated[
@@ -281,7 +281,7 @@ ProcessAction = Annotated[
 class DuplicatePart(BaseModel):
     model_config = _STRICT
     op: Literal["duplicate_part"]
-    part: str = Field(min_length=1, max_length=64)
+    part: str = Field(min_length=1)
     placement: Literal["beside", "above", "along"] = "beside"
     gap_mm: float | None = Field(default=None, ge=0, le=5000)
 
@@ -289,8 +289,8 @@ class DuplicatePart(BaseModel):
 class SetPartParam(BaseModel):
     model_config = _STRICT
     op: Literal["set_part_param"]
-    part: str = Field(min_length=1, max_length=64)
-    param: str = Field(min_length=1, max_length=32)
+    part: str = Field(min_length=1)
+    param: str = Field(min_length=1)
     value: float
     unit: Literal["mm", "m", "cm", "deg", "unitless"] = "mm"
 
@@ -298,7 +298,7 @@ class SetPartParam(BaseModel):
 class MovePart(BaseModel):
     model_config = _STRICT
     op: Literal["move_part"]
-    part: str = Field(min_length=1, max_length=64)
+    part: str = Field(min_length=1)
     dx: float = 0.0
     dy: float = 0.0
     dz: float = 0.0
@@ -308,19 +308,19 @@ class MovePart(BaseModel):
 class DeletePart(BaseModel):
     model_config = _STRICT
     op: Literal["delete_part"]
-    part: str = Field(min_length=1, max_length=64)
+    part: str = Field(min_length=1)
 
 
 class StoredSourceRef(BaseModel):
     model_config = _STRICT
-    candidate_id: str = Field(min_length=1, max_length=64)
-    part_id: str = Field(min_length=1, max_length=64)
+    candidate_id: str = Field(min_length=1)
+    part_id: str = Field(min_length=1)
 
 
 class CadPartSource(BaseModel):
     model_config = _STRICT
     stored: StoredSourceRef | None = None
-    assumed: str | None = Field(default=None, min_length=1, max_length=200)
+    assumed: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _exactly_one(self) -> CadPartSource:
@@ -331,9 +331,9 @@ class CadPartSource(BaseModel):
 
 class CadSketchPartInput(BaseModel):
     model_config = _STRICT
-    part_id: str = Field(min_length=1, max_length=64)
-    kind: str = Field(min_length=1, max_length=32)
-    label: str | None = Field(default=None, min_length=1, max_length=60)
+    part_id: str = Field(min_length=1)
+    kind: str = Field(min_length=1)
+    label: str | None = Field(default=None, min_length=1)
     params: dict[str, Any]
     frame: dict[str, Any] | None = None
     source: CadPartSource
@@ -342,47 +342,47 @@ class CadSketchPartInput(BaseModel):
 class RenderSketchAction(BaseModel):
     model_config = _STRICT
     op: Literal["render_sketch"]
-    name: str = Field(min_length=1, max_length=120)
-    draft_note: str = Field(min_length=1, max_length=400)
+    name: str = Field(min_length=1)
+    draft_note: str = Field(min_length=1)
     mode: Literal["2d", "3d"] = "2d"
     view: Literal["top", "front", "side"] | None = None
-    parts: list[CadSketchPartInput] = Field(min_length=1, max_length=60)
-    connections: list[dict[str, str]] = Field(default_factory=list, max_length=120)
+    parts: list[CadSketchPartInput] = Field(min_length=1)
+    connections: list[dict[str, str]] = Field(default_factory=list)
 
 
 class CreateDraftAction(BaseModel):
     model_config = _STRICT
     op: Literal["create_draft"]
-    name: str = Field(min_length=1, max_length=120)
-    draft_note: str = Field(min_length=1, max_length=400)
+    name: str = Field(min_length=1)
+    draft_note: str = Field(min_length=1)
     mode: Literal["2d", "3d"] = "3d"
-    parts: list[CadSketchPartInput] = Field(min_length=1, max_length=60)
-    connections: list[dict[str, str]] = Field(default_factory=list, max_length=120)
+    parts: list[CadSketchPartInput] = Field(min_length=1)
+    connections: list[dict[str, str]] = Field(default_factory=list)
     confirm_required: bool = False
 
 
 class ReplacePartAction(BaseModel):
     model_config = _STRICT
     op: Literal["replace_part"]
-    part: str = Field(min_length=1, max_length=64)
-    kind: str = Field(min_length=1, max_length=32)
+    part: str = Field(min_length=1)
+    kind: str = Field(min_length=1)
     params: dict[str, Any]
 
 
 class FreecadParamEditItem(BaseModel):
     model_config = _STRICT
-    alias: str = Field(min_length=1, max_length=128)
-    expected_expression: str = Field(max_length=1024)
-    expression: str = Field(min_length=1, max_length=256)
+    alias: str = Field(min_length=1)
+    expected_expression: str
+    expression: str = Field(min_length=1)
 
 
 class SetFreecadSpreadsheetParamsAction(BaseModel):
     model_config = _STRICT
     op: Literal["freecad_set_params"]
-    document: str = Field(min_length=1, max_length=128)
-    sheet: str = Field(min_length=1, max_length=128)
-    edits: list[FreecadParamEditItem] = Field(min_length=1, max_length=50)
-    snapshot_digest: str | None = Field(default=None, max_length=80)
+    document: str = Field(min_length=1)
+    sheet: str = Field(min_length=1)
+    edits: list[FreecadParamEditItem] = Field(min_length=1)
+    snapshot_digest: str | None = None
 
 
 BluecadAction = Annotated[
@@ -405,17 +405,17 @@ class StudioDraftAction(BaseModel):
     op: Literal["studio_draft"]
     mode: Literal["create", "update"]
     category: Literal["calculation", "geometry", "process_unit"]
-    name: str = Field(min_length=1, max_length=160)
-    engineering_question: str = Field(min_length=1, max_length=2000)
+    name: str = Field(min_length=1)
+    engineering_question: str = Field(min_length=1)
     contract: dict[str, Any]
-    source: str = Field(min_length=1, max_length=65536)
-    assumptions: str = Field(default="", max_length=20000)
+    source: str = Field(min_length=1)
+    assumptions: str = Field(default="")
 
 
 class KpiObjectiveInput(BaseModel):
     model_config = _STRICT
-    kpi: str = Field(min_length=1, max_length=200)
-    sense: str = Field(max_length=32)
+    kpi: str = Field(min_length=1)
+    sense: str
     weight: float = Field(default=1.0)
 
 
@@ -424,8 +424,8 @@ class SetKpiPreferences(BaseModel):
 
     model_config = _STRICT
     op: Literal["set_kpi_preferences"]
-    objectives: list[KpiObjectiveInput] = Field(max_length=200)
-    note: str | None = Field(default=None, max_length=4000)
+    objectives: list[KpiObjectiveInput]
+    note: str | None = None
 
 
 class FetchEnvironmentProfile(BaseModel):
@@ -434,11 +434,13 @@ class FetchEnvironmentProfile(BaseModel):
     model_config = _STRICT
     op: Literal["environment.fetch_profile"]
     source: Literal["pvgis_hourly", "nasa_power_hourly", "noaa_oisst", "wavewatch3"]
+    # cap: ISO YYYY-MM-DD date format is exactly 10 characters
     start_date: str = Field(min_length=10, max_length=10)
+    # cap: ISO YYYY-MM-DD date format is exactly 10 characters
     end_date: str = Field(min_length=10, max_length=10)
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
-    name: str | None = Field(default=None, max_length=200)
+    name: str | None = None
 
 
 class AddRoadmapItemAction(BaseModel):
@@ -446,15 +448,15 @@ class AddRoadmapItemAction(BaseModel):
 
     model_config = _STRICT
     op: Literal["add_roadmap_item"]
-    title: str = Field(min_length=1, max_length=200)
+    title: str = Field(min_length=1)
     item_type: RoadmapItemType
     priority: RoadmapPriority = "Normal"
-    description: str | None = Field(default=None, max_length=2000)
-    cannot_start_before: str | None = Field(default=None, max_length=32)
-    must_finish_before: str | None = Field(default=None, max_length=32)
-    done_when: str | None = Field(default=None, max_length=1000)
-    user_words: str | None = Field(default=None, max_length=1000)
-    said_on: str | None = Field(default=None, max_length=32)
+    description: str | None = None
+    cannot_start_before: str | None = None
+    must_finish_before: str | None = None
+    done_when: str | None = None
+    user_words: str | None = None
+    said_on: str | None = None
 
 
 class AddReminderAction(BaseModel):
@@ -462,11 +464,11 @@ class AddReminderAction(BaseModel):
 
     model_config = _STRICT
     op: Literal["add_reminder"]
-    title: str = Field(min_length=1, max_length=200)
-    date: str = Field(min_length=1, max_length=32)
-    time: str | None = Field(default=None, max_length=16)
-    timezone: str = Field(default="UTC", min_length=1, max_length=64)
-    description: str | None = Field(default=None, max_length=2000)
+    title: str = Field(min_length=1)
+    date: str = Field(min_length=1)
+    time: str | None = None
+    timezone: str = Field(default="UTC", min_length=1)
+    description: str | None = None
     roadmap_item_id: str | int | None = None
 
 
@@ -478,12 +480,12 @@ class RecordDecisionAction(BaseModel):
 
     model_config = _STRICT
     op: Literal["record_decision"]
-    title: str = Field(min_length=1, max_length=200)
-    decision_text: str = Field(min_length=1, max_length=4000)
-    rationale: str | None = Field(default=None, max_length=4000)
+    title: str = Field(min_length=1)
+    decision_text: str = Field(min_length=1)
+    rationale: str | None = None
     ledger_state: DecisionLedgerState = "working"
-    ledger_reason: str | None = Field(default=None, max_length=1000)
-    reopen_condition: str | None = Field(default=None, max_length=1000)
+    ledger_reason: str | None = None
+    reopen_condition: str | None = None
     superseded_by: str | int | None = None
 
 
@@ -492,11 +494,11 @@ class SetDecisionStateAction(BaseModel):
 
     model_config = _STRICT
     op: Literal["set_decision_state"]
-    decision_id: str = Field(min_length=1, max_length=128)
-    expected_updated_at: str = Field(min_length=1, max_length=64)
+    decision_id: str = Field(min_length=1)
+    expected_updated_at: str = Field(min_length=1)
     ledger_state: DecisionLedgerState
-    ledger_reason: str | None = Field(default=None, max_length=1000)
-    reopen_condition: str | None = Field(default=None, max_length=1000)
+    ledger_reason: str | None = None
+    reopen_condition: str | None = None
     superseded_by: str | int | None = None
 
 
@@ -505,11 +507,11 @@ class RecordValueAction(BaseModel):
 
     model_config = _STRICT
     op: Literal["record_value"]
-    name: str = Field(min_length=1, max_length=200)
-    value: str = Field(min_length=1, max_length=64)
-    unit: str = Field(min_length=1, max_length=40)
+    name: str = Field(min_length=1)
+    value: str = Field(min_length=1)
+    unit: str = Field(min_length=1)
     known_as: Literal["candidate", "literature", "measured", "accepted"] | None = None
-    source: str | None = Field(default=None, max_length=500)
+    source: str | None = None
 
 
 class OpenQuestionAction(BaseModel):
@@ -517,8 +519,8 @@ class OpenQuestionAction(BaseModel):
 
     model_config = _STRICT
     op: Literal["open_question"]
-    title: str = Field(min_length=1, max_length=300)
-    what_changes: str | None = Field(default=None, max_length=1000)
+    title: str = Field(min_length=1)
+    what_changes: str | None = None
 
 
 class CloseQuestionAction(BaseModel):
@@ -526,7 +528,7 @@ class CloseQuestionAction(BaseModel):
 
     model_config = _STRICT
     op: Literal["close_question"]
-    question_id: str = Field(min_length=1, max_length=128)
+    question_id: str = Field(min_length=1)
     decision: str | int | None = None
 
 
@@ -537,12 +539,12 @@ class SetRequirementAction(BaseModel):
 
     model_config = _STRICT
     op: Literal["set_requirement"]
-    number: str = Field(min_length=1, max_length=300)
-    operator: str = Field(min_length=1, max_length=40)
+    number: str = Field(min_length=1)
+    operator: str = Field(min_length=1)
     limit: float | str
-    unit: str = Field(min_length=1, max_length=60)
+    unit: str = Field(min_length=1)
     margin_percent: float | str = 0
-    reason: str | None = Field(default=None, max_length=1000)
+    reason: str | None = None
 
 
 DecisionRecordAction = Annotated[
@@ -555,17 +557,17 @@ DecisionRecordAction = Annotated[
 class QueueMoveAction(BaseModel):
     model_config = _STRICT
     op: Literal["queue_move"]
-    req_id: str = Field(min_length=1, max_length=64)
-    lane: str = Field(min_length=1, max_length=32)
+    req_id: str = Field(min_length=1)
+    lane: str = Field(min_length=1)
     first: bool = False
-    after: str | None = Field(default=None, max_length=64)
+    after: str | None = None
     reason: str = Field(min_length=1)
 
 
 class QueueSetStateAction(BaseModel):
     model_config = _STRICT
     op: Literal["queue_set_state"]
-    req_id: str = Field(min_length=1, max_length=64)
+    req_id: str = Field(min_length=1)
     queue_state: Literal["active", "paused"]
     reason: str = ""
 
@@ -575,9 +577,9 @@ class QueueAddAction(BaseModel):
     op: Literal["queue_add"]
     kind: Literal["task", "rule"] = "task"
     text: str = Field(min_length=1)
-    lane: str = Field(default="S", min_length=1, max_length=32)
+    lane: str = Field(default="S", min_length=1)
     first: bool = False
-    after: str | None = Field(default=None, max_length=64)
+    after: str | None = None
     done_criterion: str = ""
     specs: list[str] = Field(default_factory=list)
 
@@ -585,7 +587,7 @@ class QueueAddAction(BaseModel):
 class QueueCloseAction(BaseModel):
     model_config = _STRICT
     op: Literal["queue_close"]
-    req_id: str = Field(min_length=1, max_length=64)
+    req_id: str = Field(min_length=1)
     mode: Literal["done", "partial_done", "supersede"]
     reason: str = Field(min_length=1)
     completed_text: str | None = None
@@ -622,12 +624,12 @@ QueueAction = Annotated[
 class MemoryUpdateAction(BaseModel):
     model_config = _STRICT
     op: Literal["memory_update"]
-    file: str = Field(min_length=1, max_length=80)
+    file: str = Field(min_length=1)
     mode: Literal["append_bullet", "replace", "overwrite_section", "set_content"] = "append_bullet"
-    content: str = Field(default="", max_length=20000)
-    old_text: str | None = Field(default=None, max_length=4000)
-    section: str | None = Field(default=None, max_length=120)
-    reason: str = Field(default="", max_length=4000)
+    content: str = Field(default="")
+    old_text: str | None = None
+    section: str | None = None
+    reason: str = Field(default="")
     user_requested_style_change: bool = False
 
 
@@ -637,21 +639,21 @@ MemoryAction = Annotated[MemoryUpdateAction, Field(discriminator="op")]
 class FilePatchAction(BaseModel):
     model_config = _STRICT
     op: Literal["file_patch"]
-    path: str = Field(min_length=1, max_length=1024)
-    old_text: str | None = Field(default=None, max_length=20000)
-    new_text: str = Field(default="", max_length=40000)
+    path: str = Field(min_length=1)
+    old_text: str | None = None
+    new_text: str = Field(default="")
     append: bool = False
-    reason: str = Field(default="", max_length=4000)
+    reason: str = Field(default="")
     bypass_confirm: bool = False  # only in actions stored before 2026-12-29
 
 
 class FileCreateAction(BaseModel):
     model_config = _STRICT
     op: Literal["file_create"]
-    path: str = Field(min_length=1, max_length=1024)
-    content: str = Field(default="", max_length=80000)
+    path: str = Field(min_length=1)
+    content: str = Field(default="")
     overwrite: bool = False
-    reason: str = Field(default="", max_length=4000)
+    reason: str = Field(default="")
     bypass_confirm: bool = False  # only in actions stored before 2026-12-29
 
 
@@ -661,12 +663,12 @@ LocalFileAction = Annotated[FilePatchAction | FileCreateAction, Field(discrimina
 class ShellExecAction(BaseModel):
     model_config = _STRICT
     op: Literal["shell_exec"]
-    command: str = Field(min_length=1, max_length=60000)
-    cwd: str | None = Field(default=None, max_length=1024)
+    command: str = Field(min_length=1)
+    cwd: str | None = None
     timeout_s: int = Field(default=600, ge=1, le=3600)
     isolate_network: bool = True
     bypass_confirm: bool = False  # only in actions stored before 2026-12-29
-    reason: str | None = Field(default=None, max_length=4000)
+    reason: str | None = None
 
 
 # ---------------------------------------------------------------- requests and outcomes
@@ -675,8 +677,8 @@ class ActionRequest(BaseModel):
 
     model_config = _STRICT
     surface: Surface
-    base_revision: str = Field(min_length=1, max_length=128)  # draft revision or candidate id
-    draft_id: str | None = Field(default=None, max_length=64)  # disambiguates identical revision hashes
+    base_revision: str = Field(min_length=1)  # draft revision or candidate id
+    draft_id: str | None = None  # disambiguates identical revision hashes
     actions: list[
         ProcessAction
         | BluecadAction

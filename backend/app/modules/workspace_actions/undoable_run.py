@@ -33,8 +33,6 @@ _ASIDE_ON_WINDOWS = ".jarvis-annulla"
 KEPT_DAYS = 30
 # Made again by the programs themselves, whenever they need them.
 _LEFTOVERS = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"})
-_SHOWN_FILES = 40
-_DIFF_FILES = 20
 _DIFF_FILE_BYTES = 200_000
 
 
@@ -159,7 +157,7 @@ def run_undoable(argv: list[str], *, cwd: Path, env: dict[str, str], timeout_s: 
             ["unshare", "--user", "--map-root-user", "--mount", "bash", "-c", 's=$JARVIS_LAYER; unset JARVIS_LAYER; eval "$s"'],
             env={**env, **places, "JARVIS_LAYER": "\n".join(script), "JARVIS_ENDED": str(stage / "ended")}, timeout_s=timeout_s)
         if not (stage / "laid").exists():
-            raise LayerUnavailable(err.strip()[-300:] or "the layer could not be laid over the disk")
+            raise LayerUnavailable(err.strip() or "the layer could not be laid over the disk")
         run = f"{time.strftime('%Y%m%dT%H%M%S')}-{stage.name.removeprefix('jarvis-run-')}"
         wanted = [step for index, layer in enumerate(layers)
                   for step in _wanted(stage / f"up{index}", layer, _aside(layer, run))]
@@ -371,7 +369,7 @@ def _move_to_another_disk(source: Path, target: Path) -> None:
         os.rename(copy, target)
     except (OSError, shutil.Error) as exc:
         _delete(copy)
-        raise OSError(errno.EIO, f"not copied: {str(exc)[:200]}", str(source)) from exc
+        raise OSError(errno.EIO, f"not copied: {exc}", str(source)) from exc
     try:
         os.rename(source, gone)
     except OSError:
@@ -517,7 +515,7 @@ def take_back(steps: list[dict[str, Any]]) -> None:
         if step["kind"] in {"removed", "changed"} and not os.path.lexists(step["aside"]):
             raise FileNotFoundError(errno.ENOENT, "the original is no longer kept", step["path"])
     if later:
-        raise ChangedMeanwhile(", ".join(later[:3]))
+        raise ChangedMeanwhile(", ".join(later))
     moves = _Moves()
     try:
         for step in reversed(steps):
@@ -562,13 +560,13 @@ def load_steps(name: str) -> list[dict[str, Any]]:
 
 def forget_old(days: int = KEPT_DAYS) -> None:
     """Originals set aside longer ago than a month are let go, like a bin."""
-    limit = time.time() - days * 86_400
+    cutoff = time.time() - days * 86_400
     for folder in {Path("/var/tmp"), *(_aside(layer, "x").parent for layer in _layers())}:
         try:
             for entry in os.scandir(folder):
                 if folder == Path("/var/tmp") and not entry.name.startswith("jarvis-run-"):
                     continue
-                if entry.stat(follow_symlinks=False).st_ctime < limit:
+                if entry.stat(follow_symlinks=False).st_ctime < cutoff:
                     shutil.rmtree(entry.path, ignore_errors=True) if entry.is_dir(follow_symlinks=False) else os.unlink(entry.path)
         except OSError:
             continue
@@ -576,21 +574,27 @@ def forget_old(days: int = KEPT_DAYS) -> None:
 
 def tell_changes(steps: list[dict[str, Any]]) -> tuple[list[str], list[tuple[str, str]]]:
     """One line for each file touched, and the difference for those that can be read."""
+    from app.modules.workspace_actions.local_shell_actions import protect_diff, redact_sensitive_text
+
     home = str(Path.home())
     signs = {"created": "+", "changed": "~", "removed": "−", "mode": "~", "moved": "→"}
-    lines = [f"{signs[step['kind']]} {str(step['path']).replace(home, '~', 1)}"
-             + (f" (era {str(step['aside']).replace(home, '~', 1)})" if step["kind"] == "moved" else "") for step in steps[:_SHOWN_FILES]]
-    if len(steps) > _SHOWN_FILES:
-        lines.append(f"… and {len(steps) - _SHOWN_FILES} more")
+    lines = [
+        redact_sensitive_text(
+            f"{signs[step['kind']]} {str(step['path']).replace(home, '~', 1)}"
+            + (f" (era {str(step['aside']).replace(home, '~', 1)})" if step["kind"] == "moved" else "")
+        )
+        for step in steps
+    ]
     differences = []
-    for step in steps[:_DIFF_FILES]:
+    for step in steps:
         name = str(step["path"]).replace(home, "~", 1)
         before = "" if step["kind"] == "created" else _text(Path(step.get("aside", "")))
         after = "" if step["kind"] == "removed" else _text(Path(step["path"]))
         if step["kind"] in {"mode", "moved"} or before is None or after is None or before == after:
             continue
-        differences.append((name, "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), f"{name} (prima)",
-                                                                 f"{name} (dopo)", lineterm=""))))
+        raw_diff = "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), f"{name} (prima)",
+                                                  f"{name} (dopo)", lineterm=""))
+        differences.append((redact_sensitive_text(name), protect_diff(raw_diff, before, after)))
     return lines, differences
 
 
