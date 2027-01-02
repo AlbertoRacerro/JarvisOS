@@ -143,6 +143,8 @@ def mig_env(tmp_path: Path):
         {
             "docs/specs/STATUS.md": STATUS_MD,
             "docs/MODULES.md": MODULES_MD,
+            "backend/app/main.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+            "frontend/package.json": '{"name": "jarvisos-frontend"}\n',
             "backend/tests/test_synth_mig.py": SYNTH_TEST_PY,
             "backend/tests/test_synth_ai.py": SYNTH_AI_TEST_PY,
         },
