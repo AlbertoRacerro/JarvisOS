@@ -1,8 +1,12 @@
 """Safety decisions for the human desktop launcher."""
 
+import contextlib
 import importlib.util
+import json
+import sqlite3
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -275,3 +279,264 @@ def test_the_icon_starts_the_backend_and_opens_the_page_from_windows():
 def test_the_icon_refuses_a_path_that_powershell_would_read_as_code():
     with pytest.raises(launcher.LaunchError, match="plain letters"):
         launcher.windows_desktop_shortcut_script(Path("/home/u/a;b"), "Ubuntu", None)
+
+
+def _create_answer_db(db_path: Path) -> None:
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE ai_flows (
+                id TEXT PRIMARY KEY,
+                state TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE ai_threads (
+                id TEXT PRIMARY KEY,
+                title TEXT
+            );
+            CREATE TABLE ai_thread_interactions (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                flow_id TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            """
+        )
+        conn.commit()
+
+
+def test_active_chat_answers_filters_running_and_handles_missing_db_or_tables(tmp_path):
+    config = {"JARVISOS_DATA_ROOT": str(tmp_path), "JARVISOS_DATABASE_FILENAME": "test.db"}
+    db_path = tmp_path / "test.db"
+    assert launcher.database_path_of(config, 8000) == db_path
+    assert launcher.active_chat_answers(config, 8000) == []
+
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("CREATE TABLE unrelated (id TEXT PRIMARY KEY)")
+        conn.commit()
+    assert launcher.active_chat_answers(config, 8000) == []
+
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE ai_flows (
+                id TEXT PRIMARY KEY,
+                state TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE ai_threads (
+                id TEXT PRIMARY KEY,
+                title TEXT
+            );
+            CREATE TABLE ai_thread_interactions (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                flow_id TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            INSERT INTO ai_threads (id, title) VALUES
+                ('t-1', 'First chat'),
+                ('t-2', NULL),
+                ('t-3', 'Finished chat'),
+                ('t-4', 'Cancelled chat'),
+                ('t-5', 'Legacy completed chat');
+            INSERT INTO ai_flows (id, state, created_at) VALUES
+                ('f-1', 'running', '2027-01-02T10:00:00Z'),
+                ('f-2', 'running', '2027-01-02T10:01:00Z'),
+                ('f-3', 'complete', '2027-01-02T09:58:00Z'),
+                ('f-4', 'cancelled_terminal', '2027-01-02T09:59:00Z'),
+                ('f-5', 'completed', '2027-01-02T09:57:00Z');
+            INSERT INTO ai_thread_interactions (id, thread_id, flow_id, created_at) VALUES
+                ('i-2', 't-2', 'f-2', '2027-01-02T10:01:00Z'),
+                ('i-1', 't-1', 'f-1', '2027-01-02T10:00:00Z'),
+                ('i-3', 't-3', 'f-3', '2027-01-02T09:58:00Z'),
+                ('i-4', 't-4', 'f-4', '2027-01-02T09:59:00Z'),
+                ('i-5', 't-5', 'f-5', '2027-01-02T09:57:00Z');
+            """
+        )
+        conn.commit()
+
+    assert launcher.active_chat_answers(config, 8000) == [
+        {"interaction_id": "i-1", "thread_id": "t-1", "flow_id": "f-1", "title": "First chat"},
+        {"interaction_id": "i-2", "thread_id": "t-2", "flow_id": "f-2", "title": ""},
+    ]
+
+
+def test_active_chat_answers_returns_none_when_database_is_locked(monkeypatch, tmp_path):
+    db_path = tmp_path / "jarvisos.db"
+    db_path.touch()
+    config = {"JARVISOS_DATA_ROOT": str(tmp_path)}
+
+    def locked_connect(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(launcher.sqlite3, "connect", locked_connect)
+    assert launcher.active_chat_answers(config, 8000) is None
+
+
+def test_wait_for_active_answers_waits_until_completed_and_logs(monkeypatch, tmp_path):
+    db_path = tmp_path / "jarvisos.db"
+    _create_answer_db(db_path)
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("INSERT INTO ai_threads (id, title) VALUES ('t-1', 'Thermal study')")
+        conn.execute("INSERT INTO ai_flows (id, state, created_at) VALUES ('f-1', 'running', '2027-01-02T10:00:00Z')")
+        conn.execute(
+            "INSERT INTO ai_thread_interactions (id, thread_id, flow_id, created_at) "
+            "VALUES ('i-1', 't-1', 'f-1', '2027-01-02T10:00:00Z')"
+        )
+        conn.commit()
+
+    logged: list[str] = []
+    waiting = threading.Event()
+    finished = threading.Event()
+
+    def record(message: str) -> None:
+        logged.append(message)
+        if "Thermal study" in message:
+            waiting.set()
+
+    def complete_answer() -> None:
+        assert waiting.wait(timeout=5)
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("UPDATE ai_flows SET state = 'complete' WHERE id = 'f-1'")
+            conn.commit()
+        finished.set()
+
+    live = launcher.ProcInfo(4242, ["uvicorn", "app.main:app"], str(launcher.REPO / "backend"), "/usr/bin/python", 1, 99)
+    monkeypatch.setattr(launcher, "proc_info", lambda pid: live)
+    monkeypatch.setattr(launcher, "_is_zombie", lambda pid: False)
+    monkeypatch.setattr(launcher, "say", record)
+
+    updater = threading.Thread(target=complete_answer, daemon=True)
+    updater.start()
+    launcher.wait_for_active_answers({"JARVISOS_DATA_ROOT": str(tmp_path)}, 8000, 4242, poll_interval=0.05)
+    updater.join(timeout=5)
+
+    assert finished.is_set()
+    assert len(logged) == 1
+    assert "1 active chat answer" in logged[0]
+    assert "Thermal study" in logged[0]
+    assert "Ctrl+C" in logged[0]
+
+
+def test_wait_for_active_answers_retries_when_database_is_locked(monkeypatch, tmp_path):
+    live = launcher.ProcInfo(4242, ["uvicorn", "app.main:app"], str(launcher.REPO / "backend"), "/usr/bin/python", 1, 99)
+    responses = iter([
+        None,
+        None,
+        [{"interaction_id": "i-1", "thread_id": "t-1", "flow_id": "f-1", "title": ""}],
+        [],
+    ])
+    logged: list[str] = []
+    monkeypatch.setattr(launcher, "proc_info", lambda pid: live)
+    monkeypatch.setattr(launcher, "_is_zombie", lambda pid: False)
+    monkeypatch.setattr(launcher, "active_chat_answers", lambda config, port: next(responses))
+    monkeypatch.setattr(launcher, "say", logged.append)
+
+    launcher.wait_for_active_answers({"JARVISOS_DATA_ROOT": str(tmp_path)}, 8000, 4242, poll_interval=0.0)
+    assert len(logged) == 2
+    assert "busy" in logged[0]
+    assert "t-1" in logged[1]
+
+
+@pytest.mark.parametrize("exited_kind", ["gone", "zombie"])
+def test_wait_for_active_answers_returns_when_owned_backend_exits(monkeypatch, tmp_path, exited_kind):
+    db_path = tmp_path / "jarvisos.db"
+    _create_answer_db(db_path)
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("INSERT INTO ai_threads (id, title) VALUES ('t-1', 'Long answer')")
+        conn.execute("INSERT INTO ai_flows (id, state, created_at) VALUES ('f-1', 'running', '2027-01-02T10:00:00Z')")
+        conn.execute(
+            "INSERT INTO ai_thread_interactions (id, thread_id, flow_id, created_at) "
+            "VALUES ('i-1', 't-1', 'f-1', '2027-01-02T10:00:00Z')"
+        )
+        conn.commit()
+
+    live = launcher.ProcInfo(4242, ["uvicorn", "app.main:app"], str(launcher.REPO / "backend"), "/usr/bin/python", 1, 99)
+    checks = 0
+
+    def fake_proc_info(pid):
+        nonlocal checks
+        checks += 1
+        if exited_kind == "gone" and checks >= 2:
+            return None
+        return live
+
+    def fake_is_zombie(pid):
+        return exited_kind == "zombie" and checks >= 2
+
+    logged: list[str] = []
+    monkeypatch.setattr(launcher, "proc_info", fake_proc_info)
+    monkeypatch.setattr(launcher, "_is_zombie", fake_is_zombie)
+    monkeypatch.setattr(launcher, "say", logged.append)
+
+    launcher.wait_for_active_answers({"JARVISOS_DATA_ROOT": str(tmp_path)}, 8000, 4242, poll_interval=0.0)
+    assert checks == 2
+    assert any("Long answer" in msg for msg in logged)
+
+
+@pytest.mark.parametrize(
+    ("owned_head", "rebuilt", "should_wait"),
+    [
+        ("b" * 40, False, True),
+        ("a" * 40, True, True),
+        ("a" * 40, False, False),
+    ],
+)
+def test_start_waits_for_active_answers_before_stopping_on_update(monkeypatch, tmp_path, owned_head, rebuilt, should_wait):
+    head = "a" * 40
+    events: list[str] = []
+    owned = {"pid": 321, "head": owned_head}
+    monkeypatch.setattr(launcher, "CANONICAL_REPO", launcher.REPO)
+    monkeypatch.setattr(launcher, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(launcher, "say", lambda message: None)
+    monkeypatch.setattr(launcher, "load_config", lambda: {})
+    monkeypatch.setattr(launcher, "read_git_state", lambda fetch: state(head=head))
+    monkeypatch.setattr(launcher, "update_checkout", lambda no_update: state(head=head))
+    for name in ("ensure_backend_env", "ensure_frontend_deps", "ensure_database", "resolve_port_conflict", "spawn_backend"):
+        monkeypatch.setattr(launcher, name, lambda *args: None)
+    monkeypatch.setattr(launcher, "ensure_frontend_build", lambda config: rebuilt)
+    monkeypatch.setattr(launcher, "orphan_llama_servers", lambda config: [])
+    monkeypatch.setattr(launcher, "read_owned", lambda: owned)
+    monkeypatch.setattr(launcher, "wait_ready", lambda port, timeout: ("ready", "ok"))
+
+    def fake_wait(config, port, owned_pid):
+        assert owned_pid == 321
+        events.append("wait")
+
+    def fake_stop(reason):
+        assert reason == "update"
+        events.append("stop")
+        return True
+
+    monkeypatch.setattr(launcher, "wait_for_active_answers", fake_wait)
+    monkeypatch.setattr(launcher, "stop_owned", fake_stop)
+
+    args = SimpleNamespace(no_update=False, no_browser=True, from_windows=False, backend_started=False)
+    assert launcher.start(args) == 0
+    assert events == (["wait", "stop"] if should_wait else [])
+
+
+def test_status_includes_active_answers(monkeypatch, tmp_path, capsys):
+    db_path = tmp_path / "jarvisos.db"
+    _create_answer_db(db_path)
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("INSERT INTO ai_threads (id, title) VALUES ('t-9', 'Active thread')")
+        conn.execute("INSERT INTO ai_flows (id, state, created_at) VALUES ('f-9', 'running', '2027-01-02T12:00:00Z')")
+        conn.execute(
+            "INSERT INTO ai_thread_interactions (id, thread_id, flow_id, created_at) "
+            "VALUES ('i-9', 't-9', 'f-9', '2027-01-02T12:00:00Z')"
+        )
+        conn.commit()
+
+    monkeypatch.setattr(launcher, "load_config", lambda: {"JARVISOS_DATA_ROOT": str(tmp_path)})
+    monkeypatch.setattr(launcher, "read_owned", lambda: None)
+    monkeypatch.setattr(launcher, "listening_pids", lambda port: [])
+    monkeypatch.setattr(launcher, "port_in_use", lambda port: False)
+    monkeypatch.setattr(launcher, "orphan_llama_servers", lambda config: [])
+
+    assert launcher.status(SimpleNamespace()) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["active_answers"] == [
+        {"interaction_id": "i-9", "thread_id": "t-9", "flow_id": "f-9", "title": "Active thread"}
+    ]

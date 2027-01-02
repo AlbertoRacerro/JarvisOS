@@ -31,6 +31,7 @@ import pwd
 import re
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -519,6 +520,79 @@ def orphan_llama_servers(config: dict[str, str]) -> list[ProcInfo]:
     return found
 
 
+# --------------------------------------------------------------------------- active answers
+
+def database_path_of(config: dict[str, str], port: int) -> Path:
+    env = backend_env(config, port)
+    return Path(env["JARVISOS_DATA_ROOT"]) / env.get("JARVISOS_DATABASE_FILENAME", "jarvisos.db")
+
+
+def active_chat_answers(config: dict[str, str], port: int) -> list[dict[str, str]] | None:
+    """Return in-flight chat answers from SQLite, or None if the DB is temporarily locked/busy."""
+    db_path = database_path_of(config, port)
+    if not db_path.exists():
+        return []
+    uri = db_path.resolve().as_uri() + "?mode=ro"
+    try:
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as conn:
+            rows = conn.execute(
+                """
+                SELECT i.id, i.thread_id, i.flow_id, COALESCE(t.title, '') AS title
+                FROM ai_thread_interactions i
+                JOIN ai_flows f ON f.id = i.flow_id
+                LEFT JOIN ai_threads t ON t.id = i.thread_id
+                WHERE f.state = 'running'
+                ORDER BY i.created_at ASC
+                """
+            ).fetchall()
+    except sqlite3.OperationalError as exc:
+        message = str(exc).lower()
+        if "no such table" in message:
+            return []
+        if "locked" in message or "busy" in message:
+            return None
+        raise
+    return [
+        {
+            "interaction_id": str(row[0]),
+            "thread_id": str(row[1]),
+            "flow_id": str(row[2]),
+            "title": str(row[3]),
+        }
+        for row in rows
+    ]
+
+
+def wait_for_active_answers(config: dict[str, str], port: int, owned_pid: int, *, poll_interval: float = 2.0) -> None:
+    """Wait without a time limit for all in-flight chat answers to finish before restarting."""
+    last_state: frozenset[tuple[str, str, str]] | None = None
+    logged_busy = False
+    while True:
+        if proc_info(owned_pid) is None or _is_zombie(owned_pid):
+            return
+        active = active_chat_answers(config, port)
+        if active is None:
+            if not logged_busy:
+                say("Database is temporarily busy; waiting to check for active chat answers before restarting.")
+                logged_busy = True
+            time.sleep(poll_interval)
+            continue
+        logged_busy = False
+        if not active:
+            return
+        current_state = frozenset((row["interaction_id"], row["thread_id"], row["title"]) for row in active)
+        if current_state != last_state:
+            labels = ", ".join(row["title"].strip() or row["thread_id"] for row in active)
+            count = len(active)
+            noun = "answer" if count == 1 else "answers"
+            say(
+                f"Waiting for {count} active chat {noun} to finish before restarting ({labels}) "
+                "so no answer is lost. Press Ctrl+C to cancel the restart without disturbing the running session."
+            )
+            last_state = current_state
+        time.sleep(poll_interval)
+
+
 # --------------------------------------------------------------------------- serve / start
 
 def serve() -> None:
@@ -755,7 +829,9 @@ def start(args: argparse.Namespace) -> int:
     if owned is not None:
         if owned.get("head") != state.head or rebuilt:
             say("JarvisOS is running an older version; restarting it on the updated code.")
-            stop_owned("update")
+            wait_for_active_answers(config, port, int(owned["pid"]))
+            if read_owned() is not None:
+                stop_owned("update")
             owned = None
         else:
             say(f"JarvisOS is already running (pid {owned['pid']}); reusing it.")
@@ -814,6 +890,7 @@ def status(_: argparse.Namespace) -> int:
     owned = read_owned()
     print(json.dumps({"config": str(CONFIG_FILE), "port": port, "owned_backend": owned,
                       "listeners": listening_pids(port), "readiness": readiness(port) if port_in_use(port) else ["stopped", "JarvisOS is not running."],
+                      "active_answers": active_chat_answers(config, port) or [],
                       "orphan_llama_servers": [o.pid for o in orphan_llama_servers(config)]}, indent=2))
     return 0
 
