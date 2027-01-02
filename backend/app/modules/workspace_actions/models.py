@@ -595,6 +595,8 @@ class QueueCloseAction(BaseModel):
     pr: int | None = None
     test_ref: str | None = None
     guard: str | None = None
+
+
 class DirectiveRecordAction(BaseModel):
     """Record a verified direct-human composer message as a non-authorizing directive.
 

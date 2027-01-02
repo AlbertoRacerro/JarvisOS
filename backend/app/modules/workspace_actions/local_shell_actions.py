@@ -620,10 +620,11 @@ def submit_local_shell(workspace_id: str, request: ActionRequest, origin: Action
     from app.modules.workspace_actions.service import _outcome, _store
 
     def refused(summary: str, reason: str, code: str, shown: ActionRequest = request) -> ActionOutcome:
+        safe_shown = _sanitize_stored_shell_request(shown)
         safe_reason = redact_sensitive_text(reason)
         safe_summary = redact_sensitive_text(summary)
-        return _store(_outcome(workspace_id, shown, origin, "refused", "none", safe_summary, reason=safe_reason, reason_code=code),
-                      shown, origin)
+        return _store(_outcome(workspace_id, safe_shown, origin, "refused", "none", safe_summary, reason=safe_reason, reason_code=code),
+                      safe_shown, origin)
 
     if local_shell_has_secret(request):
         return refused("Comando shell rifiutato.", "The command contains a key or a password. The same command without it works.",

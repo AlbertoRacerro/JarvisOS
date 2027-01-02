@@ -820,3 +820,36 @@ def test_expanded_shell_diffs_summaries_and_undo_protect_synthetic_late_markers(
     assert undone.state == "undone"
     assert cmd_kv_marker not in undone.summary and late_api_marker not in undone.model_dump_json()
     assert undone.changes[1].after == lsa.OMITTED_SECRET_DIFF
+
+    # 6. Refused local_shell and local_file requests also redact KV secrets before persisting request_json.
+    refused_shell = lsa.submit_local_shell(
+        ws.id,
+        ActionRequest.model_validate({
+            "surface": "local_shell",
+            "base_revision": "current",
+            "rationale": f"run with token={cmd_kv_marker}",
+            "actions": [{"op": "shell_exec", "command": f"echo token={cmd_kv_marker}"}],
+        }),
+        ActionOrigin(kind="relay", thread_id="t-sec", interaction_id="i-sec-3", model="cloud-agent"),
+    )
+    assert refused_shell.state == "refused" and refused_shell.reason_code == "local_only"
+    with open_sqlite_connection(read_only=True) as conn:
+        row3 = conn.execute("SELECT request_json, outcome_json FROM workspace_actions WHERE id=?", (refused_shell.action_id,)).fetchone()
+    assert cmd_kv_marker not in row3["request_json"] and cmd_kv_marker not in row3["outcome_json"]
+
+    from app.modules.workspace_actions import local_file_actions as lfa
+
+    refused_file = lfa.submit_local_files(
+        ws.id,
+        ActionRequest.model_validate({
+            "surface": "local_files",
+            "base_revision": "current",
+            "rationale": f"write token={cmd_kv_marker}",
+            "actions": [{"op": "file_create", "path": str(home / "refused.txt"), "content": f"token={cmd_kv_marker}"}],
+        }),
+        ActionOrigin(kind="relay", thread_id="t-sec", interaction_id="i-sec-4", model="cloud-agent"),
+    )
+    assert refused_file.state == "refused" and refused_file.reason_code == "local_only"
+    with open_sqlite_connection(read_only=True) as conn:
+        row4 = conn.execute("SELECT request_json, outcome_json FROM workspace_actions WHERE id=?", (refused_file.action_id,)).fetchone()
+    assert cmd_kv_marker not in row4["request_json"] and cmd_kv_marker not in row4["outcome_json"]

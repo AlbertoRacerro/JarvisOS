@@ -246,14 +246,15 @@ def submit_local_files(workspace_id: str, request: ActionRequest, origin: Action
         )
 
     if origin.kind != "local":
+        stored_request = _sanitize_stored_file_request(request)
         return _store(
             _outcome(
-                workspace_id, request, origin, "refused", "none",
+                workspace_id, stored_request, origin, "refused", "none",
                 "Modifica file consentita solo in locale.",
                 reason="I file del PC possono essere modificati solo da chat locale.",
                 reason_code="local_only",
             ),
-            request, origin,
+            stored_request, origin,
         )
 
     try:
