@@ -123,6 +123,24 @@ def test_specialist_mission_prefers_codex_over_roomier_claude_while_codex_has_ro
     assert sup._choose("claude") == "claude"
 
 
+def test_roadmap_only_allows_codex_and_neon_even_during_spend_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JARVISOS_ROADMAP_COORDINATORS", "codex,neon")
+    env = profiled(Env(tmp_path))
+    env.relay.argon_limits = lambda agent: {"windows": [
+        {"id": "gemini-weekly", "used_percent": 30, "resets_at": rc.iso(T0 + timedelta(hours=6))}
+    ]}
+    sup = env.supervisor()
+    sup.mission = specialist(mission_def("cycle", checks={0: {"kind": "coordinator_cycle"}}))
+    sup.state["mission"] = {"id": sup.mission["id"], "next": 0, "total": 1, "done": []}
+    sup.state["cooldowns"] = {"codex": {"reason": "quota", "until": rc.iso(T0 + ROOMY)}}
+    assert not sup.available("hydrogen")
+    assert sup._choose("hydrogen") == "neon"
+    sup.state["cooldowns"]["neon"] = {"reason": "quota", "until": rc.iso(T0 + ROOMY)}
+    assert sup._choose("neon") is None
+
+
 def test_catalog_refusal_at_launch_falls_back_and_records_the_catalog_reason(tmp_path: Path) -> None:
     env = profiled(Env(tmp_path, [("claude", SUCCESS, "propose_done")]))
     env.relay.readings = {"claude": reading("claude", 5, T0 + ROOMY, T0)}
