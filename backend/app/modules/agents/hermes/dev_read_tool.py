@@ -250,7 +250,6 @@ def _handle_plan(repo_root: Path) -> dict[str, Any]:
 
     return {
         "op": "plan",
-        "plan": plan_data,
         "warnings": warnings,
         **plan_data,
     }
@@ -345,7 +344,7 @@ def _supervisor_now(snap: dict[str, Any], repo_root: Path) -> dict[str, Any]:
             told["said_last"] = [str(_scrub_value(text, str(Path.home()))) for text in said[-4:]]
         except Exception:  # a view of its terminal: without it the rest still tells
             told["said_last"] = []
-    plan = _scrub_value(_handle_plan(repo_root)["plan"], str(Path.home()))
+    plan = _scrub_value(_handle_plan(repo_root), str(Path.home()))
     told["plan"] = {"goal": plan.get("goal"), "updated_ago": _ago(plan.get("updated_at")),
                     "open_steps": [{"state": step.get("state"), "title": step.get("title"), "note": str(step.get("note") or "")}
                                    for step in plan.get("steps") or [] if isinstance(step, dict) and step.get("state") != "done"]}
@@ -422,7 +421,6 @@ def _handle_directives(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
 
     directives: list[dict[str, Any]] = []
     notes: list[dict[str, Any]] = []
-    items: list[dict[str, Any]] = []
 
     if ledger_path is not None:
         try:
@@ -468,7 +466,6 @@ def _handle_directives(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
                         "source": scrubbed_source,
                     }
                     directives.append(summary)
-                    items.append(summary)
             elif kind == "note":
                 note_summary = {
                     "id": entry_id,
@@ -478,24 +475,24 @@ def _handle_directives(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
                     "text": scrubbed_text,
                 }
                 notes.append(note_summary)
-                items.append(note_summary)
 
-    total_items = len(items)
-    paged_items = items[offset:] if limit is None else items[offset:offset + limit]
+    total_items = len(directives) + len(notes)
     paged_directives = directives[offset:] if limit is None else directives[offset:offset + limit]
     paged_notes = notes[offset:] if limit is None else notes[offset:offset + limit]
-    next_offset = offset + len(paged_items)
-    has_more = next_offset < total_items
+    has_more = (
+        (offset + len(paged_directives) < len(directives))
+        or (offset + len(paged_notes) < len(notes))
+    )
+    next_offset = (offset + limit) if (limit is not None and has_more) else None
     return {
         "op": "directives",
         "total": total_items,
         "offset": offset,
         "has_more": has_more,
-        "next_offset": next_offset if has_more else None,
-        "count": len(paged_items),
+        "next_offset": next_offset,
+        "count": len(paged_directives) + len(paged_notes),
         "directives": paged_directives,
         "notes": paged_notes,
-        "items": paged_items,
     }
 
 
