@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+
 from app.modules.coding import relay_monitor
 
 ro = relay_monitor.observe()

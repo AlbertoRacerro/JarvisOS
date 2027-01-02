@@ -20,6 +20,8 @@ OBSERVE_SCRIPT = SCRIPTS_DIR / "relay_observe.py"
 
 
 def _load_module(name: str, path: Path):
+    if name in sys.modules:
+        return sys.modules[name]
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
