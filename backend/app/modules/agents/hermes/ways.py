@@ -36,7 +36,7 @@ WAYS: dict[str, Way] = {
         'wants new or unusual ideas ("esploriamo", "idee folli", "esploriamo ancora")',
         "The user wants ideas that differ in kind, some borrowed from nature or from distant industries: how each "
         "would work, what would kill it, how to test it cheaply.",
-        ("web_search", "browser_page_read", "paper_search", "records_read", "knowledge_read")),
+        ("triz", "web_search", "browser_page_read", "paper_search", "records_read", "knowledge_read")),
     "state_of_art": Way(
         "Stato dell'arte",
         'wants a search of what others already do: papers, GitHub, companies, patents ("stato dell\'arte", '
@@ -70,7 +70,7 @@ WAYS: dict[str, Way] = {
         "Jarvis offering it",
         "The user wants a full brainstorm together with outside models: think of your own ideas, ask "
         "jarvis_frontier_ask for what you would not find alone, then combine them and calculate what decides.",
-        ("frontier_ask", "records_read", "knowledge_read", "python")),
+        ("triz", "frontier_ask", "records_read", "knowledge_read", "python")),
     "advice": Way(
         "Consultiamo i frontier",
         'tells Jarvis to go and ask frontier models, advisers or experts ("consultati con gli esperti", "senti i frontier", '

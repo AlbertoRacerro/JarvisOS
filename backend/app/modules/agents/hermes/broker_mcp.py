@@ -1682,6 +1682,26 @@ _SHELL_TOOL = {
         "additionalProperties": False,
     },
 }
+_TRIZ_TOOL = {
+    "name": "jarvis_triz",
+    "description": "Query 12 deterministic TRIZ principles, 9-Windows scaffolds, cross-domain COTS/biomimetic analogies, or a 3-line pure-physics frontier brief.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "mode": {"type": "string", "enum": ["principles", "nine_windows", "cross_domain", "frontier_brief"]},
+            "improving": {"type": "string"},
+            "worsening": {"type": "string"},
+            "contradiction": {"type": "string"},
+            "problem": {"type": "string"},
+            "system": {"type": "string"},
+            "subsystem": {"type": "string"},
+            "supersystem": {"type": "string"},
+            "function": {"type": "string"},
+            "constraints": {"type": "string"},
+        },
+        "additionalProperties": False,
+    },
+}
 _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOOL, _KNOWLEDGE_READ_TOOL,
           _PROCESS_READ_TOOL, _PROCESS_ACT_TOOL,
           _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _FREECAD_PARAMS_READ_TOOL, _FREECAD_PARAMS_ACT_TOOL,
@@ -1697,7 +1717,7 @@ _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOO
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_WEB_SEARCH_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
           _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL, _FRONTIER_ASK_TOOL, _TAKE_BACK_TOOL,
-          _FORMULAS_TOOL]
+          _FORMULAS_TOOL, _TRIZ_TOOL]
 _NAMED = ({tool["name"] for tool in _TOOLS if tool is not _TOOL}
           | {"paper_search", "patent_read", "browser_page_read", "paper_pdf_read", "turn_plan", "jarvis_tool_discover"})
 

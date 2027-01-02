@@ -2502,6 +2502,7 @@ _TOOL_ACTIVITY = {
     "jarvis_queue_act": "Aggiorno la coda del supervisor…",
     "jarvis_take_back": "Annullo le ultime modifiche…",
     "jarvis_formulas": "Cerco nella libreria di formule…",
+    "jarvis_triz": "Consulto principi TRIZ e analogie…",
     "jarvis_blocker_coverage_act": "Aggiorno i punti bloccanti…",
     "jarvis_environment_fetch": "Scarico i dati meteo…",
     "jarvis_retrieval_query": "Cerco nelle conoscenze…",

@@ -66,7 +66,7 @@ _READ_TOOL_NAMES = frozenset({
     "jarvis_records_read",
     "jarvis_bench_read", "jarvis_paper_search", "paper_search", "jarvis_patent_read", "patent_read",
     "jarvis_browser_page_read", "browser_page_read", "jarvis_paper_pdf_read", "paper_pdf_read",
-    "jarvis_consult_read", "jarvis_formulas", "session_search",
+    "jarvis_consult_read", "jarvis_formulas", "jarvis_triz", "session_search",
 })
 
 _FORBIDDEN_PATH_OR_SECRET = re.compile(
