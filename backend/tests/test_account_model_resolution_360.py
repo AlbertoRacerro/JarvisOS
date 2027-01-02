@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from test_agy_worker_221 import Env, worker
 from test_relay_argon_223 import stream, write_native
+from test_relay_continuity import Env as SupervisorEnv
 from test_relay_continuity import rc
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "account_model_resolution.py"
@@ -257,9 +258,11 @@ def test_relay_codex_exact_model_and_resume_record(tmp_path: Path, monkeypatch: 
         def wait(self, timeout=None):
             return 0
 
+    result = {"session_id": "test-session"}
+
     def popen(args, **kwargs):
         spawned.append(args)
-        kwargs["stdout"].write(json.dumps({"session_id": "test-session"}))
+        kwargs["stdout"].write(json.dumps(result))
         return Proc()
 
     monkeypatch.setattr(rc.RelayAdapter.start.__globals__["subprocess"], "Popen", popen)
@@ -274,16 +277,56 @@ def test_relay_codex_exact_model_and_resume_record(tmp_path: Path, monkeypatch: 
     assert adapter.finish(proc).raw_ok
     assert json.loads((repo / ".agent-relay/sessions/test-session/selected-model.json").read_text()) == {
         "model": "gpt-6.1-sol"}
+    # Relay --continue opens a child session and names the parent in its JSON result.
+    child = turn.parents[2] / "child"
+    child_turn = child / "turns/turn-001"
+    child_turn.mkdir(parents=True)
+    resumed = "rc-20261124T000001Z-12345678"
+    task = f"[relay-continuity resume {resumed}]"
+    (child_turn / "prompt.md").write_text(
+        f"header\n## Task\n{task}\n")
+    second = child_turn.with_name("turn-002")
+    second.mkdir()
+    (second / "prompt.md").write_text(f"header\n## Task\n\n{task}\n")
+    result = {"session_id": "child", "continued_from_session_id": "test-session"}
+    proc = adapter.start("codex", "test-session", task, 1)
+    assert adapter.finish(proc).raw_ok
+    assert json.loads((child / "selected-model.json").read_text()) == {"model": "gpt-6.1-sol"}
+    proc = adapter.start("codex", "test-session", task, 2)
+    assert adapter.finish(proc).raw_ok
+    (child / "selected-model.json").write_text('{"model":"gpt-6-sol"}')
+    proc = adapter.start("codex", "test-session", task, 2)
+    assert adapter.finish(proc).model_record_failed
+    (child / "selected-model.json").write_text('{"model":"gpt-6.1-sol"}')
+    (child_turn / "prompt.md").write_text("header\n## Task\nother task\n")
+    proc = adapter.start("codex", "test-session", task, 2)
+    assert adapter.finish(proc).model_record_failed
+    # A different parent must never inherit the selected model.
+    unrelated = child.with_name("unrelated")
+    unrelated_turn = unrelated / "turns/turn-001"
+    unrelated_turn.mkdir(parents=True)
+    (unrelated_turn / "prompt.md").write_text(f"header\n## Task\n{task}\n")
+    result = {"session_id": "unrelated", "continued_from_session_id": "other-parent"}
+    proc = adapter.start("codex", "test-session", task, 1)
+    unrelated_res = adapter.finish(proc)
+    assert unrelated_res.model_record_failed
+    assert "model_record_failed: resume_session_mismatch" in unrelated_res.diagnostics
+    assert not (unrelated / "selected-model.json").exists()
+
+    result = {"session_id": "test-session"}
     newer = "rc-20261124T000001Z-abcdef12"
     (turn / "prompt.md").write_text(f"header\n## Task\n[relay-continuity attempt {newer}]\n")
     proc = adapter.start("codex", None, f"[relay-continuity attempt {newer}]\ntask", 1)
-    assert adapter.finish(proc).diagnostics == "model_record_failed"
+    exists_res = adapter.finish(proc)
+    assert exists_res.model_record_failed
+    assert exists_res.diagnostics.startswith("model_record_failed: ")
+    assert "selected-model.json" in exists_res.diagnostics
     assert json.loads((repo / ".agent-relay/sessions/test-session/selected-model.json").read_text()) == {
         "model": "gpt-6.1-sol"}
     monkeypatch.setattr(rc.relay_argon.account_models, "catalog", lambda *a, **kw: frozenset({"gpt-6-sol"}))
     with pytest.raises(OSError, match="model_not_authorized"):
         adapter.start("codex", "test-session", "resume", 1)
-    assert len(spawned) == 2
+    assert len(spawned) == 7
 
 
 def test_worker_exact_selection_refuses_catalog_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -344,3 +387,177 @@ def test_resolved_model_for_refuses_empty_exact(monkeypatch: pytest.MonkeyPatch)
                         lambda *a, **kw: frozenset({"gemini-4-argon-low"}))
     with pytest.raises(rc.relay_argon.Refused, match="model_not_authorized"):
         rc.relay_argon.resolved_model_for("argon", "unused", {}, exact="")
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("returned_id", ["20261124-000000-child", None])
+def test_supervisor_rejects_unrecorded_session(tmp_path, monkeypatch, restart, returned_id):
+    env = SupervisorEnv(tmp_path)
+    adapter = rc.RelayAdapter(env.repo)
+    env.host.relay = adapter
+    sup = env.supervisor()
+    sup.state["permissions_digest"] = env.perm["v"]
+    monkeypatch.setattr(sup, "_pre_launch_probe", lambda: None)
+    monkeypatch.setenv("JARVISOS_ACCOUNT_MODEL_RESOLUTION", "1")
+    monkeypatch.setattr(rc.relay_argon.account_models, "catalog", lambda *a, **kw: frozenset({"gpt-6-sol"}))
+    globals_ = adapter.start.__globals__
+    monkeypatch.setattr(globals_["shutil"], "which", lambda name: "/fake/codex")
+    monkeypatch.setattr(rc.devctx, "pid_start", lambda pid: None)
+
+    class Proc:
+        pid = 123
+        returncode = 0
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    real_popen = globals_["subprocess"].Popen
+
+    def popen(args, **kwargs):
+        if not args or args[0] != adapter.binary:
+            return real_popen(args, **kwargs)
+        session = adapter.sessions_dir() / "20261124-000000-child"
+        turn = session / "turns/turn-001"
+        turn.mkdir(parents=True)
+        (turn / "prompt.md").write_text("header\n## Task\n" + args[args.index("-t") + 1])
+        (session / "selected-model.json").write_text('{"model":"gpt-6-sol"}')
+        kwargs["stdout"].write(json.dumps({"session_id": returned_id}))
+        return Proc()
+
+    monkeypatch.setattr(globals_["subprocess"], "Popen", popen)
+    monkeypatch.setattr(adapter, "find_by_nonce", lambda *a: pytest.fail("unexpected nonce recovery"))
+    if restart:
+        monkeypatch.setattr(sup, "_reap", lambda: None)
+    result = sup._launch("codex", "[relay-continuity attempt {nonce}]\ntask", None)
+    if restart:
+        assert result == "stopped"
+        sup = env.supervisor()
+        sup.state = env.store.load()
+        sup._resolve_pending()
+    assert sup.state["hold"]["reason"] == "attempt_unresolved"
+    assert sup.state["head_session"] is None
+    assert sup.state["pending"] is None
+    settle = json.loads(env.store.journal_path.read_text().splitlines()[-1])
+    assert settle["outcome"] == "unresolved"
+    assert settle["session"] is None
+
+
+def test_finish_preserves_validation_error_and_stderr_diagnostics(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    turn = repo / ".agent-relay/sessions/child/turns/turn-001"
+    turn.mkdir(parents=True)
+    nonce = "rc-20261124T000000Z-abcdef12"
+    (turn / "prompt.md").write_text(f"header\n## Task\n[relay-continuity resume {nonce}]\n")
+    parent = repo / ".agent-relay/sessions/parent"
+    parent.mkdir(parents=True)
+    (parent / "selected-model.json").write_text('{"model":"gpt-6.1-sol"}\n')
+
+    class Proc:
+        pid = 0
+        returncode = 1
+
+        def poll(self):
+            return 1
+
+        def wait(self, timeout=None):
+            return 1
+
+    out_f = tmp_path / "out.json"
+    err_f = tmp_path / "err.txt"
+    out_f.write_text(json.dumps({"session_id": "child", "continued_from_session_id": "wrong-parent"}))
+    err_f.write_text("stderr detail: upstream warning\n")
+    proc = Proc()
+    adapter = rc.RelayAdapter(repo)
+    adapter._outputs[id(proc)] = (out_f.open("r", encoding="utf-8"), err_f.open("r", encoding="utf-8"))
+    adapter._resolved_models[id(proc)] = "gpt-6.1-sol"
+    adapter._model_launches[id(proc)] = (nonce, "parent", "standard")
+
+    res = adapter.finish(proc)
+    assert res.session_id == "child"
+    assert res.raw_ok is False
+    assert res.model_record_failed is True
+    assert res.timed_out is False
+    assert "model_record_failed: resume_session_mismatch" in res.diagnostics
+    assert "stderr detail: upstream warning" in res.diagnostics
+    assert not (repo / ".agent-relay/sessions/child/selected-model.json").exists()
+
+
+def test_finish_preserves_timeout_when_session_id_missing(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    now = [0.0]
+
+    class HangingProc:
+        pid = 0
+        returncode = None
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return None
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    out_f = tmp_path / "out.json"
+    err_f = tmp_path / "err.txt"
+    out_f.write_text("")
+    err_f.write_text("stderr detail: hung waiting for stream\n")
+    proc = HangingProc()
+    adapter = rc.RelayAdapter(repo, turn_wall=12.0, clock=lambda: now[0], sleep=sleep, killpg=lambda *_: None)
+    adapter._outputs[id(proc)] = (out_f.open("r", encoding="utf-8"), err_f.open("r", encoding="utf-8"))
+    adapter._resolved_models[id(proc)] = "gpt-6.1-sol"
+    adapter._model_launches[id(proc)] = ("rc-20261124T000000Z-abcdef12", None, "standard")
+
+    res = adapter.finish(proc, timeout=12.0)
+    assert res.session_id is None
+    assert res.raw_ok is False
+    assert res.timed_out is True
+    assert res.model_record_failed is True
+    assert "model_record_failed" in res.diagnostics
+    assert "stderr detail: hung waiting for stream" in res.diagnostics
+    assert "turn wall limit (12s) exceeded" in res.diagnostics
+
+
+def test_finish_preserves_timeout_on_validation_failure(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    turn = repo / ".agent-relay/sessions/child/turns/turn-001"
+    turn.mkdir(parents=True)
+    nonce = "rc-20261124T000000Z-abcdef12"
+    (turn / "prompt.md").write_text(f"header\n## Task\n[relay-continuity attempt {nonce}]\n")
+    now = [0.0]
+
+    class HangingProc:
+        pid = 0
+        returncode = None
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return None
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    out_f = tmp_path / "out.json"
+    err_f = tmp_path / "err.txt"
+    out_f.write_text(json.dumps({"session_id": "child"}))
+    err_f.write_text("stderr detail: timed out mid-turn\n")
+    proc = HangingProc()
+    adapter = rc.RelayAdapter(repo, turn_wall=15.0, clock=lambda: now[0], sleep=sleep, killpg=lambda *_: None)
+    adapter._outputs[id(proc)] = (out_f.open("r", encoding="utf-8"), err_f.open("r", encoding="utf-8"))
+    adapter._resolved_models[id(proc)] = "gpt-6.1-sol"
+    adapter._model_launches[id(proc)] = ("rc-20261124T000000Z-00000000", None, "standard")
+
+    res = adapter.finish(proc, timeout=15.0)
+    assert res.session_id == "child"
+    assert res.raw_ok is False
+    assert res.timed_out is True
+    assert res.model_record_failed is True
+    assert "model_record_failed: launch_nonce_mismatch" in res.diagnostics
+    assert "stderr detail: timed out mid-turn" in res.diagnostics
+    assert "turn wall limit (15s) exceeded" in res.diagnostics
