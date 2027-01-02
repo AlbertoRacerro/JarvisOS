@@ -1026,11 +1026,17 @@ class Supervisor:
                     return None  # exhausted but the reset time is stale or implausible: not evidence
         return max(resets) if resets else False
 
+    def _coordinator_allowed(self, agent: str) -> bool:
+        allowed = os.environ.get("JARVISOS_ROADMAP_COORDINATORS")
+        return allowed is None or not self._is_cycle() or agent in allowed.split(",")
+
     def available(self, agent: str) -> bool:
         """Whether `agent` may be tried now. Its own runs are the authority: a cooldown recorded from a real
         failure ends at its reset, and a fresh, plausible limits reading that shows it out of quota defers it to
         that reset. A missing, stale or failed reading is no evidence either way, so the agent is tried and its
         run decides; a quota failure then records the cooldown that keeps retries bounded."""
+        if not self._coordinator_allowed(agent):
+            return False
         now = self.host.now()
         if self.excluded_until(agent) is not None:
             return False  # out of every choice until its date (rule req-8f386134); its own cooldowns are left as they are
@@ -2335,7 +2341,7 @@ class Supervisor:
     def _launch(self, agent: str, prompt: str, previous: TurnReport) -> TurnReport | str:
         if self.mission is not None and self._mission_task() is None:
             return self._mission_complete()  # every task is recorded: never launch past the last one
-        if self.excluded_until(agent) is not None:
+        if not self._coordinator_allowed(agent) or self.excluded_until(agent) is not None:
             # Every path ends here (a same-agent retry, a default to the preferred agent, a choice made before the exclusion
             # was read). An excluded agent is never started: choose again, or wait for the first reset. Nothing is recorded
             # as a failure or a cooldown. _choose only returns an agent that is available, so this cannot loop.

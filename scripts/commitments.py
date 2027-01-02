@@ -12,6 +12,7 @@ import copy
 import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import math
 import os
@@ -19,6 +20,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -56,20 +58,20 @@ _GUARD_FILE_RE = re.compile(
 )
 
 
-def _load_devctx() -> Any:
-    if "devctx" in sys.modules:
-        return sys.modules["devctx"]
-    path = Path(__file__).resolve().parent / "devctx.py"
-    spec = importlib.util.spec_from_file_location("devctx", path)
+def _load_script(name: str) -> Any:
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().parent / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load devctx from {path}")
+        raise RuntimeError(f"cannot load {name} from {path}")
     mod = importlib.util.module_from_spec(spec)
-    sys.modules["devctx"] = mod
+    sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
 
 
-devctx = _load_devctx()
+devctx = _load_script("devctx")
 
 
 def now_utc() -> datetime:
@@ -371,6 +373,7 @@ def replay(events: list[dict[str, Any]], *, control: Path | None = None) -> dict
     moves: list[dict[str, Any]] = []
     seen_contradictions: set[tuple[str | None, str, str]] = set()
 
+    legacy_reopens: set[str] = set()
     for ev in _filter_committed_tx(events):
         if _validate_event(ev) is not None:
             continue
@@ -426,7 +429,11 @@ def replay(events: list[dict[str, Any]], *, control: Path | None = None) -> dict
         elif op == "done":
             req_id = ev.get("id", "")
             req = requirements.get(req_id)
-            if req and req["kind"] == "task" and req["status"] in ("open", "unverified"):
+            if req and req["kind"] == "task" and (
+                req["status"] in ("open", "unverified")
+                or (req["status"] == "done" and req_id in legacy_reopens)
+            ):
+                legacy_reopens.discard(req_id)
                 receipt = devctx.read_evidence(control, "commitments/validated-done", _done_evidence(ev))
                 if receipt is not None and receipt == json.dumps(ev.get("proof"), sort_keys=True):
                     verified_done.setdefault(req_id, []).append(json.dumps(
@@ -443,6 +450,18 @@ def replay(events: list[dict[str, Any]], *, control: Path | None = None) -> dict
             req_id = ev.get("id", "")
             req = requirements.get(req_id)
             if req and req["kind"] == "task" and req["status"] in ("done", "unverified"):
+                if (
+                    req["status"] == "done"
+                    and ev.get("reopened_by") == "nightly_guard_check"
+                    and ev.get("reason") == "guard missing: "
+                    and req["proof"]
+                    and "guard" not in req["proof"]
+                ):
+                    # Keep the original completion visible, but accept the next
+                    # completion written while the old reducer considered it open.
+                    legacy_reopens.add(req["id"])
+                    continue
+                legacy_reopens.discard(req["id"])
                 req["status"] = "open"
                 req["reopen_reason"] = ev.get("reason", "")
                 req["touched_at"] = ev.get("ts", req["touched_at"])
@@ -1446,14 +1465,16 @@ def _read_repo_text(repo: Path, rel: str, *, ref: str | None = None) -> str | No
     return proc.stdout if proc.returncode == 0 else None
 
 
-def _symbol_exists_in_text(text: str, suffix: str, symbol: str) -> bool:
+def _symbol_exists_in_text(text: str, suffix: str, symbol: str, *, strict: bool = False) -> bool:
     parts = [p.strip() for p in symbol.split("::") if p.strip()]
     if not parts:
         return False
     if suffix == ".py":
         try:
             tree = ast.parse(text)
-        except SyntaxError:
+        except SyntaxError as exc:
+            if strict:
+                raise FileNotFoundError("unreadable Python guard source") from exc
             return False
         body: list[ast.stmt] = tree.body
         for idx, name in enumerate(parts):
@@ -1531,28 +1552,108 @@ def _read_capability_rows(repo: Path, *, ref: str | None = None) -> tuple[set[st
     return mod_paths, ai_caps
 
 
-def _verify_guard_ref(repo: Path, guard: str, *, ref: str | None = None) -> str | None:
+def _guard_snapshot(repo: Path, guards: list[str]) -> tuple[dict[str, bytes], tuple[set[str], set[str]]]:
+    """Read selected regular blobs by object ID from one pinned tree."""
+    def git(*args: str, data: bytes = b"") -> bytes:
+        return subprocess.run(
+            ["git", "--no-replace-objects", "-c", "protocol.allow=never", *args],
+            cwd=repo, input=data, capture_output=True, check=True,
+        ).stdout
+
+    head = git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
+    wanted = {"frontend/package.json", "backend/app/main.py"}
+    need_capabilities = False
+    for guard in guards:
+        path, _ = _split_file_and_symbol(guard.strip())
+        if _GUARD_FILE_RE.search(path):
+            posix = PurePosixPath(path.replace("\\", "/"))
+            if posix.is_absolute() or ".." in posix.parts:
+                raise FileNotFoundError("invalid guard path")
+            wanted.add(posix.as_posix())
+        elif guard.strip():
+            need_capabilities = True
+
+    objects = {}
+    for entry in git("ls-tree", "-r", "-z", "--full-tree", head).split(b"\0"):
+        if not entry:
+            continue
+        metadata, raw_path = entry.split(b"\t", 1)
+        path = os.fsdecode(raw_path)
+        if path not in wanted and not (need_capabilities and _capability_source(path)):
+            continue
+        mode, kind, oid = metadata.split()
+        if kind != b"blob" or not mode.startswith(b"100"):
+            raise FileNotFoundError(f"unreadable repository file: {path}")
+        objects[path] = oid
+
+    batch = io.BytesIO(git("cat-file", "--batch", data=b"".join(oid + b"\n" for oid in objects.values())))
+    sources = {}
+    for path, oid in objects.items():
+        header = batch.readline().split()
+        if len(header) != 3 or header[:2] != [oid, b"blob"]:
+            raise FileNotFoundError(f"unreadable repository file: {path}")
+        size = int(header[2])
+        content = batch.read(size)
+        if len(content) != size or batch.read(1) != b"\n":
+            raise FileNotFoundError(f"incomplete repository file: {path}")
+        sources[path] = content
+    capabilities = _committed_capabilities(sources) if need_capabilities else (set(), set())
+    return sources, capabilities
+
+
+def _capability_source(path: str) -> bool:
+    return path.endswith("/module.toml") or (path.startswith("backend/app/") and path.endswith(".py"))
+
+
+def _committed_capabilities(sources: dict[str, bytes]) -> tuple[set[str], set[str]]:
+    generator = _load_script("gen_modules")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for path, content in sources.items():
+            if _capability_source(path):
+                if ".." in PurePosixPath(path).parts:
+                    raise FileNotFoundError("invalid capability source path")
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+        return generator.guard_capabilities(root)
+
+
+class _MissingGuard(ValueError):
+    """The referenced guard is absent from the inspected tree."""
+
+
+def _verify_guard_ref(repo: Path, guard: str, *, ref: str | None = None, snapshot: dict[str, bytes] | None = None,
+                      capabilities: tuple[set[str], set[str]] | None = None) -> str | None:
     """Validate --guard as an existing test/check ref or capability row. Returns repo file path if file-backed."""
     cleaned = (guard or "").strip()
     if not cleaned:
         raise ValueError("done requires a valid non-empty --guard reference")
 
-    mod_paths, ai_caps = _read_capability_rows(repo, ref=ref)
+    mod_paths, ai_caps = capabilities if capabilities is not None else _read_capability_rows(repo, ref=ref)
     cap_name = cleaned.removeprefix("cap:").removeprefix("capability:").strip()
     if cleaned in mod_paths or cap_name in mod_paths or cap_name in ai_caps:
         return None
 
     rel_path, symbol = _split_file_and_symbol(cleaned)
     if not _GUARD_FILE_RE.search(rel_path):
+        if snapshot is not None:
+            if not cap_name or not (mod_paths or ai_caps):
+                raise FileNotFoundError("guard capability evidence unavailable")
+            raise _MissingGuard(f"guard capability {cap_name!r} not found")
         raise ValueError(
             f"guard {guard!r} is neither a recognized test/check script path nor a capability row"
         )
-    text = _read_repo_text(repo, rel_path, ref=ref)
+    if snapshot is None:
+        text = _read_repo_text(repo, rel_path, ref=ref)
+    else:
+        content = snapshot.get(PurePosixPath(rel_path.replace("\\", "/")).as_posix())
+        text = content.decode("utf-8") if content is not None else None
     if text is None:
         loc = f"ref {ref}" if ref else f"repo {repo}"
-        raise ValueError(f"guard file {rel_path!r} does not exist in {loc}")
-    if symbol and not _symbol_exists_in_text(text, Path(rel_path).suffix, symbol):
-        raise ValueError(f"guard symbol {symbol!r} not found in {rel_path}")
+        raise _MissingGuard(f"guard file {rel_path!r} does not exist in {loc}")
+    if symbol and not _symbol_exists_in_text(text, Path(rel_path).suffix, symbol, strict=snapshot is not None):
+        raise _MissingGuard(f"guard symbol {symbol!r} not found in {rel_path}")
     return rel_path
 
 
@@ -2474,15 +2575,35 @@ def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: dateti
     ts = iso(now or now_utc())
 
     def inspect(state: dict[str, Any]) -> list[dict[str, str]]:
-        missing = []
+        tasks = []
         for req in state["requirements"].values():
             if req["kind"] != "task" or req["status"] != "done":
                 continue
-            guard = str((req.get("proof") or {}).get("guard") or "")
-            try:
-                _verify_guard_ref(repo, guard)
-            except ValueError:
+            proof = req.get("proof") or {}
+            if proof and "guard" not in proof:
+                continue
+            tasks.append((req, str(proof.get("guard") or "")))
+
+        missing = []
+        if not tasks:
+            return missing
+        try:
+            snapshot, capabilities = _guard_snapshot(repo, [guard for _, guard in tasks])
+            package = json.loads(snapshot.get("frontend/package.json", b"").decode("utf-8"))
+            if not isinstance(package, dict) or package.get("name") != "jarvisos-frontend":
+                raise FileNotFoundError("invalid frontend")
+            if "from fastapi import FastAPI" not in snapshot.get("backend/app/main.py", b"").decode("utf-8"):
+                raise FileNotFoundError("invalid backend")
+            for req, guard in tasks:
+                try:
+                    if guard.strip():
+                        _verify_guard_ref(repo, guard, snapshot=snapshot, capabilities=capabilities)
+                        continue
+                except _MissingGuard:
+                    pass
                 missing.append({"id": req["id"], "text": req["text"], "guard": guard})
+        except (subprocess.CalledProcessError, ValueError, SyntaxError, RecursionError, OSError) as exc:
+            raise FileNotFoundError(f"guard repository unavailable: {repo}") from exc
         return missing
 
     if not apply:
