@@ -1840,7 +1840,7 @@ def apply_queue(workspace_id: str, outcome: ActionOutcome, request: ActionReques
         metadata = json.loads(row["undo_snapshot_json"] or "{}")
     except json.JSONDecodeError:
         metadata = {}
-    verify_err = "Provenienza originale della proposta non verificata."
+    verify_err: str | None = "Provenienza originale della proposta non verificata."
     if (
         origin.kind == "local" and origin.interaction_id
         and origin == outcome.origin

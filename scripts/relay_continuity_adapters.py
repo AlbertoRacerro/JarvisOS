@@ -201,7 +201,7 @@ class RelayAdapter:
                         raise
                     except (OSError, ValueError, KeyError, TypeError) as exc:
                         raise CatalogRefused("resume_model_missing") from exc
-                exact = env.get("JARVISOS_COORDINATOR_CODEX_MODEL") if catalog_codex else None
+                exact = env.get("JARVISOS_COORDINATOR_CODEX_MODEL") if coordinator_profile == "specialist" else None
                 if exact is not None and resume_model is not None and resume_model != exact:
                     raise CatalogRefused("resume_model_mismatch")
                 try:
