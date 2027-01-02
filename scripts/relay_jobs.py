@@ -71,7 +71,7 @@ RUNNER_BEAT_LIMIT = 15.0
 SETTLE_RETRY_S = 30.0
 RUNNER_CLAIM_S = 20  # shorter than the 30 s a `starting` record counts as active: a job given up is never started late
 LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.:/+-]{0,79}")
-POOL_RE = re.compile(r"[a-z][a-z0-9_-]*")
+POOL_RE = re.compile(r"[a-z][a-z0-9_-]*|temp-[A-Za-z0-9][A-Za-z0-9._-]*")
 SESSION_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 RESUME_WITHIN = timedelta(hours=24)
 RESUMED = "usage limit reset; resumes "
