@@ -1076,6 +1076,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "start" and args.pause_on_error and not args.from_windows:
             time.sleep(args.hold)
         return code
+    except KeyboardInterrupt:
+        say("Cancelled; any running JarvisOS session was left untouched.")
+        return 130
     except (LaunchError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         say(f"JarvisOS could not start: {exc}" if args.command == "start" else f"Failed: {exc}")
         say(f"Launcher log: {STATE_DIR / 'launcher.log'}")

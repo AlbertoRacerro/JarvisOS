@@ -709,3 +709,19 @@ def test_update_checkout_waits_before_fast_forward_and_from_windows_restart(monk
     args = SimpleNamespace(no_update=False, no_browser=True, from_windows=True, backend_started=False)
     assert launcher.start(args) == launcher.WINDOWS_STARTS_BACKEND
     assert events == [("wait", 321, 99), "stop"]
+
+
+def test_wait_for_active_answers_fails_closed_on_corrupt_db_and_main_handles_ctrl_c(monkeypatch, tmp_path):
+    corrupt = tmp_path / "jarvisos.db"
+    corrupt.write_bytes(b"not a sqlite database at all")
+    backend = launcher.ProcInfo(4242, ["uvicorn", "app.main:app"], str(launcher.REPO / "backend"), "/usr/bin/python", 1, 99)
+    monkeypatch.setattr(launcher, "proc_info", lambda pid: backend)
+    monkeypatch.setattr(launcher, "_is_zombie", lambda pid: False)
+    with pytest.raises(launcher.LaunchError):
+        launcher.wait_for_active_answers({"JARVISOS_DATA_ROOT": str(tmp_path)}, 8000, 4242, 99, poll_interval=0.0)
+
+    messages: list[str] = []
+    monkeypatch.setattr(launcher, "say", messages.append)
+    monkeypatch.setattr(launcher, "start", lambda args: (_ for _ in ()).throw(KeyboardInterrupt()))
+    assert launcher.main(["start"]) == 130
+    assert any("Cancelled" in msg for msg in messages)
