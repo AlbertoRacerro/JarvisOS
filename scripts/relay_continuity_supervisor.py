@@ -986,7 +986,7 @@ class Supervisor:
     def _raw_reading(self, agent: str) -> dict[str, Any] | None:
         now = self.host.now()
         if self._reading is None or self._reading_at is None or now - self._reading_at > timedelta(minutes=2):
-            profile = self.mission.get("coordinator_profile", "standard") if self.mission else "standard"
+            profile = self._coordinator_profile()
             self._reading = (self.host.relay.limits(coordinator_profile=profile) if profile != "standard"
                              else self.host.relay.limits()) or {}
             self._reading_at = now
@@ -1026,7 +1026,15 @@ class Supervisor:
                     return None  # exhausted but the reset time is stale or implausible: not evidence
         return max(resets) if resets else False
 
+    def _coordinator_profile(self) -> str:
+        if "JARVISOS_COORDINATORS" in os.environ:
+            return "specialist"
+        return self.mission.get("coordinator_profile", "standard") if self.mission else "standard"
+
     def _coordinator_allowed(self, agent: str) -> bool:
+        allowed = os.environ.get("JARVISOS_COORDINATORS")
+        if allowed is not None:
+            return agent in allowed.split(",")
         allowed = os.environ.get("JARVISOS_ROADMAP_COORDINATORS")
         return allowed is None or not self._is_cycle() or agent in allowed.split(",")
 
@@ -1700,7 +1708,7 @@ class Supervisor:
 
             if agent is None:
                 spend_down = self.is_hydrogen_spend_down()
-                remaining = [a for a in order if a != current]
+                remaining = [a for a in order if a != current and self._coordinator_allowed(a)]
                 avail = {a: self.available(a) for a in remaining}
                 rooms = {a: self.free_room(a) for a in remaining}
                 sorted_remaining = sorted(
@@ -1743,7 +1751,7 @@ class Supervisor:
 
     def _preferred_agents(self) -> tuple[str, ...]:
         """Spec 486: a specialist (roadmap) mission puts Codex on Astra first; other missions keep the old order."""
-        profile = self.mission.get("coordinator_profile", "standard") if self.mission else "standard"
+        profile = self._coordinator_profile()
         return SPECIALIST_PREFERRED_AGENTS if profile == "specialist" else PREFERRED_AGENTS
 
     def _unavailable_reason(self, agent: str) -> str:
@@ -1770,8 +1778,9 @@ class Supervisor:
         current = self.state.get("agent") or PREFERRED
         while True:
             now = self.host.now()
-            known = [u for a, c in self.state["cooldowns"].items() if a in AGENTS and (u := parse_ts(c.get("until")))]
-            excluded = {a: u for a in AGENTS if (u := self.excluded_until(a)) is not None}
+            allowed = [agent for agent in AGENTS if self._coordinator_allowed(agent)]
+            known = [u for a, c in self.state["cooldowns"].items() if a in allowed and (u := parse_ts(c.get("until")))]
+            excluded = {a: u for a in allowed if (u := self.excluded_until(a)) is not None}
             known += list(excluded.values())  # an excluded provider is one more reset to wait for, never a reason to hold
             if not known:
                 return self.hold("no_provider_available")
@@ -2447,7 +2456,7 @@ class Supervisor:
         fresh = resume is None and (parent is None or self.state.get("agent") != agent)
         pending = {"nonce": nonce, "agent": agent, "parent": parent, "started_at": iso(now),
                    "pid": None, "pid_start": None, "fingerprint": self.host.fingerprint(), "attempt": self.attempts,
-                   "coordinator_profile": self.mission.get("coordinator_profile", "standard") if self.mission else "standard"}
+                   "coordinator_profile": self._coordinator_profile()}
         # Spec 487: the connectors this launch is given, read from the same variables the CLI shims apply.
         # Native agents do not launch through those shims: a selection is recorded as not applied, never as active.
         connectors = relay_connectors.from_env(getattr(self.host.relay, "env", None))

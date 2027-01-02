@@ -141,6 +141,33 @@ def test_roadmap_only_allows_codex_and_neon_even_during_spend_down(
     assert sup._choose("neon") is None
 
 
+def test_operator_policy_covers_standard_missions_and_all_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JARVISOS_COORDINATORS", "claude,codex,neon")
+    env = profiled(Env(tmp_path))
+    env.relay.argon_limits = lambda agent: {"windows": [
+        {"id": "gemini-weekly", "used_percent": 30, "resets_at": rc.iso(T0 + timedelta(hours=6))}
+    ]}
+    sup = env.supervisor()
+    sup.mission = mission_def("standard")
+    assert sup._coordinator_profile() == "specialist"
+    assert not any(sup.available(a) for a in ("hydrogen", "argon", "agy_opus"))
+    for agent, expected in (("codex", "neon"), ("neon", "claude"), ("claude", None)):
+        sup.state["cooldowns"][agent] = {"reason": "quota", "until": rc.iso(T0 + ROOMY)}
+        assert sup._choose("hydrogen") == expected
+
+
+def test_pinned_astra_never_uses_another_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JARVISOS_COORDINATOR_CODEX_MODEL", "gpt-6.3-astra")
+    adapter, spawned = _adapter(tmp_path, monkeypatch, frozenset({"gpt-6.3-astra", "gpt-6.4-astra"}))
+    adapter.start("codex", None, "task", 1, coordinator_profile="specialist")
+    assert spawned[-1][-2:] == ["--model", "gpt-6.3-astra"]
+    monkeypatch.setattr(models, "catalog", lambda *a, **kw: frozenset({"gpt-6.4-astra"}))
+    with pytest.raises(rc.CatalogRefused, match="model_not_authorized"):
+        adapter.start("codex", None, "task", 1, coordinator_profile="specialist")
+
+
 def test_catalog_refusal_at_launch_falls_back_and_records_the_catalog_reason(tmp_path: Path) -> None:
     env = profiled(Env(tmp_path, [("claude", SUCCESS, "propose_done")]))
     env.relay.readings = {"claude": reading("claude", 5, T0 + ROOMY, T0)}
