@@ -149,6 +149,7 @@ def external_reconciled_evidence(
         requested_output_ceiling=requested_output_ceiling,
         effective_output_ceiling=effective_output_ceiling,
         normalized_finish_reason=finish_reason,
+        cache_read_tokens=response.usage.cache_read_tokens if response is not None else None,
         capability_version=CAPABILITY_VERSION,
         pricing_version=_required_version(pricing_version),
     )

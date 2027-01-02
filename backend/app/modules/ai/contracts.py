@@ -112,6 +112,7 @@ class AIUsage(BaseModel):
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
     total_tokens: int | None = Field(default=None, ge=0)
+    cache_read_tokens: int | None = Field(default=None, ge=0)
     usage_source: AIUsageSource = AIUsageSource.estimated
     provider_cost_estimate: float | None = Field(default=None, ge=0)
     currency: str | None = None
@@ -123,6 +124,12 @@ class AIUsage(BaseModel):
             self.total_tokens = computed_total
         elif self.total_tokens != computed_total:
             raise ValueError("total_tokens must equal input_tokens + output_tokens.")
+        if (
+            self.cache_read_tokens is not None
+            and self.input_tokens > 0
+            and self.cache_read_tokens > self.input_tokens
+        ):
+            raise ValueError("cache_read_tokens cannot exceed input_tokens.")
         return self
 
 

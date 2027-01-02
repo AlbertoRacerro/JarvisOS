@@ -77,6 +77,7 @@ def local_response_evidence(
             normalized_finish_reason=normalize_finish_reason(
                 response.finish_reason, failed=response.error is not None
             ),
+            cache_read_tokens=response.usage.cache_read_tokens,
             capability_version=CAPABILITY_VERSION,
             pricing_version="subscription",
         )
@@ -111,6 +112,7 @@ def local_response_evidence(
         normalized_finish_reason=normalize_finish_reason(
             response.finish_reason, failed=response.error is not None
         ),
+        cache_read_tokens=response.usage.cache_read_tokens,
         capability_version=CAPABILITY_VERSION,
     )
 

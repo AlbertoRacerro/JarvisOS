@@ -359,11 +359,20 @@ class LocalLlamaCppAdapter:
         completion_tokens = _positive_int(usage_raw.get("completion_tokens"))
         timings_value = body.get("timings")
         timings: dict[str, Any] = timings_value if isinstance(timings_value, dict) else {}
+        prompt_tokens_details = usage_raw.get("prompt_tokens_details")
+        cached_raw = prompt_tokens_details.get("cached_tokens") if isinstance(prompt_tokens_details, dict) else None
+        cache_read_tokens: int | None = (
+            int(cached_raw) if _valid_count(cached_raw)
+            else int(timings["cache_n"]) if _valid_count(timings.get("cache_n"))
+            else None
+        )
         prompt_supplied = any(_valid_count(value) for value in (usage_raw.get("prompt_tokens"), timings.get("prompt_n")))
         completion_supplied = any(_valid_count(value) for value in (
             usage_raw.get("completion_tokens"), timings.get("predicted_n")))
         if not _valid_count(usage_raw.get("prompt_tokens")):
-            prompt_tokens = _positive_int(timings.get("prompt_n"))
+            prompt_tokens = _positive_int(timings.get("prompt_n")) + _positive_int(timings.get("cache_n"))
+        if cache_read_tokens is not None:
+            cache_read_tokens = min(cache_read_tokens, prompt_tokens)
         if not _valid_count(usage_raw.get("completion_tokens")):
             completion_tokens = _positive_int(timings.get("predicted_n"))
         if completion_tokens and reasoning_tokens:
@@ -381,6 +390,7 @@ class LocalLlamaCppAdapter:
             usage=AIUsage(provider_id=self.provider_id, model_id=model_id,
                           input_tokens=prompt_tokens, output_tokens=completion_tokens + reasoning_tokens,
                           total_tokens=total if total else None,
+                          cache_read_tokens=cache_read_tokens,
                           usage_source=(AIUsageSource.actual if prompt_supplied and completion_supplied
                                         else AIUsageSource.mixed if prompt_supplied or completion_supplied
                                         else AIUsageSource.estimated)),
