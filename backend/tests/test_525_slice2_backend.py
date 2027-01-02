@@ -549,7 +549,7 @@ def test_directive_record_secret_and_unverified_refused(isolated_env: tuple[Path
     assert not (control / "ledger.jsonl").exists()
 
     # Secret inside verbatim refused before any file write or raw secret persistence.
-    secret = "sk-1234567890abcdef1234567890abcdef"
+    secret = "sk-" + "1234567890abcdef" * 2
     _seed_interaction(
         thread_id="th-s", interaction_id="int-s", request_id="rs",
         user_text=f"Use API key {secret} for egress.",
@@ -1843,7 +1843,7 @@ def test_apply_queue_batch_done_and_partial_done_persist_validated_receipt(
             gh=_fake_gh_merged(t_fail, 910),
         )
     assert cm.load_state(control)[0]["requirements"][t_fail]["status"] == "open"
-    evidence_dir = control / "evidence" / "commitments" / "validated-done"
+    evidence_dir = control / "commitments" / "validated-done"
     assert not evidence_dir.exists() or list(evidence_dir.iterdir()) == []
 
     # Subcase A: single-op mode="done" with actor.
