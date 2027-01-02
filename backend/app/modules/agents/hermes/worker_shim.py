@@ -453,7 +453,7 @@ def inject_saved_plan(
     messages: list[dict[str, Any]],
     plan: dict[str, Any] | None,
     max_len: int = 2400,
-    *, preserve: bool = False,
+    *, preserve: bool = False, append_as_trailing_note: bool = False,
 ) -> list[dict[str, Any]]:
     if not isinstance(messages, list) or not plan:
         return messages
@@ -462,6 +462,19 @@ def inject_saved_plan(
         return messages
 
     updated: list[dict[str, Any]] = [dict(m) for m in messages if isinstance(m, dict)]
+    if append_as_trailing_note:
+        # KV-cache stability (Spec 524): messages[0] stays byte-identical. A plan note already
+        # standing last is refreshed in place; one standing earlier is left where it was read,
+        # and the new summary goes on the end, after everything already read.
+        if len(updated) > 1 and updated[-1].get("role") == "user":
+            last_content = updated[-1].get("content")
+            if isinstance(last_content, str) and _PLAN_HEADER in last_content:
+                base = last_content.split(_PLAN_HEADER, 1)[0].rstrip("\n")
+                updated[-1]["content"] = f"{base}\n\n{summary}" if base else summary
+                return updated
+        updated.append({"role": "user", "content": summary})
+        return updated
+
     found_idx = None
     for idx, msg in enumerate(updated):
         content = msg.get("content")

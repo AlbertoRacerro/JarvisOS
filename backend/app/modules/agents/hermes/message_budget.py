@@ -457,7 +457,11 @@ def fit_local_messages(
     def settle(current: list[dict[str, Any]], sizes: dict[str, Any], role: str = "tool",
                cut: Callable[[str, int], str] = keep_whole,
                ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        question = max((i for i, m in enumerate(current) if m.get("role") == "user"), default=-1)
+        question = max(
+            (i for i, m in enumerate(current)
+             if m.get("role") == "user" and not str(m.get("content") or "").lstrip().startswith(_PLAN_HEADER)),
+            default=-1,
+        )
         for _ in range(16):  # a little at a time: what remains can be denser than the whole was
             long_results = [i for i, m in enumerate(current) if m.get("role") == role and i != question
                             and _length(m.get("content")) > TOOL_RESULT_LIMIT]
