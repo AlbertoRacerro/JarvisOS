@@ -8,7 +8,7 @@
  "backend/app/modules/agents/hermes/calc_run_tool.py": 3,
  "backend/app/modules/agents/hermes/cfd_steps.py": 6,
  "backend/app/modules/agents/hermes/compaction_keeps.py": 7,
- "backend/app/modules/agents/hermes/dev_read_tool.py": 18,
+ "backend/app/modules/agents/hermes/dev_read_tool.py": 16,
  "backend/app/modules/agents/hermes/document_chat.py": 1,
  "backend/app/modules/agents/hermes/document_counts.py": 4,
  "backend/app/modules/agents/hermes/effort_choice.py": 2,

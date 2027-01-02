@@ -1473,3 +1473,27 @@ def test_exact_memory_conversation_preserves_owner_sensitivity_refusal_before_di
     assert dispatched == []
     with open_sqlite_connection() as connection:
         assert connection.execute("SELECT COUNT(*) FROM ai_thread_interactions").fetchone()[0] == 0
+
+
+def test_reserve_interaction_bumps_thread_last_activity_immediately() -> None:
+    workspace_id = "workspace-activity"
+    _bootstrap_workspace(workspace_id)
+    older = create_thread(AIThreadCreate(workspace_id=workspace_id, title="Older"))
+    newer = create_thread(AIThreadCreate(workspace_id=workspace_id, title="Newer"))
+    with open_sqlite_connection() as connection:
+        connection.execute(
+            "UPDATE ai_threads SET last_activity_at = '2020-01-01T00:00:00+00:00' WHERE id = ?",
+            (older.id,),
+        )
+        connection.commit()
+    assert [t.id for t in list_threads(workspace_id=workspace_id).threads] == [newer.id, older.id]
+
+    thread_service._reserve_interaction(
+        workspace_id=workspace_id,
+        thread_id=older.id,
+        request_id="req-in-flight",
+        request_digest="sha256:" + "1" * 64,
+        prompt="Diagnostica: cosa succede adesso",
+        payload=AIThreadSubmit(request_id="req-in-flight", prompt="Diagnostica: cosa succede adesso"),
+    )
+    assert [t.id for t in list_threads(workspace_id=workspace_id).threads] == [older.id, newer.id]

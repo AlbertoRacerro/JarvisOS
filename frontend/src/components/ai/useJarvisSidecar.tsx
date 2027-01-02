@@ -639,6 +639,33 @@ export function useJarvisSidecar(
     return () => window.removeEventListener("jarvis:workspace-action", refreshBrief);
   }, [routeId, surfaceContext.draft_id, surfaceContext.route_id, workspaceId]);
 
+  const refreshThreads = useCallback((opts?: { selectFirstIfUnset?: boolean }) => {
+    if (!workspaceId) return;
+    const workspaceToken = workspaceOwner.current;
+    const listToken = ++listOwner.current;
+    const selectFirst = Boolean(opts?.selectFirstIfUnset);
+    if (selectFirst) setLoadingThreads(true);
+    void listThreads(workspaceId)
+      .then((nextThreads) => {
+        if (workspaceOwner.current !== workspaceToken || listOwner.current !== listToken) return;
+        setThreads(nextThreads);
+        threadWorkspaceRef.current = workspaceId;
+        if (selectFirst) {
+          setSelectedThreadId((current) => current ?? nextThreads[0]?.id ?? null);
+        }
+      })
+      .catch(() => {
+        if (selectFirst && workspaceOwner.current === workspaceToken && listOwner.current === listToken) {
+          setError("Non riesco a caricare le conversazioni. Sono al sicuro sul server: riapri il pannello per riprovare.");
+        }
+      })
+      .finally(() => {
+        if (selectFirst && workspaceOwner.current === workspaceToken && listOwner.current === listToken) {
+          setLoadingThreads(false);
+        }
+      });
+  }, [workspaceId]);
+
   useEffect(() => {
     workspaceOwner.current += 1;
     listOwner.current += 1;
@@ -652,6 +679,7 @@ export function useJarvisSidecar(
     threadWorkspaceRef.current = null;
     selectedSimulatedRef.current = null;
     setThreads([]);
+    setHistoryQuery("");
     setSelectedThreadId(null);
     setDetail(null);
     setSimulatedConversations([]);
@@ -679,7 +707,6 @@ export function useJarvisSidecar(
     setRelayRuns([]);
     if (!workspaceId) return;
 
-    setLoadingThreads(true);
     void listSimulatedConversations(workspaceId)
       .then((nextSimulated) => {
         if (workspaceOwner.current !== workspaceToken || listOwner.current !== listToken) return;
@@ -690,24 +717,20 @@ export function useJarvisSidecar(
         if (workspaceOwner.current !== workspaceToken || listOwner.current !== listToken) return;
         setSimulatedHistoryError("Non riesco a caricare le conversazioni simulate.");
       });
-    void listThreads(workspaceId)
-      .then((nextThreads) => {
-        if (workspaceOwner.current !== workspaceToken || listOwner.current !== listToken) return;
-        setThreads(nextThreads);
-        threadWorkspaceRef.current = workspaceId;
-        setSelectedThreadId(nextThreads[0]?.id ?? null);
-      })
-      .catch(() => {
-        if (workspaceOwner.current === workspaceToken && listOwner.current === listToken) {
-          setError("Non riesco a caricare le conversazioni. Sono al sicuro sul server: riapri il pannello per riprovare.");
-        }
-      })
-      .finally(() => {
-        if (workspaceOwner.current === workspaceToken && listOwner.current === listToken) {
-          setLoadingThreads(false);
-        }
-      });
-  }, [workspaceId]);
+    refreshThreads({ selectFirstIfUnset: true });
+  }, [workspaceId, refreshThreads]);
+
+  useEffect(() => {
+    if (!workspaceId) return;
+    const onFocus = () => { refreshThreads(); };
+    const onVisibility = () => { if (document.visibilityState === "visible") refreshThreads(); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [workspaceId, refreshThreads]);
 
   const loadDetail = useCallback((threadId: string, quiet: boolean) => {
     if (!workspaceId) return;
@@ -718,6 +741,19 @@ export function useJarvisSidecar(
         if (detailOwner.current !== token || workspaceOwner.current !== workspaceToken || selectedThreadRef.current !== threadId) return;
         seedEmittedActionIds(next.interactions.flatMap(item => item.actions ?? []));
         setDetail(next);
+        setThreads((current) => {
+          const summary: ThreadSummary = {
+            id: next.id,
+            workspace_id: next.workspace_id,
+            title: next.title,
+            created_at: next.created_at,
+            last_activity_at: next.last_activity_at,
+          };
+          const existing = current.find((item) => item.id === next.id);
+          if (existing && existing.last_activity_at === next.last_activity_at && existing.title === next.title) return current;
+          return [summary, ...current.filter((item) => item.id !== next.id)]
+            .sort((a, b) => b.last_activity_at.localeCompare(a.last_activity_at) || a.id.localeCompare(b.id));
+        });
       })
       .catch(() => {
         if (!quiet && detailOwner.current === token && workspaceOwner.current === workspaceToken) {
@@ -873,7 +909,7 @@ export function useJarvisSidecar(
         // A new conversation has no thread until its first submission, as with ordinary messages.
         const created = await createThread(workspaceId, relayText.slice(0, 70));
         targetThread = created.id;
-        setThreads((current) => [created, ...current]);
+        setThreads((current) => [created, ...current.filter((item) => item.id !== created.id)]);
         selectedThreadRef.current = created.id;
         threadWorkspaceRef.current = workspaceId;
         setSelectedThreadId(created.id);
@@ -1155,7 +1191,7 @@ export function useJarvisSidecar(
         const created = await createThread(workspaceId, text.slice(0, 70));
         if (workspaceOwner.current !== workspaceToken || submitOwner.current !== creationToken) return false;
         threadId = created.id;
-        setThreads((current) => [created, ...current]);
+        setThreads((current) => [created, ...current.filter((item) => item.id !== created.id)]);
         selectedThreadRef.current = created.id;
         threadWorkspaceRef.current = workspaceId;
         attachments.adopt(created.id);
@@ -1240,10 +1276,14 @@ export function useJarvisSidecar(
       );
       if (workspaceOwner.current !== workspaceToken) return true;
       setPending(null);
+      let foundInList = false;
       setThreads((current) => {
         const hit = current.find((item) => item.id === captured.threadId);
-        return hit ? [{ ...hit, last_activity_at: new Date().toISOString() }, ...current.filter((item) => item.id !== captured.threadId)] : current;
+        if (!hit) return current;
+        foundInList = true;
+        return [{ ...hit, last_activity_at: new Date().toISOString() }, ...current.filter((item) => item.id !== captured.threadId)];
       });
+      if (!foundInList) refreshThreads();
       // Publish only into the conversation this turn belongs to.
       if (selectedThreadRef.current === captured.threadId) loadDetail(captured.threadId, false);
       if (captured.contextEnabled) setPreviewNonce((current) => current + 1);
@@ -1253,8 +1293,8 @@ export function useJarvisSidecar(
       if (fromBubble) publishBubuFailedPrompt(captured.prompt);
       else if (!queued) {
         const typed = (promptRef.current?.value ?? liveDraftRef.current).trim();
-        if (typed && typed !== captured.prompt) {
-          // Something new is being written already: the message that did not go waits beside it.
+        if (selectedThreadRef.current !== captured.threadId || (typed && typed !== captured.prompt)) {
+          // Something new is being written already (or another chat is open): keep the unsent message on its own thread.
           setQueue((list) => [{ id: ++queueIds.current, workspaceId, threadId, text: captured.prompt, ready, effort: chosenEffort, page: sharedPage, kept: sentKept }, ...list]);
           setQueuePaused(true);
         } else { setPrompt(captured.prompt); attachments.restore(sentImages); }
@@ -1953,12 +1993,12 @@ export function useJarvisSidecar(
     </header>
 
     <div className="jarvis-sidecar__shelf">
-    {workspaceId && (totalConversationCount > 0 || simulatedHistoryError !== null) ? <details className="jarvis-sidecar__history"><summary title="Conversazioni"><span>{currentTitle || "Nuova conversazione"}</span><small>{totalConversationCount} conversazion{totalConversationCount === 1 ? "e" : "i"}</small></summary>
+    {workspaceId && (totalConversationCount > 0 || simulatedHistoryError !== null) ? <details className="jarvis-sidecar__history" onToggle={(event) => { if (event.currentTarget.open) refreshThreads(); }}><summary title="Conversazioni"><span>{currentTitle || "Nuova conversazione"}</span><small>{totalConversationCount} conversazion{totalConversationCount === 1 ? "e" : "i"}</small></summary>
       {totalConversationCount > 6 || simulatedConversations.length > 0 ? <input type="search" aria-label="Cerca nelle conversazioni" placeholder="Cerca nelle conversazioni" value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} /> : null}
       {simulatedHistoryError ? <p className="jarvis-sidecar__error" role="alert" data-testid="sim-history-error">{simulatedHistoryError}</p> : null}
       {shownThreads.length > 0 ? (
         <ul>
-          {shownThreads.map((thread) => <li key={thread.id}><button type="button" aria-current={thread.id === selectedThreadId ? "true" : undefined} disabled={submitting} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); selectThread(thread.id); }}><span>{thread.title || "Senza titolo"}</span><small>{relativeTime(thread.last_activity_at)}</small></button></li>)}
+          {shownThreads.map((thread) => <li key={thread.id}><button type="button" aria-current={thread.id === selectedThreadId ? "true" : undefined} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); selectThread(thread.id); }}><span>{thread.title || "Senza titolo"}</span><small>{relativeTime(thread.last_activity_at)}</small></button></li>)}
         </ul>
       ) : null}
       {shownSimulated.length > 0 ? (

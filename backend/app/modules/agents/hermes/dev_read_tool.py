@@ -250,7 +250,6 @@ def _handle_plan(repo_root: Path) -> dict[str, Any]:
 
     return {
         "op": "plan",
-        "plan": plan_data,
         "warnings": warnings,
         **plan_data,
     }
@@ -345,7 +344,7 @@ def _supervisor_now(snap: dict[str, Any], repo_root: Path) -> dict[str, Any]:
             told["said_last"] = [str(_scrub_value(text, str(Path.home())))[:400] for text in said[-4:]]
         except Exception:  # a view of its terminal: without it the rest still tells
             told["said_last"] = []
-    plan = _scrub_value(_handle_plan(repo_root)["plan"], str(Path.home()))
+    plan = _scrub_value(_handle_plan(repo_root), str(Path.home()))
     told["plan"] = {"goal": plan.get("goal"), "updated_ago": _ago(plan.get("updated_at")),
                     "open_steps": [{"state": step.get("state"), "title": step.get("title"), "note": str(step.get("note") or "")[:260]}
                                    for step in plan.get("steps") or [] if isinstance(step, dict) and step.get("state") != "done"]}
@@ -421,7 +420,6 @@ def _handle_directives(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
 
     directives: list[dict[str, Any]] = []
     notes: list[dict[str, Any]] = []
-    items: list[dict[str, Any]] = []
 
     if ledger_path is not None:
         try:
@@ -467,7 +465,6 @@ def _handle_directives(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
                         "source": scrubbed_source,
                     }
                     directives.append(summary)
-                    items.append(summary)
             elif kind == "note":
                 note_summary = {
                     "id": entry_id,
@@ -477,14 +474,14 @@ def _handle_directives(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
                     "text": scrubbed_text,
                 }
                 notes.append(note_summary)
-                items.append(note_summary)
 
+    directives_out = directives[:limit]
+    notes_out = notes[:limit]
     return {
         "op": "directives",
-        "count": len(items[:limit]),
-        "directives": directives[:limit],
-        "notes": notes[:limit],
-        "items": items[:limit],
+        "count": len(directives_out) + len(notes_out),
+        "directives": directives_out,
+        "notes": notes_out,
     }
 
 

@@ -362,6 +362,7 @@ def test_op_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     res, _ = dispatch_dev_read_tool(call, "workspace-test", "err")
     assert res is not None
     assert res["op"] == "plan"
+    assert "plan" not in res
     assert res["status"] == "available"
     assert res["goal"] == "Build read-only dev tools"
     assert len(res["steps"]) == 1
@@ -503,6 +504,8 @@ def test_op_directives_newest_first_and_superseded_filter(tmp_path: Path, monkey
     res, _ = dispatch_dev_read_tool(call, "workspace-test", "err")
     assert res is not None
     assert res["op"] == "directives"
+    assert "items" not in res
+    assert res["count"] == 2
     # dir-1 is superseded by dir-2, so only dir-2 should be in active directives
     assert len(res["directives"]) == 1
     assert res["directives"][0]["id"] == "dir-2"

@@ -2299,6 +2299,10 @@ def _reserve_interaction(
                     now,
                 ),
             )
+            connection.execute(
+                "UPDATE ai_threads SET last_activity_at = ? WHERE id = ? AND workspace_id = ?",
+                (now, thread_id, workspace_id),
+            )
             if payload.route_class == "hermes:agent":
                 from app.modules.agents.hermes.roles import get_role
                 from app.modules.events.service import log_event
