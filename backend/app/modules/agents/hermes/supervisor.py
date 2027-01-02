@@ -700,6 +700,7 @@ def _record_step_measurement(record_event: Callable[[str, dict[str, object]], No
         "step": step, "flow_id": outcome.flow_id, "output_kind": kind,
         "input_tokens": usage.input_tokens if usage is not None and actual and usage.input_tokens >= 0 else None,
         "output_tokens": output, "reasoning_tokens": reasoning, "visible_output_tokens": visible,
+        "cache_read_tokens": usage.cache_read_tokens if usage is not None and actual else None,
         "prefill_ms": prefill_ms, "usage_source": str(usage.usage_source.value) if usage else None,
     })
 
@@ -2953,14 +2954,20 @@ class HermesSupervisor:
                 usage = getattr(step_outcomes[-1].response, "usage", None) if step_outcomes else None
                 if usage is not None and usage.usage_source == AIUsageSource.actual and usage.input_tokens > 0:
                     # Hermes weighs the conversation with it, to summarise before the window is full.
-                    result["usage"] = {"prompt_tokens": usage.input_tokens, "completion_tokens": usage.output_tokens,
-                                       "total_tokens": usage.input_tokens + usage.output_tokens}
+                    usage_payload: dict[str, Any] = {
+                        "prompt_tokens": usage.input_tokens, "completion_tokens": usage.output_tokens,
+                        "total_tokens": usage.input_tokens + usage.output_tokens,
+                    }
+                    if usage.cache_read_tokens is not None:
+                        usage_payload["prompt_tokens_details"] = {"cached_tokens": usage.cache_read_tokens}
+                    result["usage"] = usage_payload
                 if not answering:
                     record_event("hermes.context_summary" if envelope.task_kind == "compression" else "hermes.side_step", {
                         "interaction_id": self.active_interaction_id,
                         "kind": envelope.task_kind, "status": str(result.get("status")),
                         "input_tokens": usage.input_tokens if usage is not None else None,
-                        "output_tokens": usage.output_tokens if usage is not None else None})
+                        "output_tokens": usage.output_tokens if usage is not None else None,
+                        "cache_read_tokens": usage.cache_read_tokens if usage is not None else None})
         except Exception as exc:  # noqa: BLE001 - a step without a reply would keep the worker waiting for a day
             logger.warning("Hermes step refused: %s", type(exc).__name__)
             result = {"status": "refused"}
