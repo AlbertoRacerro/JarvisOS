@@ -686,3 +686,22 @@ def test_a_fifth_worker_waits_while_calculations_still_start(tmp_path: Path, mon
     with pytest.raises(ValueError, match="4 workers already running"):
         jobs.start(argv, worker="sonnet", inputs=[task], label="4", cwd=tmp_path / "4", **common)
     assert jobs.start(["solve"], job_type="compute", cores=1, label="cfd", cwd=tmp_path, **common)["status"] == "starting"
+
+
+def test_dotted_zen_pool_admission_and_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    routing = jobs._sibling("worker_routing")
+    pool = "temp-auto-deepseek-v4.1-flash-free-abc"
+    model = routing.Model(pool, "opencode", "deepseek-v4.1-flash-free", pool, 2)
+    monkeypatch.setattr(routing, "all_models", lambda: (model,))
+    monkeypatch.setattr(routing, "read_pools", lambda: {pool: routing.Pool(pool, {"free": 1.0}, 1.0)})
+    monkeypatch.setattr(routing, "allowance", lambda *_: (20, 20, 6))
+    monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
+    monkeypatch.setattr(jobs, "ledger", lambda *args: None)
+    task = tmp_path / "task.txt"
+    task.write_text("review", encoding="utf-8")
+    job = jobs.start(["bash", "-c", routing.bare_command(model)], worker=model.key,
+                     inputs=[task], label="case", authority="admission regression", cwd=tmp_path,
+                     wall_hours=1, root=tmp_path / "control", spawn=lambda cmd: None, wait=0)
+    assert jobs._validated_worker_pool(job) == pool
+    job["worker_identity"]["pool"] = "temp-bad/entry"
+    assert jobs._validated_worker_pool(job) is None
