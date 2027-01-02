@@ -2529,6 +2529,10 @@ class Supervisor:
                 x for x in (session_journal.get("directives") or []) if isinstance(x, str) and x
             ]
             self.state["wait"] = None
+            # A restart before finish validates the model must never adopt an unverified session by nonce.
+            requires_record = getattr(self.host.relay, "requires_model_record", None)
+            if requires_record and requires_record(agent, pending["coordinator_profile"]):
+                pending["model_record_pending"] = True
             self.state["pending"] = pending  # intent is durable before anything is launched
             self.state["acknowledged"] = None  # the reviewed turn is now behind the chain
             self.state["agent"] = agent
@@ -2589,8 +2593,14 @@ class Supervisor:
             except TypeError:
                 result = self.host.relay.finish(proc)
             timed_out = bool(getattr(result, "timed_out", False))
-            if timed_out:
-                pending["timed_out"] = True
+            rejected = getattr(result, "model_record_failed", False)
+            if rejected:
+                pending["model_record_pending"] = True
+            elif pending.pop("model_record_pending", False):
+                self.save()
+            if timed_out or rejected:
+                if timed_out:
+                    pending["timed_out"] = True
                 if result.diagnostics:
                     pending["diagnostics"] = result.diagnostics
                 self.save()
@@ -2624,7 +2634,12 @@ class Supervisor:
 
     def _settle(self, pending: dict[str, Any], session_id: str | None, diagnostics: str = "",
                 reaped: list[str] | None = None, timed_out: bool = False) -> TurnReport | str:
-        session_id = session_id or self.host.relay.find_by_nonce(pending["nonce"], parse_ts(pending["started_at"]) or self.host.now())
+        if pending.get("model_record_pending"):
+            session_id = None
+            diagnostics = diagnostics or "model_record_failed"
+        elif not session_id:
+            started = parse_ts(pending["started_at"]) or self.host.now()
+            session_id = self.host.relay.find_by_nonce(pending["nonce"], started)
         self.state["last_attempt"] = {k: pending.get(k, "") for k in ("nonce", "agent", "attempt", "fingerprint")}
         if "task" in pending:
             self.state["last_attempt"]["task"] = pending["task"]
@@ -2966,10 +2981,9 @@ class Supervisor:
                 return "signal" if self.signalled else "stopped"
         else:
             reaped = None
-        session_id = self.host.relay.find_by_nonce(pending["nonce"], started)
         # An adopted run was started by an earlier owner: unless it was terminated under the wall limit,
         # what it left behind is not this process's to stop.
-        return self._settle(pending, session_id, diagnostics, reaped, timed_out=timed_out)
+        return self._settle(pending, None, diagnostics, reaped, timed_out=timed_out)
 
 
 
