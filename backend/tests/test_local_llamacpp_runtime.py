@@ -142,6 +142,36 @@ def test_adapter_omits_cache_prompt_when_unset_or_truthy(metadata: dict[str, obj
     assert "cache_prompt" not in payload
 
 
+@pytest.mark.parametrize("metadata", [{"cache_prompt": False}, {}])
+def test_schema_rejection_retry_preserves_cache_prompt(
+    metadata: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(adapter_module, "llama_cpp_runtime_config", lambda: _config())
+    monkeypatch.setenv("JARVIS_LLAMA_JSON_SCHEMA", "true")
+    requests: list[dict[str, object]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(400, text="unsupported json schema grammar")
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]})
+
+    transport = httpx.MockTransport(respond)
+    result = LocalLlamaCppAdapter(client_factory=lambda: httpx.Client(transport=transport)).complete(
+        AIRequest(task_type=AITaskType.synthesis, prompt="hello", metadata=metadata,
+                  structured_output_schema={"type": "object"})
+    )
+    assert result.raw_provider_metadata["json_schema_fallback"] is True
+    initial, retry = requests
+    assert "response_format" in initial
+    assert "response_format" not in retry
+    for payload in requests:
+        if "cache_prompt" in metadata:
+            assert payload["cache_prompt"] is False
+        else:
+            assert "cache_prompt" not in payload
+
+
 def test_runtime_config_thinking_file_env_and_invalid(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.modules.local_ai.runtime import llama_cpp as runtime_module
 
