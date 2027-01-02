@@ -332,12 +332,14 @@ class RelayAdapter:
         except (json.JSONDecodeError, TypeError, AttributeError):
             pass
 
+        wall_diag = f"turn wall limit ({int(wall_limit)}s) exceeded" if timed_out else ""
         selected = self._resolved_models.pop(id(proc), None)
         launch_nonce, launch_parent, coordinator_profile = self._model_launches.pop(id(proc), (None, None, "standard"))
         if selected is not None and (not isinstance(session_id, str)
                                      or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id)):
-            diag = f"model_record_failed\n{diagnostics}" if diagnostics else "model_record_failed"
-            return RunResult(None, getattr(proc, "returncode", None), False, diag, model_record_failed=True)
+            parts = ["model_record_failed", *(part for part in (diagnostics, wall_diag) if part)]
+            return RunResult(None, getattr(proc, "returncode", None), False, "\n".join(parts),
+                             timed_out=timed_out, model_record_failed=True)
         if selected is not None:
             try:
                 session = self.sessions_dir() / session_id
@@ -366,11 +368,13 @@ class RelayAdapter:
                     except FileExistsError:
                         if launch_parent is None or json.loads(target.read_text(encoding="utf-8")) != record:
                             raise
-            except (OSError, ValueError):
-                return RunResult(session_id, getattr(proc, "returncode", None), False, "model_record_failed", model_record_failed=True)
+            except (OSError, ValueError) as exc:
+                reason = f"model_record_failed: {exc}" if str(exc) else f"model_record_failed: {type(exc).__name__}"
+                parts = [reason, *(part for part in (diagnostics, wall_diag) if part)]
+                return RunResult(session_id, getattr(proc, "returncode", None), False, "\n".join(parts),
+                                 timed_out=timed_out, model_record_failed=True)
 
         if timed_out:
-            wall_diag = f"turn wall limit ({int(wall_limit)}s) exceeded"
             diagnostics = f"{diagnostics}\n{wall_diag}".strip() if diagnostics else wall_diag
             return RunResult(session_id, getattr(proc, "returncode", None), False, diagnostics, timed_out=True)
 
