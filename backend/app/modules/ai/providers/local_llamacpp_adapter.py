@@ -368,14 +368,17 @@ class LocalLlamaCppAdapter:
         if cache_read_tokens is None:
             cache_read_tokens = _optional_count(timings.get("cache_n"))
         prompt_supplied = any(
-            _valid_count(value) for value in (usage_raw.get("prompt_tokens"), timings.get("prompt_n"), timings.get("cache_n"))
+            _valid_count(value) for value in (usage_raw.get("prompt_tokens"), timings.get("prompt_n"))
         )
         completion_supplied = any(_valid_count(value) for value in (
             usage_raw.get("completion_tokens"), timings.get("predicted_n")))
         if not _valid_count(usage_raw.get("prompt_tokens")):
-            prompt_tokens = _positive_int(timings.get("prompt_n")) + _positive_int(timings.get("cache_n"))
-        if cache_read_tokens is not None:
-            cache_read_tokens = min(cache_read_tokens, prompt_tokens)
+            if _valid_count(timings.get("prompt_n")):
+                prompt_tokens = _positive_int(timings.get("prompt_n")) + _positive_int(timings.get("cache_n"))
+            else:
+                prompt_tokens = 0
+        if cache_read_tokens is not None and (not prompt_supplied or cache_read_tokens > prompt_tokens):
+            cache_read_tokens = None
         if not _valid_count(usage_raw.get("completion_tokens")):
             completion_tokens = _positive_int(timings.get("predicted_n"))
         if completion_tokens and reasoning_tokens:

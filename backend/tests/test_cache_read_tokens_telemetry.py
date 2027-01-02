@@ -70,7 +70,7 @@ def test_ai_usage_cache_read_tokens_validation() -> None:
 
 
 @pytest.mark.parametrize(
-    ("body_extra", "expected_input", "expected_cache"),
+    ("body_extra", "expected_input", "expected_cache", "expected_source"),
     [
         # OpenAI prompt_tokens_details.cached_tokens > 0
         (
@@ -84,6 +84,7 @@ def test_ai_usage_cache_read_tokens_validation() -> None:
             },
             1000,
             800,
+            AIUsageSource.actual,
         ),
         # OpenAI prompt_tokens_details.cached_tokens == 0 is valid and takes precedence over timings.cache_n
         (
@@ -97,6 +98,7 @@ def test_ai_usage_cache_read_tokens_validation() -> None:
             },
             1000,
             0,
+            AIUsageSource.actual,
         ),
         # Fallback to timings.cache_n when prompt_tokens_details is absent
         (
@@ -106,6 +108,7 @@ def test_ai_usage_cache_read_tokens_validation() -> None:
             },
             1000,
             800,
+            AIUsageSource.actual,
         ),
         # Fallback to timings.cache_n == 0 stays 0 (distinct from None)
         (
@@ -115,6 +118,40 @@ def test_ai_usage_cache_read_tokens_validation() -> None:
             },
             200,
             0,
+            AIUsageSource.actual,
+        ),
+        # Valid full hit (cache_read_tokens == prompt_tokens)
+        (
+            {
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 50,
+                    "prompt_tokens_details": {"cached_tokens": 100},
+                },
+            },
+            100,
+            100,
+            AIUsageSource.actual,
+        ),
+        # Valid full hit from raw timings (prompt_n == 0, cache_n == 800)
+        (
+            {
+                "usage": {"completion_tokens": 50},
+                "timings": {"prompt_n": 0, "cache_n": 800, "predicted_n": 50},
+            },
+            800,
+            800,
+            AIUsageSource.actual,
+        ),
+        # Valid zero prompt with zero cache
+        (
+            {
+                "usage": {"prompt_tokens": 0, "completion_tokens": 50},
+                "timings": {"prompt_n": 0, "cache_n": 0, "predicted_n": 50},
+            },
+            0,
+            0,
+            AIUsageSource.actual,
         ),
         # Raw timings without usage.prompt_tokens: total prompt = prompt_n + cache_n
         (
@@ -124,15 +161,87 @@ def test_ai_usage_cache_read_tokens_validation() -> None:
             },
             1000,
             800,
+            AIUsageSource.actual,
         ),
-        # Clamp cache_read_tokens <= input_tokens if server reports cache_n > usage.prompt_tokens
+        # Inconsistent timings.cache_n > usage.prompt_tokens -> unknown (None), never clamped to full hit
         (
             {
                 "usage": {"prompt_tokens": 100, "completion_tokens": 50},
                 "timings": {"prompt_n": 100, "cache_n": 500, "predicted_n": 50},
             },
             100,
+            None,
+            AIUsageSource.actual,
+        ),
+        # Inconsistent prompt_tokens_details.cached_tokens > usage.prompt_tokens -> unknown (None)
+        (
+            {
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 50,
+                    "prompt_tokens_details": {"cached_tokens": 500},
+                },
+                "timings": {"prompt_n": 20, "cache_n": 80, "predicted_n": 50},
+            },
             100,
+            None,
+            AIUsageSource.actual,
+        ),
+        # Inconsistent cached_tokens against raw timings.prompt_n -> unknown (None)
+        (
+            {
+                "usage": {
+                    "completion_tokens": 50,
+                    "prompt_tokens_details": {"cached_tokens": 500},
+                },
+                "timings": {"prompt_n": 200, "predicted_n": 50},
+            },
+            200,
+            None,
+            AIUsageSource.actual,
+        ),
+        # Incomplete: timings.cache_n alone cannot establish prompt_tokens or actual usage
+        (
+            {
+                "usage": {"completion_tokens": 50},
+                "timings": {"cache_n": 500, "predicted_n": 50},
+            },
+            0,
+            None,
+            AIUsageSource.mixed,
+        ),
+        # Incomplete: timings.cache_n alone without completion count stays estimated
+        (
+            {
+                "timings": {"cache_n": 500},
+            },
+            0,
+            None,
+            AIUsageSource.estimated,
+        ),
+        # Incomplete: prompt_tokens_details.cached_tokens alone cannot establish prompt_tokens or actual usage
+        (
+            {
+                "usage": {
+                    "completion_tokens": 50,
+                    "prompt_tokens_details": {"cached_tokens": 80},
+                },
+            },
+            0,
+            None,
+            AIUsageSource.mixed,
+        ),
+        # Incomplete: zero cached_tokens without prompt count stays unknown
+        (
+            {
+                "usage": {
+                    "completion_tokens": 50,
+                    "prompt_tokens_details": {"cached_tokens": 0},
+                },
+            },
+            0,
+            None,
+            AIUsageSource.mixed,
         ),
         # Neither present -> None
         (
@@ -141,6 +250,7 @@ def test_ai_usage_cache_read_tokens_validation() -> None:
             },
             100,
             None,
+            AIUsageSource.actual,
         ),
     ],
 )
@@ -148,6 +258,7 @@ def test_llamacpp_adapter_extracts_cache_read_tokens(
     body_extra: dict[str, Any],
     expected_input: int,
     expected_cache: int | None,
+    expected_source: AIUsageSource,
 ) -> None:
     payload = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], **body_extra}
     transport = httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
@@ -156,6 +267,7 @@ def test_llamacpp_adapter_extracts_cache_read_tokens(
 
     assert result.usage.input_tokens == expected_input
     assert result.usage.cache_read_tokens == expected_cache
+    assert result.usage.usage_source == expected_source
     if expected_cache is not None:
         assert result.usage.cache_read_tokens <= result.usage.input_tokens
 
