@@ -387,9 +387,23 @@ def test_search_guard_and_gate_still_block_exact_and_narrow_symmetric_ranges():
     "Re = 0-10000",
     "Re = 1,200,000",
     "pressure 2*10^5 Pa",
+    "pressure 1e-7 Pa",
+    "length 5e-8 m",
+    "pressure 2e9 Pa",
+    "pipe -1e-05 mm",
+    "pipe 0 to 1e-05 mm",
     "fitting Ø63 mm",
     "gas at 300 K",
 ])
 def test_widen_numbers_is_idempotent(text):
     once = widen_numbers(text)
     assert widen_numbers(once) == once
+
+
+def test_sci_unit_bands_not_corrupted_by_point_and_overflow_coeff_safe():
+    out_small = widen_numbers("pressure 1e-7 Pa")
+    assert out_small == "pressure 7.5e-08 to 1.5e-07 Pa"
+    out_large = widen_numbers("pressure 2e9 Pa")
+    assert out_large == "pressure 1.5e+09 to 4.5e+09 Pa"
+    out_overflow = widen_numbers("Re = " + "1" + "0" * 400 + "e-395")
+    assert out_overflow == "Re = order-of-magnitude"

@@ -129,7 +129,7 @@ _SCI_POINT = re.compile(
     rf"|(-(?=\d))?({_N})\s*(?:-|–|÷|\bto\b|\ba\b)\s*(-(?=\d))?({_SCI_N})"
     rf")(\s*)({_QUANTITY})"
 )
-_POINT = re.compile(rf"(?:(?<![\w.,^/])|(?<=[Øø])|(?<=DN))(-(?=\d))?((?:(?:-(?=\d))?{_N}{_AND})*)(?:((?:-(?=\d))?{_N})\s*(?:-|–|÷|\bto\b|\ba\b)\s*)?(-(?=\d))?({_N})(\s*)({_QUANTITY})")
+_POINT = re.compile(rf"(?:(?<![\w.,^/])(?<![eE][+-])|(?<=[Øø])|(?<=DN))(-(?=\d))?((?:(?:-(?=\d))?{_N}{_AND})*)(?:((?:-(?=\d))?{_N})\s*(?:-|–|÷|\bto\b|\ba\b)\s*)?(-(?=\d))?({_N})(\s*)({_QUANTITY})")
 _BARE_SIZE = re.compile(rf"([Øø]\s*|\bDN\s*)({_N})(?![-–\d]|\s*[-–])")
 _PH = re.compile(rf"\bpH\s*(?:di\s|of\s|=\s*)?({_N})(?:\s*[-–]\s*({_N}))?")
 _DIMENSIONLESS_N = (r"(?:10(?:\^|\*\*)[+-]?\d+|\d+(?:[.,]\d+)*"
@@ -333,8 +333,12 @@ def _fixed_band(value: float, *, upper: bool = False) -> tuple[float, float] | N
     while mantissa < 1:
         mantissa *= 100
         scale /= 100
+    for edge in _BAND_EDGES:
+        if math.isclose(mantissa, edge, rel_tol=1e-12, abs_tol=1e-15):
+            mantissa = edge
+            break
     if upper:
-        if math.isclose(mantissa, 1.0, rel_tol=1e-12, abs_tol=1e-15):
+        if mantissa == 1.0:
             mantissa = 100.0
             scale /= 100.0
         index = min(max(bisect.bisect_left(_BAND_EDGES, mantissa) - 1, 0), len(_BAND_EDGES) - 2)
@@ -357,7 +361,11 @@ def _zero_band_edge(value: float) -> float | None:
     while mantissa < base:
         mantissa *= span
         scale /= span
-    if math.isclose(mantissa, base, rel_tol=1e-12, abs_tol=1e-15):
+    for edge in _ZERO_BAND_EDGES:
+        if math.isclose(mantissa, edge, rel_tol=1e-12, abs_tol=1e-15):
+            mantissa = edge
+            break
+    if mantissa == base:
         return _ZERO_BAND_EDGES[-1] * (scale / span)
     index = min(max(bisect.bisect_left(_ZERO_BAND_EDGES, mantissa), 0), len(_ZERO_BAND_EDGES) - 1)
     return _ZERO_BAND_EDGES[index] * scale
@@ -488,6 +496,8 @@ def _dimensionless_value(token: str) -> float:
         coefficient = _value(power.group(1)) if power.group(1) else 1.0
         if coefficient == 0:
             return 0.0
+        if not math.isfinite(coefficient):
+            return math.nan
         exp = _parse_exponent(power.group(2))
         if exp is None:
             return math.nan
@@ -500,6 +510,8 @@ def _dimensionless_value(token: str) -> float:
         coefficient = _value(sci.group(1))
         if coefficient == 0:
             return 0.0
+        if not math.isfinite(coefficient):
+            return math.nan
         exp = _parse_exponent(sci.group(2))
         if exp is None:
             return math.nan
