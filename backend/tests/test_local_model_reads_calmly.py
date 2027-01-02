@@ -127,6 +127,24 @@ def test_a_tag_inside_the_content_or_a_forged_name_never_opens_a_trusted_zone() 
     assert for_the_model([unnamed_plain]) == [unnamed_plain]
 
 
+def test_bench_tools_are_unwrapped_while_web_tools_remain_wrapped() -> None:
+    bench_read = "mcp__jarvis__jarvis_bench_read"
+    bench_run = "mcp__jarvis__jarvis_bench_run"
+    web_extract = "mcp__jarvis__jarvis_web_extract"
+    messages = [
+        reply(bench_read, {"evaluators": ["hydro"]}),
+        reply(bench_run, {"score": 0.91}),
+        reply(web_extract, {"text": "external page"}),
+        reply(WEB, {"results": [{"title": "page"}]}),
+    ]
+    shown = for_the_model(messages)
+    assert json.loads(shown[0]["content"]) == {"evaluators": ["hydro"]}
+    assert json.loads(shown[1]["content"]) == {"score": 0.91}
+    assert "untrusted" not in shown[0]["content"] and "untrusted" not in shown[1]["content"]
+    assert shown[2]["content"].startswith("<untrusted_tool_result") and shown[2]["content"].endswith("</untrusted_tool_result>")
+    assert shown[3]["content"].startswith("<untrusted_tool_result") and shown[3]["content"].endswith("</untrusted_tool_result>")
+
+
 def test_a_failed_own_tool_says_what_failed() -> None:
     (message,) = for_the_model([reply(PYTHON, None, "failed", "invalid_arguments")])
     assert message["content"] == "failed invalid_arguments"

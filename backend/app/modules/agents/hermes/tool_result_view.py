@@ -16,9 +16,9 @@ from typing import Any
 # Tools whose result holds only what Jarvis computed or keeps. Anything that can carry outside text (web, pages, papers,
 # patents, shell, repo and file reads, knowledge, memory, consults, frontier answers) is not here and stays wrapped.
 OWN_TOOLS = frozenset({
-    "formulas", "python", "records_read", "records_act", "process_read", "process_act", "economics_read",
-    "economics_act", "materials_read", "materials_act", "queue_read", "queue_act", "structural_screening_read",
-    "design_datasheet_read", "turn_plan", "take_back",
+    "formulas", "python", "bench_read", "bench_run", "records_read", "records_act", "process_read", "process_act",
+    "economics_read", "economics_act", "materials_read", "materials_act", "queue_read", "queue_act",
+    "structural_screening_read", "design_datasheet_read", "turn_plan", "take_back",
 })
 _OPEN = re.compile(r'\A<untrusted_tool_result source="([^"\n]*)">\nThe following content was retrieved from an external '
                    r'source\.[^\n]*\n\n')

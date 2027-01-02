@@ -84,6 +84,7 @@ def test_the_words_of_the_message_choose_the_ways_and_again_repeats_them() -> No
                            route_class="local:x", workspace_id="w", session="s")
     assert asked == ["explore"]
     assert "previous message asked for: explore" in seen[0]["user_prompt"] and seen[0]["user_prompt"].endswith("ancora")
+    assert seen[0]["metadata"]["cache_prompt"] is False
     assert all(f"\n{name}: " in seen[0]["user_prompt"] for name in WAYS)
     for unreadable in ("", "[]", '{"other": 1}'):
         assert recognise_ways("q", [], runner=_model([unreadable], []), route_class=None, workspace_id=None, session="s") == []
