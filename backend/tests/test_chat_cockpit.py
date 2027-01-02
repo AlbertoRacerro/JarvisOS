@@ -107,11 +107,15 @@ def test_two_pdfs_are_never_read_at_the_same_time(monkeypatch: pytest.MonkeyPatc
     assert most == [1, 1, 1, 1]
 
 
-def test_one_request_also_has_a_limit_in_characters() -> None:
-    from app.modules.agents.hermes.message_budget import MAX_STEP_CHARS
+def test_files_beyond_the_old_character_share_arrive_complete_when_tokens_fit() -> None:
+    text = "word " * 39_000
+    block = files_block([ThreadAttachment(name=name, text=text) for name in "abcde"], 10_000_000)
+    assert block.count(text) == 5 and "[file cut here" not in block
 
-    block = files_block([ThreadAttachment(name=name, text="word " * 39_000) for name in "abcde"], 10_000_000)
-    assert len(block) < MAX_STEP_CHARS * 0.51 and "[file cut here" in block
+
+def test_files_still_share_the_token_window() -> None:
+    block = files_block([ThreadAttachment(name=name, text="word " * 39_000) for name in "abcde"], 8192)
+    assert "[file cut here" in block
 
 
 def test_numbers_of_an_attached_file_do_not_leave_in_a_consult(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -391,7 +395,7 @@ def test_a_stuck_dictation_process_is_ended(monkeypatch: pytest.MonkeyPatch, tmp
     (tmp_path / "dictation_worker.py").write_text(
         "import sys, time\nprint('{\"ready\": true}', flush=True)\nsys.stdin.readline()\ntime.sleep(60)\n")
     monkeypatch.setattr(service, "__file__", str(tmp_path / "service.py"))
-    monkeypatch.setattr(service, "ANSWER_SECONDS", 0.3)
+    monkeypatch.setattr(service, "ANSWER_IDLE_SECONDS", 0.3)
     monkeypatch.setenv("JARVIS_DICTATION_PYTHON", sys.executable)
     monkeypatch.setenv("JARVIS_DICTATION_MODEL", str(tmp_path))
     owner = DictationOwner()

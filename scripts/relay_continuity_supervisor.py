@@ -240,7 +240,13 @@ def new_directives_block(
     ids: list[str] = []
     for e in ledger:
         d_id = e.get("id")
-        if e.get("kind") != "directive" or not d_id or (d_id != authority and d_id in superseded) or d_id in retracted:
+        if (
+            e.get("kind") != "directive"
+            or not d_id
+            or e.get("status") in ("retracted", "refused", "undone")
+            or (d_id != authority and d_id in superseded)
+            or d_id in retracted
+        ):
             continue
         entry_ts = str(e.get("ts") or "")
         if delivered is not None:
@@ -333,7 +339,7 @@ def session_context_block(
                 d_id = e.get("id")
                 if not d_id:
                     continue
-                if d_id in retracted or (i != auth_index and d_id in superseded):
+                if e.get("status") in ("retracted", "refused", "undone") or d_id in retracted or (i != auth_index and d_id in superseded):
                     continue
                 verdict, body = devctx.verified_directive(e, relay_texts, data_root=data_root, control=env.control)
                 if body is None:
@@ -1928,7 +1934,7 @@ class Supervisor:
             (e for e in entries if e.get("id") == directive_id and e.get("kind") == "directive"),
             None,
         )
-        if target is None or not isinstance(target.get("directive"), dict):
+        if target is None or target.get("status") in ("retracted", "refused", "undone") or not isinstance(target.get("directive"), dict):
             return False
         since = self._directives_since()
         if since and str(target.get("ts") or "") < since:

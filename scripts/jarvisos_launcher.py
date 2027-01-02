@@ -29,12 +29,14 @@ import json
 import os
 import pwd
 import re
+import secrets
 import shutil
 import signal
 import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -128,7 +130,32 @@ def port_of(config: dict[str, str]) -> int:
     return port
 
 
-def backend_env(config: dict[str, str], port: int) -> dict[str, str]:
+def bootstrap_token_path() -> Path:
+    return STATE_DIR / "composer-bootstrap.token"
+
+
+def mint_bootstrap_token() -> str:
+    """Mint a per-process 32-byte URL-safe bootstrap token and store it with mode 0o600."""
+    token = secrets.token_urlsafe(32)
+    path = bootstrap_token_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as stream:
+        tmp = Path(stream.name)
+        try:
+            stream.write(token + "\n")
+            stream.close()
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return token
+
+
+def remove_bootstrap_token() -> None:
+    with contextlib.suppress(OSError):
+        bootstrap_token_path().unlink()
+
+
+def backend_env(config: dict[str, str], port: int, *, bootstrap_token: str | None = None) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(CAPTURE_PREFIXES)}
     env.update({k: v for k, v in config.items() if k not in LAUNCHER_ONLY_KEYS})
     env.setdefault("JARVISOS_DATA_ROOT", str(Path.home() / ".local" / "share" / "JarvisOS"))
@@ -137,6 +164,10 @@ def backend_env(config: dict[str, str], port: int) -> dict[str, str]:
     env["JARVISOS_CORS_ORIGINS"] = ",".join(dict.fromkeys([*origins, *extra]))
     env["PATH"] = os.pathsep.join([str(REPO / "backend" / ".venv" / "bin"), *filter(None, [config.get("JARVISOS_NODE_BIN")]), env.get("PATH", "")])
     env["PYTHONUNBUFFERED"] = "1"
+    env["JARVISOS_LIVE_DIRECTIVES_ENABLED"] = "1"
+    env.pop("JARVISOS_COMPOSER_BOOTSTRAP_TOKEN", None)
+    if bootstrap_token:
+        env["JARVISOS_COMPOSER_BOOTSTRAP_TOKEN"] = bootstrap_token
     return env
 
 
@@ -621,7 +652,8 @@ def serve() -> None:
         raise LaunchError(f"The backend must run from {CANONICAL_REPO}.")
     config = load_config()
     port = port_of(config)
-    env = backend_env(config, port)
+    bootstrap_token = mint_bootstrap_token()
+    env = backend_env(config, port, bootstrap_token=bootstrap_token)
     logs = STATE_DIR / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     log = logs / "backend.log"
@@ -771,20 +803,26 @@ def wait_ready(port: int, timeout: float) -> tuple[str, str]:
 
 def open_browser(url: str) -> None:
     if running_under_wsl():
-        subprocess.run([windows_tool("cmd.exe"), "/c", "start", "", url], check=True, cwd="/mnt/c/Windows", capture_output=True, timeout=30)
+        try:
+            subprocess.run([windows_tool("cmd.exe"), "/c", "start", "", url], check=True,
+                           cwd="/mnt/c/Windows", capture_output=True, timeout=30)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            raise LaunchError("Could not open the browser. Run 'jarvisos_launcher.py url' and open that address.") from None
     elif shutil.which("xdg-open"):
         subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
-        say(f"Open {url} in your browser.")
+        say("No browser opener is available. Run 'jarvisos_launcher.py url' and open that address.")
 
 
 def stop_owned(reason: str) -> bool:
     owned = read_owned()
     if owned is None:
+        remove_bootstrap_token()
         return False
     terminate(int(owned["pid"]), f"JarvisOS ({reason})")
     with contextlib.suppress(OSError):
         pidfile().unlink()
+    remove_bootstrap_token()
     return True
 
 

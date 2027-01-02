@@ -580,8 +580,8 @@ def test_schema_initialization_is_idempotent_and_thread_bounds_are_enforced() ->
     with pytest.raises(ValidationError):
         AIThreadCreate(workspace_id=workspace_id, title="x" * 121)
     thread = create_thread(AIThreadCreate(workspace_id=workspace_id))
-    with pytest.raises(ValidationError):
-        AIThreadSubmit(request_id="request-long", prompt="x" * 200_001)
+    long_submit = AIThreadSubmit(request_id="request-long", prompt="x" * 200_001)
+    assert len(long_submit.prompt) == 200_001
     with pytest.raises(AIThreadError):
         list_threads(workspace_id=workspace_id, limit=51)
     with pytest.raises(AIThreadError):

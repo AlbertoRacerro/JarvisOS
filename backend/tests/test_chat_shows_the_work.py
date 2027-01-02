@@ -273,13 +273,13 @@ def test_the_form_of_a_call_is_no_reason_to_lose_it() -> None:
 
     forms = _tool_forms()
     for tool, given, fit in (
-        ("jarvis_dev_read", {"op": "Recent_Work", "limit": "900", "nota": 1}, {"op": "recent_work", "limit": 500}),
+        ("jarvis_dev_read", {"op": "Recent_Work", "limit": "900", "nota": 1}, {"op": "recent_work", "limit": 900}),
         ("jarvis_repo_read", {"OP": "read", "path": "a.py", "max-lines": 99_999, "query": None}, {"op": "read", "path": "a.py", "max_lines": 5000}),
         ("jarvis_shell", {"command": "ls", "timeout_s": 60.0, "network": "false"}, {"command": "ls", "timeout_s": 60, "network": False}),
     ):
         read, told = fitted(as_declared(given, forms[tool]), forms[tool])
         assert read == fit
-        assert len(told) == len([word for word in ("nota", "900", 99_999) if word in given or word in given.values()])
+        assert len(told) == len([word for word in ("nota", 99_999) if word in given or word in given.values()])
     # What does something takes a field by its near name, or waits for the right one: without it, it would do something else.
     shell = forms["jarvis_shell"]
     assert fitted({"cmd": "ls", "workdir": "/x", "note": "look"}, shell, acts=True)[0] == {"command": "ls", "cwd": "/x"}

@@ -1,4 +1,9 @@
-from app.core.schema import SCHEMA_BUBU_TURN_EXTRAS_MIGRATION_ID, SCHEMA_BUBU_TURN_EXTRAS_MIGRATION_NAME
+from app.core.schema import (
+    SCHEMA_AI_THREAD_DIRECTIVE_PROVENANCE_MIGRATION_ID,
+    SCHEMA_AI_THREAD_DIRECTIVE_PROVENANCE_MIGRATION_NAME,
+    SCHEMA_BUBU_TURN_EXTRAS_MIGRATION_ID,
+    SCHEMA_BUBU_TURN_EXTRAS_MIGRATION_NAME,
+)
 
 AI_THREAD_SCHEMA_MIGRATION_ID = "0013_ai_threads_0"
 AI_THREAD_SCHEMA_MIGRATION_NAME = "Workspace AI thread persistence and canonical flow linkage"
@@ -14,6 +19,19 @@ AI_THREAD_TURN_EXTRAS_MIGRATION_RECORD = {
     "name": SCHEMA_BUBU_TURN_EXTRAS_MIGRATION_NAME,
     "checksum": None,
 }
+
+# Spec 525: immutable composer-intent provenance and verbatim digest columns.
+AI_THREAD_DIRECTIVE_PROVENANCE_MIGRATION_RECORD = {
+    "migration_id": SCHEMA_AI_THREAD_DIRECTIVE_PROVENANCE_MIGRATION_ID,
+    "name": SCHEMA_AI_THREAD_DIRECTIVE_PROVENANCE_MIGRATION_NAME,
+    "checksum": None,
+}
+
+AI_THREAD_DIRECTIVE_PROVENANCE_MIGRATION_STATEMENTS = [
+    "ALTER TABLE ai_thread_interactions ADD COLUMN origin_kind TEXT",
+    "ALTER TABLE ai_thread_interactions ADD COLUMN verbatim_sha256 TEXT",
+    "ALTER TABLE ai_thread_interactions ADD COLUMN verbatim_bytes INTEGER",
+]
 
 AI_THREAD_SCHEMA_STATEMENTS = [
     """
@@ -42,6 +60,9 @@ AI_THREAD_SCHEMA_STATEMENTS = [
             persistence_state IN ('reserved', 'dispatching', 'captured', 'capture_failed')
         ),
         persistence_error TEXT,
+        origin_kind TEXT,
+        verbatim_sha256 TEXT,
+        verbatim_bytes INTEGER,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY (thread_id) REFERENCES ai_threads(id),

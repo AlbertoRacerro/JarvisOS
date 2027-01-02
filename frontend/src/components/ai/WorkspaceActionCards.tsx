@@ -4,7 +4,7 @@ import type { ActionOutcome } from "../../api/workspaceActions";
 import { actionOriginLabel, actionStatePresentation, actionSummaryText } from "./workspaceActionPresentation";
 import { studioProposalView } from "./studioProposalPresentation";
 
-type Props = { actions: ActionOutcome[]; onApply(actionId: string): Promise<void>; onDismiss(actionId: string): Promise<void>; onUndo(actionId: string): Promise<void>; technicalDetails?: string | null; technicalInfo?: unknown };
+type Props = { actions: ActionOutcome[]; onApply(actionId: string, surface: ActionOutcome["surface"]): Promise<void>; onDismiss(actionId: string, surface: ActionOutcome["surface"]): Promise<void>; onUndo(actionId: string, surface: ActionOutcome["surface"]): Promise<void>; technicalDetails?: string | null; technicalInfo?: unknown };
 
 function ColoredDiff({ text }: Readonly<{ text: string }>) {
   // The name of the file is written above already.
@@ -200,7 +200,8 @@ function DoneRow({ action, busy, error, onUndo }: Readonly<{ action: ActionOutco
 export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUndo, technicalDetails, technicalInfo }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
-  const run = async (id: string, fn: (actionId: string) => Promise<void>) => {
+  const run = async (action: ActionOutcome, fn: Props["onApply"]) => {
+    const id = action.action_id;
     setBusyId(id);
     setCardErrors((current) => {
       if (!(id in current)) return current;
@@ -208,7 +209,7 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
       delete next[id];
       return next;
     });
-    try { await fn(id); }
+    try { await fn(id, action.surface); }
     catch (caught) {
       const message = caught instanceof Error ? caught.message : "Non sono riuscito ad aggiornare questa azione.";
       setCardErrors((current) => ({ ...current, [id]: message }));
@@ -226,7 +227,7 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
   const shown = actions.filter((action) => !done.includes(action));
   return <div className="jarvis-action-list">
     {done.length ? <details className="jarvis-action-compact"><summary><span>{doneOnComputer(done)}</span></summary>
-      <div className="jarvis-action-compact__body">{done.map((action) => <DoneRow key={action.action_id} action={action} busy={busyId === action.action_id} error={cardErrors[action.action_id] ?? null} onUndo={() => void run(action.action_id, onUndo)} />)}</div></details> : null}
+      <div className="jarvis-action-compact__body">{done.map((action) => <DoneRow key={action.action_id} action={action} busy={busyId === action.action_id} error={cardErrors[action.action_id] ?? null} onUndo={() => void run(action, onUndo)} />)}</div></details> : null}
     {shown.map((action) => {
       const presentation = actionStatePresentation(action.state);
       const cardReason = (action.state === "refused" || action.state === "stale") && action.reason
@@ -242,7 +243,7 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
           <div className="jarvis-action-compact__body">
             {action.changes.length > 0 && <ul>{action.changes.map((change, index) => <li key={`${change.label}-${index}`}><strong>{change.label}</strong>: {change.before ? `${change.before} → ` : ""}{change.after ?? "—"}</li>)}</ul>}
             <div className="jarvis-action-compact__footer">
-              {action.undo_available && <button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Annulla ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onUndo)}>Annulla</button>}
+              {action.undo_available && <button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Annulla ${actionSummaryText(action)}`} onClick={() => void run(action, onUndo)}>Annulla</button>}
               {action.result_revision && <small>Revisione {action.result_revision.split(":", 1)[0]}</small>}
             </div>
           </div>
@@ -271,8 +272,8 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
         ))}
         {action.surface !== "studio" && action.surface !== "local_files" && action.surface !== "local_shell" && !action.sketch && action.changes.length > 0 && <ul>{action.changes.map((change, index) => <li key={`${change.label}-${index}`}><strong>{change.label}</strong>: {change.before ? `${change.before} → ` : ""}{change.after ?? "—"}</li>)}</ul>}
         {cardReason && <p className="jarvis-action-card__reason" role="alert">{cardReason}</p>}
-        {action.state === "proposed" && <div className="jarvis-action-card__buttons"><button type="button" className="jarvis-primary-button" disabled={busyId === action.action_id} aria-label={`Applica ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onApply)}>Applica</button><button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Scarta ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onDismiss)}>Scarta</button></div>}
-        {action.state === "applied" && action.undo_available && <button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Annulla ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onUndo)}>Annulla</button>}
+        {action.state === "proposed" && <div className="jarvis-action-card__buttons"><button type="button" className="jarvis-primary-button" disabled={busyId === action.action_id} aria-label={`Applica ${actionSummaryText(action)}`} onClick={() => void run(action, onApply)}>Applica</button><button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Scarta ${actionSummaryText(action)}`} onClick={() => void run(action, onDismiss)}>Scarta</button></div>}
+        {action.state === "applied" && action.undo_available && <button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Annulla ${actionSummaryText(action)}`} onClick={() => void run(action, onUndo)}>Annulla</button>}
         {action.state === "applied" && action.result_revision && <small>Revisione {action.result_revision.split(":", 1)[0]}</small>}
       </section>;
     })}

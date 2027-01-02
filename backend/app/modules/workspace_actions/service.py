@@ -1037,7 +1037,30 @@ def _store(
     connection: sqlite3.Connection | None = None,
     *,
     undo_snapshot: dict[str, Any] | None = None,
+    db_state: str | None = None,
 ) -> ActionOutcome:
+    if request.surface == "queue" and origin.kind == "local" and outcome.state == "refused":
+        # Match the current refusal even when an earlier submission succeeded.
+        def _find_prior(conn: sqlite3.Connection) -> Any:
+            return conn.execute(
+                """SELECT outcome_json FROM workspace_actions
+                   WHERE workspace_id=? AND surface='queue' AND state='refused'
+                     AND thread_id=? AND interaction_id IS ? AND request_digest=?
+                     AND json_extract(origin_json, '$.kind')='local'
+                     AND json_extract(outcome_json, '$.reason_code')=?
+                     AND json_extract(outcome_json, '$.reason') IS ?
+                   ORDER BY created_at, rowid LIMIT 1""",
+                (outcome.workspace_id, origin.thread_id, origin.interaction_id,
+                 outcome.request_digest, outcome.reason_code, outcome.reason),
+            ).fetchone()
+
+        if connection is not None:
+            prior = _find_prior(connection)
+        else:
+            with open_sqlite_connection() as conn:
+                prior = _find_prior(conn)
+        if prior:
+            return ActionOutcome.model_validate_json(prior["outcome_json"])
     now = outcome.updated_at
     sql = """INSERT INTO workspace_actions
             (id,workspace_id,surface,state,tier,origin_json,thread_id,interaction_id,relay_run_id,request_json,request_digest,outcome_json,undo_snapshot_json,created_at,updated_at)
@@ -1046,7 +1069,7 @@ def _store(
         outcome.action_id,
         outcome.workspace_id,
         outcome.surface,
-        outcome.state,
+        db_state or outcome.state,
         outcome.tier,
         origin.model_dump_json(),
         origin.thread_id,
@@ -1738,11 +1761,11 @@ def _submit_environment(
 
 
 def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
-    """The local chat does what it was asked and asks for no click: the user reads it in the answer and can undo it.
-
-    What a cloud model wants to change still waits."""
+    """Apply immediate local actions; keep confirm-tier queue actions proposed until confirmation."""
     outcome = _submit(workspace_id, request, origin)
     if origin.kind != "local" or outcome.state != "proposed":
+        return outcome
+    if outcome.surface == "queue" and outcome.tier == "confirm":
         return outcome
     try:
         return apply(workspace_id, outcome.action_id)
@@ -1792,7 +1815,8 @@ def _submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> 
             origin,
         )
     # The same command later in a turn is asked to look again: a test after a correction, a log that grew.
-    if origin.kind == "local" and request.surface != "local_shell":
+    # Queue actions check provenance before reusing a result.
+    if origin.kind == "local" and request.surface not in ("local_shell", "queue"):
         previous = find_local_duplicate(workspace_id, str(origin.interaction_id), request)
         if previous is not None:
             # One local turn may repeat an identical tool call; it must not
@@ -2309,16 +2333,30 @@ def _apply_studio(workspace_id: str, outcome: ActionOutcome, request: ActionRequ
     return outcome
 
 
-def find_local_duplicate(workspace_id: str, interaction_id: str, request: ActionRequest) -> ActionOutcome | None:
+def find_local_duplicate(
+    workspace_id: str, interaction_id: str, request: ActionRequest, *, thread_id: str | None = None,
+    verified_sha: str | None = None,
+    connection: sqlite3.Connection | None = None,
+) -> ActionOutcome | None:
     """Return the outcome of an identical request already submitted by the same local interaction."""
+    if request.surface == "queue" and (not thread_id or not verified_sha):
+        return None
     request = request.model_copy(update={"actions": _unique_actions(request)})
     digest = _digest(request.model_dump(mode="json"))
-    with open_sqlite_connection() as connection:
-        row = connection.execute(
-            "SELECT outcome_json FROM workspace_actions WHERE workspace_id=? AND interaction_id=? AND request_digest=? "
-            "AND json_extract(origin_json, '$.kind')='local' ORDER BY created_at LIMIT 1",
-            (workspace_id, interaction_id, digest),
-        ).fetchone()
+    sql = (
+        "SELECT outcome_json FROM workspace_actions WHERE workspace_id=? AND interaction_id=? AND request_digest=? "
+        "AND (? IS NULL OR thread_id=?) AND state != 'pending_directive' "
+        "AND json_extract(origin_json, '$.kind')='local' "
+        "AND (? IS NULL OR (json_extract(outcome_json, '$.reason_code') IS NOT 'unverified_provenance' "
+        "AND (state != 'proposed' OR json_extract(undo_snapshot_json, '$.verbatim_sha256')=?))) "
+        "ORDER BY created_at LIMIT 1"
+    )
+    params = (workspace_id, interaction_id, digest, thread_id, thread_id, verified_sha, verified_sha)
+    if connection is not None:
+        row = connection.execute(sql, params).fetchone()
+    else:
+        with open_sqlite_connection() as own_connection:
+            row = own_connection.execute(sql, params).fetchone()
     return ActionOutcome.model_validate_json(row["outcome_json"]) if row else None
 
 
@@ -2965,7 +3003,7 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
     if outcome.surface == "queue":
         from app.modules.workspace_actions.queue_actions import apply_queue
 
-        return apply_queue(workspace_id, outcome, request)
+        return apply_queue(workspace_id, outcome, request, row)
     if outcome.surface == "process" and request.actions[0].op == "set_cfd_study_template":
         return _apply_study_template(workspace_id, outcome, request, origin)
     # Claim the proposal before any owner mutation. The outcome JSON remains proposed
@@ -3407,7 +3445,11 @@ def _row(workspace_id: str, action_id: str):
 
 
 def get(workspace_id: str, action_id: str) -> ActionOutcome:
-    return ActionOutcome.model_validate_json(_row(workspace_id, action_id)["outcome_json"])
+    row = _row(workspace_id, action_id)
+    outcome = ActionOutcome.model_validate_json(row["outcome_json"])
+    if (outcome.workspace_id, outcome.action_id, outcome.surface) != (workspace_id, action_id, row["surface"]):
+        raise ActionError("action_identity_mismatch", "Workspace action identity mismatch.", 409)
+    return outcome
 
 
 def _finalize_stale_undo(outcome: ActionOutcome, reason: str) -> None:
@@ -3424,15 +3466,17 @@ def _save_outcome(
     connection: sqlite3.Connection | None = None,
     *,
     undo_snapshot: dict[str, Any] | None = None,
+    db_state: str | None = None,
 ) -> None:
     outcome.updated_at = _now()
+    stored_state = db_state or outcome.state
     if undo_snapshot is not None:
         sql = (
             "UPDATE workspace_actions SET state=?,outcome_json=?,undo_snapshot_json=?,updated_at=? "
             "WHERE id=? AND workspace_id=?"
         )
         params: tuple[Any, ...] = (
-            outcome.state,
+            stored_state,
             outcome.model_dump_json(),
             _canonical(undo_snapshot),
             outcome.updated_at,
@@ -3442,7 +3486,7 @@ def _save_outcome(
     else:
         sql = "UPDATE workspace_actions SET state=?,outcome_json=?,updated_at=? WHERE id=? AND workspace_id=?"
         params = (
-            outcome.state,
+            stored_state,
             outcome.model_dump_json(),
             outcome.updated_at,
             outcome.action_id,

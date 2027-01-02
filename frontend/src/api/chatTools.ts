@@ -38,7 +38,8 @@ export const extractFile = (file: File) =>
 
 export const getVoiceStatus = () => read<VoiceStatus>("/voice/status");
 export const prepareVoice = () => read<VoiceStatus>("/voice/prepare", { method: "POST" });
-export const transcribeVoice = (audio: Blob) => read<{ text: string }>("/voice/transcribe", { method: "POST", body: audio });
+export const transcribeVoice = (audio: Blob, signal: AbortSignal) =>
+  read<{ text: string }>("/voice/transcribe", { method: "POST", body: audio, signal });
 
 /** An answer the user kept: a decision of the project, with the conversation it came from. */
 export type KeptAnswer = { id: string; interaction_id: string; title: string; text: string; source: string; created_at: string };

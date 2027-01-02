@@ -5,15 +5,17 @@ import { dictationErrorText, recordingLabel } from "./dictationText";
 
 export type DictationState = { supported: boolean; listening: boolean; writing: boolean; interim: string; error: string | null };
 
-const MAX_SECONDS = 600;
-
-type Recording = { recorder: MediaRecorder | null; stream: MediaStream | null; discard: boolean };
+type Recording = {
+  recorder: MediaRecorder | null; stream: MediaStream | null; discard: boolean; stopping: boolean;
+  abort: AbortController; chunks: Blob[];
+};
 
 /** Speech to text on this computer: record, stop, and the text arrives. The audio never leaves the machine. */
 export function useDictation(options: { onFinal(text: string): void }): DictationState & { start(): void; stop(): void; toggle(): void } {
   const onFinalRef = useRef(options.onFinal);
   onFinalRef.current = options.onFinal;
   const recording = useRef<Recording | null>(null);
+  const upload = useRef<AbortController | null>(null);
   const mounted = useRef(true);
   const [available, setAvailable] = useState(false);
   const [seconds, setSeconds] = useState<number | null>(null);
@@ -30,25 +32,34 @@ export function useDictation(options: { onFinal(text: string): void }): Dictatio
       mounted.current = false;
       const active = recording.current;
       recording.current = null;
-      if (!active) return;
-      active.discard = true;
-      if (active.recorder?.state === "recording") active.recorder.stop();
-      active.stream?.getTracks().forEach((track) => track.stop());
+      upload.current?.abort();
+      if (active) {
+        active.discard = true;
+        active.abort.abort();
+        if (active.recorder?.state === "recording") active.recorder.stop();
+        active.stream?.getTracks().forEach((track) => track.stop());
+      }
     };
   }, []);
 
   const stop = useCallback(() => {
     const active = recording.current;
-    if (!active) return;
-    recording.current = null;
+    if (!active || active.stopping) return;
     setSeconds(null);
-    if (active.recorder?.state === "recording") active.recorder.stop();
-    else active.discard = true; // stopped before the microphone was granted
+    if (!active.recorder) {
+      recording.current = null;
+      active.discard = true;
+    } else if (active.recorder.state === "recording") {
+      active.stopping = true;
+      setWriting(true);
+      active.recorder.stop();
+    }
   }, []);
 
   const start = useCallback(() => {
     if (recording.current) return;
-    const active: Recording = { recorder: null, stream: null, discard: false };
+    if (upload.current) return;
+    const active: Recording = { recorder: null, stream: null, discard: false, stopping: false, abort: new AbortController(), chunks: [] };
     recording.current = active;
     setError(null);
     setSeconds(0);
@@ -56,23 +67,55 @@ export function useDictation(options: { onFinal(text: string): void }): Dictatio
     navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).then((stream) => {
       const release = () => stream.getTracks().forEach((track) => track.stop());
       if (active.discard || !mounted.current) { release(); return; }
-      const recorder = new MediaRecorder(stream);
-      const chunks: Blob[] = [];
       active.stream = stream;
+      const recorder = new MediaRecorder(stream);
       active.recorder = recorder;
-      recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+      recorder.ondataavailable = (event) => {
+        if (!active.discard && event.data.size) active.chunks.push(event.data);
+      };
+      recorder.onerror = () => {
+        active.discard = true;
+        active.abort.abort();
+        if (recording.current === active) {
+          recording.current = null;
+          setSeconds(null);
+          setWriting(false);
+          setError(dictationErrorText(""));
+        }
+        if (recorder.state === "recording") recorder.stop();
+        release();
+      };
       recorder.onstop = () => {
         release();
-        if (active.discard || !mounted.current) return;
+        if (active.discard || recording.current !== active || !mounted.current) return;
+        recording.current = null;
+        setSeconds(null);
+        upload.current = active.abort;
         setWriting(true);
-        transcribeVoice(new Blob(chunks, { type: recorder.mimeType }))
-          .then(({ text }) => { if (!mounted.current) return; if (text.trim()) onFinalRef.current(text.trim()); else setError(dictationErrorText("empty")); })
-          .catch((caught: unknown) => { if (mounted.current) setError(caught instanceof Error ? caught.message : dictationErrorText("")); })
-          .finally(() => { if (mounted.current) setWriting(false); });
+        const body = new Blob(active.chunks, { type: recorder.mimeType });
+        active.chunks = [];
+        void transcribeVoice(body, active.abort.signal)
+          .then(({ text }) => {
+            if (!mounted.current || active.abort.signal.aborted) return;
+            if (text.trim()) onFinalRef.current(text.trim());
+            else setError(dictationErrorText("empty"));
+          })
+          .catch((caught: unknown) => {
+            if (mounted.current && !active.abort.signal.aborted) {
+              setError(caught instanceof Error ? caught.message : dictationErrorText(""));
+            }
+          })
+          .finally(() => {
+            if (upload.current !== active.abort) return;
+            upload.current = null;
+            if (mounted.current) setWriting(false);
+          });
       };
-      recorder.start();
+      recorder.start(1000);
     }).catch((caught: unknown) => {
-      if (recording.current === active) recording.current = null;
+      if (recording.current !== active) return;
+      recording.current = null;
+      active.stream?.getTracks().forEach((track) => track.stop());
       if (!mounted.current) return;
       setSeconds(null);
       setError(dictationErrorText((caught as { name?: string } | null)?.name ?? ""));
@@ -84,10 +127,10 @@ export function useDictation(options: { onFinal(text: string): void }): Dictatio
     const began = Date.now();
     const timer = window.setInterval(() => {
       const elapsed = Math.floor((Date.now() - began) / 1000);
-      if (elapsed >= MAX_SECONDS) stop(); else setSeconds(elapsed);
+      setSeconds(elapsed);
     }, 500);
     return () => window.clearInterval(timer);
-  }, [listening, stop]);
+  }, [listening]);
 
   const toggle = useCallback(() => { if (recording.current) stop(); else start(); }, [start, stop]);
   const interim = listening ? recordingLabel(seconds) : writing ? "Writing what you said…" : "";

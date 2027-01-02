@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -34,6 +35,68 @@ def test_launcher_passes_api_key_file_setting_without_echoing_it(monkeypatch, tm
     assert launcher.is_secret_key(name)
     monkeypatch.setattr(launcher.Path, "read_bytes", lambda _self: f"{name}={value}\0".encode())
     assert name not in launcher.capture_process_env(123)
+
+
+def test_composer_bootstrap_token_is_private_and_removed_on_stop(monkeypatch, tmp_path):
+    monkeypatch.setattr(launcher, "STATE_DIR", tmp_path)
+    victim = tmp_path / "existing"
+    victim.write_text("untouched")
+    (tmp_path / "composer-bootstrap.token.tmp").symlink_to(victim)
+    token = launcher.mint_bootstrap_token()
+    assert victim.read_text() == "untouched"
+    path = tmp_path / "composer-bootstrap.token"
+    assert len(token) >= 32
+    assert path.read_text().strip() == token
+    assert path.stat().st_mode & 0o777 == 0o600
+    env = launcher.backend_env({}, 8081, bootstrap_token=token)
+    assert env["JARVISOS_COMPOSER_BOOTSTRAP_TOKEN"] == token
+    assert env["JARVISOS_LIVE_DIRECTIVES_ENABLED"] == "1"
+    assert "JARVISOS_COMPOSER_BOOTSTRAP_TOKEN" not in launcher.backend_env(
+        {"JARVISOS_COMPOSER_BOOTSTRAP_TOKEN": "stale"}, 8081
+    )
+    monkeypatch.setattr(launcher, "read_owned", lambda: {"pid": os.getpid()})
+    monkeypatch.setattr(launcher, "terminate", lambda *_args: None)
+    assert launcher.stop_owned("test") is True
+    assert not path.exists()
+    launcher.mint_bootstrap_token()
+    monkeypatch.setattr(launcher, "read_owned", lambda: None)
+    assert launcher.stop_owned("stale test") is False
+    assert not path.exists()
+
+
+def test_open_browser_uses_plain_url(monkeypatch, tmp_path):
+    monkeypatch.setattr(launcher, "STATE_DIR", tmp_path)
+    launcher.mint_bootstrap_token()
+    monkeypatch.setattr(launcher, "running_under_wsl", lambda: False)
+    monkeypatch.setattr(launcher.shutil, "which", lambda _name: "/usr/bin/xdg-open")
+    opened = []
+    monkeypatch.setattr(launcher.subprocess, "Popen", lambda args, **_kwargs: opened.append(args))
+    launcher.open_browser("http://127.0.0.1:8081/")
+    assert opened == [["xdg-open", "http://127.0.0.1:8081/"]]
+
+
+def test_url_command_uses_plain_url(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(launcher, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(launcher, "load_config", lambda: {"JARVISOS_PORT": "8081"})
+    launcher.mint_bootstrap_token()
+    assert launcher.page(None) == 0
+    assert capsys.readouterr().out.strip() == "http://127.0.0.1:8081/"
+
+
+def test_browser_failure_does_not_log_bootstrap_token(monkeypatch, tmp_path):
+    monkeypatch.setattr(launcher, "STATE_DIR", tmp_path)
+    token = launcher.mint_bootstrap_token()
+    monkeypatch.setattr(launcher, "running_under_wsl", lambda: True)
+    monkeypatch.setattr(launcher, "windows_tool", lambda _name: "cmd.exe")
+
+    def failed(args, **_kwargs):
+        assert args == ["cmd.exe", "/c", "start", "", "http://127.0.0.1:8081/"]
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(launcher.subprocess, "run", failed)
+    with pytest.raises(launcher.LaunchError) as error:
+        launcher.open_browser("http://127.0.0.1:8081/")
+    assert token not in str(error.value)
 
 
 @pytest.mark.parametrize(
