@@ -2014,7 +2014,7 @@ class Supervisor:
             return False
         entries = self._read_ledger()
         retracted = devctx.retracted_directive_ids(entries)
-        superseded = {ref for item in entries for ref in item.get("supersedes") or []}
+        superseded = devctx.active_superseded_ids(entries)
         if directive_id in retracted or directive_id in superseded:
             return False
         target = next(

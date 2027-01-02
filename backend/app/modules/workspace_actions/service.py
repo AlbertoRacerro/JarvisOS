@@ -3466,15 +3466,17 @@ def _save_outcome(
     connection: sqlite3.Connection | None = None,
     *,
     undo_snapshot: dict[str, Any] | None = None,
+    db_state: str | None = None,
 ) -> None:
     outcome.updated_at = _now()
+    stored_state = db_state or outcome.state
     if undo_snapshot is not None:
         sql = (
             "UPDATE workspace_actions SET state=?,outcome_json=?,undo_snapshot_json=?,updated_at=? "
             "WHERE id=? AND workspace_id=?"
         )
         params: tuple[Any, ...] = (
-            outcome.state,
+            stored_state,
             outcome.model_dump_json(),
             _canonical(undo_snapshot),
             outcome.updated_at,
@@ -3484,7 +3486,7 @@ def _save_outcome(
     else:
         sql = "UPDATE workspace_actions SET state=?,outcome_json=?,updated_at=? WHERE id=? AND workspace_id=?"
         params = (
-            outcome.state,
+            stored_state,
             outcome.model_dump_json(),
             outcome.updated_at,
             outcome.action_id,

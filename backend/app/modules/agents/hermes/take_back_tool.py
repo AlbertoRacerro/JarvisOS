@@ -52,6 +52,8 @@ def _verify_queue_undo_authority(
 
     now = datetime.now(UTC)
     if grant is not None:
+        if grant.capability_id and grant.capability_id != "jarvis.take_back":
+            return "capability_denied", "Grant capability does not authorize queue undo."
         if not grant.is_active(now):
             return "capability_denied", "Grant expired or revoked for queue undo."
         if grant.scope.workspace_id != workspace_id or grant.scope.jarvis_thread_id not in (None, thread_id):
@@ -68,7 +70,8 @@ def _verify_queue_undo_authority(
                 if active.scope.workspace_id != workspace_id or active.scope.jarvis_thread_id not in (None, thread_id):
                     continue
                 if is_synthetic_route(grant=active) or (
-                    "route_class" in active.constraints and not is_real_local_route(grant=active)
+                    (active.constraints.get("is_local") is False or "route_class" in active.constraints)
+                    and not is_real_local_route(grant=active)
                 ):
                     return "capability_denied", "Queue undo requires a real local route."
     if not isinstance(interaction_id, str) or not interaction_id.strip():

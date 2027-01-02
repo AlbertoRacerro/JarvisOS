@@ -1147,7 +1147,7 @@ def _finish_restore_undo_recovery(
     outcome: ActionOutcome,
     snap: dict[str, Any],
     control: Path,
-) -> None:
+) -> bool:
     from app.modules.workspace_actions.service import _save_outcome
 
     cm = _load_commitments()
@@ -1168,10 +1168,29 @@ def _finish_restore_undo_recovery(
             outcome.receipt = {**outcome.receipt, "undo_status": "undone"}
         outcome.summary = f"Annullata: {outcome.summary}"
         _save_outcome(outcome, undo_snapshot=snap)
+        return True
     elif not restored:
         outcome.state = "applied"
         outcome.undo_available = bool(restore_snapshots)
         _save_outcome(outcome, undo_snapshot=snap)
+        return True
+    missing = sorted(targets - restored)
+    outcome.state = "refused"
+    outcome.undo_available = False
+    outcome.reason_code = "undo_conflict"
+    outcome.reason = (
+        "Ripristino undo incompleto in events.jsonl "
+        f"(restored={sorted(restored)}, missing={missing}); intervento richiesto."
+    )
+    if isinstance(outcome.receipt, dict):
+        outcome.receipt = {
+            **outcome.receipt,
+            "undo_status": "conflict",
+            "restored_ids": sorted(restored),
+            "missing_restore_ids": missing,
+        }
+    _save_outcome(outcome, undo_snapshot=snap)
+    return False
 
 
 def reconcile_pending_directives(workspace_id: str | None = None) -> list[str]:
@@ -1248,8 +1267,10 @@ def reconcile_pending_directives(workspace_id: str | None = None) -> list[str]:
             _finish_directive_undo(str(row["workspace_id"]), ActionOutcome.model_validate_json(row["outcome_json"]), meta, control)
             reconciled.append(str(row["id"]))
         elif meta.get("kind") == "restore_snapshots":
-            _finish_restore_undo_recovery(str(row["workspace_id"]), ActionOutcome.model_validate_json(row["outcome_json"]), meta, control)
-            reconciled.append(str(row["id"]))
+            if _finish_restore_undo_recovery(
+                str(row["workspace_id"]), ActionOutcome.model_validate_json(row["outcome_json"]), meta, control
+            ):
+                reconciled.append(str(row["id"]))
     return reconciled
 
 
@@ -1915,10 +1936,10 @@ def _finish_directive_undo(
         else:
             exposed = bool((retraction.get("meta") or {}).get("exposed_to_running_turn"))
     except ValueError as exc:
-        outcome.state = "undoing" if restored_committed else "applied"
+        outcome.state = "applied"
         outcome.reason_code = "undo_conflict" if "conflict" in str(exc).lower() else "undo_failed"
         outcome.reason = str(exc)
-        _save_outcome(outcome, undo_snapshot=snap)
+        _save_outcome(outcome, undo_snapshot=snap, db_state="undoing" if restored_committed else "applied")
         raise ActionError(outcome.reason_code, str(exc), 409) from exc
 
     _export_live_md_if_configured(cm, control)
@@ -1969,14 +1990,18 @@ def undo_queue(workspace_id: str, outcome: ActionOutcome, row: Any) -> ActionOut
     expected_revisions = snap.get("expected_revisions") or {}
     exposed = False
     retraction_id: str | None = None
+    restore_attempted = False
+    restored_committed = False
     try:
         if restore_snapshots:
             events, _ = cm.read_events(control)
             restored = {str(ev.get("id")) for ev in events if ev.get("op") == "restore_snapshot" and ev.get("actor") == actor}
             targets = {str(item["id"]) for item in restore_snapshots}
             if restored and restored != targets:
+                restored_committed = True
                 raise ValueError("undo restore events are incomplete")
             if not restored:
+                restore_attempted = True
                 cm.restore_requirements(
                     control,
                     restore_snapshots,
@@ -1984,6 +2009,7 @@ def undo_queue(workspace_id: str, outcome: ActionOutcome, row: Any) -> ActionOut
                     reason="Annullamento modifica coda/direttiva da chat locale",
                     actor=actor,
                 )
+            restored_committed = True
         if snap.get("kind") == _DIRECTIVE_OP and snap.get("directive_id"):
             directive_id = str(snap["directive_id"])
             exposed = _is_exposed_to_running_turn(directive_id)
@@ -1998,13 +2024,23 @@ def undo_queue(workspace_id: str, outcome: ActionOutcome, row: Any) -> ActionOut
             )
             retraction_id = str(retraction["id"])
     except Exception as exc:
+        if not restored_committed and restore_attempted:
+            try:
+                events_after, _ = cm.read_events(control)
+                restored_committed = any(
+                    ev.get("op") == "restore_snapshot" and ev.get("actor") == actor
+                    for ev in events_after
+                )
+            except Exception:
+                # Fail closed: keep undoing so reconciliation inspects events.jsonl.
+                restored_committed = True
         outcome.state = "applied"
         is_conflict = "conflict" in str(exc).lower()
         outcome.reason_code = "undo_conflict" if is_conflict else "undo_failed"
         outcome.reason = str(exc)
         if isinstance(outcome.receipt, dict) and is_conflict:
             outcome.receipt = {**outcome.receipt, "undo_status": "conflict"}
-        _save_outcome(outcome)
+        _save_outcome(outcome, db_state="undoing" if restored_committed else "applied")
         raise ActionError(outcome.reason_code, str(exc), 409) from exc
 
     _export_live_md_if_configured(cm, control)

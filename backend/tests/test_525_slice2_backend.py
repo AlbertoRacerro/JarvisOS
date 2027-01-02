@@ -11,9 +11,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import HTTPException, Request, Response
-from pydantic import ValidationError
-
 from app.core.database import initialize_database, open_sqlite_connection
 from app.core.schema import CURRENT_SCHEMA_MIGRATION_ID, SCHEMA_AI_THREAD_DIRECTIVE_PROVENANCE_MIGRATION_ID
 from app.main import create_app
@@ -42,6 +39,8 @@ from app.modules.workspace_actions import queue_actions
 from app.modules.workspace_actions import service as wa_service
 from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
 from app.modules.workspace_actions.routes import operate
+from fastapi import HTTPException, Request, Response
+from pydantic import ValidationError
 from tests.queue_support import seed_interaction as _seed_interaction
 
 NOW = "2027-01-01T06:00:00Z"
@@ -1290,6 +1289,36 @@ def test_finding4_take_back_enforces_composer_verification_for_queue(
     assert res_fake.status == "refused" and res_fake.error_code == "capability_denied"
     assert wa_service.get("ws1", out.action_id).state == "applied"
 
+    # 3b. grant is None with active non-local grant lacking route_class -> refused.
+    non_local_grant = CapabilityGrantRef(
+        grant_id="g-nonlocal-tb", capability_id="jarvis.take_back", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id="ws1", jarvis_thread_id="th-f4"),
+        constraints={"is_local": False},
+        issued_at=now, expires_at=now + timedelta(minutes=5),
+    )
+    res_nonlocal = hermes_sup.dispatch_tool(
+        call,
+        live_grants={"g-nonlocal-tb": non_local_grant},
+        interaction_id="int-f4-ok2",
+    )
+    assert res_nonlocal.status == "refused" and res_nonlocal.error_code == "capability_denied"
+    assert wa_service.get("ws1", out.action_id).state == "applied"
+
+    # 3c. Explicit grant with wrong capability_id on real local route -> refused.
+    wrong_cap_grant = CapabilityGrantRef(
+        grant_id="g-wrong-cap", capability_id="jarvis.queue_read", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id="ws1", jarvis_thread_id="th-f4"),
+        constraints={"route_class": "local:llamacpp", "is_local": True},
+        issued_at=now, expires_at=now + timedelta(minutes=5),
+    )
+    res_wrong_cap = hermes_sup.dispatch_tool(
+        call.model_copy(update={"grant_id": "g-wrong-cap"}),
+        live_grants={"g-wrong-cap": wrong_cap_grant},
+        interaction_id="int-f4-ok2",
+    )
+    assert res_wrong_cap.status == "refused" and res_wrong_cap.error_code == "capability_denied"
+    assert wa_service.get("ws1", out.action_id).state == "applied"
+
     # 4. Verified direct_human_composer interaction on real local route -> succeeds.
     res_ok = hermes_sup.dispatch_tool(call, live_grants={}, interaction_id="int-f4-ok2")
     assert res_ok.status == "succeeded" and res_ok.result and len(res_ok.result["taken_back"]) == 1
@@ -1348,11 +1377,29 @@ def test_finding5_confirmation_shows_targets_and_supervisor_ignores_retracted_re
     assert d2_prop.receipt["replaces"] == [r1_id]
     assert set(d2_prop.receipt["affected_targets"]) == {d1_id, r1_id}
 
-    # Apply D2, then undo/retract D2 -> D1 must be delivered again (never suppressed by retracted D2).
+    # Apply D2, verify wake doorbell is suppressed while D2 is active, then undo/retract D2 ->
+    # D1 must be delivered again AND _wake_doorbell_triggered must wake for D1.
+    from types import SimpleNamespace
+
+    import relay_continuity_common as rc_common
+
     d2_applied = wa_service.apply("ws1", d2_prop.action_id)
     assert d2_applied.state == "applied" and d2_applied.receipt is not None
     d2_id = d2_applied.receipt["directive_id"]
+
+    rc_common.touch_wake_doorbell(control, d1_id)
+    host_stub = SimpleNamespace(
+        read_ledger=lambda: devctx.read_ledger(env),
+        read_relay_texts=lambda: [],
+        data_root=data_root,
+        log=lambda _msg: None,
+    )
+    supervisor = sup.Supervisor(sup.Store(control / "continuity"), host_stub, control_dir=control)
+    supervisor.state["phase"] = "waiting"
+    assert supervisor._wake_doorbell_triggered() is False
+
     wa_service.undo("ws1", d2_applied.action_id)
+    assert supervisor._wake_doorbell_triggered() is True
 
     ledger = devctx.read_ledger(env)
     _block, delivered_ids = sup.new_directives_block(ledger, delivered_ids=set(), data_root=data_root)
@@ -1473,7 +1520,8 @@ def test_finding6_atomic_batch_and_recovery_for_stranded_queue_states(
     assert wa_service.undo("ws1", com_out.action_id).state == "undone"
     assert cm.load_state(control)[0]["requirements"][t2]["lane"] == "B"
 
-    # Subcase E: stranded undoing non-directive queue action is finalized to undone.
+    # Subcase E: post-commit exception in restore_requirements keeps DB state='undoing'
+    # so reconcile_pending_directives finalizes it to undone without resetting to applied.
     _seed_interaction(thread_id="th-f6", interaction_id="int-f6-und", request_id="rf6-und", user_text="Pause t2 for undo recovery.")
     p_out = wa_service.submit(
         "ws1",
@@ -1487,16 +1535,57 @@ def test_finding6_atomic_batch_and_recovery_for_stranded_queue_states(
 
     def crash_after_restore(*args: Any, **kwargs: Any) -> Any:
         orig_restore(*args, **kwargs)
-        raise RuntimeError("crash after non-directive restore")
+        raise RuntimeError("boom after commit")
 
     monkeypatch.setattr(cm, "restore_requirements", crash_after_restore)
     monkeypatch.setattr(queue_actions, "_load_commitments", lambda: cm)
     with pytest.raises(wa_service.ActionError):
         wa_service.undo("ws1", p_out.action_id)
-    # Force DB row to undoing to simulate hard process crash before SQLite rollback.
-    with open_sqlite_connection() as conn:
-        conn.execute("UPDATE workspace_actions SET state='undoing' WHERE id=?", (p_out.action_id,))
-        conn.commit()
+    with open_sqlite_connection(read_only=True) as conn:
+        db_state = conn.execute("SELECT state FROM workspace_actions WHERE id=?", (p_out.action_id,)).fetchone()[0]
+    assert db_state == "undoing"
+    assert wa_service.get("ws1", p_out.action_id).state == "applied"
     reconciled_e = queue_actions.reconcile_pending_directives("ws1")
     assert p_out.action_id in reconciled_e
     assert wa_service.get("ws1", p_out.action_id).state == "undone"
+
+    # Subcase F: partial restore_snapshot events during undo recovery surface explicit conflict
+    # instead of leaving the row stuck in 'undoing' or falsely reporting reconciled.
+    ta_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Partial restore task A", origins=["test"])
+    tb_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Partial restore task B", origins=["test"])
+    ta, tb = ta_ev["id"], tb_ev["id"]
+    _seed_interaction(thread_id="th-f6", interaction_id="int-f6-part", request_id="rf6-part", user_text="Pause both tasks.")
+    monkeypatch.setattr(cm, "restore_requirements", orig_restore)
+    batch_out = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({
+            "surface": "queue", "base_revision": "current",
+            "actions": [
+                {"op": "queue_set_state", "req_id": ta, "queue_state": "paused", "reason": "Hold A"},
+                {"op": "queue_set_state", "req_id": tb, "queue_state": "paused", "reason": "Hold B"},
+            ],
+        }),
+        ActionOrigin(kind="local", thread_id="th-f6", interaction_id="int-f6-part", model="local-agent"),
+    )
+    assert batch_out.state == "applied"
+    partial_actor = f"local-chat-undo:{batch_out.action_id}"
+    with open_sqlite_connection() as conn:
+        raw_snap = conn.execute(
+            "SELECT undo_snapshot_json FROM workspace_actions WHERE id=?", (batch_out.action_id,)
+        ).fetchone()[0]
+        conn.execute("UPDATE workspace_actions SET state='undoing' WHERE id=?", (batch_out.action_id,))
+        conn.commit()
+    batch_snap = json.loads(raw_snap)
+    only_a = [item for item in batch_snap["restore_snapshots"] if str(item["id"]) == ta]
+    assert len(only_a) == 1
+    cm.restore_requirements(
+        control, only_a, expected_revisions={ta: int(batch_snap["expected_revisions"][ta])},
+        reason="Partial restore A only", actor=partial_actor,
+    )
+    reconciled_f = queue_actions.reconcile_pending_directives("ws1")
+    assert batch_out.action_id not in reconciled_f
+    part_res = wa_service.get("ws1", batch_out.action_id)
+    assert part_res.state == "refused"
+    assert part_res.undo_available is False
+    assert part_res.reason_code == "undo_conflict"
+    assert tb in (part_res.reason or "")
