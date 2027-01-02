@@ -102,3 +102,151 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Simulated supervisor conversations (read-only viewer + maintainer feedback) */
+.jarvis-sim-history {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--color-border-default);
+}
+
+.jarvis-sim-history__heading {
+  margin: 0 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.jarvis-sim-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-left: 6px;
+  border-radius: 999px;
+  border: 1px solid var(--color-status-warning-text, var(--color-border-default));
+  background: var(--color-status-warning-bg, var(--color-bg-subtle));
+  color: var(--color-status-warning-text, var(--color-text-secondary));
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.jarvis-sim-badge--global {
+  border-color: var(--color-border-default);
+  background: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+}
+
+.jarvis-sim-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--color-status-warning-text, var(--color-border-default));
+  background: var(--color-status-warning-bg, var(--color-bg-subtle));
+  color: var(--color-text-primary);
+  font-size: 12px;
+}
+
+.jarvis-sim-banner__meta {
+  color: var(--color-text-secondary);
+  font-size: 11px;
+}
+
+.jarvis-sim-metrics {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+.jarvis-sim-feedback {
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-surface-raised, var(--color-bg-subtle));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.jarvis-sim-feedback--overall {
+  margin-top: 10px;
+}
+
+.jarvis-sim-feedback__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.jarvis-sim-feedback__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.jarvis-sim-feedback__item {
+  font-size: 12px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-default);
+}
+
+.jarvis-sim-feedback__item-meta {
+  font-size: 11px;
+  color: var(--color-text-muted);
+  margin-bottom: 2px;
+}
+
+.jarvis-sim-feedback__form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.jarvis-sim-feedback__form textarea {
+  width: 100%;
+  min-height: 52px;
+  resize: vertical;
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+}
+
+.jarvis-sim-feedback__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.jarvis-sim-feedback__save {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--color-accent-primary, var(--color-border-default));
+  background: var(--color-accent-primary, transparent);
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.jarvis-sim-feedback__save:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

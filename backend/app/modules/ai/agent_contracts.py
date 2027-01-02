@@ -29,7 +29,6 @@ AgentContractsVersion = Literal["agent_contracts.v1"]
 
 MAX_REFS = 32
 MAX_JSON_PAYLOAD_CHARS = 1_000_000  # only against a runaway: a long result goes to a file and is read on from there
-MAX_PROMPT_CHARS = 1_600_000  # above what a 256k-token window holds: the window is the limit, not this
 MAX_USER_PROMPT_CHARS = 200_000  # about the whole memory of the local models
 
 TaskKind = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")]
@@ -240,7 +239,7 @@ class InferenceEnvelope(_Deadline):
     correlation_id: ContractId
     task_kind: TaskKind = "general"
     workspace_id: str | None = Field(default=None, min_length=1, max_length=128)
-    prompt: str = Field(min_length=1, max_length=MAX_PROMPT_CHARS)
+    prompt: str = Field(min_length=1)
     route_class: RouteClass | None = None
     model_candidate: str | None = Field(default=None, min_length=1, max_length=256)
     max_output_tokens: int | None = Field(default=None, ge=1)

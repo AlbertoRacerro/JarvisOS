@@ -12,6 +12,7 @@ import copy
 import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import math
 import os
@@ -19,6 +20,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -56,20 +58,20 @@ _GUARD_FILE_RE = re.compile(
 )
 
 
-def _load_devctx() -> Any:
-    if "devctx" in sys.modules:
-        return sys.modules["devctx"]
-    path = Path(__file__).resolve().parent / "devctx.py"
-    spec = importlib.util.spec_from_file_location("devctx", path)
+def _load_script(name: str) -> Any:
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().parent / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load devctx from {path}")
+        raise RuntimeError(f"cannot load {name} from {path}")
     mod = importlib.util.module_from_spec(spec)
-    sys.modules["devctx"] = mod
+    sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
 
 
-devctx = _load_devctx()
+devctx = _load_script("devctx")
 
 
 def now_utc() -> datetime:
@@ -96,6 +98,18 @@ def _is_str_list(val: Any) -> bool:
     return isinstance(val, list) and all(isinstance(x, str) for x in val)
 
 
+def _done_evidence(event: dict[str, Any]) -> dict[str, Any]:
+    # Transaction framing is assigned after validation.
+    return {key: value for key, value in event.items() if key != "tx"}
+
+
+def _validated_done(control: Path, event: dict[str, Any]) -> dict[str, Any]:
+    """Only call after proof validation, under the events lock."""
+    devctx.record_evidence(control, "commitments/validated-done", _done_evidence(event),
+                           json.dumps(event["proof"], sort_keys=True))
+    return event
+
+
 def _validate_event(item: Any) -> str | None:
     """Return None when `item` is structurally valid, else a short reason string."""
     if not isinstance(item, dict):
@@ -107,6 +121,8 @@ def _validate_event(item: Any) -> str | None:
         return "missing or empty 'op'"
     if "tx" in item and not _is_nonempty_str(item["tx"]):
         return "invalid 'tx'"
+    if "actor" in item and item["actor"] is not None and not _is_nonempty_str(item["actor"]):
+        return "invalid 'actor'"
 
     if op == "add":
         if not _is_nonempty_str(item.get("id")):
@@ -225,6 +241,64 @@ def _validate_event(item: Any) -> str | None:
         if not isinstance(count, int) or isinstance(count, bool) or count < 1:
             return "commit has invalid 'count'"
         return None
+    if op == "restore_snapshot":
+        if not _is_nonempty_str(item.get("id")):
+            return "restore_snapshot missing 'id'"
+        snapshot = item.get("snapshot")
+        if not isinstance(snapshot, dict):
+            return "restore_snapshot missing 'snapshot' object"
+        if snapshot.get("status") not in STATUSES:
+            return f"restore_snapshot has invalid status {snapshot.get('status')!r}"
+        if "lane" in snapshot and snapshot["lane"] is not None and not _is_nonempty_str(snapshot["lane"]):
+            return f"restore_snapshot has invalid lane {snapshot['lane']!r}"
+        if "position" in snapshot and snapshot["position"] is not None:
+            pos = snapshot["position"]
+            if isinstance(pos, bool) or not isinstance(pos, int) or pos < 1:
+                return f"restore_snapshot has invalid position {pos!r}"
+        if "origins" in snapshot and not _is_str_list(snapshot["origins"]):
+            return "restore_snapshot has invalid 'origins'"
+        if (
+            "superseded_by" in snapshot
+            and snapshot["superseded_by"] is not None
+            and not _is_nonempty_str(snapshot["superseded_by"])
+        ):
+            return f"restore_snapshot has invalid superseded_by {snapshot['superseded_by']!r}"
+        if (
+            "superseded_reason" in snapshot
+            and snapshot["superseded_reason"] is not None
+            and not isinstance(snapshot["superseded_reason"], str)
+        ):
+            return "restore_snapshot has invalid 'superseded_reason'"
+        if (
+            "queue_state" in snapshot
+            and snapshot["queue_state"] is not None
+            and snapshot["queue_state"] not in QUEUE_STATES
+        ):
+            return f"restore_snapshot has invalid queue_state {snapshot['queue_state']!r}"
+        if (
+            "queue_state_reason" in snapshot
+            and snapshot["queue_state_reason"] is not None
+            and not isinstance(snapshot["queue_state_reason"], str)
+        ):
+            return "restore_snapshot has invalid 'queue_state_reason'"
+        if "proof" in snapshot and snapshot["proof"] is not None and not isinstance(snapshot["proof"], dict):
+            return "restore_snapshot has invalid 'proof'"
+        if "done_at" in snapshot and snapshot["done_at"] is not None and not isinstance(snapshot["done_at"], str):
+            return "restore_snapshot has invalid 'done_at'"
+        if (
+            "reopen_reason" in snapshot
+            and snapshot["reopen_reason"] is not None
+            and not isinstance(snapshot["reopen_reason"], str)
+        ):
+            return "restore_snapshot has invalid 'reopen_reason'"
+        expected_rev = item.get("expected_revision")
+        if isinstance(expected_rev, bool) or not isinstance(expected_rev, int) or expected_rev < 1:
+            return "restore_snapshot has invalid 'expected_revision'"
+        if not _is_nonempty_str(item.get("reason")):
+            return "restore_snapshot missing 'reason'"
+        if not _is_nonempty_str(item.get("actor")):
+            return "restore_snapshot missing 'actor'"
+        return None
     return f"unknown op {op!r}"
 
 
@@ -289,22 +363,26 @@ def read_events(control: Path) -> tuple[list[dict[str, Any]], list[str]]:
     return _parse_events_lines(path.read_text(encoding="utf-8", errors="replace"))
 
 
-def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
-    """Pure state derivation from an ordered list of commitment events."""
+def replay(events: list[dict[str, Any]], *, control: Path | None = None) -> dict[str, Any]:
+    """Derive state from committed events. Without the validation store, done cannot be restored."""
     requirements: dict[str, dict[str, Any]] = {}
+    revisions: dict[str, int] = {}
     lanes: dict[str, list[str]] = {}
     intakes: dict[str, dict[str, Any]] = {}
     reviews: list[dict[str, Any]] = []
+    verified_done: dict[str, list[str]] = {}
     contradictions: list[dict[str, Any]] = []
     moves: list[dict[str, Any]] = []
     seen_contradictions: set[tuple[str | None, str, str]] = set()
 
+    legacy_reopens: set[str] = set()
     for ev in _filter_committed_tx(events):
         if _validate_event(ev) is not None:
             continue
         op = ev.get("op")
         if op == "add":
             req_id = ev["id"]
+            verified_done.pop(req_id, None)
             kind = ev["kind"]
             lane = ev.get("lane") if kind == "task" else None
             lane_key = (lane or DEFAULT_LANE) if kind == "task" else None
@@ -335,11 +413,13 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 "superseded_by": None,
                 "superseded_reason": None,
                 "reopen_reason": None,
+                "revision": 1,
             }
             for prov_key in ("group", "migration_batch", "mapping_digest", "evidence_hint", "claimed_done"):
                 if ev.get(prov_key) is not None:
                     req[prov_key] = copy.deepcopy(ev[prov_key])
             requirements[req_id] = req
+            revisions[req_id] = 1
             if kind == "task" and lane_key is not None:
                 lane_list = lanes.setdefault(lane_key, [])
                 after = ev.get("after")
@@ -349,25 +429,55 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                     lane_list.append(req_id)
 
         elif op == "done":
-            req = requirements.get(ev.get("id", ""))
-            if req and req["kind"] == "task" and req["status"] in ("open", "unverified"):
+            req_id = ev.get("id", "")
+            req = requirements.get(req_id)
+            if req and req["kind"] == "task" and (
+                req["status"] in ("open", "unverified")
+                or (req["status"] == "done" and req_id in legacy_reopens)
+            ):
+                legacy_reopens.discard(req_id)
+                receipt = devctx.read_evidence(control, "commitments/validated-done", _done_evidence(ev))
+                if receipt is not None and receipt == json.dumps(ev.get("proof"), sort_keys=True):
+                    verified_done.setdefault(req_id, []).append(json.dumps(
+                        [ev["proof"], ev["ts"]], sort_keys=True
+                    ))
                 req["status"] = "done"
                 req["proof"] = dict(ev.get("proof") or {})
                 req["done_at"] = ev.get("ts")
                 req["touched_at"] = ev.get("ts", req["touched_at"])
+                revisions[req_id] = revisions.get(req_id, 0) + 1
+                req["revision"] = revisions[req_id]
 
         elif op == "reopen":
-            req = requirements.get(ev.get("id", ""))
+            req_id = ev.get("id", "")
+            req = requirements.get(req_id)
             if req and req["kind"] == "task" and req["status"] in ("done", "unverified"):
+                if (
+                    req["status"] == "done"
+                    and ev.get("reopened_by") == "nightly_guard_check"
+                    and ev.get("reason") == "guard missing: "
+                    and req["proof"]
+                    and "guard" not in req["proof"]
+                ):
+                    # Keep the original completion visible, but accept the next
+                    # completion written while the old reducer considered it open.
+                    legacy_reopens.add(req["id"])
+                    continue
+                legacy_reopens.discard(req["id"])
                 req["status"] = "open"
                 req["reopen_reason"] = ev.get("reason", "")
                 req["touched_at"] = ev.get("ts", req["touched_at"])
+                revisions[req_id] = revisions.get(req_id, 0) + 1
+                req["revision"] = revisions[req_id]
 
         elif op == "unverify":
-            req = requirements.get(ev.get("id", ""))
+            req_id = ev.get("id", "")
+            req = requirements.get(req_id)
             if req and req["kind"] == "task" and req["status"] == "done":
                 req["status"] = "unverified"
                 req["touched_at"] = ev.get("ts", req["touched_at"])
+                revisions[req_id] = revisions.get(req_id, 0) + 1
+                req["revision"] = revisions[req_id]
 
         elif op == "supersede":
             new_id = ev.get("new_id")
@@ -380,6 +490,8 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 old["superseded_by"] = new_id
                 old["superseded_reason"] = reason
                 old["touched_at"] = ev.get("ts", old["touched_at"])
+                revisions[old_id] = revisions.get(old_id, 0) + 1
+                old["revision"] = revisions[old_id]
                 if old["kind"] == "task":
                     lane_list = lanes.get(old.get("lane") or "")
                     if lane_list and old_id in lane_list:
@@ -408,19 +520,82 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                     lane_list.append(req_id)
                 if ev.get("reason"):
                     moves.append({"id": req_id, "ts": ev.get("ts", ""), "reason": ev["reason"]})
+                revisions[req_id] = revisions.get(req_id, 0) + 1
+                req["revision"] = revisions[req_id]
 
         elif op == "queue_state":
-            req = requirements.get(ev.get("id", ""))
+            req_id = ev.get("id", "")
+            req = requirements.get(req_id)
             if req and req["kind"] == "task" and req["status"] != "superseded":
                 req["queue_state"] = ev["queue_state"]
                 req["queue_state_reason"] = str(ev.get("reason") or "").strip()
                 req["touched_at"] = ev.get("ts", req["touched_at"])
+                revisions[req_id] = revisions.get(req_id, 0) + 1
+                req["revision"] = revisions[req_id]
 
         elif op == "link_origin":
-            req = requirements.get(ev.get("id", ""))
+            req_id = ev.get("id", "")
+            req = requirements.get(req_id)
             origin = ev.get("origin")
             if req and origin and origin not in req["origins"]:
                 req["origins"].append(origin)
+                revisions[req_id] = revisions.get(req_id, 0) + 1
+                req["revision"] = revisions[req_id]
+
+        elif op == "restore_snapshot":
+            req_id = ev["id"]
+            req = requirements.get(req_id)
+            current_rev = revisions.get(req_id, 0)
+            if not req or current_rev != ev["expected_revision"]:
+                continue
+            snap = ev["snapshot"]
+            if req["kind"] == "rule" and snap["status"] not in ("open", "superseded"):
+                continue
+            if snap["status"] == "done" and json.dumps(
+                [snap.get("proof"), snap.get("done_at")], sort_keys=True
+            ) not in verified_done.get(req_id, []):
+                continue
+            req["status"] = snap["status"]
+            if "origins" in snap:
+                req["origins"] = list(snap["origins"])
+            if "superseded_by" in snap:
+                req["superseded_by"] = snap["superseded_by"]
+            else:
+                req["superseded_by"] = None
+            if "superseded_reason" in snap:
+                req["superseded_reason"] = snap["superseded_reason"]
+            elif snap["status"] != "superseded":
+                req["superseded_reason"] = None
+            if "proof" in snap:
+                req["proof"] = copy.deepcopy(snap["proof"])
+            if "done_at" in snap:
+                req["done_at"] = snap["done_at"]
+            if "reopen_reason" in snap:
+                req["reopen_reason"] = snap["reopen_reason"]
+            req["touched_at"] = ev.get("ts", req["touched_at"])
+            if req["kind"] == "task":
+                if "queue_state" in snap:
+                    req["queue_state"] = snap["queue_state"]
+                if "queue_state_reason" in snap:
+                    req["queue_state_reason"] = snap["queue_state_reason"] or ""
+                old_lane = req.get("lane")
+                if old_lane and old_lane in lanes and req_id in lanes[old_lane]:
+                    lanes[old_lane].remove(req_id)
+                if snap["status"] == "superseded":
+                    if "lane" in snap:
+                        req["lane"] = snap["lane"]
+                    req["position"] = None
+                else:
+                    target_lane = snap.get("lane") if snap.get("lane") is not None else (old_lane or DEFAULT_LANE)
+                    req["lane"] = target_lane
+                    lane_list = lanes.setdefault(target_lane, [])
+                    pos = snap.get("position")
+                    if isinstance(pos, int) and pos >= 1:
+                        lane_list.insert(min(pos - 1, len(lane_list)), req_id)
+                    else:
+                        lane_list.append(req_id)
+            revisions[req_id] = current_rev + 1
+            req["revision"] = revisions[req_id]
 
         elif op == "intake":
             did = ev.get("directive_id", "")
@@ -464,20 +639,22 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
 
     return {
         "requirements": requirements,
+        "revisions": revisions,
         "lanes": lanes,
         "intakes": intakes,
         "reviews": reviews,
         "contradictions": contradictions,
         "moves": moves,
+        "verified_done": verified_done,
     }
 
 
 def load_state(control: Path) -> tuple[dict[str, Any], list[str]]:
     events, warnings = read_events(control)
-    return replay(events), warnings
+    return replay(events, control=control), warnings
 
 
-def write_rules_copies(control: Path) -> None:
+def write_rules_copies(control: Path, repo: Path | None = None) -> None:
     """Keep the rules in force readable by every assistant the maintainer talks to, outside this repository too.
 
     `<control>/commitments/rules-copies.txt` names one file per line. Each is rewritten whole whenever the register or the
@@ -487,7 +664,7 @@ def write_rules_copies(control: Path) -> None:
         return
     state, _ = load_state(control)
     rules = [r for r in state["requirements"].values() if r["kind"] == "rule" and r["status"] != "superseded"]
-    directives, _, replaced = _read_ledger_directives(control) if (control / "ledger.jsonl").is_file() else ([], {}, set())
+    directives, _, replaced = _read_ledger_directives(control, repo=repo) if (control / "ledger.jsonl").is_file() else ([], {}, set())
     waiting = [d for d in directives if d["id"] not in state["intakes"] and d["id"] not in replaced]
     lines = [f"# Rules in force: {len(rules)} (written by scripts/commitments.py at {iso(now_utc())}; do not edit)", ""]
     lines += [f"- {' / '.join(r['text'].splitlines())} [{r['id']}, {', '.join(r.get('origins') or [])}]" for r in reversed(rules)]
@@ -505,7 +682,7 @@ def write_rules_copies(control: Path) -> None:
             print(f"warning: rules not copied to {target}: {type(exc).__name__}", file=sys.stderr)
 
 
-def refresh_rules_copies(control: Path) -> bool:
+def refresh_rules_copies(control: Path, repo: Path | None = None) -> bool:
     """Rewrite the copies when the register or the ledger is newer than one of them. The supervisor records directives from
     a sandbox that does not see the folders outside: the observer on the host calls this at each round."""
     targets = events_path(control).parent / "rules-copies.txt"
@@ -516,17 +693,19 @@ def refresh_rules_copies(control: Path) -> bool:
     copied = [p.stat().st_mtime if p.is_file() else 0.0 for p in names]
     if not copied or min(copied) > max(written):
         return False
-    write_rules_copies(control)
+    write_rules_copies(control, repo=repo)
     return True
 
 
 def _locked_mutate(
     control: Path,
     fn: Callable[[dict[str, Any]], list[dict[str, Any]]],
+    *,
+    repo: Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     changed = _append_locked(control, fn)
     if changed[0]:
-        write_rules_copies(control)
+        write_rules_copies(control, repo=repo)
     return changed
 
 
@@ -542,7 +721,7 @@ def _append_locked(
             handle.seek(0)
             raw_bytes = handle.read()
             events, warnings = _parse_events_lines(raw_bytes.decode("utf-8", errors="replace"))
-            state = replay(events)
+            state = replay(events, control=control)
             new_events = fn(state)
             if new_events:
                 if len(new_events) > 1:
@@ -900,6 +1079,7 @@ def _load_ledger_directive(control: Path, directive_id: str) -> tuple[dict[str, 
     if not ledger_path.exists():
         raise ValueError(f"directive {directive_id!r} cannot be verified: missing source ledger {ledger_path}")
     entry: dict[str, Any] | None = None
+    ledger_entries: list[dict[str, Any]] = []
     for line in ledger_path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             item = json.loads(line)
@@ -907,8 +1087,12 @@ def _load_ledger_directive(control: Path, directive_id: str) -> tuple[dict[str, 
             continue
         if isinstance(item, dict) and item.get("schema") == devctx.SCHEMA and item.get("id") == directive_id:
             entry = item
+        if isinstance(item, dict) and item.get("schema") == devctx.SCHEMA:
+            ledger_entries.append(item)
     if entry is None or entry.get("kind") != "directive":
         raise ValueError(f"directive {directive_id!r} not found in source ledger")
+    if directive_id in devctx.retracted_directive_ids(ledger_entries):
+        raise ValueError(f"directive {directive_id!r} is retracted")
     meta = entry.get("directive")
     if not isinstance(meta, dict) or not _is_nonempty_str(meta.get("path")):
         raise ValueError(f"directive {directive_id!r} is missing full-text path metadata")
@@ -919,7 +1103,28 @@ def _load_ledger_directive(control: Path, directive_id: str) -> tuple[dict[str, 
     expected_sha = meta.get("sha256")
     if expected_sha and hashlib.sha256(raw_bytes).hexdigest() != expected_sha:
         raise ValueError(f"directive {directive_id!r} full-text sha256 mismatch")
-    full_text = raw_bytes.decode("utf-8", errors="replace")
+    verbatim_header = b"## maintainer_verbatim\n"
+    advisory_marker = b"\n\n---\n## assistant_advisory\n"
+    if raw_bytes.startswith(verbatim_header):
+        after_header = raw_bytes[len(verbatim_header):]
+        byte_count = meta.get("verbatim_bytes")
+        if byte_count is not None:
+            if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count < 0:
+                raise ValueError(f"directive {directive_id!r} has invalid verbatim_bytes metadata")
+            if byte_count > len(after_header):
+                raise ValueError(f"directive {directive_id!r} verbatim_bytes exceeds directive file length")
+            body_bytes = after_header[:byte_count]
+            remainder = after_header[byte_count:]
+            if remainder and not remainder.startswith(advisory_marker):
+                raise ValueError(f"directive {directive_id!r} has an invalid assistant_advisory boundary")
+            expected_vsha = meta.get("verbatim_sha256")
+            if expected_vsha is not None and hashlib.sha256(body_bytes).hexdigest() != expected_vsha:
+                raise ValueError(f"directive {directive_id!r} verbatim_sha256 mismatch")
+        else:
+            body_bytes = after_header.split(advisory_marker, 1)[0]
+        full_text = body_bytes.decode("utf-8", errors="replace")
+    else:
+        full_text = raw_bytes.decode("utf-8", errors="replace")
     if not full_text.strip():
         raise ValueError(f"directive {directive_id!r} full-text file is empty")
     return entry, full_text
@@ -1020,18 +1225,12 @@ def _verify_legacy_coverage(
                 )
 
 
-def intake_directive(
-    control: Path,
-    directive_id: str,
+def _prepare_intake_plan(
+    full_text: str,
     intake_data: Any,
     *,
     declared_points: list[str] | None = None,
-    now: datetime | None = None,
-) -> tuple[list[dict[str, Any]], list[str]]:
-    did = directive_id.strip()
-    if not did:
-        raise ValueError("directive_id must not be empty")
-
+) -> tuple[list[dict[str, Any]], dict[str, str], list[str], list[str], bool, dict[str, str]]:
     if isinstance(intake_data, dict):
         raw_points = intake_data.get("declared_points") if "declared_points" in intake_data else intake_data.get("points")
         entries = intake_data.get("entries") if "entries" in intake_data else intake_data.get("items")
@@ -1061,7 +1260,6 @@ def intake_directive(
     if not entry_points:
         raise ValueError("intake must contain at least one entry")
 
-    _, full_text = _load_ledger_directive(control, did)
     extracted_pairs = extract_numbered_points_with_text(full_text)
     extracted_points = [label for label, _ in extracted_pairs]
     point_texts = dict(extracted_pairs)
@@ -1096,120 +1294,329 @@ def intake_directive(
         point_map = {p: p for p in entry_points}
         recorded_points = list(entry_points)
         legacy_units, legacy_strict_count = extract_legacy_units(full_text)
+    return entries, point_map, recorded_points, legacy_units, legacy_strict_count, point_texts
 
-    ts = iso(now or now_utc())
 
-    def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
-        if did in state["intakes"]:
-            raise ValueError(f"directive {did!r} already has an intake record; duplicate intake rejected")
+def _build_intake_events(
+    state: dict[str, Any],
+    did: str,
+    entries: list[dict[str, Any]],
+    point_map: dict[str, str],
+    recorded_points: list[str],
+    legacy_units: list[str],
+    legacy_strict_count: bool,
+    point_texts: dict[str, str],
+    *,
+    ts: str,
+) -> list[dict[str, Any]]:
+    if did in state["intakes"]:
+        raise ValueError(f"directive {did!r} already has an intake record; duplicate intake rejected")
 
-        reqs = state["requirements"]
-        pending_events: list[dict[str, Any]] = []
-        reserved: set[str] = set()
+    reqs = state["requirements"]
+    pending_events: list[dict[str, Any]] = []
+    reserved: set[str] = set()
 
-        def _is_live(rid: str) -> bool:
-            return rid in reqs and reqs[rid]["status"] != "superseded"
+    def _is_live(rid: str) -> bool:
+        return rid in reqs and reqs[rid]["status"] != "superseded"
 
-        for entry in entries:
-            link = entry.get("link")
-            pt = point_map[str(entry["point"]).strip()]
-            if link == "new":
-                spec_obj = entry.get("requirement")
-                if not isinstance(spec_obj, dict):
-                    raise ValueError(f"point {pt!r}: link='new' requires 'requirement' object")
-                origins = [did, *(spec_obj.get("origins") or [])]
-                add_ev = _build_add_event(
-                    state,
-                    kind=spec_obj.get("kind", "task"),
-                    text=spec_obj.get("text", ""),
-                    origins=origins,
-                    lane=spec_obj.get("lane"),
-                    after=spec_obj.get("after"),
-                    done_criterion=spec_obj.get("done_criterion", ""),
-                    specs=spec_obj.get("specs"),
-                    surface=spec_obj.get("surface"),
-                    ts=ts,
-                    reserved_ids=reserved,
-                )
-                reserved.add(add_ev["id"])
-                pending_events.append(add_ev)
+    for entry in entries:
+        link = entry.get("link")
+        pt = point_map[str(entry["point"]).strip()]
+        if link == "new":
+            spec_obj = entry.get("requirement")
+            if not isinstance(spec_obj, dict):
+                raise ValueError(f"point {pt!r}: link='new' requires 'requirement' object")
+            origins = [did, *(spec_obj.get("origins") or [])]
+            add_ev = _build_add_event(
+                state,
+                kind=spec_obj.get("kind", "task"),
+                text=spec_obj.get("text", ""),
+                origins=origins,
+                lane=spec_obj.get("lane"),
+                after=spec_obj.get("after"),
+                done_criterion=spec_obj.get("done_criterion", ""),
+                specs=spec_obj.get("specs"),
+                surface=spec_obj.get("surface"),
+                ts=ts,
+                reserved_ids=reserved,
+            )
+            reserved.add(add_ev["id"])
+            pending_events.append(add_ev)
 
-            elif link == "covered":
-                cov_id = str(entry.get("covered_by", "")).strip()
-                if not cov_id or not _is_live(cov_id):
-                    raise ValueError(f"point {pt!r}: covered_by {cov_id!r} is not an existing live requirement")
-                pending_events.append({
-                    "schema": SCHEMA,
-                    "op": "link_origin",
-                    "id": cov_id,
-                    "origin": did,
-                    "point": pt,
-                    "ts": ts,
-                })
+        elif link == "covered":
+            cov_id = str(entry.get("covered_by", "")).strip()
+            if not cov_id or not _is_live(cov_id):
+                raise ValueError(f"point {pt!r}: covered_by {cov_id!r} is not an existing live requirement")
+            pending_events.append({
+                "schema": SCHEMA,
+                "op": "link_origin",
+                "id": cov_id,
+                "origin": did,
+                "point": pt,
+                "ts": ts,
+            })
 
-            elif link == "replaces":
-                replaces = entry.get("replaces")
-                reason = _reject_secret(str(entry.get("reason", "")).strip(), f"point {pt!r} replaces reason")
-                spec_obj = entry.get("requirement")
-                if not isinstance(replaces, list) or not replaces:
-                    raise ValueError(f"point {pt!r}: link='replaces' requires non-empty 'replaces' list")
-                if not reason:
-                    raise ValueError(f"point {pt!r}: link='replaces' requires non-empty 'reason'")
-                if not isinstance(spec_obj, dict):
-                    raise ValueError(f"point {pt!r}: link='replaces' requires 'requirement' object")
-                bad = [rid for rid in replaces if not _is_live(str(rid))]
-                if bad:
-                    raise ValueError(f"point {pt!r}: replaces cites non-existent/non-live requirement(s): {bad}")
-                origins = [did, *(spec_obj.get("origins") or [])]
-                add_ev = _build_add_event(
-                    state,
-                    kind=spec_obj.get("kind", "task"),
-                    text=spec_obj.get("text", ""),
-                    origins=origins,
-                    lane=spec_obj.get("lane"),
-                    after=spec_obj.get("after"),
-                    done_criterion=spec_obj.get("done_criterion", ""),
-                    specs=spec_obj.get("specs"),
-                    surface=spec_obj.get("surface"),
-                    ts=ts,
-                    reserved_ids=reserved,
-                )
-                reserved.add(add_ev["id"])
-                pending_events.append(add_ev)
-                pending_events.append({
-                    "schema": SCHEMA,
-                    "op": "supersede",
-                    "new_id": add_ev["id"],
-                    "replaces": [str(rid) for rid in replaces],
-                    "reason": reason,
-                    "ts": ts,
-                })
-            else:
-                raise ValueError(f"point {pt!r}: invalid link {link!r} (expected 'new', 'covered', or 'replaces')")
-
-        if not extracted_points:
-            _verify_legacy_coverage(legacy_units, legacy_strict_count, entries, reqs)
+        elif link == "replaces":
+            replaces = entry.get("replaces")
+            reason = _reject_secret(str(entry.get("reason", "")).strip(), f"point {pt!r} replaces reason")
+            spec_obj = entry.get("requirement")
+            if not isinstance(replaces, list) or not replaces:
+                raise ValueError(f"point {pt!r}: link='replaces' requires non-empty 'replaces' list")
+            if not reason:
+                raise ValueError(f"point {pt!r}: link='replaces' requires non-empty 'reason'")
+            if not isinstance(spec_obj, dict):
+                raise ValueError(f"point {pt!r}: link='replaces' requires 'requirement' object")
+            bad = [rid for rid in replaces if not _is_live(str(rid))]
+            if bad:
+                raise ValueError(f"point {pt!r}: replaces cites non-existent/non-live requirement(s): {bad}")
+            origins = [did, *(spec_obj.get("origins") or [])]
+            add_ev = _build_add_event(
+                state,
+                kind=spec_obj.get("kind", "task"),
+                text=spec_obj.get("text", ""),
+                origins=origins,
+                lane=spec_obj.get("lane"),
+                after=spec_obj.get("after"),
+                done_criterion=spec_obj.get("done_criterion", ""),
+                specs=spec_obj.get("specs"),
+                surface=spec_obj.get("surface"),
+                ts=ts,
+                reserved_ids=reserved,
+            )
+            reserved.add(add_ev["id"])
+            pending_events.append(add_ev)
+            pending_events.append({
+                "schema": SCHEMA,
+                "op": "supersede",
+                "new_id": add_ev["id"],
+                "replaces": [str(rid) for rid in replaces],
+                "reason": reason,
+                "ts": ts,
+            })
         else:
-            for entry in entries:
-                pt = point_map[str(entry["point"]).strip()]
-                anchor = _entry_anchor_text(entry, reqs)
-                if not _has_anchor_overlap(point_texts[pt], anchor):
-                    raise ValueError(
-                        f"point {pt!r} link is not anchored in the directive point's content "
-                        "(lexical anchor check; semantic judgement remains with coordinator)"
-                    )
+            raise ValueError(f"point {pt!r}: invalid link {link!r} (expected 'new', 'covered', or 'replaces')")
 
-        pending_events.append({
-            "schema": SCHEMA,
-            "op": "intake",
-            "directive_id": did,
-            "points": recorded_points,
-            "entries": [{"point": point_map[str(e["point"]).strip()], "link": e["link"]} for e in entries],
-            "ts": ts,
-        })
-        return pending_events
+    if not point_texts:
+        _verify_legacy_coverage(legacy_units, legacy_strict_count, entries, reqs)
+    else:
+        for entry in entries:
+            pt = point_map[str(entry["point"]).strip()]
+            anchor = _entry_anchor_text(entry, reqs)
+            if not _has_anchor_overlap(point_texts[pt], anchor):
+                raise ValueError(
+                    f"point {pt!r} link is not anchored in the directive point's content "
+                    "(lexical anchor check; semantic judgement remains with coordinator)"
+                )
 
-    return _locked_mutate(control, _op)
+    pending_events.append({
+        "schema": SCHEMA,
+        "op": "intake",
+        "directive_id": did,
+        "points": recorded_points,
+        "entries": [{"point": point_map[str(e["point"]).strip()], "link": e["link"]} for e in entries],
+        "ts": ts,
+    })
+    return pending_events
+
+
+def validate_intake_for_text(
+    control: Path,
+    full_text: str,
+    intake_data: Any,
+    *,
+    declared_points: list[str] | None = None,
+) -> None:
+    """Validate an intake proposal against live commitment state without mutating either store."""
+    if not full_text.strip():
+        raise ValueError("directive text must not be empty")
+    entries, point_map, recorded_points, legacy_units, legacy_strict_count, point_texts = _prepare_intake_plan(
+        full_text, intake_data, declared_points=declared_points,
+    )
+    state, _ = load_state(control)
+    _build_intake_events(
+        state,
+        "pending-validation",
+        entries,
+        point_map,
+        recorded_points,
+        legacy_units,
+        legacy_strict_count,
+        point_texts,
+        ts=iso(now_utc()),
+    )
+
+
+def _snapshot_from_req(req: dict[str, Any]) -> dict[str, Any]:
+    snap: dict[str, Any] = {
+        "id": str(req["id"]),
+        "status": str(req["status"]),
+        "lane": req.get("lane"),
+        "position": req.get("position"),
+        "origins": list(req.get("origins") or []),
+        "superseded_by": req.get("superseded_by"),
+        "superseded_reason": req.get("superseded_reason"),
+    }
+    for opt_key in ("queue_state", "queue_state_reason", "proof", "done_at", "reopen_reason"):
+        if opt_key in req:
+            snap[opt_key] = copy.deepcopy(req[opt_key])
+    return snap
+
+
+def _superseded_snapshot_for_created(req: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(req["id"]),
+        "status": "superseded",
+        "lane": req.get("lane"),
+        "position": None,
+        "origins": list(req.get("origins") or []),
+        "superseded_by": None,
+        "superseded_reason": "Undone by maintainer",
+    }
+
+
+def _raw_committed_events_with_tx(control: Path) -> list[dict[str, Any]]:
+    path = events_path(control)
+    if not path.exists():
+        return []
+    raw_events: list[dict[str, Any]] = []
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not raw.strip():
+            continue
+        try:
+            item = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if _validate_event(item) is not None:
+            continue
+        raw_events.append(item)
+    tx_seen: dict[str, int] = {}
+    tx_commits: dict[str, int] = {}
+    for ev in raw_events:
+        if ev.get("op") == "commit" and isinstance(ev.get("tx"), str):
+            tx_commits[ev["tx"]] = ev["count"]
+        elif isinstance(ev.get("tx"), str):
+            tx_seen[ev["tx"]] = tx_seen.get(ev["tx"], 0) + 1
+    valid_txs = {tx for tx, expected in tx_commits.items() if tx_seen.get(tx, 0) == expected}
+    out: list[dict[str, Any]] = []
+    for ev in raw_events:
+        if ev.get("op") == "commit":
+            continue
+        tx = ev.get("tx")
+        if tx is not None and tx not in valid_txs:
+            continue
+        out.append(ev)
+    return out
+
+
+def _undo_metadata_for_tx(
+    prior_events: list[dict[str, Any]],
+    tx_events: list[dict[str, Any]],
+    *,
+    control: Path | None = None,
+) -> dict[str, Any]:
+    clean_prior = [{k: v for k, v in ev.items() if k != "tx"} for ev in prior_events]
+    clean_tx = [{k: v for k, v in ev.items() if k != "tx"} for ev in tx_events]
+    pre_state = replay(clean_prior, control=control)
+    post_state = replay([*clean_prior, *clean_tx], control=control)
+    pre_reqs = pre_state["requirements"]
+    post_reqs = post_state["requirements"]
+    post_revs = post_state["revisions"]
+    modified_ids: list[str] = []
+    created_ids: list[str] = []
+    for ev in tx_events:
+        op = ev.get("op")
+        if op == "add":
+            rid = str(ev["id"])
+            if rid not in created_ids:
+                created_ids.append(rid)
+        elif op == "supersede":
+            for rid in ev.get("replaces") or []:
+                s = str(rid)
+                if s in pre_reqs and s not in modified_ids:
+                    modified_ids.append(s)
+        elif op in ("link_origin", "move", "queue_state", "done", "reopen", "unverify"):
+            s = str(ev.get("id") or "")
+            if s in pre_reqs and s not in modified_ids:
+                modified_ids.append(s)
+    restore_snapshots: list[dict[str, Any]] = []
+    expected_revisions: dict[str, int] = {}
+    for rid in modified_ids:
+        if rid in post_reqs:
+            restore_snapshots.append(_snapshot_from_req(pre_reqs[rid]))
+            expected_revisions[rid] = int(post_revs[rid])
+    for rid in created_ids:
+        if rid in post_reqs and rid not in modified_ids:
+            restore_snapshots.append(_superseded_snapshot_for_created(post_reqs[rid]))
+            expected_revisions[rid] = int(post_revs[rid])
+    return {
+        "restore_snapshots": restore_snapshots,
+        "expected_revisions": expected_revisions,
+        "created_req_ids": created_ids,
+    }
+
+
+def intake_undo_metadata(control: Path, directive_id: str) -> dict[str, Any] | None:
+    """Recover exact pre-snapshots and post-commit revisions for a committed directive intake transaction."""
+    events = _raw_committed_events_with_tx(control)
+    intake_idx = next(
+        (i for i, ev in enumerate(events) if ev.get("op") == "intake" and ev.get("directive_id") == directive_id),
+        None,
+    )
+    if intake_idx is None:
+        return None
+    intake_ev = events[intake_idx]
+    tx = intake_ev.get("tx")
+    if isinstance(tx, str):
+        prior_events = [ev for ev in events[:intake_idx] if ev.get("tx") != tx]
+        tx_events = [ev for ev in events if ev.get("tx") == tx]
+    else:
+        prior_events = events[:intake_idx]
+        tx_events = [intake_ev]
+    meta = _undo_metadata_for_tx(prior_events, tx_events, control=control)
+    meta["intake_links"] = copy.deepcopy(intake_ev.get("entries") or [])
+    return meta
+
+
+def intake_directive(
+    control: Path,
+    directive_id: str,
+    intake_data: Any,
+    *,
+    declared_points: list[str] | None = None,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    did = directive_id.strip()
+    if not did:
+        raise ValueError("directive_id must not be empty")
+
+    # Always acquire ledger before events. Retractions hold the exclusive ledger
+    # lock, so the checked directive stays active through the register fsync.
+    try:
+        ledger = (control / "ledger.jsonl").open("rb")
+    except FileNotFoundError as exc:
+        raise ValueError("missing source ledger") from exc
+    with ledger:
+        fcntl.flock(ledger, fcntl.LOCK_SH)
+        _, full_text = _load_ledger_directive(control, did)
+        entries, point_map, recorded_points, legacy_units, legacy_strict_count, point_texts = _prepare_intake_plan(
+            full_text, intake_data, declared_points=declared_points,
+        )
+        ts = iso(now or now_utc())
+
+        def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
+            return _build_intake_events(
+                state,
+                did,
+                entries,
+                point_map,
+                recorded_points,
+                legacy_units,
+                legacy_strict_count,
+                point_texts,
+                ts=ts,
+            )
+
+        return _locked_mutate(control, _op)
 
 
 # ---------------------------------------------------------------------------
@@ -1251,14 +1658,16 @@ def _read_repo_text(repo: Path, rel: str, *, ref: str | None = None) -> str | No
     return proc.stdout if proc.returncode == 0 else None
 
 
-def _symbol_exists_in_text(text: str, suffix: str, symbol: str) -> bool:
+def _symbol_exists_in_text(text: str, suffix: str, symbol: str, *, strict: bool = False) -> bool:
     parts = [p.strip() for p in symbol.split("::") if p.strip()]
     if not parts:
         return False
     if suffix == ".py":
         try:
             tree = ast.parse(text)
-        except SyntaxError:
+        except SyntaxError as exc:
+            if strict:
+                raise FileNotFoundError("unreadable Python guard source") from exc
             return False
         body: list[ast.stmt] = tree.body
         for idx, name in enumerate(parts):
@@ -1336,28 +1745,108 @@ def _read_capability_rows(repo: Path, *, ref: str | None = None) -> tuple[set[st
     return mod_paths, ai_caps
 
 
-def _verify_guard_ref(repo: Path, guard: str, *, ref: str | None = None) -> str | None:
+def _guard_snapshot(repo: Path, guards: list[str]) -> tuple[dict[str, bytes], tuple[set[str], set[str]]]:
+    """Read selected regular blobs by object ID from one pinned tree."""
+    def git(*args: str, data: bytes = b"") -> bytes:
+        return subprocess.run(
+            ["git", "--no-replace-objects", "-c", "protocol.allow=never", *args],
+            cwd=repo, input=data, capture_output=True, check=True,
+        ).stdout
+
+    head = git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
+    wanted = {"frontend/package.json", "backend/app/main.py"}
+    need_capabilities = False
+    for guard in guards:
+        path, _ = _split_file_and_symbol(guard.strip())
+        if _GUARD_FILE_RE.search(path):
+            posix = PurePosixPath(path.replace("\\", "/"))
+            if posix.is_absolute() or ".." in posix.parts:
+                raise FileNotFoundError("invalid guard path")
+            wanted.add(posix.as_posix())
+        elif guard.strip():
+            need_capabilities = True
+
+    objects = {}
+    for entry in git("ls-tree", "-r", "-z", "--full-tree", head).split(b"\0"):
+        if not entry:
+            continue
+        metadata, raw_path = entry.split(b"\t", 1)
+        path = os.fsdecode(raw_path)
+        if path not in wanted and not (need_capabilities and _capability_source(path)):
+            continue
+        mode, kind, oid = metadata.split()
+        if kind != b"blob" or not mode.startswith(b"100"):
+            raise FileNotFoundError(f"unreadable repository file: {path}")
+        objects[path] = oid
+
+    batch = io.BytesIO(git("cat-file", "--batch", data=b"".join(oid + b"\n" for oid in objects.values())))
+    sources = {}
+    for path, oid in objects.items():
+        header = batch.readline().split()
+        if len(header) != 3 or header[:2] != [oid, b"blob"]:
+            raise FileNotFoundError(f"unreadable repository file: {path}")
+        size = int(header[2])
+        content = batch.read(size)
+        if len(content) != size or batch.read(1) != b"\n":
+            raise FileNotFoundError(f"incomplete repository file: {path}")
+        sources[path] = content
+    capabilities = _committed_capabilities(sources) if need_capabilities else (set(), set())
+    return sources, capabilities
+
+
+def _capability_source(path: str) -> bool:
+    return path.endswith("/module.toml") or (path.startswith("backend/app/") and path.endswith(".py"))
+
+
+def _committed_capabilities(sources: dict[str, bytes]) -> tuple[set[str], set[str]]:
+    generator = _load_script("gen_modules")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for path, content in sources.items():
+            if _capability_source(path):
+                if ".." in PurePosixPath(path).parts:
+                    raise FileNotFoundError("invalid capability source path")
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+        return generator.guard_capabilities(root)
+
+
+class _MissingGuard(ValueError):
+    """The referenced guard is absent from the inspected tree."""
+
+
+def _verify_guard_ref(repo: Path, guard: str, *, ref: str | None = None, snapshot: dict[str, bytes] | None = None,
+                      capabilities: tuple[set[str], set[str]] | None = None) -> str | None:
     """Validate --guard as an existing test/check ref or capability row. Returns repo file path if file-backed."""
     cleaned = (guard or "").strip()
     if not cleaned:
         raise ValueError("done requires a valid non-empty --guard reference")
 
-    mod_paths, ai_caps = _read_capability_rows(repo, ref=ref)
+    mod_paths, ai_caps = capabilities if capabilities is not None else _read_capability_rows(repo, ref=ref)
     cap_name = cleaned.removeprefix("cap:").removeprefix("capability:").strip()
     if cleaned in mod_paths or cap_name in mod_paths or cap_name in ai_caps:
         return None
 
     rel_path, symbol = _split_file_and_symbol(cleaned)
     if not _GUARD_FILE_RE.search(rel_path):
+        if snapshot is not None:
+            if not cap_name or not (mod_paths or ai_caps):
+                raise FileNotFoundError("guard capability evidence unavailable")
+            raise _MissingGuard(f"guard capability {cap_name!r} not found")
         raise ValueError(
             f"guard {guard!r} is neither a recognized test/check script path nor a capability row"
         )
-    text = _read_repo_text(repo, rel_path, ref=ref)
+    if snapshot is None:
+        text = _read_repo_text(repo, rel_path, ref=ref)
+    else:
+        content = snapshot.get(PurePosixPath(rel_path.replace("\\", "/")).as_posix())
+        text = content.decode("utf-8") if content is not None else None
     if text is None:
         loc = f"ref {ref}" if ref else f"repo {repo}"
-        raise ValueError(f"guard file {rel_path!r} does not exist in {loc}")
-    if symbol and not _symbol_exists_in_text(text, Path(rel_path).suffix, symbol):
-        raise ValueError(f"guard symbol {symbol!r} not found in {rel_path}")
+        raise _MissingGuard(f"guard file {rel_path!r} does not exist in {loc}")
+    if symbol and not _symbol_exists_in_text(text, Path(rel_path).suffix, symbol, strict=snapshot is not None):
+        raise _MissingGuard(f"guard symbol {symbol!r} not found in {rel_path}")
     return rel_path
 
 
@@ -1696,9 +2185,11 @@ def mark_done(
             raise ValueError(f"requirement {req_id!r} is superseded")
         if req["status"] == "done":
             raise ValueError(f"requirement {req_id!r} is already done")
-        return [{"schema": SCHEMA, "op": "done", "id": req_id, "proof": proof, "ts": ts}]
+        if req != req_snapshot:
+            raise ValueError(f"requirement {req_id!r} changed during proof validation")
+        return [_validated_done(control, {"schema": SCHEMA, "op": "done", "id": req_id, "proof": proof, "ts": ts})]
 
-    events, warnings = _locked_mutate(control, _op)
+    events, warnings = _locked_mutate(control, _op, repo=repo)
     return events[0], warnings
 
 
@@ -1773,6 +2264,14 @@ _REASON_CODE_RE = re.compile(r"[`#<>/\\]|\b(?:req-|R-\d|contra-|L20\d\d|[mj]-20\
                              r"|\b[\w-]+\.(?:py|mjs|js|tsx?|json|md|toml|ya?ml|sh|ps1|cmd|log)\b", re.IGNORECASE)
 
 
+def _validate_move_reason(reason: str | None) -> str:
+    clean_reason = " ".join(_reject_secret((reason or "").strip(), "move reason").split())
+    if clean_reason and (len(clean_reason) > 180 or _REASON_CODE_RE.search(clean_reason)):
+        raise ValueError("the maintainer reads the move reason: at most 180 characters, no ids, #numbers, paths, "
+                         "slashes or file names")
+    return clean_reason
+
+
 def move_requirement(
     control: Path,
     req_id: str,
@@ -1793,10 +2292,7 @@ def move_requirement(
         raise ValueError("--after cannot refer to the requirement itself")
     if after and first:
         raise ValueError("choose either --after or --first")
-    clean_reason = " ".join(_reject_secret((reason or "").strip(), "move reason").split())
-    if clean_reason and (len(clean_reason) > 180 or _REASON_CODE_RE.search(clean_reason)):
-        raise ValueError("the maintainer reads the move reason: at most 180 characters, no ids, #numbers, paths, "
-                         "slashes or file names")
+    clean_reason = _validate_move_reason(reason)
     ts = iso(now or now_utc())
 
     def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1868,6 +2364,100 @@ def set_queue_state(
     return events[0], warnings
 
 
+def restore_requirements(
+    control_dir: Path,
+    snapshots: list[dict[str, Any]],
+    *,
+    expected_revisions: dict[str, int],
+    reason: str,
+    actor: str,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Restore prior requirement state only when every target revision still matches `expected_revisions`."""
+    clean_reason = _reject_secret((reason or "").strip(), "restore reason")
+    if not clean_reason:
+        raise ValueError("restore_requirements requires a non-empty reason")
+    clean_actor = _reject_secret((actor or "").strip(), "restore actor")
+    if not clean_actor:
+        raise ValueError("restore_requirements requires a non-empty actor")
+    if not isinstance(snapshots, list) or not snapshots:
+        raise ValueError("restore_requirements requires at least one snapshot")
+    if not isinstance(expected_revisions, dict):
+        raise TypeError("expected_revisions must be a dict mapping requirement id to revision")
+
+    seen_ids: set[str] = set()
+    normalized: list[tuple[str, dict[str, Any]]] = []
+    for raw_snap in snapshots:
+        if not isinstance(raw_snap, dict) or not _is_nonempty_str(raw_snap.get("id")):
+            raise ValueError("each snapshot must be a dict with a non-empty 'id'")
+        req_id = raw_snap["id"]
+        if req_id in seen_ids:
+            raise ValueError(f"duplicate snapshot for requirement {req_id!r}")
+        seen_ids.add(req_id)
+        snap_out: dict[str, Any] = {
+            "status": raw_snap.get("status"),
+            "lane": raw_snap.get("lane"),
+            "position": raw_snap.get("position"),
+            "origins": list(raw_snap.get("origins") or []),
+            "superseded_by": raw_snap.get("superseded_by"),
+        }
+        for origin in snap_out["origins"]:
+            _reject_secret(str(origin), "origin")
+        for opt_key in ("superseded_reason", "queue_state", "queue_state_reason", "proof", "done_at", "reopen_reason"):
+            if opt_key in raw_snap:
+                snap_out[opt_key] = copy.deepcopy(raw_snap[opt_key])
+        normalized.append((req_id, snap_out))
+
+    normalized.sort(key=lambda pair: (
+        str(pair[1].get("lane") or ""),
+        pair[1].get("position") is None,
+        pair[1].get("position") if isinstance(pair[1].get("position"), int) else 0,
+    ))
+    ts = iso(now or now_utc())
+
+    def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
+        reqs = state["requirements"]
+        revs = state["revisions"]
+        events: list[dict[str, Any]] = []
+        for req_id, snap_out in normalized:
+            req = reqs.get(req_id)
+            if not req:
+                raise ValueError(f"unknown requirement {req_id!r}")
+            if req_id not in expected_revisions:
+                raise ValueError(f"missing expected revision for {req_id!r}")
+            expected_rev = expected_revisions[req_id]
+            if isinstance(expected_rev, bool) or not isinstance(expected_rev, int) or expected_rev < 1:
+                raise ValueError(f"invalid expected revision for {req_id!r}: {expected_rev!r}")
+            current_rev = revs.get(req_id, 0)
+            if current_rev != expected_rev:
+                raise ValueError(
+                    f"concurrent modification conflict for {req_id!r}: "
+                    f"expected revision {expected_rev}, current revision {current_rev}"
+                )
+            if req["kind"] == "rule" and snap_out["status"] not in ("open", "superseded"):
+                raise ValueError(f"rule {req_id!r} cannot be restored to status {snap_out['status']!r}")
+            if snap_out["status"] == "done" and json.dumps(
+                [snap_out.get("proof"), snap_out.get("done_at")], sort_keys=True
+            ) not in state["verified_done"].get(req_id, []):
+                raise ValueError(f"restore to done requires the task's prior verified proof for {req_id!r}")
+            ev: dict[str, Any] = {
+                "schema": SCHEMA,
+                "op": "restore_snapshot",
+                "id": req_id,
+                "snapshot": snap_out,
+                "expected_revision": expected_rev,
+                "reason": clean_reason,
+                "actor": clean_actor,
+                "ts": ts,
+            }
+            if err := _validate_event(ev):
+                raise ValueError(f"invalid restore_snapshot event for {req_id!r}: {err}")
+            events.append(ev)
+        return events
+
+    return _locked_mutate(control_dir, _op)
+
+
 def partial_done(
     control: Path,
     req_id: str,
@@ -1899,23 +2489,17 @@ def partial_done(
         raise ValueError(f"requirement {req_id!r} is a rule; rules never become partially done")
     if req_snapshot["status"] not in ("open", "unverified"):
         raise ValueError(f"requirement {req_id!r} has status {req_snapshot['status']!r}, cannot partial-done")
-    if maintainer_reason is not None and pr is None:
-        proof: dict[str, Any] = {
-            "kind": "maintainer_chat_confirmed",
-            "reason": maintainer_reason.strip() or "Conferma parziale da chat",
-        }
-    else:
-        proof = _validate_done_proof(
-            repo_root,
-            req_snapshot,
-            pr=pr,
-            test_ref=test_ref,
-            guard=guard,
-            ui_evidence=ui_evidence,
-            ai_evidence=ai_evidence,
-            ui=ui,
-            gh=gh,
-        )
+    proof = _validate_done_proof(
+        repo_root,
+        req_snapshot,
+        pr=pr,
+        test_ref=test_ref,
+        guard=guard,
+        ui_evidence=ui_evidence,
+        ai_evidence=ai_evidence,
+        ui=ui,
+        gh=gh,
+    )
     ts = iso(now or now_utc())
 
     def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1925,6 +2509,8 @@ def partial_done(
             raise ValueError(f"unknown requirement {req_id!r}")
         if req["kind"] != "task" or req["status"] not in ("open", "unverified"):
             raise ValueError(f"requirement {req_id!r} is not an open or unverified task")
+        if req != req_snapshot:
+            raise ValueError(f"requirement {req_id!r} changed during proof validation")
         reserved: set[str] = set()
         done_id = _new_req_id(reqs, reserved)
         reserved.add(done_id)
@@ -1977,7 +2563,7 @@ def partial_done(
             "reason": f"Completata in parte ({done_id}); resta aperto solo il residuo",
             "ts": ts,
         }
-        evs: list[dict[str, Any]] = [add_done, ev_done, add_rem, ev_sup]
+        evs: list[dict[str, Any]] = [add_done, _validated_done(control, ev_done), add_rem, ev_sup]
         if req.get("queue_state") == "paused":
             evs.append({
                 "schema": SCHEMA,
@@ -1989,7 +2575,7 @@ def partial_done(
             })
         return evs
 
-    written, warnings = _locked_mutate(control, _op)
+    written, warnings = _locked_mutate(control, _op, repo=repo)
     done_id = written[0]["id"]
     rem_id = written[2]["id"]
     return {
@@ -1999,6 +2585,407 @@ def partial_done(
         "proof": proof,
         "ts": ts,
     }, warnings
+
+
+def apply_queue_batch(
+    control: Path,
+    ops: list[dict[str, Any]],
+    *,
+    actor: str | None = None,
+    repo: Path | None = None,
+    gh: Callable[[list[str]], Any] | None = None,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+    """Apply a batch of queue operations as a single locked transaction with exact post-commit revisions."""
+    if not ops:
+        raise ValueError("apply_queue_batch requires at least one operation")
+    clean_actor = _reject_secret(actor.strip(), "batch actor") if isinstance(actor, str) and actor.strip() else None
+    repo_root = (repo or Path(__file__).resolve().parents[1]).resolve()
+    ts = iso(now or now_utc())
+
+    # Validate external done/partial_done proofs before taking the file lock.
+    snap_state, _ = load_state(control)
+    proof_by_idx: dict[int, dict[str, Any]] = {}
+    for idx, spec in enumerate(ops):
+        op_name = spec.get("op")
+        if op_name == "queue_close" and spec.get("mode") in ("done", "partial_done"):
+            req_id = str(spec.get("req_id") or "")
+            req_snap = snap_state["requirements"].get(req_id)
+            if not req_snap:
+                raise ValueError(f"Voce {req_id} non trovata.")
+            if spec.get("mode") == "partial_done":
+                clean_done = _validate_text(str(spec.get("completed_text") or ""))
+                clean_rem = _validate_text(str(spec.get("remaining_text") or ""))
+                if clean_done.casefold() == clean_rem.casefold():
+                    raise ValueError("completed_text and remaining_text must differ")
+            proof_by_idx[idx] = _validate_done_proof(
+                repo_root,
+                req_snap,
+                pr=spec.get("pr"),
+                test_ref=spec.get("test_ref"),
+                guard=str(spec.get("guard") or ""),
+                gh=gh,
+            )
+
+    def _build_batch(state: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        working = copy.deepcopy(state)
+        all_events: list[dict[str, Any]] = []
+        op_results: list[dict[str, Any]] = []
+        reserved: set[str] = set()
+
+        def _apply_step(new_evs: list[dict[str, Any]]) -> None:
+            nonlocal working
+            if clean_actor:
+                for ev in new_evs:
+                    ev["actor"] = clean_actor
+            all_events.extend(new_evs)
+            # Re-derive working state in memory so subsequent ops see earlier ops in the same batch.
+            prior_reqs = []
+            for req in working["requirements"].values():
+                add_stub: dict[str, Any] = {
+                    "schema": SCHEMA,
+                    "op": "add",
+                    "id": req["id"],
+                    "kind": req["kind"],
+                    "text": req["text"],
+                    "origins": list(req.get("origins") or []),
+                    "specs": list(req.get("specs") or []),
+                    "status": "open" if req["kind"] == "rule" else ("unverified" if req["status"] == "unverified" else "open"),
+                    "ts": req.get("created_at") or ts,
+                }
+                if req["kind"] == "task":
+                    add_stub["lane"] = req.get("lane") or DEFAULT_LANE
+                    add_stub["surface"] = req.get("surface") or "non-ui"
+                    add_stub["done_criterion"] = req.get("done_criterion") or ""
+                prior_reqs.append(add_stub)
+            base_state = working
+            step_state = replay([*prior_reqs, *new_evs])
+            # Preserve exact prior metadata for untouched requirements and revisions.
+            for rid, ev in ((str(e.get("id") or e.get("new_id") or ""), e) for e in new_evs):
+                if ev.get("op") == "add":
+                    base_state["requirements"][rid] = step_state["requirements"][rid]
+                    base_state["revisions"][rid] = step_state["revisions"][rid]
+                elif ev.get("op") == "supersede":
+                    for old_id in ev.get("replaces") or []:
+                        old_req = base_state["requirements"].get(old_id)
+                        if old_req:
+                            old_req["status"] = "superseded"
+                            old_req["superseded_by"] = ev["new_id"]
+                            old_req["superseded_reason"] = ev.get("reason", "")
+                            old_req["position"] = None
+                            lane_list = base_state["lanes"].get(old_req.get("lane") or "")
+                            if lane_list and old_id in lane_list:
+                                lane_list.remove(old_id)
+                            base_state["revisions"][old_id] = base_state["revisions"].get(old_id, 0) + 1
+                            old_req["revision"] = base_state["revisions"][old_id]
+                elif ev.get("op") == "done" and rid in base_state["requirements"]:
+                    req = base_state["requirements"][rid]
+                    req["status"] = "done"
+                    req["proof"] = copy.deepcopy(ev.get("proof") or {})
+                    req["done_at"] = ev.get("ts")
+                    base_state["revisions"][rid] = base_state["revisions"].get(rid, 0) + 1
+                    req["revision"] = base_state["revisions"][rid]
+                elif ev.get("op") == "queue_state" and rid in base_state["requirements"]:
+                    req = base_state["requirements"][rid]
+                    req["queue_state"] = ev["queue_state"]
+                    req["queue_state_reason"] = str(ev.get("reason") or "").strip()
+                    base_state["revisions"][rid] = base_state["revisions"].get(rid, 0) + 1
+                    req["revision"] = base_state["revisions"][rid]
+                elif ev.get("op") == "move" and rid in base_state["requirements"]:
+                    req = base_state["requirements"][rid]
+                    old_lane = req.get("lane")
+                    if old_lane and old_lane in base_state["lanes"] and rid in base_state["lanes"][old_lane]:
+                        base_state["lanes"][old_lane].remove(rid)
+                    target_lane = ev["lane"]
+                    req["lane"] = target_lane
+                    lane_list = base_state["lanes"].setdefault(target_lane, [])
+                    after = ev.get("after")
+                    if ev.get("first"):
+                        lane_list.insert(0, rid)
+                    elif isinstance(after, str) and after in lane_list:
+                        lane_list.insert(lane_list.index(after) + 1, rid)
+                    else:
+                        lane_list.append(rid)
+                    base_state["revisions"][rid] = base_state["revisions"].get(rid, 0) + 1
+                    req["revision"] = base_state["revisions"][rid]
+            for ev in new_evs:
+                if ev.get("op") == "add" and ev.get("kind") == "task":
+                    rid = ev["id"]
+                    lane_list = base_state["lanes"].setdefault(ev["lane"], [])
+                    after = ev.get("after")
+                    if isinstance(after, str) and after in lane_list:
+                        lane_list.insert(lane_list.index(after) + 1, rid)
+                    elif rid not in lane_list:
+                        lane_list.append(rid)
+            for lane_ids in base_state["lanes"].values():
+                for pos_idx, lane_rid in enumerate(lane_ids, start=1):
+                    if lane_rid in base_state["requirements"]:
+                        base_state["requirements"][lane_rid]["position"] = pos_idx
+
+        for idx, spec in enumerate(ops):
+            op_name = spec.get("op")
+            reqs = working["requirements"]
+            if op_name == "queue_move":
+                req_id = str(spec["req_id"])
+                req = reqs.get(req_id)
+                if not req or req["kind"] != "task" or req["status"] == "superseded":
+                    raise ValueError(f"Voce {req_id} non trovata o non attiva.")
+                target_lane = _reject_secret(str(spec.get("lane") or "").strip(), "move lane")
+                if not target_lane:
+                    raise ValueError("move requires a non-empty --lane")
+                after = spec.get("after")
+                first = bool(spec.get("first"))
+                if after and after == req_id:
+                    raise ValueError("--after cannot refer to the requirement itself")
+                if after and first:
+                    raise ValueError("choose either --after or --first")
+                if after:
+                    after_req = reqs.get(after)
+                    if not after_req or after_req["kind"] != "task" or after_req["status"] == "superseded":
+                        raise ValueError(f"--after target {after!r} is not a live task")
+                    if after_req.get("lane") != target_lane:
+                        raise ValueError(f"--after target {after!r} is in lane {after_req.get('lane')!r}, not {target_lane!r}")
+                clean_reason = _validate_move_reason(str(spec.get("reason") or ""))
+                ev: dict[str, Any] = {"schema": SCHEMA, "op": "move", "id": req_id, "lane": target_lane, "ts": ts}
+                if after:
+                    ev["after"] = after
+                if first:
+                    ev["first"] = True
+                if clean_reason:
+                    ev["reason"] = clean_reason
+                op_results.append({
+                    "op": "queue_move",
+                    "req_id": req_id,
+                    "old_lane": str(req.get("lane") or DEFAULT_LANE),
+                    "old_position": req.get("position"),
+                    "lane": target_lane,
+                    "after": after,
+                    "first": first,
+                })
+                _apply_step([ev])
+            elif op_name == "queue_set_state":
+                req_id = str(spec["req_id"])
+                req = reqs.get(req_id)
+                if not req or req["kind"] != "task" or req["status"] in ("done", "superseded"):
+                    raise ValueError(f"Voce {req_id} non trovata o già chiusa.")
+                qstate = str(spec.get("queue_state") or "")
+                if qstate not in QUEUE_STATES:
+                    raise ValueError(f"queue_state must be one of {QUEUE_STATES}")
+                clean_reason = " ".join(_reject_secret(str(spec.get("reason") or "").strip(), "queue_state reason").split())
+                if qstate == "paused" and not clean_reason:
+                    raise ValueError("pause requires a non-empty --reason")
+                ev = {"schema": SCHEMA, "op": "queue_state", "id": req_id, "queue_state": qstate, "ts": ts}
+                if clean_reason:
+                    ev["reason"] = clean_reason
+                op_results.append({
+                    "op": "queue_set_state",
+                    "req_id": req_id,
+                    "old_queue_state": str(req.get("queue_state") or "active"),
+                    "queue_state": qstate,
+                })
+                _apply_step([ev])
+            elif op_name == "queue_add":
+                kind = str(spec.get("kind") or "task")
+                lane = str(spec.get("lane") or DEFAULT_LANE)
+                first = bool(spec.get("first"))
+                after = spec.get("after") if kind == "task" and not first else None
+                add_ev = _build_add_event(
+                    working,
+                    kind=kind,
+                    text=str(spec.get("text") or ""),
+                    origins=list(spec.get("origins") or ["chat-maintainer"]),
+                    lane=lane if kind == "task" else None,
+                    after=after,
+                    done_criterion=str(spec.get("done_criterion") or ""),
+                    specs=spec.get("specs") or None,
+                    surface=spec.get("surface") or ("ui" if kind == "task" and lane in ("F", "ui", "frontend") else ("non-ui" if kind == "task" else None)),
+                    ts=ts,
+                    reserved_ids=reserved,
+                )
+                created_id = str(add_ev["id"])
+                reserved.add(created_id)
+                step_evs: list[dict[str, Any]] = [add_ev]
+                if kind == "task" and first:
+                    step_evs.append({
+                        "schema": SCHEMA,
+                        "op": "move",
+                        "id": created_id,
+                        "lane": lane,
+                        "first": True,
+                        "reason": "Inserita in cima alla coda da conferma chat",
+                        "ts": ts,
+                    })
+                op_results.append({
+                    "op": "queue_add",
+                    "created_id": created_id,
+                    "lane": lane,
+                    "text": str(spec.get("text") or ""),
+                })
+                _apply_step(step_evs)
+            elif op_name == "queue_close":
+                req_id = str(spec["req_id"])
+                mode = str(spec.get("mode") or "")
+                req = reqs.get(req_id)
+                if not req:
+                    raise ValueError(f"Voce {req_id} non trovata.")
+                if req["kind"] != "task" or req["status"] in ("done", "superseded"):
+                    raise ValueError(f"Voce {req_id} non è attiva o è già chiusa.")
+                if mode == "partial_done":
+                    proof = proof_by_idx[idx]
+                    clean_done = _validate_text(str(spec.get("completed_text") or ""))
+                    clean_rem = _validate_text(str(spec.get("remaining_text") or ""))
+                    done_id = _new_req_id(reqs, reserved)
+                    reserved.add(done_id)
+                    rem_id = _new_req_id(reqs, reserved)
+                    reserved.add(rem_id)
+                    lane = req.get("lane") or DEFAULT_LANE
+                    origins = list(req.get("origins") or [])
+                    specs = list(req.get("specs") or [])
+                    surface = req.get("surface") or ("ui" if lane in UI_LANES else "non-ui")
+                    step_evs = [
+                        {
+                            "schema": SCHEMA, "op": "add", "id": done_id, "kind": "task",
+                            "text": clean_done, "origins": origins, "lane": lane, "surface": surface,
+                            "specs": specs, "done_criterion": req.get("done_criterion") or "",
+                            "status": "open", "ts": ts,
+                        },
+                        {"schema": SCHEMA, "op": "done", "id": done_id, "proof": proof, "ts": ts},
+                        {
+                            "schema": SCHEMA, "op": "add", "id": rem_id, "kind": "task",
+                            "text": clean_rem, "origins": origins, "lane": lane, "after": req_id,
+                            "surface": surface, "specs": specs, "done_criterion": req.get("done_criterion") or "",
+                            "status": "open", "ts": ts,
+                        },
+                        {
+                            "schema": SCHEMA, "op": "supersede", "new_id": rem_id,
+                            "replaces": [req_id],
+                            "reason": f"Completata in parte ({done_id}); resta aperto solo il residuo",
+                            "ts": ts,
+                        },
+                    ]
+                    if req.get("queue_state") == "paused":
+                        step_evs.append({
+                            "schema": SCHEMA, "op": "queue_state", "id": rem_id,
+                            "queue_state": "paused",
+                            "reason": req.get("queue_state_reason") or "Ereditata pausa da voce originale",
+                            "ts": ts,
+                        })
+                    op_results.append({
+                        "op": "queue_close", "mode": "partial_done", "req_id": req_id,
+                        "done_id": done_id, "remaining_id": rem_id,
+                    })
+                    _apply_step(step_evs)
+                elif mode == "done":
+                    proof = proof_by_idx[idx]
+                    op_results.append({"op": "queue_close", "mode": "done", "req_id": req_id})
+                    _apply_step([{"schema": SCHEMA, "op": "done", "id": req_id, "proof": proof, "ts": ts}])
+                elif mode == "supersede":
+                    reason = _reject_secret(str(spec.get("reason") or "").strip(), "supersede reason")
+                    if not reason:
+                        raise ValueError("supersede requires a non-empty --reason")
+                    add_ev = _build_add_event(
+                        working,
+                        kind="rule",
+                        text=f"Sostituzione esplicita: {reason}",
+                        origins=["chat-maintainer"],
+                        ts=ts,
+                        reserved_ids=reserved,
+                    )
+                    replacement_id = str(add_ev["id"])
+                    reserved.add(replacement_id)
+                    sup_ev = {
+                        "schema": SCHEMA, "op": "supersede", "new_id": replacement_id,
+                        "replaces": [req_id], "reason": reason, "ts": ts,
+                    }
+                    op_results.append({
+                        "op": "queue_close", "mode": "supersede", "req_id": req_id,
+                        "replacement_id": replacement_id,
+                    })
+                    _apply_step([add_ev, sup_ev])
+                else:
+                    raise ValueError(f"unsupported queue_close mode {mode!r}")
+            else:
+                raise ValueError(f"unsupported batch queue op {op_name!r}")
+        return all_events, op_results
+
+    captured: dict[str, Any] = {}
+
+    def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
+        all_events, op_results = _build_batch(state)
+        captured["op_results"] = op_results
+        return all_events
+
+    # Compute exact pre/post revisions inside the same exclusive file lock as the write.
+    path = events_path(control)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+b") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            handle.seek(0)
+            raw_bytes = handle.read()
+            prior_events, warnings = _parse_events_lines(raw_bytes.decode("utf-8", errors="replace"))
+            state = replay(prior_events, control=control)
+            new_events = _op(state)
+            if new_events:
+                for ev in new_events:
+                    if ev.get("op") == "done":
+                        _validated_done(control, ev)
+                if len(new_events) > 1:
+                    tx_id = f"tx-{secrets.token_hex(6)}"
+                    tx_events = [dict(ev, tx=tx_id) for ev in new_events]
+                    commit_ev = {
+                        "schema": SCHEMA,
+                        "op": "commit",
+                        "tx": tx_id,
+                        "count": len(tx_events),
+                        "ts": tx_events[-1].get("ts") or ts,
+                    }
+                    to_write = [*tx_events, commit_ev]
+                    returned = tx_events
+                else:
+                    to_write = new_events
+                    returned = new_events
+                prefix = b""
+                if raw_bytes and not raw_bytes.endswith(b"\n"):
+                    prefix = b"\n"
+                    warnings.append("commitments: repaired missing trailing newline before appending")
+                payload = "".join(
+                    json.dumps(ev, ensure_ascii=False, sort_keys=True) + "\n"
+                    for ev in to_write
+                ).encode("utf-8")
+                handle.seek(0, os.SEEK_END)
+                handle.write(prefix + payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+                meta = _undo_metadata_for_tx(prior_events, new_events, control=control)
+                meta["op_results"] = captured.get("op_results") or []
+                if clean_actor:
+                    meta["actor"] = clean_actor
+            else:
+                returned = []
+                meta = {"restore_snapshots": [], "expected_revisions": {}, "created_req_ids": [], "op_results": []}
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+    if returned:
+        write_rules_copies(control)
+    return returned, warnings, meta
+
+
+def find_queue_batch_metadata(control: Path, actor: str) -> dict[str, Any] | None:
+    """Recover exact undo metadata for a committed queue batch tagged with `actor`."""
+    events = _raw_committed_events_with_tx(control)
+    match_indices = [i for i, ev in enumerate(events) if ev.get("actor") == actor and ev.get("op") != "restore_snapshot"]
+    if not match_indices:
+        return None
+    first_idx = match_indices[0]
+    tx = events[first_idx].get("tx")
+    if isinstance(tx, str):
+        prior_events = [ev for ev in events[:first_idx] if ev.get("tx") != tx]
+        tx_events = [ev for ev in events if ev.get("tx") == tx]
+    else:
+        prior_events = events[:first_idx]
+        tx_events = [events[first_idx]]
+    return _undo_metadata_for_tx(prior_events, tx_events, control=control)
 
 
 def list_queue(
@@ -2187,15 +3174,35 @@ def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: dateti
     ts = iso(now or now_utc())
 
     def inspect(state: dict[str, Any]) -> list[dict[str, str]]:
-        missing = []
+        tasks = []
         for req in state["requirements"].values():
             if req["kind"] != "task" or req["status"] != "done":
                 continue
-            guard = str((req.get("proof") or {}).get("guard") or "")
-            try:
-                _verify_guard_ref(repo, guard)
-            except ValueError:
+            proof = req.get("proof") or {}
+            if proof and "guard" not in proof:
+                continue
+            tasks.append((req, str(proof.get("guard") or "")))
+
+        missing = []
+        if not tasks:
+            return missing
+        try:
+            snapshot, capabilities = _guard_snapshot(repo, [guard for _, guard in tasks])
+            package = json.loads(snapshot.get("frontend/package.json", b"").decode("utf-8"))
+            if not isinstance(package, dict) or package.get("name") != "jarvisos-frontend":
+                raise FileNotFoundError("invalid frontend")
+            if "from fastapi import FastAPI" not in snapshot.get("backend/app/main.py", b"").decode("utf-8"):
+                raise FileNotFoundError("invalid backend")
+            for req, guard in tasks:
+                try:
+                    if guard.strip():
+                        _verify_guard_ref(repo, guard, snapshot=snapshot, capabilities=capabilities)
+                        continue
+                except _MissingGuard:
+                    pass
                 missing.append({"id": req["id"], "text": req["text"], "guard": guard})
+        except (subprocess.CalledProcessError, ValueError, SyntaxError, RecursionError, OSError) as exc:
+            raise FileNotFoundError(f"guard repository unavailable: {repo}") from exc
         return missing
 
     if not apply:
@@ -2210,7 +3217,7 @@ def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: dateti
                  "reason": f"guard missing: {item['guard']}", "reopened_by": "nightly_guard_check", "ts": ts}
                 for item in found]
 
-    _locked_mutate(control, _op)
+    _locked_mutate(control, _op, repo=repo)
     return found
 
 
@@ -2439,7 +3446,9 @@ def _parse_iso_utc(raw: str) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
-def _read_ledger_directives(control: Path) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], set[str]]:
+def _read_ledger_directives(
+    control: Path, repo: Path | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, set[str]]]:
     ledger_path = control / "ledger.jsonl"
     if not ledger_path.is_file():
         raise ValueError(f"cannot migrate: missing source ledger {ledger_path}")
@@ -2451,7 +3460,6 @@ def _read_ledger_directives(control: Path) -> tuple[list[dict[str, Any]], dict[s
             continue
         if isinstance(item, dict) and item.get("schema") == devctx.SCHEMA:
             entries.append(item)
-    superseded_ids = {ref for item in entries for ref in (item.get("supersedes") or []) if isinstance(ref, str)}
     directives_ordered: list[dict[str, Any]] = []
     directives_by_id: dict[str, dict[str, Any]] = {}
     for item in entries:
@@ -2459,7 +3467,22 @@ def _read_ledger_directives(control: Path) -> tuple[list[dict[str, Any]], dict[s
             did = item["id"]
             directives_by_id[did] = item
             directives_ordered.append(item)
-    return directives_ordered, directives_by_id, superseded_ids
+    replacements: dict[str, set[str]] = {did: set() for did in devctx.retracted_directive_ids(entries)}
+    candidates = [item for item in directives_ordered if item.get("supersedes") and item["id"] not in replacements]
+    if candidates:
+        sessions = devctx.default_env(repo).relay_sessions
+        relay_texts = [
+            (str(path), path.read_text(encoding="utf-8", errors="replace"))
+            for path in sessions.glob("*/turns/*/prompt.md")
+        ] if sessions else []
+        for candidate in candidates:
+            targets = devctx.superseded_directive_ids(
+                [candidate], relay_texts,
+                data_root=os.environ.get("JARVISOS_DATA_ROOT") or None, control=control,
+            )
+            for target in targets:
+                replacements.setdefault(target, set()).add(candidate["id"])
+    return directives_ordered, directives_by_id, replacements
 
 
 def _load_mapping_bundle(mapping_source: Path) -> tuple[list[dict[str, Any]], str, str | None]:
@@ -2774,14 +3797,15 @@ def _plan_migration(
     batch_id: str | None,
     cutoff_ts: str | None,
     ts: str,
+    repo: Path | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    directives_ordered, directives_by_id, superseded_ids = _read_ledger_directives(control)
+    directives_ordered, directives_by_id, replacements = _read_ledger_directives(control, repo)
     cutoff_dt = _parse_iso_utc(cutoff_ts) if cutoff_ts else None
 
     active_directives: list[dict[str, Any]] = []
     for item in directives_ordered:
         did = item["id"]
-        if did in superseded_ids:
+        if did in replacements:
             continue
         if cutoff_dt is not None:
             item_dt = _parse_iso_utc(str(item.get("ts") or ""))
@@ -2800,11 +3824,13 @@ def _plan_migration(
         did = norm["directive_id"]
         if did not in directives_by_id:
             raise ValueError(f"mapping cites unknown directive {did!r}")
-        if did in superseded_ids:
+        if did in replacements:
             if not norm["superseded_resolution"]:
                 raise ValueError(f"mapping cites superseded directive {did!r} without explicit resolution")
             if norm["superseded_by"] and norm["superseded_by"] not in directives_by_id:
                 raise ValueError(f"superseded directive {did!r} cites unknown superseded_by {norm['superseded_by']!r}")
+            if norm["superseded_by"] and norm["superseded_by"] not in replacements[did]:
+                raise ValueError(f"directive {did!r} has no verified replacement {norm['superseded_by']!r}")
             continue
         if norm["superseded_resolution"]:
             raise ValueError(f"active directive {did!r} cannot be marked as superseded resolution")
@@ -3132,6 +4158,7 @@ def migrate_history(
     batch_id: str | None = None,
     cutoff_ts: str | None = None,
     now: datetime | None = None,
+    repo: Path | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Import active historical directives into the register with 100% coverage and atomic tx safety."""
     ts = iso(now or now_utc())
@@ -3144,7 +4171,7 @@ def migrate_history(
                 [],
             )
         _, report = _plan_migration(
-            control, state, mapping_source, batch_id=batch_id, cutoff_ts=cutoff_ts, ts=ts,
+            control, state, mapping_source, batch_id=batch_id, cutoff_ts=cutoff_ts, ts=ts, repo=repo,
         )
         if dry_run:
             report["dry_run"] = True
@@ -3155,12 +4182,12 @@ def migrate_history(
 
     def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
         pending_events, report = _plan_migration(
-            control, state, mapping_source, batch_id=batch_id, cutoff_ts=cutoff_ts, ts=ts,
+            control, state, mapping_source, batch_id=batch_id, cutoff_ts=cutoff_ts, ts=ts, repo=repo,
         )
         planned_report.update(report)
         return pending_events
 
-    written, warnings = _locked_mutate(control, _op)
+    written, warnings = _locked_mutate(control, _op, repo=repo)
     planned_report["dry_run"] = False
     planned_report["events_written"] = len(written)
     return planned_report, warnings
@@ -3642,7 +4669,9 @@ def verify_history(
             for done_ev in pending_done:
                 live_req = live_state["requirements"].get(done_ev["id"])
                 if live_req and live_req.get("kind") == "task" and live_req.get("status") == "unverified":
-                    to_append.append(done_ev)
+                    if live_req != state["requirements"].get(done_ev["id"]):
+                        raise ValueError("requirement changed during historical proof validation")
+                    to_append.append(_validated_done(control, done_ev))
             active_sigs = {
                 (c.get("req_id"), str(c.get("kind", "")), str(c.get("summary_it", "")))
                 for c in (live_state.get("contradictions") or [])
@@ -3655,7 +4684,7 @@ def verify_history(
                     to_append.append(contra)
             return to_append
 
-        written, lock_warnings = _locked_mutate(control, _op)
+        written, lock_warnings = _locked_mutate(control, _op, repo=repo)
         warnings.extend(lock_warnings)
         events_written = len(written)
         post_state, post_warnings = load_state(control)
@@ -3991,6 +5020,7 @@ def main(argv: list[str] | None = None) -> int:
             report, warnings = migrate_history(
                 control,
                 args.mapping_source,
+                repo=args.repo,
                 dry_run=args.dry_run,
                 batch_id=args.batch_id,
                 cutoff_ts=args.cutoff_ts,

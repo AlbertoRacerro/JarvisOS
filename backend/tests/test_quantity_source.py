@@ -54,11 +54,14 @@ def test_quantity_source_validation_failures() -> None:
     with pytest.raises(ValidationError):
         QuantitySource(kind="typed", extra_field="forbidden")  # type: ignore[call-arg]
 
-    with pytest.raises(ValidationError):
-        QuantitySource(kind="typed", ref_id="x" * 129)
-
-    with pytest.raises(ValidationError):
-        QuantitySource(kind="typed", label="x" * 161)
+    long_ref = "ref-" + "x" * 129
+    long_label = "label-" + "y" * 161
+    src_long = QuantitySource(kind="typed", ref_id=long_ref, label=long_label)
+    assert src_long.ref_id == long_ref
+    assert src_long.label == long_label
+    si_long = draft._si(DraftQuantity(value=25.0, unit="degC", source=src_long), "temperature", "Temperature")
+    assert si_long["source"]["ref_id"] == long_ref
+    assert si_long["source"]["label"] == long_label
 
 
 def test_draft_quantity_source_omitted_gives_identical_si_output() -> None:

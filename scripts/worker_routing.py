@@ -4,8 +4,8 @@
 Coordinators plan, review and integrate; bounded implementation goes to the cheapest worker that is adequate for
 the task and whose subscription pool still has headroom. Required tier = max(difficulty, risk), low=1, medium=2,
 high=3. A model qualifies when its capability is at least that tier and its pool's free fraction (the minimum over
-the pool's windows) is at least the pool's reserve (RESERVES); a window that resets within SPEND_DOWN may be spent to 0
-(use it or lose it, spec 255). A pool that is disabled or unreadable is skipped (fail-closed per pool). Capability is
+the pool's windows) is at least the pool's reserve (RESERVES); a weekly or monthly window that resets within SPEND_DOWN may
+be spent to 0 (use it or lose it, spec 255). A pool that is disabled or unreadable is skipped (fail-closed per pool). Capability is
 per effort, never per brand: Flash and Argon at medium take tier 2, at high tier 3, until measured results say
 otherwise. Candidates are ordered by another family than `--review-of` first (never required), then smallest capability
 surplus (effort follows the task), then the gemini family, then the quota that would expire unused soonest (binding
@@ -70,6 +70,8 @@ RESERVE = 0.05
 RESERVES = {"claude": 0.03, "codex": RESERVE, "copilot": RESERVE, "gemini": RESERVE, "argon": RESERVE, "agy3p": RESERVE}
 # Use it or lose it (spec 255): a window that resets within this horizon may be spent down to 0.
 SPEND_DOWN = timedelta(hours=24)
+# Only exact window labels emitted by the live subscription parsers may be spent down to zero.
+SPEND_DOWN_WINDOWS = frozenset({"weekly", "argon-weekly", "monthly"})
 UNKNOWN_RESET_HOURS = 168.0
 CLAUDE_LOW_FREE = 0.40
 CLAUDE_LOW_NOTE = ("claude_pool_low — keep worker task small; coordinator should prefer waiting for a cheaper "
@@ -145,7 +147,7 @@ MODELS: tuple[Model, ...] = (
     Model("argon-high", "agy", "gemini-4-argon-high", "argon", 3),
     Model("agy-sonnet", "agy", "claude-sonnet-5-5-high", "agy3p", 3),
     Model("agy-opus", "agy", "claude-opus-5-5-high", "agy3p", 3),
-    Model("sol", "codex", "gpt-6-sol", "codex", 3),
+    Model("sol", "codex", "gpt-6.2-sol", "codex", 3),
 )
 
 
@@ -203,15 +205,65 @@ class Pool:
 
 def _reset_ok(pool: Pool, label: str, now: datetime, horizon: timedelta) -> bool:
     reset = pool.resets.get(label)
-    return reset is not None and now < reset <= now + horizon
+    if (not isinstance(reset, datetime) or reset.tzinfo is None or reset.utcoffset() is None
+            or now.tzinfo is None or now.utcoffset() is None):
+        return False
+    return now < reset <= now + horizon
+
+
+def _valid_allowance(left: tuple[int, int, int] | None) -> tuple[int, int, int] | None:
+    if not isinstance(left, tuple) or len(left) != 3:
+        return None
+    remaining, limit, per_job = left
+    if (any(type(v) is not int for v in (remaining, limit, per_job))
+            or limit <= 0 or not 0 <= remaining <= limit or per_job < 1):
+        return None
+    return remaining, limit, per_job
+
+
+def _allowance_open(left: tuple[int, int, int], active: int = 0, *, review: bool = False) -> bool:
+    """Whether one more job fits in a daily-allowance pool beside `active` running jobs.
+
+    Each running job reserves `per_job` requests (the median recorded run); a `review` job makes one request without
+    tools and needs only 1 request left. Shared by `rank` and `admitted_worker_command`.
+    """
+    valid = _valid_allowance(left)
+    if valid is None or type(active) is not int or active < 0:
+        return False
+    remaining, _limit, per_job = valid
+    need = 1 if review else per_job
+    return remaining - active * per_job >= need
+
+
+def _allowance_matches_pool(pool: Pool, left: tuple[int, int, int]) -> bool:
+    """Whether a daily-allowance pool reading matches the allowance tuple."""
+    valid = _valid_allowance(left)
+    if valid is None or pool.windows != {"free": 1.0}:
+        return False
+    remaining, limit, _per_job = valid
+    if not isinstance(pool.free, (int, float)) or isinstance(pool.free, bool) or not math.isfinite(pool.free):
+        return False
+    return math.isclose(pool.free, remaining / limit, rel_tol=0, abs_tol=1e-12)
+
+
+def _window_open(pool: Pool, label: str, free: float, active: int, now: datetime) -> bool:
+    """Whether one more worker fits in this window beside `active` ones, each counted as one reserve.
+
+    The only quota arithmetic: `rank` (which worker) and `admitted_worker_command` (may it start) both use it, so a
+    worker that is picked is never refused at the start. Quota that expires within SPEND_DOWN may be spent to zero;
+    not a 5-hour window, which always resets that soon: a worker started on its last crumbs stops half way.
+    """
+    reserve = RESERVES.get(pool.name, RESERVE)
+    left = free - active * reserve
+    if left > reserve or math.isclose(left, reserve, rel_tol=0, abs_tol=1e-12):
+        return True
+    return label in SPEND_DOWN_WINDOWS and left > 1e-12 and _reset_ok(pool, label, now, SPEND_DOWN)
 
 
 def below_reserve(pool: Pool, now: datetime | None = None) -> bool:
-    """A window under the reserve blocks the pool unless it resets within SPEND_DOWN (use it or lose it)."""
+    """A window without room for one worker blocks the pool."""
     now = now or datetime.now(UTC)
-    reserve = RESERVES.get(pool.name, RESERVE)
-    return any(free < reserve and not (free > 0 and _reset_ok(pool, label, now, SPEND_DOWN))
-               for label, free in pool.windows.items())
+    return any(not _window_open(pool, label, free, 0, now) for label, free in pool.windows.items())
 
 
 def expiry_score(pool: Pool, now: datetime | None = None) -> float:
@@ -2625,11 +2677,18 @@ def rank(required: int, pools: dict[str, Pool], models: tuple[Model, ...] | None
                                  "family": family(model), "capability": eff_cap,
                                  "free": None if pool.free is None else round(pool.free, 4), "source": pool.source,
                                  "measured_cost": cost, "record_count": count}
-        left = allowance(model.pool, now) if model.pool.startswith("temp-") and pool.free is not None else None
+        is_temp_opencode = model.kind == "opencode" and model.pool.startswith("temp-")
+        raw_left = allowance(model.pool, now) if is_temp_opencode and pool.free is not None else None
+        left = _valid_allowance(raw_left) if raw_left is not None else None
         if pool.free is None:
             skipped.append({**entry, "skipped": pool.reason or "unreadable"})
-        elif left is not None and kind != "review" and left[0] < left[2]:
-            skipped.append({**entry, "skipped": f"allowance_low_{left[0]}_of_{left[2]}_per_job"})
+        elif raw_left is not None and left is None:
+            skipped.append({**entry, "skipped": "allowance_invalid"})
+        elif left is not None and not _allowance_matches_pool(pool, left):
+            skipped.append({**entry, "skipped": "allowance_mismatch"})
+        elif left is not None and not _allowance_open(left, 0, review=kind == "review"):
+            reason = "allowance_spent" if kind == "review" else f"allowance_low_{left[0]}_of_{left[2]}_per_job"
+            skipped.append({**entry, "skipped": reason})
         elif below_reserve(pool, now):
             skipped.append({**entry, "skipped": "below_reserve"})
         elif model_unavailable(model):
@@ -2736,12 +2795,18 @@ def launch_command(model: Model, exact: str | None = None) -> str:
             + shlex.quote(bare_command(model, exact) if exact else bare_command(model)))
 
 
+def _opencode_review_command(model: Model) -> str:
+    return bare_command(model).replace(" run --pool ", " review --pool ", 1)
+
+
 def admitted_worker_command(worker: str, resolved_model: str | None, argv: list[str],
                             pools: dict[str, Pool], active_in_pool: int = 0,
                             model: Model | None = None) -> bool:
-    """Admit against live quota, reserving one pool reserve per active and new worker.
+    """Admit against live quota, counting one pool reserve per active and new worker (`_window_open`).
 
-    This is an admission budget, not an estimate of actual task cost or an OS quota.
+    For a free `temp-*` opencode pool with a daily allowance, admission shares `_allowance_open` with `rank` and
+    checks that `pool.free` agrees with `remaining / limit`. This is an admission budget, not an estimate of actual
+    task cost or an OS quota.
     """
     if not is_worker_command(worker, resolved_model, argv, model):
         return False
@@ -2765,19 +2830,27 @@ def admitted_worker_command(worker: str, resolved_model: str | None, argv: list[
     if any(not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value)
            or not 0 <= value <= 1 for value in pool.windows.values()):
         return False
-    if not math.isfinite(pool.free) or not 0 <= pool.free <= 1 or pool.free != min(pool.windows.values()):
+    if not math.isfinite(pool.free) or not 0 <= pool.free <= 1:
         return False
     if type(active_in_pool) is not int or active_in_pool < 0:
+        return False
+    now = datetime.now(UTC)
+    is_temp_opencode = model.kind == "opencode" and model.pool.startswith("temp-")
+    is_review = is_temp_opencode and argv == ["bash", "-c", _opencode_review_command(model)]
+    if is_temp_opencode:
+        raw_left = allowance(model.pool, now)
+        if raw_left is not None:
+            left = _valid_allowance(raw_left)
+            return (left is not None and _allowance_matches_pool(pool, left)
+                    and _allowance_open(left, active_in_pool, review=is_review))
+        if is_review:
+            return False
+    if pool.free != min(pool.windows.values()):
         return False
     if model.kind == "local":
         # Single GPU on the workstation: admit at most one live local worker at a time.
         return active_in_pool == 0 and pool.free >= 1.0
-    budget = RESERVES.get(model.pool, RESERVE)
-    now = datetime.now(UTC)
-    return all((remaining := free - (active_in_pool + 1) * budget) > budget
-               or math.isclose(remaining, budget, rel_tol=0, abs_tol=1e-12)
-               or (remaining > 0 and _reset_ok(pool, label, now, SPEND_DOWN))
-               for label, free in pool.windows.items())
+    return all(_window_open(pool, label, free, active_in_pool, now) for label, free in pool.windows.items())
 
 
 def is_worker_command(worker: str, resolved_model: str | None, argv: list[str],
@@ -2786,7 +2859,10 @@ def is_worker_command(worker: str, resolved_model: str | None, argv: list[str],
     if model is None or model.key != worker or len(argv) != 3:
         return False
     resumed = _RESUME_RE.search(argv[2]) if model.kind == "claude" else None
-    return argv == ["bash", "-c", bare_command(model, resolved_model, resumed[1] if resumed else None)]
+    if argv == ["bash", "-c", bare_command(model, resolved_model, resumed[1] if resumed else None)]:
+        return True
+    return (model.kind == "opencode" and model.pool.startswith("temp-") and resolved_model is None
+            and argv == ["bash", "-c", _opencode_review_command(model)])
 
 
 def resolve_worker_catalog(model: Model) -> str:

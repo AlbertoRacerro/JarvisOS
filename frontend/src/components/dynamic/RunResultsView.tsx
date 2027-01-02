@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import NumericInput from "../ui/NumericInput";
+import type { DraftObject } from "../../api/processDraft";
 import { KPI_COLUMNS } from "../studio/procedureLogic";
 import {
   analyseResiduals, discriminateHypotheses, exportRunRows, failureText, getDynamicLimitChecks, getDynamicManifest, getDynamicSeries, getDynamicShearExposure, getLimitingFactors, listDynamicRuns,
@@ -8,8 +9,8 @@ import {
 import QuantityLimitsPanel from "../process/QuantityLimitsPanel";
 import ShearExposureResultsPanel from "../process/ShearExposureResultsPanel";
 import {
-  buildCsv, channelLabel, chips, defaultChannels, ExportRefused, fmtKpi, fmtNum, groupChannelsByUnit, isTerminal, kpis, parseMeasuredRows, parseNoiseRows, provenanceRows, SNAPSHOT_CAVEAT, staleness,
-  type DiscriminateResult, type DynRun, type LinkInfo, type Manifest, type ResidualResult, type SeriesData,
+  buildCsv, channelLabel, chips, defaultChannels, dynamicEventJumps, dynamicWarningJump, ExportRefused, fmtKpi, fmtNum, groupChannelsByUnit, isTerminal, kpis, parseMeasuredRows, parseNoiseRows, provenanceRows, rangeContainingTime, SNAPSHOT_CAVEAT, staleness,
+  type DiscriminateResult, type DynRun, type LinkInfo, type Manifest, type ResidualResult, type SeriesData, type WarningJump,
 } from "./dynamicLogic";
 import { Refusal, SimulationNotice } from "./SimulationNotice";
 import { SyncCharts } from "./SyncCharts";
@@ -25,6 +26,9 @@ const clockLabel = (hours: number) => {
 export type RunResultsViewProps = {
   workspaceId: string; draftId: string; run: DynRun; headSeq: number; link?: LinkInfo | null; onRerun?: () => void;
   onLoaded?: (jobId: string, manifest: Manifest | null, overview: SeriesData | null) => void;
+  objects?: readonly DraftObject[]; sharedTimeCursor?: { runId: string; timeS: number } | null;
+  onTimeCursorChange?: (runId: string, timeS: number) => void;
+  onWarningJump?: (target: WarningJump, key: string, runId: string) => void; selectedWarningKey?: string | null; selectedWarningRunId?: string | null;
 };
 
 // Spec 396: measured values pasted for one channel; the backend computes residuals against the run and names the input they follow.
@@ -159,7 +163,10 @@ const FACTOR_ROWS: readonly { key: "light" | "temperature" | "nitrogen" | "co2" 
 ];
 
 // Spec 401: deterministic read-only limiting-factor map over the dynamic solver's exact growth terms; fetched only on click.
-function LimitingFactorsSection({ workspaceId, draftId, jobId }: { workspaceId: string; draftId: string; jobId: string }) {
+function LimitingFactorsSection({ workspaceId, draftId, jobId, objects, selectedWarningKey, onWarningJump }: {
+  workspaceId: string; draftId: string; jobId: string; objects: readonly DraftObject[]; selectedWarningKey: string | null;
+  onWarningJump?: (target: WarningJump, key: string) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<LimitingFactorResult | null>(null);
   const [problem, setProblem] = useState<Problem>(null);
@@ -181,36 +188,42 @@ function LimitingFactorsSection({ workspaceId, draftId, jobId }: { workspaceId: 
     {problem ? <Refusal code={problem.code} message={problem.message} /> : null}
     {result ? <div data-limiting-result>
       <p role="status" data-limiting-headline><strong>{result.headline}</strong></p>
-      {result.units.map((unit) => <div key={unit.tag} data-limiting-unit={unit.tag}>
-        <p>
-          <strong>{unit.tag}</strong> · fattore dominante diurno:{" "}
-          <span className="dyn-chip" data-dominant-factor={unit.dominant_daytime_factor}>
-            {FACTOR_LABEL_IT[unit.dominant_daytime_factor] ?? unit.dominant_daytime_factor}
-          </span>{" "}
-          · luce {fmtNum(unit.daytime_hours)} h · buio {fmtNum(unit.dark_hours)} h · μ/μ_max medio {fmtNum(unit.mean_daytime_mu_fraction)}
-        </p>
-        <p data-limiting-shares>
-          Quote diurne: {SHARE_ROWS.map((item) => `${item.label} ${fmtNum((unit.daytime_shares[item.key] ?? 0) * 100)} %`).join(" · ")}
-        </p>
-        {unit.o2_diagnostic.supersaturated ? <p className="dyn-warning" role="status" data-o2-supersaturated>
-          Attenzione sovrasaturazione O2: picco {fmtNum(unit.o2_diagnostic.max_o2)} kg/m³ ({fmtNum(unit.o2_diagnostic.max_saturation_ratio)}× saturazione); inibizione da O2 non modellata nella cinetica T1.
-        </p> : null}
-        <div className="dyn-table-scroll"><table aria-label={`Fattori limitanti ${unit.tag}`}>
-          <thead><tr><th scope="col">Fattore</th><th scope="col">Stato</th><th scope="col">Media diurna</th><th scope="col">Min diurno</th><th scope="col">Max diurno</th><th scope="col">Min a [h]</th></tr></thead>
-          <tbody>{FACTOR_ROWS.map((row) => {
-            const stat = unit.factors[row.key];
-            const modeled = stat && stat.status === "active";
-            return <tr key={row.key} data-factor={row.key} data-factor-status={stat?.status ?? "not_modeled"}>
-              <td>{row.label}</td>
-              <td>{modeled ? "attivo" : "non modellato"}</td>
-              <td>{modeled ? fmtNum(stat.daytime_mean) : "non modellato"}</td>
-              <td>{modeled ? fmtNum(stat.daytime_min) : "non modellato"}</td>
-              <td>{modeled ? fmtNum(stat.daytime_max) : "non modellato"}</td>
-              <td>{modeled ? fmtNum(stat.min_at_h) : "non modellato"}</td>
-            </tr>;
-          })}</tbody>
-        </table></div>
-      </div>)}
+      {result.units.map((unit) => {
+        const warningKey = `limiting-${unit.tag}`;
+        const warningTarget = dynamicWarningJump({ unit: unit.tag }, objects);
+        const warningText = `Attenzione sovrasaturazione O2: picco ${fmtNum(unit.o2_diagnostic.max_o2)} kg/m³ (${fmtNum(unit.o2_diagnostic.max_saturation_ratio)}× saturazione); inibizione da O2 non modellata nella cinetica T1.`;
+        return <div key={unit.tag} data-limiting-unit={unit.tag}>
+          <p>
+            <strong>{unit.tag}</strong> · fattore dominante diurno:{" "}
+            <span className="dyn-chip" data-dominant-factor={unit.dominant_daytime_factor}>
+              {FACTOR_LABEL_IT[unit.dominant_daytime_factor] ?? unit.dominant_daytime_factor}
+            </span>{" "}
+            · luce {fmtNum(unit.daytime_hours)} h · buio {fmtNum(unit.dark_hours)} h · μ/μ_max medio {fmtNum(unit.mean_daytime_mu_fraction)}
+          </p>
+          <p data-limiting-shares>
+            Quote diurne: {SHARE_ROWS.map((item) => `${item.label} ${fmtNum((unit.daytime_shares[item.key] ?? 0) * 100)} %`).join(" · ")}
+          </p>
+          {unit.o2_diagnostic.supersaturated ? <p className="dyn-warning" role="status" data-o2-supersaturated>
+            {onWarningJump && warningTarget.equipmentId !== null ? <button type="button" className="dyn-warning-jump" aria-label={`Go to warning for ${unit.tag}: ${warningText}`}
+              aria-pressed={selectedWarningKey === warningKey} onClick={() => onWarningJump(warningTarget, warningKey)}>{warningText}</button> : warningText}
+          </p> : null}
+          <div className="dyn-table-scroll"><table aria-label={`Fattori limitanti ${unit.tag}`}>
+            <thead><tr><th scope="col">Fattore</th><th scope="col">Stato</th><th scope="col">Media diurna</th><th scope="col">Min diurno</th><th scope="col">Max diurno</th><th scope="col">Min a [h]</th></tr></thead>
+            <tbody>{FACTOR_ROWS.map((row) => {
+              const stat = unit.factors[row.key];
+              const modeled = stat && stat.status === "active";
+              return <tr key={row.key} data-factor={row.key} data-factor-status={stat?.status ?? "not_modeled"}>
+                <td>{row.label}</td>
+                <td>{modeled ? "attivo" : "non modellato"}</td>
+                <td>{modeled ? fmtNum(stat.daytime_mean) : "non modellato"}</td>
+                <td>{modeled ? fmtNum(stat.daytime_min) : "non modellato"}</td>
+                <td>{modeled ? fmtNum(stat.daytime_max) : "non modellato"}</td>
+                <td>{modeled ? fmtNum(stat.min_at_h) : "non modellato"}</td>
+              </tr>;
+            })}</tbody>
+          </table></div>
+        </div>;
+      })}
       {result.skipped_units.length ? <p className="dyn-hint" data-limiting-skipped>
         Unità escluse (buie): {result.skipped_units.map((u) => `${u.tag} (${u.unit_type})`).join(", ")}.
       </p> : null}
@@ -218,7 +231,7 @@ function LimitingFactorsSection({ workspaceId, draftId, jobId }: { workspaceId: 
   </details>;
 }
 
-export default function RunResultsView({ workspaceId, draftId, run, headSeq, link, onRerun, onLoaded }: RunResultsViewProps) {
+export default function RunResultsView({ workspaceId, draftId, run, headSeq, link, onRerun, onLoaded, objects = [], sharedTimeCursor = null, onTimeCursorChange, onWarningJump, selectedWarningKey, selectedWarningRunId }: RunResultsViewProps) {
   const [manifest, setManifest] = useState<Manifest | null>(null);
   const [limitChecks, setLimitChecks] = useState<DynamicLimitChecksResult | null>(null);
   const [limitChecksError, setLimitChecksError] = useState<string | null>(null);
@@ -275,6 +288,14 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
   }, [overview, range, workspaceId, draftId, run.job_id, names]);
 
   const bounds = useMemo<Range>(() => { const t = overview?.channels.t_s ?? [0, 1]; return [t[0] ?? 0, t[t.length - 1] ?? 1]; }, [overview]);
+  const jumpTo = (target: WarningJump, key: string) => {
+    if (target.timeS !== null) {
+      const timeS = target.timeS;
+      setRange((current) => overview ? rangeContainingTime(current, bounds, timeS) : current);
+      onTimeCursorChange?.(run.job_id, timeS);
+    }
+    onWarningJump?.(target, key, run.job_id);
+  };
   const exportCsv = useCallback(async () => {
     setExporting("Reading every row of the run…"); setProblem(null);
     try {
@@ -331,7 +352,9 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
     <ul className="dyn-kpis" aria-label="Key figures">{cards.map((card) => <li key={card.id} data-kpi={card.id} className={card.value === null ? "is-missing" : ""}><span>{card.label}</span><strong>{fmtKpi(card)}</strong></li>)}</ul>
     {overview && overview.stride > 1 ? <p className="dyn-hint">Mean biomass is computed from the {overview.returned_points} sampled points of {overview.total_points}.</p> : null}
     {limitChecks && limitChecks.checks.length > 0 ? (
-      <QuantityLimitsPanel checks={limitChecks.checks} title="Limiti di tolleranza e processo" testId="dynamic-limit-checks" />
+      <QuantityLimitsPanel checks={limitChecks.checks} title="Limiti di tolleranza e processo" testId="dynamic-limit-checks"
+        warningTargetFor={(check) => dynamicWarningJump(check, objects)} onWarningJump={onWarningJump ? jumpTo : undefined}
+        selectedWarningKey={selectedWarningRunId === run.job_id ? selectedWarningKey : null} />
     ) : null}
     {limitChecksError && <p role="alert" data-testid="dynamic-limit-checks-error">Limit checks unavailable: {limitChecksError}</p>}
     {shearExposure && Object.keys(shearExposure.units).length > 0 ? (
@@ -358,7 +381,9 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
         <p className="dyn-hint" data-series-note={view.stride > 1 ? "strided" : "full"}>{view.stride > 1
           ? `Strided view: every ${view.stride}th of ${view.total_points} points in this range is drawn. Narrow the range to read every point.`
           : `All ${view.total_points} points in this range are drawn${range ? "" : ` (${view.returned_points} returned)`}.`}</p>
-        <SyncCharts series={view} units={units} names={names} range={range} onRange={setRange} bounds={bounds} />
+        <SyncCharts series={view} units={units} names={names} range={range} onRange={setRange} bounds={bounds}
+          cursorTimeS={sharedTimeCursor?.runId === run.job_id ? sharedTimeCursor.timeS : null}
+          onCursorTimeS={(timeS) => onTimeCursorChange?.(run.job_id, timeS)} />
       </> : <p role="status">Loading series…</p>}
       <div className="dyn-actions"><button type="button" onClick={() => void exportCsv()} disabled={exporting !== null && exporting.startsWith("Reading")}>Export CSV</button>
         {exporting ? <span role="status" data-export-status>{exporting}</span> : null}</div>
@@ -366,17 +391,34 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
       {run.status === "succeeded" ? <>
         <ResidualSection key={run.job_id} workspaceId={workspaceId} draftId={draftId} jobId={run.job_id} units={units} />
         <DiscriminatingSection key={`discriminate-${run.job_id}`} workspaceId={workspaceId} draftId={draftId} run={run} units={units} />
-        <LimitingFactorsSection key={`limiting-${run.job_id}`} workspaceId={workspaceId} draftId={draftId} jobId={run.job_id} />
+        <LimitingFactorsSection key={`limiting-${run.job_id}`} workspaceId={workspaceId} draftId={draftId} jobId={run.job_id} objects={objects}
+          selectedWarningKey={selectedWarningRunId === run.job_id ? selectedWarningKey ?? null : null}
+          onWarningJump={onWarningJump ? (target, key) => jumpTo(target, key) : undefined} />
       </> : null}
     </> : null}
 
     {manifest ? <>
       <h5>Event log ({manifest.event_log?.length ?? 0} events, {actionEvents.length} action events)</h5>
       <div className="dyn-table-scroll"><table aria-label="Event log"><thead><tr><th scope="col">#</th><th scope="col">Time [s]</th><th scope="col">Type</th><th scope="col">What happened</th><th scope="col">Balance</th></tr></thead>
-        <tbody>{(manifest.event_log ?? []).map((entry, index) => <tr key={index}><td>{index + 1}</td><td>{fmtNum(entry.time_s)}</td>
+        <tbody>{(manifest.event_log ?? []).map((entry, index) => {
+          const jumps = dynamicEventJumps(entry, objects, index);
+          const multipleTargets = jumps.length > 1;
+          const singleJump = jumps[0];
+          const singleActionable = !multipleTargets && singleJump && run.status === "succeeded" && singleJump.timeS !== null && Boolean(onWarningJump);
+          const rowSelected = selectedWarningRunId === run.job_id && jumps.some((jump) => selectedWarningKey === jump.key);
+          const summaryText = Array.isArray(entry.actions)
+            ? (entry.actions as Record<string, unknown>[]).map((record) => record.tank ? `${String(record.type)} (${String(record.tank)})` : String(record.type)).join(", ")
+            : String(entry.target ?? entry.observed ?? "");
+          return <tr key={index} data-selected={rowSelected}><td>{index + 1}</td><td>{singleActionable ? <button type="button" className="dyn-warning-jump"
+            aria-label={singleJump.ariaLabel} aria-pressed={selectedWarningRunId === run.job_id && selectedWarningKey === singleJump.key} onClick={() => jumpTo(singleJump, singleJump.key)}>{fmtNum(entry.time_s)}</button> : fmtNum(entry.time_s)}</td>
           <td>{String(entry.type ?? "")}{entry.conditional ? " (state-triggered)" : ""}</td>
-          <td>{Array.isArray(entry.actions) ? (entry.actions as Record<string, unknown>[]).map((record) => String(record.type)).join(", ") : String(entry.target ?? entry.observed ?? "")}</td>
-          <td>{(entry.balance as { closed?: boolean } | undefined)?.closed === false ? "OPEN" : entry.type === "actions" ? "closed" : "n/a"}</td></tr>)}</tbody></table></div>
+          <td>{multipleTargets && run.status === "succeeded" && onWarningJump
+            ? <span className="dyn-actions">{jumps.map((jump) => <button key={jump.key} type="button" className="dyn-warning-jump"
+              aria-label={jump.ariaLabel} aria-pressed={selectedWarningRunId === run.job_id && selectedWarningKey === jump.key}
+              onClick={() => jumpTo(jump, jump.key)}>{jump.label}</button>)}</span>
+            : summaryText}</td>
+          <td>{(entry.balance as { closed?: boolean } | undefined)?.closed === false ? "OPEN" : entry.type === "actions" ? "closed" : "n/a"}</td></tr>;
+        })}</tbody></table></div>
       <p>Balances: {chipRows.find((chip) => chip.id === "balance")?.text}</p>
       {Object.entries(campaign).map(([loop, data]) => <div key={loop}><h5>Per-cycle KPIs · loop {loop} · {String(data.summary.periodicity ?? "")}</h5>
         <div className="dyn-table-scroll"><table aria-label={`Per-cycle KPIs of loop ${loop}`}><thead><tr>{KPI_COLUMNS.map(([, title]) => <th scope="col" key={title}>{title}</th>)}</tr></thead>

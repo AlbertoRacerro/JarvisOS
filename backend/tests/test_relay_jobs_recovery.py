@@ -454,7 +454,7 @@ def test_workers_share_live_pool_admission_budget(tmp_path: Path, monkeypatch: p
     first["status"] = "succeeded"
     jobs.write_json_atomic(jobs.job_path(first["id"], root), first)
     # Distinct historical jobs retain the same live reading while consuming its admission budget.
-    for i in range(9):
+    for i in range(10):
         prior = {**first, "id": f"j-20261221T120000Z-{i:06x}", "cwd": str(tmp_path / f"prior-{i}")}
         prior["status"] = "starting"
         jobs.write_json_atomic(jobs.job_path(prior["id"], root), prior)
@@ -472,7 +472,7 @@ def test_worker_reservation_keeps_admitted_pool_after_catalog_churn(
     monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
     monkeypatch.setattr(jobs, "ledger", lambda *args: None)
     routing = jobs._sibling("worker_routing")
-    monkeypatch.setattr(routing, "read_pools", lambda: {"codex": routing.Pool("codex", {"5h": 0.1}, 0.1)})
+    monkeypatch.setattr(routing, "read_pools", lambda: {"codex": routing.Pool("codex", {"5h": 0.09}, 0.09)})
     common = {"label": "case", "authority": "admission regression", "cwd": tmp_path,
               "wall_hours": 1, "root": root, "spawn": lambda cmd: None, "wait": 0}
     original = routing.MODELS[0]
@@ -495,7 +495,7 @@ def test_legacy_or_damaged_worker_reserves_unknown_pool(
     monkeypatch.setattr(jobs, "ledger", lambda *args: None)
     routing = jobs._sibling("worker_routing")
     model = routing.MODELS[0]
-    monkeypatch.setattr(routing, "read_pools", lambda: {"codex": routing.Pool("codex", {"5h": 0.1}, 0.1)})
+    monkeypatch.setattr(routing, "read_pools", lambda: {"codex": routing.Pool("codex", {"5h": 0.09}, 0.09)})
     common = {"label": "case", "authority": "admission regression", "cwd": tmp_path,
               "wall_hours": 1, "root": root, "spawn": lambda cmd: None, "wait": 0}
     first = jobs.start(["bash", "-c", routing.bare_command(model)], worker=model.key, inputs=[task], **common)

@@ -551,13 +551,14 @@ def test_real_prepare_admission_limits_have_typed_codes():
     reject({**base, "schedule_id": "bounded"}, "EVENT_LIMIT", {"events": [repeated, repeated]})
     revision = draft.load_revision(draft.draft_dir(workspace_id, state["draft_id"]), state["revision"])
     invalid_document = revision["document"]
+    invalid_document["scenarios"]["run"]["schedule_id"] = None
     invalid_document["scenarios"]["run"]["controllers"] = [f"c{i}" for i in range(17)]
     stored = draft._write_revision(draft.draft_dir(workspace_id, state["draft_id"]), invalid_document,
                                    parent=state["revision"], actor="test", ops=[])
     state = {**state, "revision": stored["revision"]}
     with pytest.raises(dynamic_engine.DynamicError) as raised:
         dynamic_engine.prepare(workspace_id, state["draft_id"], "run")
-    assert raised.value.code == "CONTROLLER_LIMIT"
+    assert raised.value.code == "CONTROLLER_NOT_FOUND"
     reject({**base, "end_utc": (start + timedelta(days=120)).isoformat().replace("+00:00", "Z"),
             "downstream_enabled": True, "downstream_cadence_s": 3600}, "DWSIM_SAMPLE_LIMIT")
 

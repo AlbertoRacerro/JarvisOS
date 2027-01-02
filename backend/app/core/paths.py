@@ -41,6 +41,11 @@ class JarvisPaths:
     def secrets_dir(self) -> Path:
         return self.data_root / "secrets"
 
+    @property
+    def voice_temp_dir(self) -> Path:
+        """Temporary directory for streamed local dictation audio files."""
+        return self.data_root / "tmp" / "voice"
+
     def bio_models_workspace_dir(self, workspace_id: str) -> Path:
         """Workspace-scoped biological model sets and cards (spec 169)."""
         return self.workspaces_dir / workspace_id / "bio_models"

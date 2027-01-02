@@ -124,8 +124,8 @@ def parse_settings(raw: dict[str, Any] | None) -> Settings:
         raise ValueError(f"seed_mode must be one of {', '.join(SEED_MODES)}")
     seeds: dict[str, dict[str, float]] = {}
     raw_seeds = raw.get("seeds") or {}
-    if not isinstance(raw_seeds, dict) or len(raw_seeds) > 16:
-        raise ValueError("seeds must map at most 16 Recycle tags to seed values")
+    if not isinstance(raw_seeds, dict):
+        raise ValueError("seeds must map Recycle tags to seed values")
     for tag, values in raw_seeds.items():
         if not isinstance(tag, str) or not isinstance(values, dict) or not values:
             raise ValueError("each seed maps a Recycle tag to seed values")
@@ -377,6 +377,7 @@ def solve(initial: dict[str, dict[str, Any]], evaluate: Any, *, settings: Settin
         growth_limit = 1.5 if method == "direct_substitution" else 4.0
         if measure > growth_limit * best_norm and math.isfinite(best_norm):
             growth_events += 1
+            # cap: numerical divergence criterion (stop after 4 consecutive residual growth events)
             limit_events = 4
             if growth_events >= limit_events:
                 reason = "damping_exhausted" if method == "direct_substitution" else "acceleration_breakdown"

@@ -161,7 +161,7 @@ const { placeBubble } = await import("../src/components/bubu/bubblePlacement.ts"
 // ---- the conversation owner publishes into the store and forwards the BUBU-2 fields -----------------------------------
 {
   const hook = read("src/components/ai/useJarvisSidecar.tsx");
-  assert.match(hook, /publishBubuConversation\(\{ ready: Boolean\(workspaceId\), turns: bubuTurns, pending: bubuPending, error \}\)/);
+  assert.match(hook, /publishBubuConversation\(\{ ready: Boolean\(workspaceId\) && !selectedSimulatedId, turns: bubuTurns, pending: bubuPending, error: selectedSimulatedId \? null : error \}\)/);
   assert.match(hook, /registerBubuHandlers\(/);
   assert.match(hook, /sleep: \(\) => \{[^}]*selectThread\(null\)/, "sleep starts the next request in a new thread");
   assert.match(hook, /submit: \(promptText, extras\) => sendPrompt\(promptText\.trim\(\), extras \?\? \{\}\)/, "the bubble reuses the panel's submit path");

@@ -1,9 +1,19 @@
 import json
 import sqlite3
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request, Response
 
+from app.core.config import get_settings
 from app.core.database import open_sqlite_connection
+from app.modules.ai.composer_session import (
+    COMPOSER_SESSION_COOKIE,
+    ComposerSessionRead,
+    get_composer_secret,
+    is_same_origin_fetch,
+    issue_composer_session,
+    parse_verified_cookie,
+    verify_composer_bootstrap,
+)
 from app.modules.ai.context_builder import ContextSelectionSpec, build_workspace_context_bundle
 from app.modules.ai.egress_persistence import EgressStateError
 from app.modules.ai.egress_service import EgressContractError
@@ -40,11 +50,63 @@ from app.modules.ai.settings import (
     project_canonical_ai_status,
     update_ai_settings,
 )
+from app.modules.ai.simulated_conversation_routes import router as simulated_conversation_router
 from app.modules.ai.thread_routes import router as thread_router
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 router.include_router(thread_router)
 router.include_router(jarvis_context_router)
+router.include_router(simulated_conversation_router)
+
+
+@router.get("/composer-session", response_model=ComposerSessionRead)
+def read_composer_session(request: Request, response: Response) -> ComposerSessionRead:
+    """Issue an HttpOnly SameSite=Strict session cookie and paired HMAC composer token."""
+    if not is_same_origin_fetch(request):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "composer_session_cross_site_forbidden",
+                "message": "Cross-site requests cannot obtain a composer session token.",
+            },
+        )
+    origin = request.headers.get("origin")
+    if origin is not None and origin not in get_settings().cors_origins:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "composer_origin_forbidden",
+                "message": "Origin is not allowed to obtain a composer session token.",
+            },
+        )
+    secret = get_composer_secret(getattr(request.app, "state", None))
+    if secret is None:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "composer_secret_unavailable",
+                "message": "Composer session signing secret is unavailable.",
+            },
+        )
+    existing_cookie = request.cookies.get(COMPOSER_SESSION_COOKIE)
+    if parse_verified_cookie(secret, existing_cookie) is None and not verify_composer_bootstrap(request):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "composer_bootstrap_required",
+                "message": "A valid composer bootstrap token or signed session cookie is required.",
+            },
+        )
+    signed_cookie, token = issue_composer_session(secret, existing_cookie)
+    response.set_cookie(
+        key=COMPOSER_SESSION_COOKIE,
+        value=signed_cookie,
+        httponly=True,
+        samesite="strict",
+        path="/",
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return ComposerSessionRead(token=token)
 
 
 @router.get("/settings", response_model=AISettingsRead)

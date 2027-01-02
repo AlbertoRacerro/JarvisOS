@@ -24,9 +24,9 @@ from typing import Any
 from app.core.paths import build_paths
 from app.modules.process_stack import draft, mixed, tear_solver, timing
 
+# cap: ThreadPoolExecutor(max_workers=MAX_ACTIVE_GLOBAL) concurrency guard for external DWSIM solver subprocesses
 MAX_ACTIVE_GLOBAL = 2
-MAX_EVENTS = 2000
-MAX_EVENT_BYTES = 4 * 1024 * 1024
+# cap: cursor-paginated poll page size; frontend/src/stages/ProcessDraftEditor.tsx:989 loops while events.length === 500
 MAX_EVENTS_PER_READ = 500
 _RUN_RE = re.compile(r"[a-f0-9]{32}")
 _lock = threading.RLock()
@@ -127,14 +127,8 @@ class _Observer:
         return self.stop.is_set()
 
     def iteration(self, row: dict[str, Any]) -> None:
-        if self.count >= MAX_EVENTS or self.truncated:
-            self.truncated = True
-            return
         event = {"seq": self.count + 1, "emitted_at": _now(), **row}
         line = json.dumps(event, sort_keys=True, allow_nan=False) + "\n"
-        if self.size + len(line) > MAX_EVENT_BYTES:
-            self.truncated = True
-            return
         with self.path.open("a", encoding="utf-8") as stream:
             stream.write(line)
             stream.flush()
@@ -242,7 +236,7 @@ def stop(workspace_id: str, draft_id: str, run_id: str) -> dict[str, Any]:
     return {**record, "stop": "noop"}
 
 
-def list_solves(workspace_id: str, draft_id: str, limit: int = 20) -> list[dict[str, Any]]:
+def list_solves(workspace_id: str, draft_id: str, limit: int | None = None) -> list[dict[str, Any]]:
     root = draft.runs_dir(draft.draft_dir(workspace_id, draft_id))
     rows = []
     for path in root.glob("*/solve.json") if root.exists() else []:
@@ -250,7 +244,9 @@ def list_solves(workspace_id: str, draft_id: str, limit: int = 20) -> list[dict[
             rows.append(_settled(path.parent, _read_solve(path.parent)))
         except draft.DraftError:
             continue
-    return sorted(rows, key=lambda row: row.get("started_at") or "", reverse=True)[:limit]
+    ordered = sorted(rows, key=lambda row: row.get("started_at") or "", reverse=True)
+    # cap: optional caller-supplied pagination limit; default None returns all solves
+    return ordered if limit is None else ordered[:limit]
 
 
 # ---------------------------------------------------------------- comparison

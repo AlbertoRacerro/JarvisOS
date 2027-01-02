@@ -55,3 +55,16 @@ def test_controls_and_answer(tmp_path, monkeypatch):
     assert monitor.answer_question(question["id"], option_index=1)["state"] == "ok"
     assert ro.rc.load_roadmap(root)["paused"] is None
     assert monitor.answer_question(question["id"], option_index=1)["reason"] == "question_not_open"
+    decision = ro.devctx.read_ledger(env)[-1]
+    assert ro.devctx.read_evidence(env.control, "slack-inbox", decision) is None
+    assert ro.rc.verified_answer(decision, question["id"], [], env.control)
+    assert not ro.rc.verified_answer({**decision, "author": "other"}, question["id"], [], env.control)
+
+    claimed = ro.devctx.make_entry(env, "question", "Proceed?")
+    ro.devctx.append_entry(env, claimed)
+    ro.rc.write_json_atomic(ro.rc.roadmap_path(root), road)
+    result = ro.record_answer(root, repo, claimed["id"], "Yes", source="Jarvis UI",
+                              author="maintainer (jarvis-ui)")
+    assert result["state"] == "ok"
+    assert ro.rc.load_roadmap(root)["paused"] == "coordinator_blocked"
+    assert not ro.rc.verified_answer(ro.devctx.read_ledger(env)[-1], claimed["id"], [], env.control)
