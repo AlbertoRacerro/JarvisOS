@@ -239,7 +239,7 @@ def _invoke_runner(
             task_kind="general",
             route_class=route_class,
             workspace_id=workspace_id,
-            metadata={"reasoning_effort": "none", "session": BEHIND_SESSION},
+            metadata={"reasoning_effort": "none", "session": BEHIND_SESSION, "cache_prompt": False},
             structured_output_schema=_CAPTURE_SCHEMA,
         )
     except TypeError:

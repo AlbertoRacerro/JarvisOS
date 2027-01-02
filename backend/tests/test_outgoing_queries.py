@@ -42,6 +42,7 @@ def test_the_local_model_cuts_and_widens_and_reads_the_sheet():
                                       runner=_model(("4.2 L/min", "1-10 L/min"), ("for our Zephyr prototype", ""), seen=seen))
     assert prepared.text == "pump 1-10 L/min" and "for our Zephyr prototype" in prepared.removed
     assert SHEET in seen[0]["user_prompt"] and seen[0]["route_class"].startswith("local:")
+    assert seen[0]["metadata"]["cache_prompt"] is False
 
 
 def test_a_word_of_the_private_sheet_never_enters_the_query():

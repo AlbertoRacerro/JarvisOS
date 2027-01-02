@@ -62,6 +62,7 @@ def test_three_queries_written_together_cost_one_model_call() -> None:
     texts = ["pump price", "pump 4.2 L/min for Zephyr", "seal material EPDM"]
     results = _run_together(texts, runner)
     assert len(calls) == 1 and "numbered" in calls[0]["user_prompt"]
+    assert calls[0]["metadata"]["cache_prompt"] is False
     assert results["pump price"].text == "pump price" and not results["pump price"].removed
     assert results["seal material EPDM"].text == "seal material EPDM"
     assert results["pump 4.2 L/min for Zephyr"].text == "pump 1-10 L/min"
@@ -102,3 +103,4 @@ def test_a_lone_query_is_judged_as_before() -> None:
 
     assert prepare_outgoing_query("pump price", "w", runner=runner).text == "pump price"
     assert len(calls) == 1 and "verdicts" not in json.dumps(calls[0]["structured_output_schema"])
+    assert calls[0]["metadata"]["cache_prompt"] is False

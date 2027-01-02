@@ -884,7 +884,7 @@ def _execute_job(
             route_class=route_class,
             workspace_id=workspace_id,
             metadata={"research_job_id": job_id, "thread_id": thread_id,
-                      **({"session": BEHIND_SESSION, "reasoning_effort": "none"} if behind else {})},
+                      **({"session": BEHIND_SESSION, "reasoning_effort": "none", "cache_prompt": False} if behind else {})},
         )
         ai_job_id = getattr(outcome, "ledger_id", None) or getattr(outcome, "ai_job_id", None)
         outcome_status = str(getattr(outcome, "status", "failed"))

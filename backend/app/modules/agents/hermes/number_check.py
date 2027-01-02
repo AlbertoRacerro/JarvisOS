@@ -238,7 +238,8 @@ def _ask(job: _Job, prompt: str, schema: dict[str, object] | None = None, effort
         raise _Interrupted
     outcome = job.runner(user_prompt=prompt, task_kind="general", route_class=job.route_class, workspace_id=job.workspace_id,
                          max_output_tokens=BEHIND_TOKENS,
-                         metadata={"reasoning_effort": effort, "session": SESSION, "keeps_limit": "true"},
+                         metadata={"reasoning_effort": effort, "session": SESSION, "keeps_limit": "true",
+                                   "cache_prompt": False},
                          **({"structured_output_schema": schema} if schema else {}))
     if _interrupted:
         raise _Interrupted

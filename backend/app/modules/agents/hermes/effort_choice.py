@@ -43,7 +43,7 @@ def choose_effort(question: str, earlier: Sequence[dict[str, str]], *, runner: C
     try:
         outcome = runner(user_prompt=prompt, task_kind="general", route_class=route_class, workspace_id=workspace_id,
                          max_output_tokens=32, temperature=0.0, structured_output_schema=_ANSWER_SCHEMA,
-                         metadata={"reasoning_effort": "none", "session": session})
+                         metadata={"reasoning_effort": "none", "session": session, "cache_prompt": False})
         answer = json.loads(outcome.response.text)["effort"]
     except Exception as exc:  # noqa: BLE001 - the answer matters more than its level
         logger.warning("Reasoning level not chosen by the model: %s", type(exc).__name__)
