@@ -486,7 +486,7 @@ def test_wait_for_active_answers_returns_when_owned_backend_exits(monkeypatch, t
 def test_start_waits_for_active_answers_before_stopping_on_update(monkeypatch, tmp_path, owned_head, rebuilt, should_wait):
     head = "a" * 40
     events: list[str] = []
-    owned = {"pid": 321, "head": owned_head}
+    owned = {"pid": 321, "start_ticks": 99, "head": owned_head}
     monkeypatch.setattr(launcher, "CANONICAL_REPO", launcher.REPO)
     monkeypatch.setattr(launcher, "STATE_DIR", tmp_path)
     monkeypatch.setattr(launcher, "say", lambda message: None)
@@ -500,8 +500,9 @@ def test_start_waits_for_active_answers_before_stopping_on_update(monkeypatch, t
     monkeypatch.setattr(launcher, "read_owned", lambda: owned)
     monkeypatch.setattr(launcher, "wait_ready", lambda port, timeout: ("ready", "ok"))
 
-    def fake_wait(config, port, owned_pid):
+    def fake_wait(config, port, owned_pid, owned_start_ticks=None):
         assert owned_pid == 321
+        assert owned_start_ticks == 99
         events.append("wait")
 
     def fake_stop(reason):
@@ -540,3 +541,108 @@ def test_status_includes_active_answers(monkeypatch, tmp_path, capsys):
     assert payload["active_answers"] == [
         {"interaction_id": "i-9", "thread_id": "t-9", "flow_id": "f-9", "title": "Active thread"}
     ]
+
+
+def test_active_chat_answers_wal_mode_special_path_and_directory_guard(tmp_path):
+    special_dir = tmp_path / "data with spaces ?#dir"
+    special_dir.mkdir()
+    db_path = special_dir / "jarvisos.db"
+    _create_answer_db(db_path)
+    with contextlib.closing(sqlite3.connect(db_path)) as writer:
+        writer.execute("PRAGMA journal_mode = WAL")
+        writer.execute("INSERT INTO ai_threads (id, title) VALUES ('t-wal', 'WAL active')")
+        writer.execute("INSERT INTO ai_flows (id, state, created_at) VALUES ('f-wal', 'running', '2027-01-02T12:00:00Z')")
+        writer.execute(
+            "INSERT INTO ai_thread_interactions (id, thread_id, flow_id, created_at) "
+            "VALUES ('i-wal', 't-wal', 'f-wal', '2027-01-02T12:00:00Z')"
+        )
+        writer.commit()
+        found = launcher.active_chat_answers({"JARVISOS_DATA_ROOT": str(special_dir)}, 8000)
+        assert found == [{"interaction_id": "i-wal", "thread_id": "t-wal", "flow_id": "f-wal", "title": "WAL active"}]
+
+    # Empty filename falls back to jarvisos.db; directory at db_path returns [] cleanly.
+    empty_name_dir = tmp_path / "empty-filename"
+    empty_name_dir.mkdir()
+    assert launcher.database_path_of({"JARVISOS_DATA_ROOT": str(empty_name_dir), "JARVISOS_DATABASE_FILENAME": ""}, 8000) == empty_name_dir / "jarvisos.db"
+    (empty_name_dir / "jarvisos.db").mkdir()
+    assert launcher.active_chat_answers({"JARVISOS_DATA_ROOT": str(empty_name_dir)}, 8000) == []
+
+
+@pytest.mark.parametrize("reason", ["start_ticks_changed", "non_backend_cmdline"])
+def test_wait_for_active_answers_exits_on_pid_reuse(monkeypatch, tmp_path, reason):
+    reused = (
+        launcher.ProcInfo(4242, ["uvicorn", "app.main:app"], str(launcher.REPO / "backend"), "/usr/bin/python", 1, 777)
+        if reason == "start_ticks_changed"
+        else launcher.ProcInfo(4242, ["sleep", "999"], "/tmp", "/bin/sleep", 1, 99)
+    )
+    monkeypatch.setattr(launcher, "proc_info", lambda pid: reused)
+    monkeypatch.setattr(launcher, "_is_zombie", lambda pid: False)
+    monkeypatch.setattr(launcher, "active_chat_answers", lambda config, port: pytest.fail("should exit before querying DB"))
+    launcher.wait_for_active_answers({"JARVISOS_DATA_ROOT": str(tmp_path)}, 8000, 4242, 99, poll_interval=0.0)
+
+
+def test_status_preserves_busy_none_and_degrades_on_corrupt_db(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(launcher, "load_config", lambda: {"JARVISOS_DATA_ROOT": str(tmp_path)})
+    monkeypatch.setattr(launcher, "read_owned", lambda: None)
+    monkeypatch.setattr(launcher, "listening_pids", lambda port: [])
+    monkeypatch.setattr(launcher, "port_in_use", lambda port: False)
+    monkeypatch.setattr(launcher, "orphan_llama_servers", lambda config: [])
+
+    # Locked/busy returns None (not []).
+    monkeypatch.setattr(launcher, "active_chat_answers", lambda config, port: None)
+    assert launcher.status(SimpleNamespace()) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["active_answers"] is None
+    assert "active_answers_error" not in payload
+
+    # Corrupt DB degrades gracefully without traceback.
+    corrupt = tmp_path / "jarvisos.db"
+    corrupt.write_bytes(b"not a sqlite database at all")
+    monkeypatch.undo()
+    monkeypatch.setattr(launcher, "load_config", lambda: {"JARVISOS_DATA_ROOT": str(tmp_path)})
+    monkeypatch.setattr(launcher, "read_owned", lambda: None)
+    monkeypatch.setattr(launcher, "listening_pids", lambda port: [])
+    monkeypatch.setattr(launcher, "port_in_use", lambda port: False)
+    monkeypatch.setattr(launcher, "orphan_llama_servers", lambda config: [])
+    assert launcher.status(SimpleNamespace()) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["active_answers"] is None
+    assert "active_answers_error" in payload
+
+
+def test_update_checkout_waits_before_fast_forward_and_from_windows_restart(monkeypatch, tmp_path):
+    events: list[str] = []
+    old_head = "b" * 40
+    new_head = "a" * 40
+    owned = {"pid": 321, "start_ticks": 99, "head": old_head}
+
+    # 1) update_checkout waits before git merge --ff-only when an owned backend is running.
+    monkeypatch.setattr(launcher, "say", lambda message: None)
+    monkeypatch.setattr(launcher, "load_config", lambda: {})
+    monkeypatch.setattr(launcher, "read_owned", lambda: owned)
+    git_states = iter([state(head=old_head, remote=new_head, behind=1), state(head=new_head, remote=new_head, behind=0)])
+    monkeypatch.setattr(launcher, "read_git_state", lambda fetch: next(git_states))
+    monkeypatch.setattr(launcher, "wait_for_active_answers", lambda config, port, pid, ticks=None: events.append(("wait", pid, ticks)))
+    monkeypatch.setattr(launcher, "git", lambda *args, **kwargs: (events.append(("git", args[0])), "")[1])
+
+    updated = launcher.update_checkout(no_update=False)
+    assert updated.head == new_head
+    assert events == [("wait", 321, 99), ("git", "merge")]
+
+    # 2) start(--from-windows) waits before stopping and returning WINDOWS_STARTS_BACKEND.
+    events.clear()
+    monkeypatch.setattr(launcher, "CANONICAL_REPO", launcher.REPO)
+    monkeypatch.setattr(launcher, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(launcher, "read_git_state", lambda fetch: state(head=new_head))
+    monkeypatch.setattr(launcher, "update_checkout", lambda no_update: state(head=new_head))
+    monkeypatch.setattr(launcher, "ensure_backend_env", lambda: None)
+    monkeypatch.setattr(launcher, "ensure_frontend_deps", lambda config: None)
+    monkeypatch.setattr(launcher, "ensure_frontend_build", lambda config: False)
+    monkeypatch.setattr(launcher, "ensure_database", lambda env: None)
+    monkeypatch.setattr(launcher, "resolve_port_conflict", lambda port: None)
+    monkeypatch.setattr(launcher, "orphan_llama_servers", lambda config: [])
+    monkeypatch.setattr(launcher, "stop_owned", lambda reason: (events.append("stop"), True)[1])
+
+    args = SimpleNamespace(no_update=False, no_browser=True, from_windows=True, backend_started=False)
+    assert launcher.start(args) == launcher.WINDOWS_STARTS_BACKEND
+    assert events == [("wait", 321, 99), "stop"]

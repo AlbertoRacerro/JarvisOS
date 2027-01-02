@@ -213,6 +213,10 @@ def update_checkout(no_update: bool) -> GitState:
     for reason in plan.reasons:
         say("SAFE MODE: " + reason)
     if plan.action == "fast-forward":
+        owned = read_owned()
+        if owned is not None:
+            config = load_config()
+            wait_for_active_answers(config, port_of(config), int(owned["pid"]), owned.get("start_ticks"))
         say(f"Updating master {state.head[:10]} → {state.remote[:10] if state.remote else '?'} ({state.behind} new commit(s)).")
         git("merge", "--ff-only", "--quiet", f"origin/{state.branch}", timeout=120)
         state = read_git_state(fetch=False)
@@ -524,13 +528,14 @@ def orphan_llama_servers(config: dict[str, str]) -> list[ProcInfo]:
 
 def database_path_of(config: dict[str, str], port: int) -> Path:
     env = backend_env(config, port)
-    return Path(env["JARVISOS_DATA_ROOT"]) / env.get("JARVISOS_DATABASE_FILENAME", "jarvisos.db")
+    filename = env.get("JARVISOS_DATABASE_FILENAME") or "jarvisos.db"
+    return Path(env["JARVISOS_DATA_ROOT"]) / filename
 
 
 def active_chat_answers(config: dict[str, str], port: int) -> list[dict[str, str]] | None:
     """Return in-flight chat answers from SQLite, or None if the DB is temporarily locked/busy."""
     db_path = database_path_of(config, port)
-    if not db_path.exists():
+    if not db_path.is_file():
         return []
     uri = db_path.resolve().as_uri() + "?mode=ro"
     try:
@@ -551,7 +556,9 @@ def active_chat_answers(config: dict[str, str], port: int) -> list[dict[str, str
             return []
         if "locked" in message or "busy" in message:
             return None
-        raise
+        raise LaunchError(f"Could not inspect active chat answers in {db_path}: {exc}") from exc
+    except sqlite3.Error as exc:
+        raise LaunchError(f"Could not inspect active chat answers in {db_path}: {exc}") from exc
     return [
         {
             "interaction_id": str(row[0]),
@@ -563,12 +570,25 @@ def active_chat_answers(config: dict[str, str], port: int) -> list[dict[str, str
     ]
 
 
-def wait_for_active_answers(config: dict[str, str], port: int, owned_pid: int, *, poll_interval: float = 2.0) -> None:
+def wait_for_active_answers(
+    config: dict[str, str],
+    port: int,
+    owned_pid: int,
+    owned_start_ticks: int | None = None,
+    *,
+    poll_interval: float = 2.0,
+) -> None:
     """Wait without a time limit for all in-flight chat answers to finish before restarting."""
     last_state: frozenset[tuple[str, str, str]] | None = None
     logged_busy = False
     while True:
-        if proc_info(owned_pid) is None or _is_zombie(owned_pid):
+        info = proc_info(owned_pid)
+        if (
+            info is None
+            or _is_zombie(owned_pid)
+            or (owned_start_ticks is not None and info.start_ticks != owned_start_ticks)
+            or not is_repo_backend(info)
+        ):
             return
         active = active_chat_answers(config, port)
         if active is None:
@@ -829,9 +849,8 @@ def start(args: argparse.Namespace) -> int:
     if owned is not None:
         if owned.get("head") != state.head or rebuilt:
             say("JarvisOS is running an older version; restarting it on the updated code.")
-            wait_for_active_answers(config, port, int(owned["pid"]))
-            if read_owned() is not None:
-                stop_owned("update")
+            wait_for_active_answers(config, port, int(owned["pid"]), owned.get("start_ticks"))
+            stop_owned("update")
             owned = None
         else:
             say(f"JarvisOS is already running (pid {owned['pid']}); reusing it.")
@@ -888,10 +907,24 @@ def status(_: argparse.Namespace) -> int:
     config = load_config()
     port = port_of(config)
     owned = read_owned()
-    print(json.dumps({"config": str(CONFIG_FILE), "port": port, "owned_backend": owned,
-                      "listeners": listening_pids(port), "readiness": readiness(port) if port_in_use(port) else ["stopped", "JarvisOS is not running."],
-                      "active_answers": active_chat_answers(config, port) or [],
-                      "orphan_llama_servers": [o.pid for o in orphan_llama_servers(config)]}, indent=2))
+    active_answers_error: str | None = None
+    try:
+        active_answers = active_chat_answers(config, port)
+    except (LaunchError, sqlite3.Error) as exc:
+        active_answers = None
+        active_answers_error = str(exc)
+    payload: dict[str, object] = {
+        "config": str(CONFIG_FILE),
+        "port": port,
+        "owned_backend": owned,
+        "listeners": listening_pids(port),
+        "readiness": readiness(port) if port_in_use(port) else ["stopped", "JarvisOS is not running."],
+        "active_answers": active_answers,
+        "orphan_llama_servers": [o.pid for o in orphan_llama_servers(config)],
+    }
+    if active_answers_error is not None:
+        payload["active_answers_error"] = active_answers_error
+    print(json.dumps(payload, indent=2))
     return 0
 
 
