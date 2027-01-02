@@ -2,24 +2,79 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
 import tempfile
 import threading
+import weakref
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
-MAX_AUDIO_BYTES = 40 * 1024 * 1024
+from app.core.paths import build_paths
+
 IDLE_SECONDS = 300
 LOAD_SECONDS = 90.0
-ANSWER_SECONDS = 180.0
+ANSWER_IDLE_SECONDS = 180.0
+
+
+def voice_temp_dir() -> Path:
+    directory = build_paths().voice_temp_dir
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
 
 
 class VoiceError(RuntimeError):
     pass
+
+
+class Cancellation:
+    """Bind a disconnect to one recording, even when the worker is reused."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._started = False
+        self._process: subprocess.Popen[str] | None = None
+
+    def mark_started(self) -> bool:
+        """Atomically enter worker execution unless already cancelled."""
+        with self._lock:
+            if self._cancelled:
+                return False
+            self._started = True
+            return True
+
+    def cancel(self) -> bool:
+        """Return whether a worker call may still be using the upload."""
+        with self._lock:
+            self._cancelled = True
+            if self._process is not None:
+                self._process.kill()
+                return True
+            return self._started
+
+    def check_upload(self, audio: str | Path) -> None:
+        with self._lock:
+            if self._cancelled:
+                raise VoiceError("Dictation cancelled.")
+            if not Path(audio).stat().st_size:
+                raise VoiceError("The recording is empty.")
+
+    def bind(self, process: subprocess.Popen[str]) -> None:
+        with self._lock:
+            if self._cancelled:
+                raise VoiceError("Dictation cancelled.")
+            self._process = process
+
+    def release(self) -> None:
+        with self._lock:
+            self._process = None
 
 
 class VoiceStatus(BaseModel):
@@ -52,7 +107,19 @@ class DictationOwner:
         self._ready = False
         self._loading = False
         self._lock = threading.RLock()  # one recording at a time
+        self._async_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
         self._timer: threading.Timer | None = None
+
+    @asynccontextmanager
+    async def acquire_turn(self) -> AsyncIterator[None]:
+        """Serialize async callers before entering a threadpool worker, so queued disconnects cancel cleanly."""
+        loop = asyncio.get_running_loop()
+        lock = self._async_locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._async_locks[loop] = lock
+        async with lock:
+            yield
 
     def status(self) -> VoiceStatus:
         if _configured() is None:
@@ -78,16 +145,23 @@ class DictationOwner:
         finally:
             self._loading = False
 
-    def transcribe(self, audio: bytes) -> Transcript:
-        if not audio:
+    def transcribe(self, audio: bytes | str | Path, cancellation: Cancellation | None = None) -> Transcript:
+        if isinstance(audio, bytes) and not audio:
             raise VoiceError("The recording is empty.")
-        with self._lock:
-            process = self._ensure()
-            with tempfile.NamedTemporaryFile(suffix=".audio") as handle:
+        if isinstance(audio, bytes):
+            with tempfile.NamedTemporaryFile(suffix=".audio", dir=voice_temp_dir()) as handle:
                 handle.write(audio)
                 handle.flush()
-                reply = self._ask(process, {"path": handle.name})
-            self._schedule_unload()
+                return self.transcribe(handle.name, cancellation)
+        with self._lock:
+            cancellation = cancellation or Cancellation()
+            cancellation.check_upload(audio)
+            try:
+                process = self._ensure(cancellation)
+                reply = self._ask(process, {"path": str(audio)})
+                self._schedule_unload()
+            finally:
+                cancellation.release()
         if "error" in reply:
             raise VoiceError("The recording could not be transcribed.")
         return Transcript.model_validate(reply)
@@ -125,9 +199,12 @@ class DictationOwner:
                     process.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     process.kill()
+                    process.wait()
 
-    def _ensure(self) -> subprocess.Popen[str]:
+    def _ensure(self, cancellation: Cancellation | None = None) -> subprocess.Popen[str]:
         if self._process is not None and self._process.poll() is None:
+            if cancellation is not None:
+                cancellation.bind(self._process)
             self._schedule_unload()
             return self._process
         configured = _configured()
@@ -139,6 +216,12 @@ class DictationOwner:
         self._process = subprocess.Popen(
             [str(python), "-u", str(worker), str(model)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, env=_environment())
+        if cancellation is not None:
+            try:
+                cancellation.bind(self._process)
+            except VoiceError:
+                self._unload()
+                raise
         self._ready = self._read(self._process, LOAD_SECONDS).get("ready") is True
         self._schedule_unload()
         return self._process
@@ -151,7 +234,16 @@ class DictationOwner:
         except OSError as exc:
             self._unload()
             raise VoiceError("Dictation stopped. Try again.") from exc
-        return self._read(process, ANSWER_SECONDS)
+        samples = 0
+        while True:
+            reply = self._read(process, ANSWER_IDLE_SECONDS)
+            if "progress" not in reply:
+                return reply
+            progress = reply["progress"]
+            if type(progress) is not int or progress <= samples:
+                self._unload()
+                raise VoiceError("Dictation stopped. Try again.")
+            samples = progress
 
     def _read(self, process: subprocess.Popen[str], seconds: float) -> dict[str, Any]:
         assert process.stdout is not None
@@ -159,10 +251,13 @@ class DictationOwner:
         limit.daemon = True
         limit.start()
         try:
+            # Read through the same buffer even when several replies arrive in one pipe write.
             line = process.stdout.readline()
         finally:
             limit.cancel()
         try:
+            if not line.endswith("\n"):
+                raise ValueError("Incomplete worker reply")
             reply = json.loads(line)
         except ValueError as exc:
             self._unload()
