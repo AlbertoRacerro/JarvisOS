@@ -80,7 +80,7 @@ def _table_counts(conn: sqlite3.Connection) -> dict[str, int]:
 def test_migration_0053_fresh_and_upgrade_path(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("JARVISOS_DATA_ROOT", str(tmp_path / "data"))
     initialize_database()
-    assert CURRENT_SCHEMA_MIGRATION_ID == "0053_simulated_conversations"
+    assert CURRENT_SCHEMA_MIGRATION_ID >= "0053_simulated_conversations"
 
     with open_sqlite_connection() as conn:
         for table in (

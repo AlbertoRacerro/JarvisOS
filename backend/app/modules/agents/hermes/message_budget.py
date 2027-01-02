@@ -15,7 +15,6 @@ from typing import Any
 
 from app.modules.agents.hermes.oversize import TRIMMED_MARKER, keep_whole
 from app.modules.agents.hermes.worker_shim import _PLAN_HEADER, shrink_tool_history
-from app.modules.ai.agent_contracts import MAX_PROMPT_CHARS
 
 LOCAL_STEP_TOKEN_BUDGET = 6000  # target of actual input tokens: estimated envelope + measured overhead
 DEFAULT_STEP_OVERHEAD = 2500  # tokens the runtime adds outside the envelope, until one is measured
@@ -329,7 +328,6 @@ def preserve_local_messages(
     return messages, payload
 
 
-MAX_STEP_CHARS = MAX_PROMPT_CHARS - 2_000  # what one inference request may carry
 _DIGIT = re.compile(r"\d")
 _MARK = re.compile(r"[^\w\s]")
 
@@ -435,7 +433,7 @@ def fit_local_messages(
         tokens = count(text)
         return sent, {**payload, **size_breakdown(sent, tools, protocol), "estimated_tokens": tokens,
                       **({"rough_tokens": rough(text)} if capacity is not None else {}),
-                      "over_budget": tokens + overhead > budget or len(text) > MAX_STEP_CHARS,
+                      "over_budget": tokens + overhead > budget,
                       "trimmed_tool_results": _trimmed_count(sent),
                       "lost_text_chars": _lost_text_chars(messages, sent, tools, protocol)}
 
@@ -454,7 +452,7 @@ def fit_local_messages(
     def room_chars(current: list[dict[str, Any]]) -> int:
         """Characters this mix of text and numbers may take within the budget."""
         text = _prompt_text(current, tools, protocol)
-        return min(MAX_STEP_CHARS, int(max(0, budget - overhead) * len(text) / max(1, count(text))))
+        return int(max(0, budget - overhead) * len(text) / max(1, count(text)))
 
     def settle(current: list[dict[str, Any]], sizes: dict[str, Any], role: str = "tool",
                cut: Callable[[str, int], str] = keep_whole,
@@ -466,8 +464,7 @@ def fit_local_messages(
             if not sizes["over_budget"] or not long_results:
                 break
             kept = sum(_length(current[i]["content"]) for i in long_results)
-            excess = max(len(_prompt_text(current, tools, protocol)) - MAX_STEP_CHARS,
-                         sizes["estimated_tokens"] + overhead - budget, 0)
+            excess = max(sizes["estimated_tokens"] + overhead - budget, 0)
             current, sizes = measured(_cut_results(current, long_results, max(0, kept - excess - 200), cut), sizes)
         return current, sizes
 

@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from app.modules.agents.hermes.ip_boundary import is_local_route
+from app.modules.agents.hermes.ip_boundary import is_local_route, is_real_local_route, is_synthetic_route
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 from app.modules.workspace_actions import service as wa_service
 from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
@@ -24,12 +24,19 @@ def _load_commitments() -> Any:
     return mod
 
 
-def _control_dir() -> Path:
-    return Path(os.environ.get("JARVIS_CONTROL_DIR", Path.home() / "jarvis-control/work")).expanduser()
+def _control_dir() -> Path | None:
+    raw = os.environ.get("JARVIS_CONTROL_DIR", "").strip()
+    if not raw:
+        return None
+    return Path(raw).expanduser()
 
 
 def _outside(grant: CapabilityGrantRef | None) -> bool:
     return grant is not None and not is_local_route(grant=grant)
+
+
+def _synthetic(grant: CapabilityGrantRef | None) -> bool:
+    return is_synthetic_route(grant=grant) or (grant is not None and not is_real_local_route(grant=grant))
 
 
 def dispatch_queue_read_tool(
@@ -39,7 +46,7 @@ def dispatch_queue_read_tool(
     *,
     grant: CapabilityGrantRef | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Read the live supervisor execution queue (active & paused tasks, counts by lane)."""
+    """Read the live supervisor execution queue with optional offset/limit continuation."""
     if grant is None and (call.session_ref is None or not workspace_id):
         return None, "capability_denied"
     if grant is not None and grant.scope.workspace_id != workspace_id:
@@ -52,11 +59,27 @@ def dispatch_queue_read_tool(
     raw_query = args.get("query")
     query = raw_query.strip().lower() if isinstance(raw_query, str) and raw_query.strip() else ""
     include_paused = bool(args.get("include_paused", False))
-    limit_raw = args.get("limit", 25)
-    limit = max(1, min(60, int(limit_raw))) if isinstance(limit_raw, int) and not isinstance(limit_raw, bool) else 25
+    offset_raw = args.get("offset", 0)
+    if isinstance(offset_raw, bool) or not isinstance(offset_raw, int) or offset_raw < 0:
+        return None, "invalid_arguments"
+    offset = offset_raw
+    limit_raw = args.get("limit")
+    if limit_raw is None:
+        limit: int | None = None
+    elif isinstance(limit_raw, bool) or not isinstance(limit_raw, int) or limit_raw < 1:
+        return None, "invalid_arguments"
+    else:
+        limit = limit_raw
+
+    control = _control_dir()
+    if control is None:
+        return {
+            "available": False,
+            "reason_code": "control_dir_unconfigured",
+            "reason": "JARVIS_CONTROL_DIR is not configured; refusing to fall back to the default control directory.",
+        }, error
 
     cm = _load_commitments()
-    control = _control_dir()
     state, _ = cm.load_state(control)
     reqs = state["requirements"]
     by_lane_active: Counter[str] = Counter()
@@ -85,6 +108,9 @@ def dispatch_queue_read_tool(
             or any(query in sp.lower() for sp in (it.get("specs") or []))
         ]
     total_matching = len(items)
+    sliced = items[offset:] if limit is None else items[offset:offset + limit]
+    next_offset = offset + len(sliced)
+    has_more = next_offset < total_matching
     compact = [
         {
             "id": it["id"],
@@ -95,7 +121,7 @@ def dispatch_queue_read_tool(
             "specs": it.get("specs") or [],
             "text": it["text"],
         }
-        for it in items[:limit]
+        for it in sliced
     ]
     return {
         "counts": {
@@ -107,7 +133,10 @@ def dispatch_queue_read_tool(
             "by_lane": dict(sorted(by_lane_active.items())),
         },
         "total_matching": total_matching,
-        "truncated": total_matching > len(compact),
+        "offset": offset,
+        "has_more": has_more,
+        "next_offset": next_offset if has_more else None,
+        "truncated": has_more,
         "items": compact,
     }, error
 
@@ -121,18 +150,16 @@ def dispatch_queue_act_tool(
     interaction_id: str | None = None,
     ai_job_id: str | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Reorder/pause supervisor queue immediately with Undo, or propose adding/closing directives for 1-click Apply."""
-    if grant is None and (call.session_ref is None or not workspace_id):
+    """Record verified human directives or reorder/pause immediately with Undo; propose add/close/supersede for confirmation."""
+    if grant is None or grant.scope.workspace_id != workspace_id:
         return None, "capability_denied"
-    if grant is not None and grant.scope.workspace_id != workspace_id:
-        return None, "capability_denied"
-    if _outside(grant):
+    if _outside(grant) or _synthetic(grant):
         return None, "capability_denied"
     args = call.arguments
     if not isinstance(args, dict):
         return None, "invalid_arguments"
     raw_actions = args.get("actions")
-    if not isinstance(raw_actions, list) or not (1 <= len(raw_actions) <= 8):
+    if not isinstance(raw_actions, list) or not raw_actions:
         return None, "invalid_arguments"
 
     scoped: dict[str, Any] = {
@@ -169,4 +196,5 @@ def dispatch_queue_act_tool(
         "reason_code": outcome.reason_code,
         "changes": [item.model_dump(mode="json") for item in outcome.changes],
         "undo_available": outcome.undo_available,
+        "receipt": outcome.receipt,
     }, error

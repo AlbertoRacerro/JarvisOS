@@ -70,7 +70,8 @@ _DEV_READ_TOOL = {
             "key": {"type": "string", "maxLength": 160},
             "spec_id": {"type": "string", "maxLength": 16},
             "status": {"type": "string", "maxLength": 32},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+            "offset": {"type": "integer", "minimum": 0},
+            "limit": {"type": "integer", "minimum": 1},
             "days": {"type": "integer", "minimum": 1, "maximum": 60},
         },
         "required": ["grant_id", "op"],
@@ -1442,15 +1443,16 @@ _RECORDS_ACT_TOOL = {
 }
 _QUEUE_READ_TOOL = {
     "name": "jarvis_queue_read",
-    "description": "Read the live ordered supervisor queue (active and paused directives, lane counts, optional search query). Local-only.",
+    "description": "Read the live ordered supervisor queue (active and paused directives, lane counts, optional search query and offset/limit continuation). Local-only.",
     "inputSchema": {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
             "lane": {"type": "string", "maxLength": 32},
-            "query": {"type": "string", "maxLength": 2000},
+            "query": {"type": "string"},
             "include_paused": {"type": "boolean"},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 60},
+            "offset": {"type": "integer", "minimum": 0},
+            "limit": {"type": "integer", "minimum": 1},
         },
         "required": ["grant_id"],
         "additionalProperties": False,
@@ -1459,10 +1461,12 @@ _QUEUE_READ_TOOL = {
 _QUEUE_ACT_TOOL = {
     "name": "jarvis_queue_act",
     "description": (
-        "Modify the supervisor queue (local-only). "
-        "Reordering (queue_move) and pause/resume (queue_set_state) apply immediately with Undo. "
-        "Adding (queue_add) or closing/splitting (queue_close) is written at once and can be undone. "
-        "Adding or closing goes in a call of its own."
+        "Record verified direct-human directives or modify the supervisor queue (real local routes only; synthetic/fake refused). "
+        "directive_record reads immutable human verbatim text strictly from the server-verified interaction row and records non-authorizing intent immediately with conflict-safe Undo "
+        "(cross-directive supersession waits for confirmation). "
+        "Reordering (queue_move) and pause/resume (queue_set_state) apply immediately with conflict-safe Undo. "
+        "Adding (queue_add) or closing/splitting (queue_close) stays proposed until explicit user confirmation; "
+        "done/partial_done always require real proof."
     ),
     "inputSchema": {
         "type": "object",
@@ -1471,9 +1475,22 @@ _QUEUE_ACT_TOOL = {
             "actions": {
                 "type": "array",
                 "minItems": 1,
-                "maxItems": 8,
                 "items": {
                     "oneOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "directive_record"},
+                                "assistant_advisory": {"type": "string"},
+                                "supersedes": {"type": "array", "items": {"type": "string"}},
+                                "answers": {"type": "array", "items": {"type": "string"}},
+                                "intake_entries": {"type": "array", "items": {"type": "object"}},
+                                "declared_points": {"type": "array", "items": {"type": "string"}},
+                                "rationale": {"type": "string"},
+                            },
+                            "required": ["op"],
+                            "additionalProperties": False,
+                        },
                         {
                             "type": "object",
                             "properties": {
@@ -1482,7 +1499,7 @@ _QUEUE_ACT_TOOL = {
                                 "lane": {"type": "string", "minLength": 1, "maxLength": 32},
                                 "first": {"type": "boolean"},
                                 "after": {"type": "string", "maxLength": 64},
-                                "reason": {"type": "string", "minLength": 1, "maxLength": 4000},
+                                "reason": {"type": "string", "minLength": 1},
                             },
                             "required": ["op", "req_id", "lane", "reason"],
                             "additionalProperties": False,
@@ -1493,7 +1510,7 @@ _QUEUE_ACT_TOOL = {
                                 "op": {"const": "queue_set_state"},
                                 "req_id": {"type": "string", "minLength": 1, "maxLength": 64},
                                 "queue_state": {"type": "string", "enum": ["active", "paused"]},
-                                "reason": {"type": "string", "minLength": 1, "maxLength": 4000},
+                                "reason": {"type": "string", "minLength": 1},
                             },
                             "required": ["op", "req_id", "queue_state", "reason"],
                             "additionalProperties": False,
@@ -1503,12 +1520,12 @@ _QUEUE_ACT_TOOL = {
                             "properties": {
                                 "op": {"const": "queue_add"},
                                 "kind": {"type": "string", "enum": ["task", "rule"]},
-                                "text": {"type": "string", "minLength": 1, "maxLength": 400},
+                                "text": {"type": "string", "minLength": 1},
                                 "lane": {"type": "string", "minLength": 1, "maxLength": 32},
                                 "first": {"type": "boolean"},
                                 "after": {"type": "string", "maxLength": 64},
-                                "done_criterion": {"type": "string", "maxLength": 300},
-                                "specs": {"type": "array", "items": {"type": "string", "maxLength": 32}, "maxItems": 8},
+                                "done_criterion": {"type": "string"},
+                                "specs": {"type": "array", "items": {"type": "string"}},
                             },
                             "required": ["op", "text"],
                             "additionalProperties": False,
@@ -1519,12 +1536,12 @@ _QUEUE_ACT_TOOL = {
                                 "op": {"const": "queue_close"},
                                 "req_id": {"type": "string", "minLength": 1, "maxLength": 64},
                                 "mode": {"type": "string", "enum": ["done", "partial_done", "supersede"]},
-                                "reason": {"type": "string", "minLength": 1, "maxLength": 4000},
-                                "completed_text": {"type": "string", "maxLength": 400},
-                                "remaining_text": {"type": "string", "maxLength": 400},
+                                "reason": {"type": "string", "minLength": 1},
+                                "completed_text": {"type": "string"},
+                                "remaining_text": {"type": "string"},
                                 "pr": {"type": "integer"},
-                                "test_ref": {"type": "string", "maxLength": 200},
-                                "guard": {"type": "string", "maxLength": 200},
+                                "test_ref": {"type": "string"},
+                                "guard": {"type": "string"},
                             },
                             "required": ["op", "req_id", "mode", "reason"],
                             "additionalProperties": False,
@@ -1532,7 +1549,7 @@ _QUEUE_ACT_TOOL = {
                     ]
                 },
             },
-            "rationale": {"type": "string", "maxLength": 4000},
+            "rationale": {"type": "string"},
         },
         "required": ["grant_id", "actions"],
         "additionalProperties": False,

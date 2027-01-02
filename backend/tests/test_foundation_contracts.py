@@ -369,8 +369,8 @@ def test_inference_envelope_bounds_and_pairs() -> None:
     with pytest.raises(ValidationError):
         _envelope(context_bundle_id="bundle-1")
     _envelope(context_bundle_id="bundle-1", context_bundle_digest=DIGEST)
-    with pytest.raises(ValidationError):
-        _envelope(prompt="x" * (agent.MAX_PROMPT_CHARS + 1))
+    full_prompt = "word " * 330_000
+    assert _envelope(prompt=full_prompt).prompt == full_prompt
     with pytest.raises(ValidationError):
         _envelope(deadline_at=NOW - timedelta(seconds=1))
     assert _envelope().is_expired(LATER) and not _envelope().is_expired(NOW)
