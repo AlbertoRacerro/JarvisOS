@@ -118,6 +118,30 @@ def test_adapter_honors_sampling_temperature() -> None:
     assert payload["temperature"] == 0.3
 
 
+@pytest.mark.parametrize("metadata", [
+    {"cache_prompt": False},
+    {"cache_prompt": "false"},
+    {"cache_prompt": "FALSE"},
+])
+def test_adapter_sets_cache_prompt_false_when_requested(metadata: dict[str, object]) -> None:
+    payload: dict[str, object] = {}
+    transport = httpx.MockTransport(lambda request: _capture_payload(request, payload))
+    LocalLlamaCppAdapter(client_factory=lambda: httpx.Client(transport=transport)).complete(
+        AIRequest(task_type=AITaskType.synthesis, prompt="hello", metadata=metadata)
+    )
+    assert payload["cache_prompt"] is False
+
+
+@pytest.mark.parametrize("metadata", [{}, {"cache_prompt": True}, {"cache_prompt": "true"}])
+def test_adapter_omits_cache_prompt_when_unset_or_truthy(metadata: dict[str, object]) -> None:
+    payload: dict[str, object] = {}
+    transport = httpx.MockTransport(lambda request: _capture_payload(request, payload))
+    LocalLlamaCppAdapter(client_factory=lambda: httpx.Client(transport=transport)).complete(
+        AIRequest(task_type=AITaskType.synthesis, prompt="hello", metadata=metadata)
+    )
+    assert "cache_prompt" not in payload
+
+
 def test_runtime_config_thinking_file_env_and_invalid(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.modules.local_ai.runtime import llama_cpp as runtime_module
 

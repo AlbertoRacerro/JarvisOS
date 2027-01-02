@@ -95,3 +95,4 @@ def test_no_local_model_no_reader(project, monkeypatch):
     calls = []
     record_chooser.local_reader(project.id, lambda **asked: calls.append(asked))("list")
     assert calls[0]["route_class"] == "local:llamacpp" and calls[0]["metadata"]["read_once_until"]
+    assert calls[0]["metadata"]["cache_prompt"] is False

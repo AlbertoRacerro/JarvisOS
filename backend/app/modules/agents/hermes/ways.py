@@ -216,7 +216,8 @@ def recognise_ways(question: str, previous: Sequence[str], *, closing: str = "",
         outcome = runner(user_prompt=f"{_REQUEST}{_READ_ONCE}{before}Message:\n{question}", task_kind="general",
                          route_class=route_class, workspace_id=workspace_id, max_output_tokens=110, temperature=0.0,
                          structured_output_schema=_SCHEMA,
-                         metadata={"reasoning_effort": "none", "session": session, "read_once_until": _READ_ONCE})
+                         metadata={"reasoning_effort": "none", "session": session, "read_once_until": _READ_ONCE,
+                                   "cache_prompt": False})
         found = json.loads(outcome.response.text)
         if on_effort is not None and "effort" in found:
             on_effort(level(found["effort"]))
