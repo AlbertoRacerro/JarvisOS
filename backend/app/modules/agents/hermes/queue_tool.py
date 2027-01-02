@@ -175,6 +175,13 @@ def dispatch_queue_act_tool(
         return None, "invalid_arguments"
 
     ref = call.session_ref
+    raw_route = grant.constraints.get("route_class")
+    route_class = raw_route.strip() if isinstance(raw_route, str) and raw_route.strip() else None
+    raw_role = grant.constraints.get("role_id")
+    role_id = raw_role.strip() if isinstance(raw_role, str) and raw_role.strip() else None
+    if role_id is None and ref is not None:
+        profile_id = getattr(ref, "profile_id", None)
+        role_id = profile_id.strip() if isinstance(profile_id, str) and profile_id.strip() else None
     outcome = wa_service.submit(
         workspace_id,
         request,
@@ -184,6 +191,8 @@ def dispatch_queue_act_tool(
             interaction_id=interaction_id,
             model="local-agent",
             ai_job_id=ai_job_id,
+            route_class=route_class,
+            role_id=role_id,
         ),
     )
     return {

@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from app.core.database import open_sqlite_connection
-from app.modules.agents.hermes.ip_boundary import is_synthetic_route
+from app.modules.agents.hermes.ip_boundary import is_real_local_route, is_synthetic_route
 from app.modules.ai.composer_session import ORIGIN_DIRECT_HUMAN_COMPOSER
 from app.modules.ai.sensitivity import deterministic_floor_trigger
 from app.modules.workspace_actions.models import (
@@ -134,6 +134,35 @@ def _control_dir(*, for_write: bool = False) -> Path:
     if for_write and not control.is_absolute():
         raise ControlDirError("control_dir_unconfigured", "JARVIS_CONTROL_DIR must be an explicit absolute path.")
     return control
+
+
+def _is_synthetic_origin(origin: ActionOrigin | None = None) -> bool:
+    """Return True when the server-owned origin route is synthetic or not a real local route."""
+    if origin is not None and isinstance(origin.route_class, str) and origin.route_class.strip():
+        route = origin.route_class.strip()
+        role_id = origin.role_id.strip() if isinstance(origin.role_id, str) else None
+        return (
+            is_synthetic_route(route_class=route, role_id=role_id)
+            or not is_real_local_route(route_class=route, role_id=role_id)
+        )
+    try:
+        from app.modules.ai.settings import get_ai_settings
+
+        settings = get_ai_settings()
+    except Exception:
+        return True
+    provider_mode = str(getattr(settings, "provider_mode", "") or "").lower()
+    if provider_mode == "fake":
+        role_routes = getattr(settings, "hermes_role_routes", {}) or {}
+        isaac_route = role_routes.get("isaac")
+        if not isinstance(isaac_route, str) or not isaac_route.strip():
+            return True
+        route = isaac_route.strip()
+        return (
+            is_synthetic_route(route_class=route)
+            or not is_real_local_route(route_class=route)
+        )
+    return is_synthetic_route()
 
 
 def _devctx_env(control: Path) -> Any:
@@ -1206,30 +1235,56 @@ def _finish_restore_undo_recovery(
 
 def reconcile_pending_directives(workspace_id: str | None = None) -> list[str]:
     """Resume stranded directive writes, queue batch applies, and undos in the explicit control directory."""
-    if is_synthetic_route():
-        return []
-    control = _control_dir(for_write=True)
-    reconciled: list[str] = []
     with open_sqlite_connection() as connection:
         if workspace_id:
-            rows = connection.execute(
+            directive_rows = connection.execute(
                 "SELECT * FROM workspace_actions WHERE workspace_id=? AND surface='queue' AND ("
                 "state='pending_directive' OR "
                 "(state='proposed' AND tier='immediate' AND json_extract(undo_snapshot_json, '$.kind')='directive_record')"
                 ") ORDER BY created_at ASC",
                 (workspace_id,),
             ).fetchall()
+            applying_rows = connection.execute(
+                "SELECT * FROM workspace_actions WHERE workspace_id=? AND surface='queue' AND state='applying' ORDER BY created_at ASC",
+                (workspace_id,),
+            ).fetchall()
+            undo_rows = connection.execute(
+                "SELECT * FROM workspace_actions WHERE workspace_id=? AND surface='queue' AND state='undoing'",
+                (workspace_id,),
+            ).fetchall()
         else:
-            rows = connection.execute(
+            directive_rows = connection.execute(
                 "SELECT * FROM workspace_actions WHERE surface='queue' AND ("
                 "state='pending_directive' OR "
                 "(state='proposed' AND tier='immediate' AND json_extract(undo_snapshot_json, '$.kind')='directive_record')"
                 ") ORDER BY created_at ASC"
             ).fetchall()
-    for row in rows:
+            applying_rows = connection.execute(
+                "SELECT * FROM workspace_actions WHERE surface='queue' AND state='applying' ORDER BY created_at ASC"
+            ).fetchall()
+            undo_rows = connection.execute(
+                "SELECT * FROM workspace_actions WHERE surface='queue' AND state='undoing'"
+            ).fetchall()
+    pending_rows = []
+    for row in directive_rows:
+        origin = ActionOrigin.model_validate_json(row["origin_json"])
+        if not _is_synthetic_origin(origin):
+            pending_rows.append((row, origin))
+    applying_rows = [
+        row for row in applying_rows
+        if not _is_synthetic_origin(ActionOrigin.model_validate_json(row["origin_json"]))
+    ]
+    undo_rows = [
+        row for row in undo_rows
+        if not _is_synthetic_origin(ActionOrigin.model_validate_json(row["origin_json"]))
+    ]
+    if not pending_rows and not applying_rows and not undo_rows:
+        return []
+    control = _control_dir(for_write=True)
+    reconciled: list[str] = []
+    for row, origin in pending_rows:
         outcome = ActionOutcome.model_validate_json(row["outcome_json"])
         request = ActionRequest.model_validate_json(row["request_json"])
-        origin = ActionOrigin.model_validate_json(row["origin_json"])
         raw_meta = row["undo_snapshot_json"]
         if not raw_meta or not request.actions or not isinstance(request.actions[0], DirectiveRecordAction):
             continue
@@ -1244,16 +1299,6 @@ def reconcile_pending_directives(workspace_id: str | None = None) -> list[str]:
             meta=meta,
         )
         reconciled.append(outcome.action_id)
-    with open_sqlite_connection() as connection:
-        if workspace_id:
-            applying_rows = connection.execute(
-                "SELECT * FROM workspace_actions WHERE workspace_id=? AND surface='queue' AND state='applying' ORDER BY created_at ASC",
-                (workspace_id,),
-            ).fetchall()
-        else:
-            applying_rows = connection.execute(
-                "SELECT * FROM workspace_actions WHERE surface='queue' AND state='applying' ORDER BY created_at ASC"
-            ).fetchall()
     for row in applying_rows:
         meta = json.loads(row["undo_snapshot_json"] or "{}")
         if meta.get("kind") != "queue_batch":
@@ -1262,16 +1307,6 @@ def reconcile_pending_directives(workspace_id: str | None = None) -> list[str]:
         request = ActionRequest.model_validate_json(row["request_json"])
         _finish_queue_batch_recovery(str(row["workspace_id"]), outcome, request, meta, control)
         reconciled.append(str(row["id"]))
-    with open_sqlite_connection() as connection:
-        if workspace_id:
-            undo_rows = connection.execute(
-                "SELECT * FROM workspace_actions WHERE workspace_id=? AND surface='queue' AND state='undoing'",
-                (workspace_id,),
-            ).fetchall()
-        else:
-            undo_rows = connection.execute(
-                "SELECT * FROM workspace_actions WHERE surface='queue' AND state='undoing'"
-            ).fetchall()
     for row in undo_rows:
         meta = json.loads(row["undo_snapshot_json"] or "{}")
         if meta.get("kind") == _DIRECTIVE_OP:
@@ -1301,7 +1336,7 @@ def _submit_directive_record(workspace_id: str, request: ActionRequest, origin: 
 
     action = request.actions[0]
     assert isinstance(action, DirectiveRecordAction)
-    if is_synthetic_route():
+    if _is_synthetic_origin(origin):
         return _store(
             _outcome(
                 workspace_id, request, origin, "refused", "none",
@@ -1549,7 +1584,7 @@ def submit_queue(workspace_id: str, request: ActionRequest, origin: ActionOrigin
             request, origin,
         )
 
-    if is_synthetic_route():
+    if _is_synthetic_origin(origin):
         return _store(
             _outcome(
                 workspace_id, request, origin, "refused", "none",
@@ -1786,7 +1821,7 @@ def submit_queue(workspace_id: str, request: ActionRequest, origin: ActionOrigin
 def apply_queue(workspace_id: str, outcome: ActionOutcome, request: ActionRequest, row: Any) -> ActionOutcome:
     from app.modules.workspace_actions.service import ActionError, _save_outcome
 
-    if is_synthetic_route():
+    if _is_synthetic_origin(outcome.origin):
         outcome.state = "refused"
         outcome.reason_code = "synthetic_origin_refused"
         outcome.reason = "Le modifiche alla coda non sono ammesse con provider_mode='fake'."
@@ -2001,7 +2036,7 @@ def _finish_directive_undo(
 def undo_queue(workspace_id: str, outcome: ActionOutcome, row: Any) -> ActionOutcome:
     from app.modules.workspace_actions.service import ActionError, _save_outcome
 
-    if is_synthetic_route():
+    if _is_synthetic_origin(outcome.origin):
         raise ActionError("synthetic_origin_refused", "Annullamento della coda non disponibile in modalità simulata.", 409)
     raw_snap = row["undo_snapshot_json"]
     if not raw_snap:

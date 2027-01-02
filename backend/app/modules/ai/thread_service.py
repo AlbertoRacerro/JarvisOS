@@ -269,8 +269,6 @@ def _classify_interaction_origin(
 
     if is_document_thread(thread_id) or document_request(prompt) or has_private_reads(thread_id):
         return ORIGIN_DOCUMENT_ONLY
-    if (provider_mode or "").strip().lower() == "fake":
-        return ORIGIN_SYNTHETIC
     if is_synthetic_route(route_class=effective_route_class, role_id=role_id):
         return ORIGIN_SYNTHETIC
     if not composer_verified:
@@ -280,6 +278,8 @@ def _classify_interaction_origin(
     if not effective_route_class or not provider_mode:
         return ORIGIN_UNVERIFIED_HTTP
     if effective_route_class != "hermes:agent":
+        if (provider_mode or "").strip().lower() == "fake":
+            return ORIGIN_SYNTHETIC
         try:
             binding, _ = resolve_binding(effective_route_class)
             if binding is None:

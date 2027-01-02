@@ -64,6 +64,32 @@ def test_composer_bootstrap_token_is_private_and_removed_on_stop(monkeypatch, tm
     assert not path.exists()
 
 
+def test_backend_env_sets_control_dir_only_for_existing_default(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(launcher.Path, "home", lambda: home)
+    monkeypatch.delenv("JARVIS_CONTROL_DIR", raising=False)
+
+    env = launcher.backend_env({}, 8081)
+    assert "JARVIS_CONTROL_DIR" not in env
+
+    default_control = home / "jarvis-control" / "work"
+    default_control.mkdir(parents=True)
+    env = launcher.backend_env({}, 8081)
+    assert env["JARVIS_CONTROL_DIR"] == str(default_control)
+
+    explicit = tmp_path / "explicit-missing"
+    monkeypatch.setenv("JARVIS_CONTROL_DIR", str(explicit))
+    env = launcher.backend_env({}, 8081)
+    assert env["JARVIS_CONTROL_DIR"] == str(explicit)
+    env = launcher.backend_env({"JARVIS_CONTROL_DIR": str(explicit)}, 8081)
+    assert env["JARVIS_CONTROL_DIR"] == str(explicit)
+
+    monkeypatch.delenv("JARVIS_CONTROL_DIR")
+    env = launcher.backend_env({"JARVIS_CONTROL_DIR": str(explicit)}, 8081)
+    assert env["JARVIS_CONTROL_DIR"] == str(explicit)
+
+
 def test_open_browser_uses_plain_url(monkeypatch, tmp_path):
     monkeypatch.setattr(launcher, "STATE_DIR", tmp_path)
     launcher.mint_bootstrap_token()

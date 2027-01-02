@@ -968,6 +968,129 @@ def test_unavailable_binding_and_fake_recovery_fail_closed(isolated_env, monkeyp
     assert queue_actions.reconcile_pending_directives("ws1") == []
 
 
+def test_dispatch_queue_act_accepts_real_local_grant_route_in_fake_provider_mode(
+    isolated_env: tuple[Path, Path],
+) -> None:
+    from app.modules.ai.agent_contracts import AgentSessionRef
+
+    update_ai_settings(AISettingsUpdate(provider_mode="fake"))
+    _seed_interaction(
+        thread_id="th-grant-route", interaction_id="int-grant-route", request_id="r-grant-route",
+        user_text="Keep the local grant route on queue writes.",
+    )
+    _seed_interaction(
+        thread_id="th-grant-route", interaction_id="int-grant-role", request_id="r-grant-role",
+        user_text="Keep the explicit grant role on queue writes.",
+    )
+    now = datetime.now(UTC)
+    grant = CapabilityGrantRef(
+        grant_id="g-real-route", capability_id="jarvis.queue_act", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id="ws1"),
+        constraints={"route_class": "local:llamacpp", "is_local": True},
+        issued_at=now, expires_at=now + timedelta(minutes=5),
+    )
+    ref = AgentSessionRef(
+        jarvis_thread_id="th-grant-route", hermes_session_id="sess-grant-route",
+        profile_id="isaac", workspace_id="ws1", generation=1, upstream_revision="test",
+    )
+    call = StructuredToolCall(
+        call_id="c-real-route", capability_id="jarvis.queue_act", grant_id="g-real-route",
+        correlation_id="corr-real-route", requested_at=now, deadline_at=now + timedelta(minutes=1),
+        session_ref=ref,
+        arguments={"actions": [{"op": "directive_record"}]},
+    )
+    result, _ = dispatch_queue_act_tool(
+        call, "ws1", "err", grant=grant, interaction_id="int-grant-route",
+    )
+    assert result is not None and result["applied"] is True
+    outcome = wa_service.get("ws1", result["action_id"])
+    assert outcome.origin.route_class == "local:llamacpp"
+    assert outcome.origin.role_id == "isaac"
+
+    role_grant = grant.model_copy(update={
+        "grant_id": "g-real-role",
+        "constraints": {"route_class": "local:llamacpp", "is_local": True, "role_id": "gregor"},
+    })
+    role_call = call.model_copy(update={"call_id": "c-real-role", "grant_id": "g-real-role"})
+    role_result, _ = dispatch_queue_act_tool(
+        role_call, "ws1", "err", grant=role_grant, interaction_id="int-grant-role",
+    )
+    assert role_result is not None and role_result["applied"] is True
+    role_outcome = wa_service.get("ws1", role_result["action_id"])
+    assert role_outcome.origin.role_id == "gregor"
+
+
+def test_grantless_directive_and_recovery_accept_real_isaac_route_in_fake_mode(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    update_ai_settings(AISettingsUpdate(provider_mode="fake", hermes_role_routes={"isaac": "local:llamacpp"}))
+    _seed_interaction(
+        thread_id="th-grantless", interaction_id="int-grantless", request_id="r-grantless",
+        user_text="Accept the grantless directive on the real Isaac route.",
+    )
+    req = ActionRequest.model_validate({
+        "surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}],
+    })
+    origin = ActionOrigin(kind="local", thread_id="th-grantless", interaction_id="int-grantless", model="local-agent")
+    out = queue_actions._submit_directive_record("ws1", req, origin)
+    assert out.state == "applied"
+
+    _seed_interaction(
+        thread_id="th-grantless", interaction_id="int-grantless-2", request_id="r-grantless-2",
+        user_text="Recover the grantless directive on the real Isaac route.",
+    )
+    devctx = queue_actions._load_devctx()
+    orig_record = devctx.record_directive
+    calls = {"count": 0}
+
+    def flaky_record(*args: Any, **kwargs: Any) -> Any:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise RuntimeError("simulated crash before ledger append")
+        return orig_record(*args, **kwargs)
+
+    monkeypatch.setattr(devctx, "record_directive", flaky_record)
+    monkeypatch.setattr(queue_actions, "_load_devctx", lambda: devctx)
+    resume_origin = origin.model_copy(update={"interaction_id": "int-grantless-2"})
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        queue_actions._submit_directive_record("ws1", req, resume_origin)
+    reconciled = queue_actions.reconcile_pending_directives("ws1")
+    assert len(reconciled) == 1
+    assert wa_service.get("ws1", reconciled[0]).state == "applied"
+
+
+def test_synthetic_and_non_local_origins_fail_closed(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    _seed_interaction(
+        thread_id="th-synthetic", interaction_id="int-synthetic", request_id="r-synthetic",
+        user_text="Refuse synthetic or non-local origin routes.",
+    )
+    req = ActionRequest.model_validate({
+        "surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}],
+    })
+    origin = ActionOrigin(kind="local", thread_id="th-synthetic", interaction_id="int-synthetic", model="local-agent")
+    for route in ("fake", "local:fake", "openrouter:foo"):
+        out = wa_service.submit("ws1", req, origin.model_copy(update={"route_class": route}))
+        assert out.state == "refused" and out.reason_code == "synthetic_origin_refused", route
+
+    monkeypatch.setattr(
+        "app.modules.ai.settings.get_ai_settings",
+        lambda: SimpleNamespace(provider_mode="fake", hermes_role_routes={}),
+    )
+    no_route = queue_actions._submit_directive_record("ws1", req, origin)
+    assert no_route.state == "refused" and no_route.reason_code == "synthetic_origin_refused"
+
+    monkeypatch.setattr(
+        "app.modules.ai.settings.get_ai_settings",
+        lambda: SimpleNamespace(provider_mode="fake", hermes_role_routes={"isaac": "local:fake"}),
+    )
+    fake_route = queue_actions._submit_directive_record("ws1", req, origin)
+    assert fake_route.state == "refused" and fake_route.reason_code == "synthetic_origin_refused"
+
+
 # --- Regression tests for review j-20270101T205644Z-d44666 (6 high-severity findings) ---------------------------------
 
 
@@ -1981,3 +2104,89 @@ def test_apply_queue_batch_threads_control_for_restored_done_state(
     assert undone_state["requirements"][tid]["status"] == "done"
     assert undone_state["requirements"][tid]["lane"] == "B"
     assert int(undone_state["revisions"][tid]) == pre_move_rev + 2
+
+
+def test_classify_interaction_origin_and_take_back_allow_real_local_isaac_in_fake_provider_mode(
+    isolated_env: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P0/P1 regression: provider_mode='fake' with real local hermes_role_routes['isaac'] allows live origin & undo."""
+    from types import SimpleNamespace
+
+    from app.modules.agents.hermes import ip_boundary
+    from app.modules.agents.hermes.take_back_tool import _verify_queue_undo_authority
+    from app.modules.ai.thread_service import (
+        ORIGIN_DIRECT_HUMAN_COMPOSER,
+        ORIGIN_SYNTHETIC,
+        _classify_interaction_origin,
+    )
+
+    monkeypatch.setenv("JARVISOS_LIVE_DIRECTIVES_ENABLED", "1")
+    fake_with_real_isaac = SimpleNamespace(
+        provider_mode="fake",
+        hermes_role_routes={"isaac": "local:llamacpp"},
+    )
+    monkeypatch.setattr("app.modules.ai.settings.get_ai_settings", lambda: fake_with_real_isaac)
+
+    origin_kind = _classify_interaction_origin(
+        composer_verified=True,
+        thread_id="th-real-local",
+        prompt="Registra questa direttiva.",
+        effective_route_class="hermes:agent",
+        role_id="isaac",
+        provider_mode="fake",
+    )
+    assert origin_kind == ORIGIN_DIRECT_HUMAN_COMPOSER
+
+    # Conversational undo (grant=None) succeeds with real local Isaac route.
+    _seed_interaction(
+        thread_id="th-real-local",
+        interaction_id="int-real-local",
+        request_id="req-real-local",
+        user_text="Annulla ultima modifica coda.",
+    )
+    err_code, err_msg = _verify_queue_undo_authority(
+        workspace_id="ws1",
+        thread_id="th-real-local",
+        grant=None,
+        interaction_id="int-real-local",
+        live_grants=None,
+    )
+    assert err_code is None and err_msg is None
+
+    # Negative: empty role routes or local:fake MUST still classify as synthetic and refuse undo.
+    for bad_routes in ({}, {"isaac": "local:fake"}, {"isaac": "local:"}):
+        bad_settings = SimpleNamespace(provider_mode="fake", hermes_role_routes=bad_routes)
+        monkeypatch.setattr("app.modules.ai.settings.get_ai_settings", lambda s=bad_settings: s)
+        bad_origin = _classify_interaction_origin(
+            composer_verified=True,
+            thread_id="th-real-local",
+            prompt="Registra questa direttiva.",
+            effective_route_class="hermes:agent",
+            role_id="isaac",
+            provider_mode="fake",
+        )
+        assert bad_origin != ORIGIN_DIRECT_HUMAN_COMPOSER
+        err_code, _ = _verify_queue_undo_authority(
+            workspace_id="ws1",
+            thread_id="th-real-local",
+            grant=None,
+            interaction_id="int-real-local",
+            live_grants=None,
+        )
+        assert err_code == "capability_denied"
+
+    assert ip_boundary.is_local_route(route_class="local:", allow_synthetic=False) is False
+    # Non-hermes route with provider_mode="fake" still returns ORIGIN_SYNTHETIC.
+    monkeypatch.setattr("app.modules.ai.settings.get_ai_settings", lambda: fake_with_real_isaac)
+    assert (
+        _classify_interaction_origin(
+            composer_verified=True,
+            thread_id="th-real-local",
+            prompt="Registra questa direttiva.",
+            effective_route_class="local:llamacpp",
+            role_id=None,
+            provider_mode="fake",
+        )
+        == ORIGIN_SYNTHETIC
+    )
