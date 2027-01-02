@@ -94,7 +94,8 @@ class RelayAdapter:
                 if binary is None:
                     raise relay_argon.account_models.Refused("catalog_unavailable")
                 role = relay_argon.account_models.coordinator_role_name("codex", coordinator_profile)
-                relay_argon.account_models.resolve(role, binary, env)
+                exact = env.get("JARVISOS_COORDINATOR_CODEX_MODEL") if coordinator_profile == "specialist" else None
+                relay_argon.account_models.resolve(role, binary, env, exact=exact)
             except relay_argon.account_models.Refused:
                 found.pop("codex", None)
         return found
@@ -194,9 +195,12 @@ class RelayAdapter:
                         raise
                     except (OSError, ValueError, KeyError, TypeError) as exc:
                         raise CatalogRefused("resume_model_missing") from exc
+                exact = env.get("JARVISOS_COORDINATOR_CODEX_MODEL") if catalog_codex else None
+                if exact is not None and resume_model is not None and resume_model != exact:
+                    raise CatalogRefused("resume_model_mismatch")
                 try:
                     resolved_model = relay_argon.account_models.resolve(
-                        role_name, binary, env, exact=resume_model)
+                        role_name, binary, env, exact=exact or resume_model)
                 except relay_argon.account_models.Refused as exc:
                     raise CatalogRefused(exc.reason) from exc
             args = [self.binary, "--json", "run", agent, *(["--continue", parent] if parent else []), "-t", task,
