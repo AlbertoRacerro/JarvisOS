@@ -366,7 +366,9 @@ class LocalLlamaCppAdapter:
             else int(timings["cache_n"]) if _valid_count(timings.get("cache_n"))
             else None
         )
-        prompt_supplied = any(_valid_count(value) for value in (usage_raw.get("prompt_tokens"), timings.get("prompt_n")))
+        prompt_supplied = any(
+            _valid_count(value) for value in (usage_raw.get("prompt_tokens"), timings.get("prompt_n"), timings.get("cache_n"))
+        )
         completion_supplied = any(_valid_count(value) for value in (
             usage_raw.get("completion_tokens"), timings.get("predicted_n")))
         if not _valid_count(usage_raw.get("prompt_tokens")):

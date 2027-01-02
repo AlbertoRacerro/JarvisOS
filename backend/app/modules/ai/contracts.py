@@ -126,7 +126,6 @@ class AIUsage(BaseModel):
             raise ValueError("total_tokens must equal input_tokens + output_tokens.")
         if (
             self.cache_read_tokens is not None
-            and self.input_tokens > 0
             and self.cache_read_tokens > self.input_tokens
         ):
             raise ValueError("cache_read_tokens cannot exceed input_tokens.")

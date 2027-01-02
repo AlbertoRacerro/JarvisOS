@@ -56,9 +56,11 @@ def test_ai_usage_cache_read_tokens_validation() -> None:
     hit = AIUsage(provider_id="local", model_id="m", input_tokens=10, output_tokens=5, cache_read_tokens=8)
     assert hit.cache_read_tokens == 8
 
-    # input_tokens == 0 stays compatible with existing callers/tests.
-    zero_input = AIUsage(provider_id="local", model_id="m", input_tokens=0, output_tokens=0, cache_read_tokens=4)
-    assert zero_input.cache_read_tokens == 4
+    zero_input = AIUsage(provider_id="local", model_id="m", input_tokens=0, output_tokens=0, cache_read_tokens=0)
+    assert zero_input.cache_read_tokens == 0
+
+    with pytest.raises(ValidationError, match="cache_read_tokens cannot exceed input_tokens"):
+        AIUsage(provider_id="local", model_id="m", input_tokens=0, output_tokens=0, cache_read_tokens=4)
 
     with pytest.raises(ValidationError, match="cache_read_tokens cannot exceed input_tokens"):
         AIUsage(provider_id="local", model_id="m", input_tokens=10, output_tokens=5, cache_read_tokens=11)
