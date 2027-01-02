@@ -11,8 +11,9 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
+from app.core.paths import build_paths
 from app.modules.voice import routes, service
-from app.modules.voice.service import DictationOwner, Transcript
+from app.modules.voice.service import DictationOwner, Transcript, voice_temp_dir
 
 
 def _request(chunks: list[bytes]) -> Request:
@@ -34,12 +35,15 @@ def _request(chunks: list[bytes]) -> Request:
 
 def test_large_audio_streams_to_temporary_disk_and_is_removed(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[Path] = []
+    data_root = build_paths().data_root.resolve()
 
-    class FakeOwner:
+    class FakeOwner(DictationOwner):
         def transcribe(self, audio: str, cancellation: service.Cancellation) -> Transcript:
             path = Path(audio)
             seen.append(path)
             assert path.is_file()
+            assert path.resolve().is_relative_to(data_root)
+            assert path.parent == voice_temp_dir()
             assert path.stat().st_size == 41 * 1024 * 1024
             assert path.open("rb").read(1) == b"x"
             return Transcript(text="synthetic")
@@ -73,12 +77,13 @@ def test_upload_failure_removes_temporary_audio(monkeypatch: pytest.MonkeyPatch,
     with pytest.raises(type(failure)):
         asyncio.run(routes.transcribe_voice(request))
     assert paths and not paths[0].exists()
+    assert paths[0].parent == voice_temp_dir()
 
 
 def test_worker_failure_removes_temporary_audio(monkeypatch: pytest.MonkeyPatch) -> None:
     paths: list[Path] = []
 
-    class FakeOwner:
+    class FakeOwner(DictationOwner):
         def transcribe(self, audio: str, cancellation: service.Cancellation) -> Transcript:
             paths.append(Path(audio))
             raise service.VoiceError("synthetic failure")
@@ -92,6 +97,28 @@ def test_worker_failure_removes_temporary_audio(monkeypatch: pytest.MonkeyPatch)
         asyncio.run(routes.transcribe_voice(_request([b"synthetic"])))
     assert caught.value.status_code == 503
     assert paths and not paths[0].exists()
+
+
+def test_non_disconnect_asgi_messages_do_not_abort_transcription(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeOwner(DictationOwner):
+        def transcribe(self, audio: str, cancellation: service.Cancellation) -> Transcript:
+            time.sleep(0.05)
+            return Transcript(text="healthy")
+
+    incoming: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+    incoming.put_nowait({"type": "http.request", "body": b"synthetic", "more_body": False})
+    incoming.put_nowait({"type": "http.request", "body": b"", "more_body": False})
+    incoming.put_nowait({"type": "http.unknown"})
+
+    async def receive() -> dict[str, object]:
+        return await incoming.get()
+
+    monkeypatch.setattr(routes, "get_dictation_owner", FakeOwner)
+    reply = asyncio.run(routes.transcribe_voice(Request(
+        {"type": "http", "method": "POST", "path": "/voice/transcribe", "headers": []}, receive,
+    )))
+    assert reply.text == "healthy"
+    assert not list(voice_temp_dir().glob("*.audio"))
 
 
 def test_progress_keeps_long_transcription_alive_and_worker_is_reused(
@@ -268,8 +295,17 @@ def test_cancel_active_worker_and_remove_upload(
     import numpy as np
 
     owner = DictationOwner()
+    temp_dir = voice_temp_dir()
     monkeypatch.setattr(routes, "get_dictation_owner", lambda: owner)
-    monkeypatch.setattr(routes.tempfile, "tempdir", str(worker.parent))
+    transcribe_calls: list[str] = []
+    real_run = routes.run_in_threadpool
+
+    async def track_pool(function, *args):
+        if function == owner.transcribe:
+            transcribe_calls.append(str(args[0]))
+        return await real_run(function, *args)
+
+    monkeypatch.setattr(routes, "run_in_threadpool", track_pool)
     blocked = np.full(100, -1, dtype=np.float32).tobytes()
     incoming = asyncio.Queue()
     incoming.put_nowait({"type": "http.request", "body": blocked, "more_body": False})
@@ -283,10 +319,11 @@ def test_cancel_active_worker_and_remove_upload(
             await asyncio.sleep(0.01)
         process = owner._process
         assert process is not None
-        active_upload = list(worker.parent.glob("*.audio"))
+        active_upload = list(temp_dir.glob("*.audio"))
         assert len(active_upload) == 1
+        assert len(transcribe_calls) == 1
 
-        # A second request disconnects while the first is inside recognition.
+        # A second request disconnects while queued behind the first; it never enters a worker thread.
         queued = asyncio.Queue()
         queued.put_nowait({"type": "http.request", "body": b"queued", "more_body": False})
         waiting = asyncio.Event()
@@ -298,12 +335,16 @@ def test_cancel_active_worker_and_remove_upload(
 
         second = asyncio.create_task(routes.transcribe_voice(Request(request.scope, receive)))
         await waiting.wait()
+        while len(list(temp_dir.glob("*.audio"))) < 2:
+            await asyncio.sleep(0.01)
+        assert len(transcribe_calls) == 1
         queued.put_nowait({"type": "http.disconnect"})
         with pytest.raises(HTTPException) as exc:
-            await second
+            await asyncio.wait_for(second, timeout=2.0)
         assert exc.value.status_code == 499
+        assert len(transcribe_calls) == 1
         assert process.poll() is None
-        assert list(worker.parent.glob("*.audio")) == active_upload
+        assert list(temp_dir.glob("*.audio")) == active_upload
 
         if disconnect:
             incoming.put_nowait({"type": "http.disconnect"})
@@ -315,9 +356,9 @@ def test_cancel_active_worker_and_remove_upload(
             with pytest.raises(asyncio.CancelledError):
                 await task
         assert process.poll() is not None
-        assert not list(worker.parent.glob("*.audio"))
+        assert not list(temp_dir.glob("*.audio"))
         await routes.transcribe_voice(_request([np.ones(100, dtype=np.float32).tobytes()]))
-        assert not list(worker.parent.glob("*.audio"))
+        assert not list(temp_dir.glob("*.audio"))
 
     async def run():
         # The offline sandbox can miss cross-thread wakeups on the asyncio self-pipe.
@@ -330,3 +371,111 @@ def test_cancel_active_worker_and_remove_upload(
         asyncio.run(run())
     finally:
         owner.stop()
+
+
+def test_worker_handles_short_and_silent_trailing_pieces_without_losing_prior_text(tmp_path: Path) -> None:
+    import json
+    import subprocess
+
+    import numpy as np
+
+    source = Path(service.__file__).with_name("dictation_worker.py")
+    script = tmp_path / source.name
+    script.write_bytes(source.read_bytes())
+    (tmp_path / "av.py").write_text("""
+import numpy as np
+
+class open:
+    def __init__(self, path):
+        self.path = path
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        pass
+    def decode(self, audio):
+        yield np.fromfile(self.path, dtype=np.float32)
+
+class AudioResampler:
+    def __init__(self, **options):
+        pass
+    def resample(self, frame):
+        return [] if frame is None else [Part(frame)]
+
+class Part:
+    def __init__(self, samples):
+        self.samples = samples
+    def to_ndarray(self):
+        return self.samples[None, :]
+""")
+    (tmp_path / "onnxruntime.py").write_text("class SessionOptions: pass\n")
+    (tmp_path / "onnx_asr.py").write_text("""
+import numpy as np
+
+def load_model(*args, **kwargs):
+    return FlakyTailModel()
+
+class FlakyTailModel:
+    def recognize(self, samples, sample_rate):
+        rms = float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
+        if len(samples) < 4000:
+            raise ValueError("too short for STFT")
+        if rms == 0.0:
+            raise RuntimeError("silent piece")
+        if samples[0] == 2.0:
+            raise RuntimeError("bad speech piece")
+        if 3.0 in samples and len(samples) == 4000:
+            return "recovered tail"
+        if 4.0 in samples and len(samples) == 4000:
+            raise ValueError("still fails padded")
+        return "first chunk"
+""")
+
+    boundary = 30 * 16000
+    # Place silence right before boundary so split_piece yields a short tail (< 4000 samples).
+    # 1) Short tail fails unpadded, succeeds when padded to MIN_PIECE_SAMPLES.
+    pad_rec = np.full(boundary + 120, 0.5, dtype=np.float32)
+    pad_rec[boundary - 3200:boundary] = 0.0
+    pad_rec[boundary:] = 3.0
+    # 2) Short tail fails both unpadded and padded -> prior text kept.
+    unrec_short = np.full(boundary + 120, 0.5, dtype=np.float32)
+    unrec_short[boundary - 3200:boundary] = 0.0
+    unrec_short[boundary:] = 4.0
+    # 3) Silent tail longer than MIN_PIECE_SAMPLES fails -> prior text kept.
+    silent_tail = np.full(boundary + 8000, 0.5, dtype=np.float32)
+    silent_tail[boundary - 3200:] = 0.0
+    # 4) Ultra-short pure-silence standalone recording -> empty transcript, no crash.
+    tiny_silence = np.zeros(73, dtype=np.float32)
+    # 5) Normal loud speech piece fails -> returns error instead of silently dropping speech.
+    bad_speech = np.full(16000, 2.0, dtype=np.float32)
+
+    cases = [
+        ("pad_rec", pad_rec, "first chunk recovered tail"),
+        ("unrec_short", unrec_short, "first chunk"),
+        ("silent_tail", silent_tail, "first chunk"),
+        ("tiny_silence", tiny_silence, ""),
+    ]
+    requests = []
+    for name, samples, _ in cases:
+        path = tmp_path / name
+        samples.tofile(path)
+        requests.append(json.dumps({"path": str(path)}))
+    bad_path = tmp_path / "bad_speech"
+    bad_speech.tofile(bad_path)
+    requests.append(json.dumps({"path": str(bad_path)}))
+
+    result = subprocess.run(
+        [sys.executable, str(script), str(tmp_path)], input="\n".join(requests) + "\n",
+        capture_output=True, text=True, check=True, env=service._environment(),
+    )
+    replies = [json.loads(line) for line in result.stdout.splitlines()]
+    assert replies.pop(0) == {"ready": True}
+    for name, samples, expected_text in cases:
+        progress = []
+        while "progress" in replies[0]:
+            progress.append(replies.pop(0)["progress"])
+        assert progress[-1] == len(samples), name
+        final = replies.pop(0)
+        assert final["text"] == expected_text, name
+        assert final["audio_seconds"] == round(len(samples) / 16000, 1), name
+    assert replies.pop(0) == {"error": "RuntimeError"}
+    assert not replies

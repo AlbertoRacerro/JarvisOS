@@ -21,6 +21,8 @@ import onnxruntime
 RATE = 16_000
 THREADS = 8
 MAX_PIECE_SECONDS = 30
+MIN_PIECE_SAMPLES = RATE // 4
+SILENCE_RMS = 1e-3
 
 
 def read_audio(path: str) -> Iterator[Any]:
@@ -53,6 +55,36 @@ def split_piece(audio: Any) -> tuple[Any, Any]:
     return audio[:cut], audio[cut:]
 
 
+def _is_quiet(piece: Any) -> bool:
+    return float(np.sqrt(np.mean(np.square(piece, dtype=np.float64)))) <= SILENCE_RMS
+
+
+def _recognize_piece(model: Any, piece: Any) -> str:
+    """Recognize one piece; pad short tails or skip unrecognizable short/silent tails without losing prior text."""
+    if not len(piece):
+        return ""
+    try:
+        return str(model.recognize(piece, sample_rate=RATE)).strip()
+    except Exception as exc:  # noqa: BLE001 - guard short/silent tails against recognizer errors
+        if len(piece) < MIN_PIECE_SAMPLES:
+            padded = np.pad(piece, (0, MIN_PIECE_SAMPLES - len(piece)))
+            try:
+                return str(model.recognize(padded, sample_rate=RATE)).strip()
+            except Exception as pad_exc:  # noqa: BLE001 - never discard already-decoded pieces on a short tail
+                print(
+                    f"dictation_worker: skipped short trailing piece ({len(piece)} samples): {type(pad_exc).__name__}",
+                    file=sys.stderr, flush=True,
+                )
+                return ""
+        if _is_quiet(piece):
+            print(
+                f"dictation_worker: skipped silent piece ({len(piece)} samples): {type(exc).__name__}",
+                file=sys.stderr, flush=True,
+            )
+            return ""
+        raise
+
+
 def main() -> None:
     replies = sys.stdout
     sys.stdout = sys.stderr  # library messages must not mix with the replies
@@ -68,7 +100,7 @@ def main() -> None:
             samples = 0
             for piece in read_audio(json.loads(line)["path"]):
                 samples += len(piece)
-                words.append(str(model.recognize(piece, sample_rate=RATE)).strip())
+                words.append(_recognize_piece(model, piece))
                 print(json.dumps({"progress": samples}), file=replies, flush=True)
             reply: dict[str, Any] = {"text": " ".join(word for word in words if word), "audio_seconds": round(samples / RATE, 1),
                                      "elapsed_seconds": round(time.monotonic() - started, 2)}

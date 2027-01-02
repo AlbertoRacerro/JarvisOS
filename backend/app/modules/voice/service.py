@@ -2,19 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
 import tempfile
 import threading
+import weakref
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from app.core.paths import build_paths
+
 IDLE_SECONDS = 300
 LOAD_SECONDS = 90.0
 ANSWER_IDLE_SECONDS = 180.0
+
+
+def voice_temp_dir() -> Path:
+    directory = build_paths().voice_temp_dir
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
 
 
 class VoiceError(RuntimeError):
@@ -27,16 +39,25 @@ class Cancellation:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._cancelled = False
+        self._started = False
         self._process: subprocess.Popen[str] | None = None
 
+    def mark_started(self) -> bool:
+        """Atomically enter worker execution unless already cancelled."""
+        with self._lock:
+            if self._cancelled:
+                return False
+            self._started = True
+            return True
+
     def cancel(self) -> bool:
-        """Return whether a worker may still be using the upload."""
+        """Return whether a worker call may still be using the upload."""
         with self._lock:
             self._cancelled = True
-            if self._process is None:
-                return False
-            self._process.kill()
-            return True
+            if self._process is not None:
+                self._process.kill()
+                return True
+            return self._started
 
     def check_upload(self, audio: str | Path) -> None:
         with self._lock:
@@ -86,7 +107,19 @@ class DictationOwner:
         self._ready = False
         self._loading = False
         self._lock = threading.RLock()  # one recording at a time
+        self._async_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
         self._timer: threading.Timer | None = None
+
+    @asynccontextmanager
+    async def acquire_turn(self) -> AsyncIterator[None]:
+        """Serialize async callers before entering a threadpool worker, so queued disconnects cancel cleanly."""
+        loop = asyncio.get_running_loop()
+        lock = self._async_locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._async_locks[loop] = lock
+        async with lock:
+            yield
 
     def status(self) -> VoiceStatus:
         if _configured() is None:
@@ -116,7 +149,7 @@ class DictationOwner:
         if isinstance(audio, bytes) and not audio:
             raise VoiceError("The recording is empty.")
         if isinstance(audio, bytes):
-            with tempfile.NamedTemporaryFile(suffix=".audio") as handle:
+            with tempfile.NamedTemporaryFile(suffix=".audio", dir=voice_temp_dir()) as handle:
                 handle.write(audio)
                 handle.flush()
                 return self.transcribe(handle.name, cancellation)

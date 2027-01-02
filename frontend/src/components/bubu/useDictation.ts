@@ -6,7 +6,7 @@ import { dictationErrorText, recordingLabel } from "./dictationText";
 export type DictationState = { supported: boolean; listening: boolean; writing: boolean; interim: string; error: string | null };
 
 type Recording = {
-  recorder: MediaRecorder | null; stream: MediaStream | null; discard: boolean;
+  recorder: MediaRecorder | null; stream: MediaStream | null; discard: boolean; stopping: boolean;
   abort: AbortController; chunks: Blob[];
 };
 
@@ -44,12 +44,14 @@ export function useDictation(options: { onFinal(text: string): void }): Dictatio
 
   const stop = useCallback(() => {
     const active = recording.current;
-    if (!active) return;
+    if (!active || active.stopping) return;
     setSeconds(null);
     if (!active.recorder) {
       recording.current = null;
       active.discard = true;
     } else if (active.recorder.state === "recording") {
+      active.stopping = true;
+      setWriting(true);
       active.recorder.stop();
     }
   }, []);
@@ -57,7 +59,7 @@ export function useDictation(options: { onFinal(text: string): void }): Dictatio
   const start = useCallback(() => {
     if (recording.current) return;
     if (upload.current) return;
-    const active: Recording = { recorder: null, stream: null, discard: false, abort: new AbortController(), chunks: [] };
+    const active: Recording = { recorder: null, stream: null, discard: false, stopping: false, abort: new AbortController(), chunks: [] };
     recording.current = active;
     setError(null);
     setSeconds(0);
@@ -77,6 +79,7 @@ export function useDictation(options: { onFinal(text: string): void }): Dictatio
         if (recording.current === active) {
           recording.current = null;
           setSeconds(null);
+          setWriting(false);
           setError(dictationErrorText(""));
         }
         if (recorder.state === "recording") recorder.stop();
@@ -127,7 +130,7 @@ export function useDictation(options: { onFinal(text: string): void }): Dictatio
       setSeconds(elapsed);
     }, 500);
     return () => window.clearInterval(timer);
-  }, [listening, stop]);
+  }, [listening]);
 
   const toggle = useCallback(() => { if (recording.current) stop(); else start(); }, [start, stop]);
   const interim = listening ? recordingLabel(seconds) : writing ? "Writing what you said…" : "";
