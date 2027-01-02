@@ -11,6 +11,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import HTTPException, Request, Response
+from pydantic import ValidationError
+
 from app.core.database import initialize_database, open_sqlite_connection
 from app.core.schema import CURRENT_SCHEMA_MIGRATION_ID, SCHEMA_AI_THREAD_DIRECTIVE_PROVENANCE_MIGRATION_ID
 from app.main import create_app
@@ -39,8 +42,6 @@ from app.modules.workspace_actions import queue_actions
 from app.modules.workspace_actions import service as wa_service
 from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
 from app.modules.workspace_actions.routes import operate
-from fastapi import HTTPException, Request, Response
-from pydantic import ValidationError
 from tests.queue_support import seed_interaction as _seed_interaction
 
 NOW = "2027-01-01T06:00:00Z"
@@ -1589,3 +1590,209 @@ def test_finding6_atomic_batch_and_recovery_for_stranded_queue_states(
     assert part_res.undo_available is False
     assert part_res.reason_code == "undo_conflict"
     assert tb in (part_res.reason or "")
+
+
+def test_directive_partial_restore_recovery_does_not_abort_other_rows(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Partial directive undo restore persists undo_conflict and lets later undoing rows reconcile."""
+    _data_root, control = isolated_env
+    cm = queue_actions._load_commitments()
+    r1_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Replaced target 1", origins=["test"])
+    r2_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Replaced target 2", origins=["test"])
+    t3_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Healthy undoing task", origins=["test"])
+    r1, r2, t3 = r1_ev["id"], r2_ev["id"], t3_ev["id"]
+
+    # Directive replacing 2 targets (so undo has 2 restore_snapshots).
+    _seed_interaction(thread_id="th-dp", interaction_id="int-dp-1", request_id="rdp-1", user_text="Replace both targets.")
+    d_prop = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({
+            "surface": "queue",
+            "base_revision": "current",
+            "actions": [{
+                "op": "directive_record",
+                "intake_entries": [{
+                    "point": "1",
+                    "link": "replaces",
+                    "replaces": [r1, r2],
+                    "reason": "Consolidate",
+                    "requirement": {"kind": "task", "text": "Replace both targets.", "lane": "B"},
+                }],
+            }],
+        }),
+        ActionOrigin(kind="local", thread_id="th-dp", interaction_id="int-dp-1", model="local-agent"),
+    )
+    assert d_prop.state == "proposed"
+    d_part = wa_service.apply("ws1", d_prop.action_id)
+    assert d_part.state == "applied"
+
+    # Healthy second undoing row (p3).
+    _seed_interaction(thread_id="th-dp", interaction_id="int-dp-p3", request_id="rdp-p3", user_text="Pause t3.")
+    p3 = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({
+            "surface": "queue",
+            "base_revision": "current",
+            "actions": [{"op": "queue_set_state", "req_id": t3, "queue_state": "paused", "reason": "Hold"}],
+        }),
+        ActionOrigin(kind="local", thread_id="th-dp", interaction_id="int-dp-p3", model="local-agent"),
+    )
+    assert p3.state == "applied"
+
+    # Simulate partial restore_snapshot for only r1 of {r1, r2} on d_part and a committed restore for p3,
+    # then mark both rows undoing.
+    with open_sqlite_connection() as conn:
+        raw_d_snap = conn.execute(
+            "SELECT undo_snapshot_json FROM workspace_actions WHERE id=?", (d_part.action_id,)
+        ).fetchone()[0]
+        raw_p3_snap = conn.execute(
+            "SELECT undo_snapshot_json FROM workspace_actions WHERE id=?", (p3.action_id,)
+        ).fetchone()[0]
+        conn.execute("UPDATE workspace_actions SET state='undoing' WHERE id IN (?, ?)", (d_part.action_id, p3.action_id))
+        conn.commit()
+    d_snap = json.loads(raw_d_snap)
+    only_r1 = [item for item in d_snap["restore_snapshots"] if str(item["id"]) == r1]
+    assert len(only_r1) == 1
+    cm.restore_requirements(
+        control, only_r1, expected_revisions={r1: int(d_snap["expected_revisions"][r1])},
+        reason="Partial restore r1 only", actor=f"local-chat-undo:{d_part.action_id}",
+    )
+    p3_snap = json.loads(raw_p3_snap)
+    cm.restore_requirements(
+        control,
+        p3_snap["restore_snapshots"],
+        expected_revisions={str(k): int(v) for k, v in p3_snap["expected_revisions"].items()},
+        reason="Committed restore p3",
+        actor=f"local-chat-undo:{p3.action_id}",
+    )
+
+    reconciled = queue_actions.reconcile_pending_directives("ws1")
+    assert d_part.action_id not in reconciled
+    assert p3.action_id in reconciled
+    assert wa_service.get("ws1", p3.action_id).state == "undone"
+
+    part_res = wa_service.get("ws1", d_part.action_id)
+    assert part_res.state == "refused"
+    assert part_res.undo_available is False
+    assert part_res.reason_code == "undo_conflict"
+    assert part_res.receipt is not None
+    assert part_res.receipt["undo_status"] == "conflict"
+    assert part_res.receipt["restored_ids"] == [r1]
+    assert r2 in part_res.receipt["missing_restore_ids"]
+
+    # ValueError raised after restore_requirements commits keeps db_state='undoing',
+    # and reconcile_pending_directives catches ActionError without aborting later rows.
+    t4_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Task for ValueError post-commit", origins=["test"])
+    t4 = t4_ev["id"]
+    _seed_interaction(thread_id="th-dp", interaction_id="int-dp-ve", request_id="rdp-ve", user_text="Track post-commit ValueError.")
+    d_ve = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({"surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}]}),
+        ActionOrigin(kind="local", thread_id="th-dp", interaction_id="int-dp-ve", model="local-agent"),
+    )
+    _seed_interaction(thread_id="th-dp", interaction_id="int-dp-p4", request_id="rdp-p4", user_text="Pause t4.")
+    p4 = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({
+            "surface": "queue",
+            "base_revision": "current",
+            "actions": [{"op": "queue_set_state", "req_id": t4, "queue_state": "paused", "reason": "Hold"}],
+        }),
+        ActionOrigin(kind="local", thread_id="th-dp", interaction_id="int-dp-p4", model="local-agent"),
+    )
+    orig_restore = cm.restore_requirements
+
+    def restore_then_value_error(*args: Any, **kwargs: Any) -> Any:
+        orig_restore(*args, **kwargs)
+        raise ValueError("post-commit error")
+
+    monkeypatch.setattr(cm, "restore_requirements", restore_then_value_error)
+    monkeypatch.setattr(queue_actions, "_load_commitments", lambda: cm)
+    with pytest.raises(wa_service.ActionError):
+        wa_service.undo("ws1", d_ve.action_id)
+    with open_sqlite_connection(read_only=True) as conn:
+        assert conn.execute("SELECT state FROM workspace_actions WHERE id=?", (d_ve.action_id,)).fetchone()[0] == "undoing"
+
+    # Also force ActionError during reconcile for d_ve and ensure p4 still reconciles.
+    devctx = queue_actions._load_devctx()
+    orig_retract = devctx.retract_directive
+
+    def flaky_retract(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("ledger temporarily locked")
+
+    monkeypatch.setattr(cm, "restore_requirements", orig_restore)
+    monkeypatch.setattr(devctx, "retract_directive", flaky_retract)
+    monkeypatch.setattr(queue_actions, "_load_devctx", lambda: devctx)
+    with open_sqlite_connection() as conn:
+        raw_p4_snap = conn.execute(
+            "SELECT undo_snapshot_json FROM workspace_actions WHERE id=?", (p4.action_id,)
+        ).fetchone()[0]
+        conn.execute("UPDATE workspace_actions SET state='undoing' WHERE id=?", (p4.action_id,))
+        conn.commit()
+    p4_snap = json.loads(raw_p4_snap)
+    cm.restore_requirements(
+        control,
+        p4_snap["restore_snapshots"],
+        expected_revisions={str(k): int(v) for k, v in p4_snap["expected_revisions"].items()},
+        reason="Committed restore p4",
+        actor=f"local-chat-undo:{p4.action_id}",
+    )
+    rec_after = queue_actions.reconcile_pending_directives("ws1")
+    assert d_ve.action_id not in rec_after
+    assert p4.action_id in rec_after
+    assert wa_service.get("ws1", p4.action_id).state == "undone"
+    monkeypatch.setattr(devctx, "retract_directive", orig_retract)
+
+
+def test_legacy_shared_undo_actor_does_not_satisfy_later_undo(isolated_env: tuple[Path, Path]) -> None:
+    """A prior restore_snapshot with legacy actor 'local-chat-undo' must not mark a later action undone."""
+    _data_root, control = isolated_env
+    cm = queue_actions._load_commitments()
+    t_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Task for legacy actor check", origins=["test"])
+    tid = t_ev["id"]
+
+    # First pause and restore using the legacy un-scoped actor "local-chat-undo".
+    _seed_interaction(thread_id="th-leg", interaction_id="int-leg-1", request_id="rleg-1", user_text="Pause once.")
+    first = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({
+            "surface": "queue",
+            "base_revision": "current",
+            "actions": [{"op": "queue_set_state", "req_id": tid, "queue_state": "paused", "reason": "First pause"}],
+        }),
+        ActionOrigin(kind="local", thread_id="th-leg", interaction_id="int-leg-1", model="local-agent"),
+    )
+    with open_sqlite_connection(read_only=True) as conn:
+        first_snap = json.loads(
+            conn.execute("SELECT undo_snapshot_json FROM workspace_actions WHERE id=?", (first.action_id,)).fetchone()[0]
+        )
+    cm.restore_requirements(
+        control,
+        first_snap["restore_snapshots"],
+        expected_revisions={str(k): int(v) for k, v in first_snap["expected_revisions"].items()},
+        reason="Legacy restore",
+        actor="local-chat-undo",
+    )
+
+    # Second pause on the same requirement, stranded in 'undoing' with no restore for its own actor.
+    _seed_interaction(thread_id="th-leg", interaction_id="int-leg-2", request_id="rleg-2", user_text="Pause again.")
+    second = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({
+            "surface": "queue",
+            "base_revision": "current",
+            "actions": [{"op": "queue_set_state", "req_id": tid, "queue_state": "paused", "reason": "Second pause"}],
+        }),
+        ActionOrigin(kind="local", thread_id="th-leg", interaction_id="int-leg-2", model="local-agent"),
+    )
+    with open_sqlite_connection() as conn:
+        conn.execute("UPDATE workspace_actions SET state='undoing' WHERE id=?", (second.action_id,))
+        conn.commit()
+
+    reconciled = queue_actions.reconcile_pending_directives("ws1")
+    assert second.action_id in reconciled
+    res = wa_service.get("ws1", second.action_id)
+    assert res.state == "applied"
+    assert res.undo_available is True
+    assert cm.load_state(control)[0]["requirements"][tid]["queue_state"] == "paused"
