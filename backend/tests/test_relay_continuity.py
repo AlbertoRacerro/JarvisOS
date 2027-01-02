@@ -5176,14 +5176,23 @@ def test_brief_failure_modes_produce_one_line_notice_without_path(tmp_path: Path
     assert text.endswith("A" * 90_000) and fields["brief"] and logs == []
 
 
+def _anchor_directives(env: Any) -> None:
+    for entry in rc.devctx.read_ledger(env):
+        prompt = env.relay_sessions / entry["id"] / "turns" / "001" / "prompt.md"
+        prompt.parent.mkdir(parents=True, exist_ok=True)
+        if not prompt.exists():
+            prompt.write_bytes(Path(entry["directive"]["path"]).read_bytes())
+
+
 def test_a_task_too_long_for_one_argument_reaches_the_agent_whole_in_a_file(tmp_path: Path) -> None:
     control = tmp_path / "control"
     control.mkdir(parents=True)
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
-    dev_env = rc.devctx.Env(repo=repo, control=control, relay_sessions=None)
+    dev_env = rc.devctx.Env(repo=repo, control=control, relay_sessions=repo / "sessions")
     entry = rc.devctx.record_directive(dev_env, "D " + "è" * 90_000, source=None, supersedes=None, author="maintainer")
 
+    _anchor_directives(dev_env)
     env = Env(tmp_path, [("claude", SUCCESS)])
     env.host.session_context = lambda _authority: rc.session_context_block(control, dev_env, entry["id"])
     sup = env.supervisor()
@@ -5203,7 +5212,7 @@ def test_directives_authority_superseded_and_mismatch(tmp_path: Path) -> None:
     control.mkdir(parents=True)
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
-    dev_env = rc.devctx.Env(repo=repo, control=control, relay_sessions=None)
+    dev_env = rc.devctx.Env(repo=repo, control=control, relay_sessions=repo / "sessions")
 
     # D1: Older than authority -> must not be included
     e1 = rc.devctx.record_directive(dev_env, "D1 older directive", source=None, supersedes=None, author="maintainer")
@@ -5217,6 +5226,7 @@ def test_directives_authority_superseded_and_mismatch(tmp_path: Path) -> None:
     e5 = rc.devctx.record_directive(dev_env, "D5 original text", source=None, supersedes=None, author="maintainer")
     Path(e5["directive"]["path"]).write_text("D5 tampered text", encoding="utf-8")
 
+    _anchor_directives(dev_env)
     text, fields = rc.session_context_block(control, dev_env, e2["id"])
     assert rc.DIRECTIVES_HEADER in text
     assert e1["id"] not in text
@@ -5234,6 +5244,7 @@ def test_directives_authority_superseded_and_mismatch(tmp_path: Path) -> None:
 
     # A long newer directive takes nothing away from the older ones
     e6 = rc.devctx.record_directive(dev_env, "X" * 90_000, source=None, supersedes=None, author="maintainer")
+    _anchor_directives(dev_env)
     text_long, fields_long = rc.session_context_block(control, dev_env, e2["id"])
     assert f"### Directive {e6['id']}\n{'X' * 90_000}" in text_long
     assert "D2 authority directive text" in text_long and "D4 supersedes D3 directive text" in text_long
@@ -5245,7 +5256,7 @@ def test_directives_authority_not_found(tmp_path: Path) -> None:
     control.mkdir(parents=True)
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
-    dev_env = rc.devctx.Env(repo=repo, control=control, relay_sessions=None)
+    dev_env = rc.devctx.Env(repo=repo, control=control, relay_sessions=repo / "sessions")
     text, fields = rc.session_context_block(control, dev_env, "L20261113000000-0000")
     assert text == "Directive L20261113000000-0000 not attached: not found in ledger"
     assert fields["directives"] == []
@@ -5260,9 +5271,10 @@ def test_launch_journal_records_brief_and_directives_never_text_or_path(tmp_path
 
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
-    dev_env = rc.devctx.Env(repo=repo, control=control, relay_sessions=None)
+    dev_env = rc.devctx.Env(repo=repo, control=control, relay_sessions=repo / "sessions")
     d_auth = rc.devctx.record_directive(dev_env, "Maintainer directive content", source=None, supersedes=None, author="maintainer")
 
+    _anchor_directives(dev_env)
     env = Env(tmp_path, [("claude", SUCCESS)])
     env.host.session_context = lambda authority: rc.session_context_block(control, dev_env, authority)
     sup = env.supervisor()
@@ -6891,6 +6903,8 @@ def test_clearing_auth_cooldown_by_decision_or_release(tmp_path: Path, monkeypat
          "text": f"Maintainer answer to question {qid} (via slack): 1 - Ho ripristinato l'accesso",
          "supersedes": [qid]},
     ]
+    assert not sup.available("claude")
+    env.host.read_relay_texts = lambda: [("human", ledger_entries[0]["text"])]
     assert sup.available("claude")
     assert "claude" not in sup.state["cooldowns"]
 

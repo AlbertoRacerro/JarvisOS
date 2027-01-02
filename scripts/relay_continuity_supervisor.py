@@ -53,6 +53,7 @@ from relay_continuity_common import (  # noqa: E402
     SAME_AGENT_CAUSES,
     SPECIALIST_PREFERRED_AGENTS,
     WAIT_TIMEOUT_SECONDS,
+    WAKE_DOORBELL_POLL_SECONDS,
     Limits,
     UnmeasurableContextTokens,
     devctx,
@@ -61,6 +62,7 @@ from relay_continuity_common import (  # noqa: E402
     load_sibling,
     now_utc,
     parse_ts,
+    read_wake_doorbell,
     relay_argon,
     relay_connectors,
     relay_jobs,
@@ -125,6 +127,7 @@ from relay_continuity_probes import (  # noqa: E402
     parse_wait_directives,
     probe_call,
     turn_context_tokens,
+    verified_answer,
 )
 
 # ---------------------------------------------------------------------------
@@ -217,27 +220,37 @@ BRIEF_HEADER = (
 DIRECTIVES_HEADER = "Standing maintainer directives for this mission (full text, oldest first):"
 
 
-def new_directives_block(ledger: list[dict[str, Any]], since: str | None) -> tuple[str, list[str]]:
-    """Full text of the maintainer directives recorded after `since`, for a turn that resumes an older context and so
-    would not see them (directive L20261221223750-11e3)."""
-    if not since:
+def new_directives_block(
+    ledger: list[dict[str, Any]],
+    since: str | None = None,
+    *,
+    delivered_ids: set[str] | frozenset[str] | list[str] | None = None,
+    relay_texts: list[tuple[str, str]] | None = None,
+    data_root: Path | str | None = None,
+    control: Path | None = None,
+    authority: str | None = None,
+) -> tuple[str, list[str]]:
+    """Full text of maintainer directives not yet delivered (or recorded after `since` when no ID set is given)."""
+    if delivered_ids is None and not since:
         return "", []
-    superseded = {ref for e in ledger for ref in e.get("supersedes", [])}
+    delivered = set(delivered_ids) if delivered_ids is not None else None
+    superseded = devctx.superseded_directive_ids(ledger, relay_texts or [], data_root=data_root, control=control)
+    retracted = devctx.retracted_directive_ids(ledger)
     parts: list[str] = []
     ids: list[str] = []
     for e in ledger:
-        d_id, info = e.get("id"), e.get("directive")
-        if e.get("kind") != "directive" or not d_id or d_id in superseded or str(e.get("ts") or "") <= since:
+        d_id = e.get("id")
+        if e.get("kind") != "directive" or not d_id or (d_id != authority and d_id in superseded) or d_id in retracted:
             continue
-        body = None
-        try:
-            raw = Path(info["path"]).read_bytes() if isinstance(info, dict) and info.get("path") else b""
-            if raw and hashlib.sha256(raw).hexdigest() == info.get("sha256"):
-                body = raw.decode("utf-8", errors="replace").strip()
-        except OSError:
-            body = None
+        entry_ts = str(e.get("ts") or "")
+        if delivered is not None:
+            if d_id in delivered or (since and entry_ts < since):
+                continue
+        elif entry_ts <= (since or ""):
+            continue
+        _, body = devctx.verified_directive(e, relay_texts or [], data_root=data_root, control=control)
         if body is None:
-            body = "text not attached here; read it with `python3 scripts/devctx.py recover`"
+            continue
         parts.append(f"### Directive {d_id}\n{body}")
         ids.append(d_id)
     if not parts:
@@ -305,7 +318,10 @@ def session_context_block(
 
     if authority is not None:
         ledger = devctx.read_ledger(env)
-        superseded = {ref for e in ledger for ref in e.get("supersedes", [])}
+        relay_texts = _read_relay_texts(env)
+        data_root = os.environ.get("JARVISOS_DATA_ROOT")
+        superseded = devctx.superseded_directive_ids(ledger, relay_texts, data_root=data_root, control=env.control)
+        retracted = devctx.retracted_directive_ids(ledger)
         auth_index = next((i for i, e in enumerate(ledger) if e.get("id") == authority), None)
         if auth_index is None:
             directives_block = f"Directive {authority} not attached: not found in ledger"
@@ -317,49 +333,14 @@ def session_context_block(
                 d_id = e.get("id")
                 if not d_id:
                     continue
-                if i != auth_index and d_id in superseded:
+                if d_id in retracted or (i != auth_index and d_id in superseded):
                     continue
-                d_info = e.get("directive") if isinstance(e.get("directive"), dict) else {}
-                raw_path = d_info.get("path")
-                expected_sha = d_info.get("sha256")
-                path = Path(raw_path) if raw_path else None
-                if path is None or not path.exists():
-                    missing_msg = f"Directive {d_id} not attached: file missing"
-                    candidates.append({
-                        "id": d_id,
-                        "text": missing_msg,
-                        "attached": False,
-                        "index": i,
-                    })
+                verdict, body = devctx.verified_directive(e, relay_texts, data_root=data_root, control=env.control)
+                if body is None:
+                    message = f"Directive {d_id} not attached: {verdict.removeprefix('directive ')}"
                 else:
-                    try:
-                        content_bytes = path.read_bytes()
-                    except OSError:
-                        missing_msg = f"Directive {d_id} not attached: file missing"
-                        candidates.append({
-                            "id": d_id,
-                            "text": missing_msg,
-                            "attached": False,
-                            "index": i,
-                        })
-                    else:
-                        actual_sha = hashlib.sha256(content_bytes).hexdigest()
-                        if actual_sha != expected_sha:
-                            tampered_msg = f"Directive {d_id} not attached: file modified after recording"
-                            candidates.append({
-                                "id": d_id,
-                                "text": tampered_msg,
-                                "attached": False,
-                                "index": i,
-                            })
-                        else:
-                            d_text = content_bytes.decode(encoding="utf-8", errors="replace").strip()
-                            candidates.append({
-                                "id": d_id,
-                                "text": f"### Directive {d_id}\n{d_text}",
-                                "attached": True,
-                                "index": i,
-                            })
+                    message = f"### Directive {d_id}\n{body}"
+                candidates.append({"id": d_id, "text": message, "attached": body is not None})
 
             if candidates:
                 lines = [DIRECTIVES_HEADER, *(c["text"] for c in candidates)]
@@ -538,6 +519,9 @@ class Host:
     pr_ci_status: Callable[[int, str], dict[str, Any] | None] | None = None  # spec 267: check results for (pr, head_sha)
     reachable: Callable[[], bool] = default_reachable
     read_ledger: Callable[[], list[dict[str, Any]]] | None = None
+    ledger_control: Path | None = None
+    read_relay_texts: Callable[[], list[tuple[str, str]]] | None = None
+    data_root: Path | None = None
     auth_probe: Callable[[str], bool] | None = None
     auth_cred_fingerprint: Callable[[str], str | None] | None = None
     renewal_credentials: Callable[[], tuple[int, bool] | None] | None = None
@@ -1042,11 +1026,17 @@ class Supervisor:
                     return None  # exhausted but the reset time is stale or implausible: not evidence
         return max(resets) if resets else False
 
+    def _coordinator_allowed(self, agent: str) -> bool:
+        allowed = os.environ.get("JARVISOS_ROADMAP_COORDINATORS")
+        return allowed is None or not self._is_cycle() or agent in allowed.split(",")
+
     def available(self, agent: str) -> bool:
         """Whether `agent` may be tried now. Its own runs are the authority: a cooldown recorded from a real
         failure ends at its reset, and a fresh, plausible limits reading that shows it out of quota defers it to
         that reset. A missing, stale or failed reading is no evidence either way, so the agent is tried and its
         run decides; a quota failure then records the cooldown that keeps retries bounded."""
+        if not self._coordinator_allowed(agent):
+            return False
         now = self.host.now()
         if self.excluded_until(agent) is not None:
             return False  # out of every choice until its date (rule req-8f386134); its own cooldowns are left as they are
@@ -1058,7 +1048,8 @@ class Supervisor:
                 cleared = False
                 if qid:
                     for entry in reversed(self._read_ledger()):
-                        if entry.get("kind") == "decision" and entry.get("status") == "accepted" and qid in (entry.get("supersedes") or []):
+                        if (qid in (entry.get("supersedes") or []) and verified_answer(
+                                entry, qid, self._read_relay_texts(), self.host.ledger_control)):
                             text = str(entry.get("text") or "")
                             if ": " in text:
                                 _, ans = text.split(": ", 1)
@@ -1800,7 +1791,7 @@ class Supervisor:
                             owner="control-plane", mission=self.mission["id"],
                             task=f"{rec['next'] + 1}/{rec['total']}", agent=current,
                             reason="no_provider_available", next_check_at=iso(wake))
-            if self._sleep((wake - now).total_seconds()):
+            if self._sleep((wake - now).total_seconds(), check_doorbell=False):
                 return "signal" if self.signalled else "stopped"
             self._maybe_renewal_check()
             self.state["phase"] = "running"
@@ -1844,21 +1835,122 @@ class Supervisor:
             return "the last turn found no other work"
         return None
 
+    def _read_relay_texts(self) -> list[tuple[str, str]]:
+        fn = getattr(self.host, "read_relay_texts", None)
+        if fn is not None:
+            try:
+                return fn() or []
+            except Exception:  # noqa: BLE001 - unreadable relay store fails closed
+                return []
+        try:
+            repo = getattr(getattr(self.host, "relay", None), "repo", None)
+            if repo is not None:
+                relay_sessions = devctx.default_env(repo).relay_sessions
+                if relay_sessions is not None:
+                    return [
+                        (str(p), p.read_text(encoding="utf-8", errors="replace"))
+                        for p in relay_sessions.glob("*/turns/*/prompt.md")
+                    ]
+        except OSError:
+            pass
+        return []
+
+    def _data_root(self) -> Path | None:
+        dr = getattr(self.host, "data_root", None)
+        if dr is not None:
+            return Path(dr)
+        env_dr = os.environ.get("JARVISOS_DATA_ROOT")
+        return Path(env_dr) if env_dr else None
+
+    def _delivered_directive_ids(self) -> set[str]:
+        """IDs backed by a proven start or a settled session in the launch journal."""
+        delivered: set[str] = set()
+        try:
+            lines = self.store.journal_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return delivered
+        by_nonce: dict[str, list[str]] = {}
+        not_started: set[str] = set()
+        proven_started: set[str] = set()
+        for line in lines:
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            event = record.get("event")
+            nonce = record.get("nonce")
+            if event == "launch" and isinstance(nonce, str):
+                dirs = record.get("directives")
+                if isinstance(dirs, list):
+                    by_nonce[nonce] = [x for x in dirs if isinstance(x, str) and x]
+            elif event == "started" and isinstance(nonce, str):
+                proven_started.add(nonce)
+            elif event == "settle" and isinstance(nonce, str) and record.get("outcome") == "not_started":
+                not_started.add(nonce)
+            elif event == "settle" and isinstance(nonce, str) and record.get("session"):
+                proven_started.add(nonce)
+        for nonce, dirs in by_nonce.items():
+            if nonce in proven_started and nonce not in not_started:
+                delivered.update(dirs)
+        return delivered
+
+    def _wake_doorbell_triggered(self) -> bool:
+        """True only when waiting (never running, held, or maintainer_stop) and doorbell names a verified directive."""
+        if self.state.get("phase") != "waiting":
+            return False
+        control_dir = self.host.ledger_control if self.host.ledger_control is not None else self._renewal_root().parent
+        bell = read_wake_doorbell(control_dir)
+        if bell is None or self._maintainer_paused():
+            return False
+        directive_id = bell["directive_id"]
+        if directive_id in self._delivered_directive_ids():
+            return False
+        entries = self._read_ledger()
+        retracted = devctx.retracted_directive_ids(entries)
+        texts = self._read_relay_texts()
+        superseded = devctx.superseded_directive_ids(
+            entries, texts, data_root=self._data_root(), control=control_dir,
+        )
+        if directive_id in retracted or directive_id in superseded:
+            return False
+        target = next(
+            (e for e in entries if e.get("id") == directive_id and e.get("kind") == "directive"),
+            None,
+        )
+        if target is None or not isinstance(target.get("directive"), dict):
+            return False
+        since = self._directives_since()
+        if since and str(target.get("ts") or "") < since:
+            return False
+        return human_input_after(
+            [target], since, relay_texts=texts,
+            data_root=self._data_root(), delivered_ids=self._delivered_directive_ids(), control=control_dir,
+        )
+
     def _directives_since(self) -> str | None:
-        """When the last launched turn started: directives recorded later are new to its session. A state written
-        before this mark existed falls back to the launch in the attempts journal."""
+        """When the last launched turn started: kept for decision timestamps and legacy fallback.
+        Directives are tracked by explicit ID via `_delivered_directive_ids`."""
         if isinstance(seen := self.state.get("directives_seen_at"), str):
             return seen
         try:
             lines = self.store.journal_path.read_text(encoding="utf-8").splitlines()
         except OSError:
             return None
+        not_started: set[str] = set()
         for line in reversed(lines):
             try:
                 record = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if isinstance(record, dict) and record.get("event") == "launch":
+            if not isinstance(record, dict):
+                continue
+            event = record.get("event")
+            nonce = record.get("nonce")
+            if event == "settle" and isinstance(nonce, str) and record.get("outcome") == "not_started":
+                not_started.add(nonce)
+            elif event == "launch" and (not isinstance(nonce, str) or nonce not in not_started):
                 return record.get("started_at")
         return None
 
@@ -2074,10 +2166,17 @@ class Supervisor:
             elapsed = (now - wait_started_at).total_seconds()
             expired = bool(pause) and elapsed >= time_limit  # read everything once more before saying nothing changed
             if pause and (last_ledger_poll is None
-                          or (now - last_ledger_poll).total_seconds() >= DIRECTIVE_POLL_SECONDS):
+                          or (now - last_ledger_poll).total_seconds() >= DIRECTIVE_POLL_SECONDS
+                          or self._wake_doorbell_triggered()):
                 last_ledger_poll = now
-                # Counted from the launch of the last turn: what the maintainer wrote while it ran also wakes it.
-                if human_input_after(self._read_ledger(), self._directives_since() or wait["started_at"]):
+                # Counted by explicit delivered directive IDs (and `since` for decisions), so same-second launches never drop.
+                if human_input_after(
+                    self._read_ledger(),
+                    self._directives_since() or wait["started_at"],
+                    relay_texts=self._read_relay_texts(),
+                    data_root=self._data_root(),
+                    delivered_ids=self._delivered_directive_ids(), control=self.host.ledger_control,
+                ):
                     return self._wake_wait("new_directive", wait, report, job_statuses, ci_statuses)
             if not pause and elapsed >= time_limit:
                 unreadable_all = wait.get("unreadable_streak", False)
@@ -2163,7 +2262,7 @@ class Supervisor:
             sleep_sec = min(sleeps)
             self.state["phase"] = "waiting"
             self.save()
-            if self._sleep(sleep_sec):
+            if self._sleep(sleep_sec, check_doorbell=bool(pause)):
                 self.state["phase"] = "stopped"
                 self.save()
                 return "signal" if self.signalled else "stopped"
@@ -2173,16 +2272,21 @@ class Supervisor:
                 last_renewal_poll = now_after
                 self._maybe_renewal_check()
 
-    def _sleep(self, seconds: float) -> bool:
+    def _sleep(self, seconds: float, *, check_doorbell: bool = True) -> bool:
         """Interruptible sleep in short chunks against the host clock; True when a stop was requested."""
         deadline = self.host.now() + timedelta(seconds=seconds)
         while True:
             if self.stop_requested():
                 return True
+            if check_doorbell and not self.state.get("pending") and self._wake_doorbell_triggered():
+                return False
             remaining = (deadline - self.host.now()).total_seconds()
             if remaining <= 0:
                 return False
-            self.host.sleep(min(5.0, remaining))
+            can_wake = (check_doorbell and not self.state.get("pending")
+                        and self.state.get("phase") == "waiting" and not self._maintainer_paused())
+            chunk = WAKE_DOORBELL_POLL_SECONDS if can_wake else 5.0
+            self.host.sleep(min(chunk, remaining))
 
     def _handle_network_outage(self, *, finding: str, log_msg: str, turn: str | None = None) -> str:
         """Record/continue a network outage wait bounded by `limits.max_wait` without counting strikes."""
@@ -2244,7 +2348,7 @@ class Supervisor:
     def _launch(self, agent: str, prompt: str, previous: TurnReport) -> TurnReport | str:
         if self.mission is not None and self._mission_task() is None:
             return self._mission_complete()  # every task is recorded: never launch past the last one
-        if self.excluded_until(agent) is not None:
+        if not self._coordinator_allowed(agent) or self.excluded_until(agent) is not None:
             # Every path ends here (a same-agent retry, a default to the preferred agent, a choice made before the exclusion
             # was read). An excluded agent is never started: choose again, or wait for the first reset. Nothing is recorded
             # as a failure or a cooldown. _choose only returns an agent that is available, so this cannot loop.
@@ -2272,7 +2376,7 @@ class Supervisor:
             backoff = min(self.limits.transient_base * 2 ** strikes, self.limits.transient_cap)
             self.host.log(f"{agent} {previous.harness_cause}; retrying the same agent in {int(backoff)}s")
             self.save()
-            if self._sleep(backoff):
+            if self._sleep(backoff, check_doorbell=False):
                 return "signal" if self.signalled else "stopped"
         now = self.host.now()
         self.attempts += 1
@@ -2365,72 +2469,104 @@ class Supervisor:
                 task = self.mission["tasks"][rec["next"]]["text"]
                 text += (f"\n\nThe interrupted work is mission {self.mission['id']} task {rec['next'] + 1}/{rec['total']}, "
                          f"which has not been recorded complete:\n{MISSION_HEADER}\n{task}")
-        session_journal: dict[str, Any] = {}
-        if self.host.session_context is not None:
-            session_journal = {"brief": None, "directives": []}
-            if fresh:
-                authority = self.mission["authority"] if self.mission is not None else None
-                try:
-                    ctx_text, fields = self.host.session_context(authority)
-                    if ctx_text:
-                        text += "\n\n" + ctx_text
-                    if isinstance(fields, dict):
-                        session_journal["brief"] = fields.get("brief")
-                        session_journal["directives"] = fields.get("directives", [])
-                except Exception as exc:  # noqa: BLE001 - session context is optional; the turn still launches
-                    self.host.log(f"session context skipped: {type(exc).__name__}")
-        if not fresh and self._is_cycle():
+        with devctx.delivery_lock(self.host.ledger_control):
+            ledger_mark = iso(self.host.now())
+            session_journal: dict[str, Any] = {}
+            session_context_failed = False
+            authority = self.mission["authority"] if self.mission is not None else None
+            if self.host.session_context is not None:
+                session_journal = {"brief": None, "directives": []}
+                if fresh:
+                    try:
+                        ctx_text, fields = self.host.session_context(authority)
+                        if ctx_text:
+                            text += "\n\n" + ctx_text
+                        if isinstance(fields, dict):
+                            session_journal["brief"] = fields.get("brief")
+                            session_journal["directives"] = fields.get("directives", [])
+                    except Exception as exc:  # noqa: BLE001 - session context is optional; the turn still launches
+                        session_context_failed = True
+                        self.host.log(f"session context skipped: {type(exc).__name__}")
+            attached = session_journal.get("directives") or []
+            prior_since = self.state.get("directives_seen_at")
             since = self._directives_since()
-            self.state["directives_seen_at"] = since  # kept if this launch fails: its journal line must not become the mark
-            block, new_ids = new_directives_block(self._read_ledger(), since)
+            if since is None and (attached or authority is not None or (fresh and self.mission is not None) or session_context_failed):
+                # A first mission or failed session-context load has no prior turn. Keep it bounded
+                # instead of replaying the entire historical ledger.
+                since = ledger_mark
+            self.state["directives_seen_at"] = since  # Keep the scan boundary if launch fails.
+            delivered = self._delivered_directive_ids()
+            delivered.update(attached)
+            block, new_ids = new_directives_block(
+                self._read_ledger(), since, delivered_ids=delivered,
+                relay_texts=self._read_relay_texts(), data_root=self._data_root(), control=self.host.ledger_control,
+                authority=self.mission["authority"] if self.mission is not None else None,
+            )
             if block:
                 text += "\n\n" + block
-                session_journal["directives"] = new_ids
-        if self.host.worker_routing is not None:
-            try:
-                text += "\n\n" + self.host.worker_routing()
-            except Exception as exc:  # noqa: BLE001 - routing advice is optional; the turn still launches
-                self.host.log(f"worker routing block skipped: {type(exc).__name__}")
-        if (previous is not None and previous.agent == agent
-                and previous.outcome == "transient"
-                and previous.harness_cause in SAME_AGENT_CAUSES):
-            pending["transient_retry"] = agent
-        prior_wait = self.state.get("wait")
-        self.state["wait"] = None
-        self.state["pending"] = pending  # intent is durable before anything is launched
-        self.state["acknowledged"] = None  # the reviewed turn is now behind the chain
-        self.state["agent"] = agent
-        self.save()
-        launch_journal = {"event": "launch", **{k: v for k, v in pending.items() if k != "fingerprint"},
-                          **({"resume": resume} if resume else {})}
-        launch_journal.update(session_journal)
-        self.store.journal(launch_journal)
-        try:
-            launch_options = {"resume": resume} if resume else {}
-            if pending["coordinator_profile"] != "standard":
-                launch_options["coordinator_profile"] = pending["coordinator_profile"]
-            if resume and relay_argon.account_models.enabled(dict(os.environ)):
-                launch_options["resume_model"] = resume_model
-            proc = self.host.relay.start(agent, parent, task_or_file(text, self.store.journal_path.parent), self.turns, **launch_options)
-        except CatalogRefused as exc:
-            # Preflight rejected this account before a turn existed. Settle the intent and
-            # let the normal provider cooldown/selection path try another eligible agent.
-            self.state["pending"] = None
-            if prior_wait is not None:
-                self.state["wait"] = prior_wait
-            self._record_launch_error(str(exc), attempt_id=nonce, fallback=f"{CATALOG_DETAIL}{exc}")
-            self.store.journal({"event": "settle", "nonce": nonce, "session": None, "outcome": "not_started"})
+                session_journal["directives"] = [*attached, *new_ids]
+            if self.host.worker_routing is not None:
+                try:
+                    text += "\n\n" + self.host.worker_routing()
+                except Exception as exc:  # noqa: BLE001 - routing advice is optional; the turn still launches
+                    self.host.log(f"worker routing block skipped: {type(exc).__name__}")
+            if (previous is not None and previous.agent == agent
+                    and previous.outcome == "transient"
+                    and previous.harness_cause in SAME_AGENT_CAUSES):
+                pending["transient_retry"] = agent
+            prior_wait = self.state.get("wait")
+            prior_delivered = list(self.state.get("delivered_directive_ids") or [])
+            launched_directives = [
+                x for x in (session_journal.get("directives") or []) if isinstance(x, str) and x
+            ]
+            self.state["wait"] = None
+            self.state["pending"] = pending  # intent is durable before anything is launched
+            self.state["acknowledged"] = None  # the reviewed turn is now behind the chain
+            self.state["agent"] = agent
             self.save()
-            return TurnReport(outcome="quota", agent=agent, detail=f"{CATALOG_DETAIL}{exc}", terminal=True)
-        except OSError as exc:
-            # Relay could not be executed at all: nothing started, so the attempt settles as not started.
-            self.state["pending"] = None
-            if prior_wait is not None:
-                self.state["wait"] = prior_wait
-            self._record_launch_error(f"{type(exc).__name__}: {exc}", attempt_id=nonce, fallback="Relay invocation failed")
-            self.store.journal({"event": "settle", "nonce": nonce, "session": None, "outcome": "not_started"})
-            return self.hold("relay_invocation_failed", self.attempts)
-        self.state["directives_seen_at"] = pending["started_at"]
+            launch_journal = {"event": "launch", **{k: v for k, v in pending.items() if k != "fingerprint"},
+                              **({"resume": resume} if resume else {})}
+            launch_journal.update(session_journal)
+            self.store.journal(launch_journal)
+            try:
+                launch_options = {"resume": resume} if resume else {}
+                if pending["coordinator_profile"] != "standard":
+                    launch_options["coordinator_profile"] = pending["coordinator_profile"]
+                if resume and relay_argon.account_models.enabled(dict(os.environ)):
+                    launch_options["resume_model"] = resume_model
+                proc = self.host.relay.start(agent, parent, task_or_file(text, self.store.journal_path.parent), self.turns, **launch_options)
+            except CatalogRefused as exc:
+                # Preflight rejected this account before a turn existed. Settle the intent and
+                # let the normal provider cooldown/selection path try another eligible agent.
+                self.state["pending"] = None
+                self.state["delivered_directive_ids"] = prior_delivered
+                if prior_since is None:
+                    self.state.pop("directives_seen_at", None)
+                else:
+                    self.state["directives_seen_at"] = prior_since
+                if prior_wait is not None:
+                    self.state["wait"] = prior_wait
+                self._record_launch_error(str(exc), attempt_id=nonce, fallback=f"{CATALOG_DETAIL}{exc}")
+                self.store.journal({"event": "settle", "nonce": nonce, "session": None, "outcome": "not_started"})
+                self.save()
+                return TurnReport(outcome="quota", agent=agent, detail=f"{CATALOG_DETAIL}{exc}", terminal=True)
+            except OSError as exc:
+                # Relay could not be executed at all: nothing started, so the attempt settles as not started.
+                self.state["pending"] = None
+                self.state["delivered_directive_ids"] = prior_delivered
+                if prior_since is None:
+                    self.state.pop("directives_seen_at", None)
+                else:
+                    self.state["directives_seen_at"] = prior_since
+                if prior_wait is not None:
+                    self.state["wait"] = prior_wait
+                self._record_launch_error(f"{type(exc).__name__}: {exc}", attempt_id=nonce, fallback="Relay invocation failed")
+                self.store.journal({"event": "settle", "nonce": nonce, "session": None, "outcome": "not_started"})
+                return self.hold("relay_invocation_failed", self.attempts)
+            self.store.journal({"event": "started", "nonce": nonce, "at": iso(self.host.now())})
+        if launched_directives:
+            self.state["delivered_directive_ids"] = sorted(set(prior_delivered) | set(launched_directives))
+        self.state["directives_seen_at"] = ledger_mark
         pending["pid"] = getattr(proc, "pid", None)
         pending["pid_start"] = devctx.pid_start(pending["pid"]) if pending["pid"] else None
         if (retry_agent := pending.get("transient_retry")) and not pending.get("strike_counted"):
@@ -2669,7 +2805,9 @@ class Supervisor:
             now = self.host.now()
             if last_cp is not None:
                 elapsed = (now - last_cp).total_seconds()
-                if elapsed < MIN_CHECKPOINT_INTERVAL_SECONDS and self._sleep(MIN_CHECKPOINT_INTERVAL_SECONDS - elapsed):
+                if elapsed < MIN_CHECKPOINT_INTERVAL_SECONDS and self._sleep(
+                    MIN_CHECKPOINT_INTERVAL_SECONDS - elapsed, check_doorbell=False
+                ):
                     return "signal" if self.signalled else "stopped"
             now_iso = iso(self.host.now())
             rec["last_checkpoint_at"] = now_iso
@@ -3020,6 +3158,18 @@ def permissions_digest(path: Path) -> str | None:
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
+def _read_relay_texts(env: devctx.Env) -> list[tuple[str, str]]:
+    if not env.relay_sessions:
+        return []
+    texts: list[tuple[str, str]] = []
+    for path in env.relay_sessions.glob("*/turns/*/prompt.md"):
+        try:
+            texts.append((str(path), path.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            continue
+    return texts
+
+
 def make_host(repo: Path, relay_env: dict[str, str] | None = None, *,
               auth_probe: Callable[[str], bool] | None = None,
               auth_cred_fingerprint: Callable[[str], str | None] | None = None,
@@ -3049,6 +3199,9 @@ def make_host(repo: Path, relay_env: dict[str, str] | None = None, *,
                 pr_ci_status=lambda pr, sha: default_pr_ci_status(repo, pr, sha),
                 reachable=default_reachable,
                 read_ledger=lambda: devctx.read_ledger(env),
+                ledger_control=env.control,
+                read_relay_texts=lambda: _read_relay_texts(env),
+                data_root=Path(os.environ["JARVISOS_DATA_ROOT"]) if os.environ.get("JARVISOS_DATA_ROOT") else None,
                 auth_probe=auth_probe,
                 auth_cred_fingerprint=auth_cred_fingerprint,
                 renewal_credentials=renewal_credentials,

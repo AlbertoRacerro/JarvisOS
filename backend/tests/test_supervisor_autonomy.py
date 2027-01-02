@@ -1,8 +1,7 @@
 """Directive L20261221223750-11e3: a roadmap cycle keeps working while jobs run; the coordinator decides when to pause."""
 from __future__ import annotations
 
-import hashlib
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -35,12 +34,23 @@ def cycle(tmp_path: Path, *script: Any) -> tuple[Env, dict[str, Any]]:
     env.jobs[JOB] = {"status": "running"}
     env.entries = []
     env.host.read_ledger = lambda: env.entries
+    env.host.read_relay_texts = lambda: [(str(path), path.read_text()) for path in
+                                        tmp_path.glob("repo/.agent-relay/sessions/*/turns/*/prompt.md")]
     start_mission(env, mission)
     return env, mission
 
 
 def says(text: str) -> tuple[str, Any, str, str]:
     return ("claude", SUCCESS, "continue", text)
+
+
+def relay_directive(tmp_path: Path, when: datetime, words: str) -> dict[str, Any]:
+    sessions = tmp_path / "repo/.agent-relay/sessions"
+    prompt = sessions / "human/turns/001/prompt.md"
+    prompt.parent.mkdir(parents=True)
+    prompt.write_text(f"You are participating in a Relay-managed session.\n\n## Task\n{words}\n")
+    env = rc.devctx.Env(repo=tmp_path / "repo", control=tmp_path / "control", relay_sessions=sessions, now=when)
+    return rc.devctx.record_directive(env, words, source="relay", supersedes=None)
 
 
 def test_a_wait_line_does_not_suspend_a_cycle(tmp_path: Path) -> None:
@@ -101,10 +111,7 @@ def test_an_outcome_already_told_never_ends_another_pause(tmp_path: Path) -> Non
 
 def test_a_new_directive_ends_the_pause_and_reaches_the_resumed_turn(tmp_path: Path) -> None:
     env, mission = cycle(tmp_path, says(PAUSE), DONE)
-    text = tmp_path / "directive.md"
-    text.write_text("Commission the new worker first.")
-    entry = {"id": "L20261221223750-11e3", "kind": "directive", "ts": rc.iso(T0 + timedelta(minutes=3)),
-             "author": "unknown", "directive": {"path": str(text), "sha256": hashlib.sha256(text.read_bytes()).hexdigest()}}
+    entry = relay_directive(tmp_path, T0 + timedelta(minutes=3), "Commission the new worker first.")
     env.host.read_ledger = lambda: [entry] if env.clock.now() >= T0 + timedelta(minutes=3) else []
     assert run_mission(env, mission)[0] == "idle"
     launch = env.relay.launches[1]
@@ -114,14 +121,12 @@ def test_a_new_directive_ends_the_pause_and_reaches_the_resumed_turn(tmp_path: P
 
 
 def test_a_changed_directive_file_is_never_quoted(tmp_path: Path) -> None:
-    text = tmp_path / "directive.md"
-    text.write_text("tampered")
-    entry = {"id": "L20261221223750-11e3", "kind": "directive", "ts": "2026-12-21T22:37:50Z",
-             "directive": {"path": str(text), "sha256": "0" * 64}}
-    block, ids = rc.new_directives_block([entry], "2026-12-21T22:00:00Z")
-    assert ids == [entry["id"]] and "tampered" not in block and "devctx.py recover" in block
-    assert rc.new_directives_block([entry], "2026-12-21T23:00:00Z") == ("", [])
-    assert rc.new_directives_block([entry, {"id": "x", "supersedes": [entry["id"]]}], "2026-12-21T22:00:00Z") == ("", [])
+    entry = relay_directive(tmp_path, T0, "Original")
+    prompts = [("human", "Original")]
+    since = rc.iso(T0 - timedelta(seconds=1))
+    assert rc.new_directives_block([entry], since, relay_texts=prompts)[1] == [entry["id"]]
+    Path(entry["directive"]["path"]).write_text("tampered")
+    assert rc.new_directives_block([entry], since, relay_texts=prompts) == ("", [])
 
 
 def test_a_coordinator_that_only_repeats_the_wait_pauses_instead_of_spinning(tmp_path: Path) -> None:
@@ -212,10 +217,7 @@ def test_a_wait_saved_by_the_older_supervisor_continues_with_the_directives_it_m
         old["wait"].pop(key)
     old.pop("directives_seen_at")
     env.store.save(old, env.clock.now())
-    text = tmp_path / "directive.md"
-    text.write_text("Work in parallel.")
-    env.entries.append({"id": "L20261221221646-8e3b", "kind": "directive", "ts": rc.iso(env.clock.now()),
-                        "directive": {"path": str(text), "sha256": hashlib.sha256(text.read_bytes()).hexdigest()}})
+    env.entries.append(relay_directive(tmp_path, env.clock.now(), "Work in parallel."))
     slept = sum(env.clock.slept)
     assert run_mission(env, mission, sup.state["head_session"])[0] == "idle"
     assert sum(env.clock.slept) == slept and "Work in parallel." in env.relay.launches[1]["task"]
@@ -310,8 +312,7 @@ def test_a_directive_wakes_a_blocked_roadmap_that_also_waits_for_a_job(
     turn = rc.last_turn_dir(road.repo / ".agent-relay/sessions" / session)
     (turn / "last-message.txt").write_text(f"JOB-WAIT: {JOB}\nRELAY_STATUS blocked")
     assert road.step() == "roadmap:paused:coordinator_blocked"
-    entries.append({"id": "L20261221223750-11e3", "kind": "directive", "author": "maintainer",
-                    "ts": rc.iso(T0 + timedelta(hours=1))})
+    entries.append(relay_directive(tmp_path, T0 + timedelta(hours=1), "Continue work."))
     assert road.step().startswith("roadmap:submitted:")
 
 
@@ -344,7 +345,6 @@ def test_a_directive_written_during_the_last_turn_wakes_the_roadmap(
     state = store.load()
     state["directives_seen_at"] = rc.iso(T0)
     store.save(state, T0)
-    entries.append({"id": "L20261221223750-11e3", "kind": "directive", "author": "maintainer",
-                    "ts": rc.iso(T0 + timedelta(seconds=30))})
+    entries.append(relay_directive(tmp_path, T0 + timedelta(seconds=30), "Continue work."))
     assert road.step() == "roadmap:paused:coordinator_blocked"
     assert road.step().startswith("roadmap:submitted:")

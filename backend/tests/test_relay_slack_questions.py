@@ -34,6 +34,19 @@ def question(repo: Path, text: str) -> dict:
     return entry
 
 
+def relay_prompt(repo: Path, text: str, when: datetime) -> None:
+    prompt = repo / ".agent-relay" / "sessions" / f"directive-{when.strftime('%Y%m%d%H%M%S')}" / "turns" / "001" / "prompt.md"
+    prompt.parent.mkdir(parents=True, exist_ok=True)
+    prompt.write_text(f"You are participating in a Relay-managed session.\n\n## Task\n{text}\n", encoding="utf-8")
+
+
+def relay_directive(repo: Path, text: str, when: datetime) -> dict:
+    relay_prompt(repo, text, when)
+    env = rc.devctx.default_env(repo)
+    env.now = when
+    return rc.devctx.record_directive(env, text, source="relay", supersedes=None, author="maintainer")
+
+
 def open_snap(repo: Path) -> dict:
     return {"state": "idle", "reason": None, "problems": [], "mission": None,
             "at": rc.iso(NOW), "open_questions": ro.parse_open_questions(ro._ledger(repo))}
@@ -134,6 +147,7 @@ def test_inbound_answer_replay_and_filters(space):
     rc.poll_slack_questions(obs, CONFIG, root, repo, ro, NOW + timedelta(seconds=31), api=fake.api, post=fake.post)
     decisions = [e for e in ro._ledger(repo) if e["kind"] == "decision"]
     assert len(decisions) == 1
+    assert rc.human_input_after(ro._ledger(repo), "2026-01-01T00:00:00Z", control=rc.devctx.default_env(repo).control)
     assert decisions[0]["author"] == "maintainer (slack)"
     assert decisions[0]["supersedes"] == [q["id"]]
     assert decisions[0]["text"] == f"Maintainer answer to question {q['id']} (via Slack): fammi x e y"
@@ -280,7 +294,18 @@ def test_top_level_with_no_question_gets_one_reply(space):
     assert len(fake.posts) == 1
 
 
-def test_no_progress_wakes_for_ui_slack_directive_and_receipt(space, monkeypatch):
+def test_ui_answer_wakes_no_progress(space):
+    root, repo = space
+    q = question(repo, "Proceed?")
+    paused = rc.iso(NOW - timedelta(days=1))
+    rc.write_json_atomic(rc.roadmap_path(root), {"enabled": True, "paused": "no_progress",
+                                                 "paused_at": paused, "no_progress": 3})
+    assert relay_monitor.answer_question(q["id"], custom_text="Yes")["state"] == "ok"
+    assert rc.load_roadmap(root)["paused"] is None
+    assert rc.maintainer_or_hostops_after(repo, paused)
+
+
+def test_no_progress_requires_verified_directive_or_receipt(space, monkeypatch):
     root, repo = space
     host_paths = rc.host_ops.Paths
     monkeypatch.setattr(rc.host_ops, "Paths", lambda _home: host_paths(root))
@@ -290,13 +315,15 @@ def test_no_progress_wakes_for_ui_slack_directive_and_receipt(space, monkeypatch
             "wake_at": rc.iso(NOW + timedelta(days=5)), "no_progress": 3}
     rc.write_json_atomic(rc.roadmap_path(root), road)
     assert not rc.maintainer_or_hostops_after(repo, paused)
-    assert relay_monitor.answer_question(q["id"], custom_text="sì")["state"] == "ok"
-    assert rc.load_roadmap(root)["paused"] is None
-    rc.write_json_atomic(rc.roadmap_path(root), road)
-    assert rc.maintainer_or_hostops_after(repo, paused)
+    assert ro.record_answer(root, repo, q["id"], "sì", source="Jarvis UI",
+                            author="maintainer (jarvis-ui)")["state"] == "ok"
+    assert rc.load_roadmap(root)["paused"] == "no_progress"
+    assert not rc.maintainer_or_hostops_after(repo, paused)
     env = rc.devctx.default_env(repo)
     directive = rc.devctx.make_entry(env, "directive", "Procedere", author="maintainer")
     rc.devctx.append_entry(env, directive)
+    assert not rc.maintainer_or_hostops_after(repo, paused)
+    relay_directive(repo, "Proceed", NOW)
     assert rc.maintainer_or_hostops_after(repo, paused)
     monkeypatch.setattr(rc.devctx, "read_ledger", lambda _env: [])
     class Paths:
@@ -331,7 +358,7 @@ def test_roadmap_step_wakes_for_new_directive_or_receipt(space, monkeypatch):
     env = rc.devctx.default_env(repo)
     rc.devctx.append_entry(env, rc.devctx.make_entry(env, "directive", "Agente", author="agent"))
     assert step() == "roadmap:paused:no_progress"
-    rc.devctx.append_entry(env, rc.devctx.make_entry(env, "directive", "Procedere", author="maintainer"))
+    relay_directive(repo, "Procedere", NOW)
     assert step().startswith("roadmap:submitted:")
     rc.write_json_atomic(rc.roadmap_path(root), road)
     monkeypatch.setattr(rc.devctx, "read_ledger", lambda _env: [])
@@ -367,13 +394,17 @@ def test_coordinator_blocked_wakes_for_recorded_answer(space, monkeypatch, answe
     if answer in ("blocker", "question"):
         target = record(answer, "Need a host answer", NOW - timedelta(minutes=1))
         assert step() == "roadmap:paused:coordinator_blocked"
-        record("decision", f"Host install done, answering host request {target['id']}",
-               NOW + timedelta(minutes=1), author="unknown")
+        answer_entry = record("decision", f"Host install done, answering host request {target['id']}",
+                              NOW + timedelta(minutes=1), author="unknown", status="accepted")
     elif answer == "directive":
-        record("directive", "Proceed", NOW + timedelta(minutes=1), author="maintainer")
+        relay_directive(repo, "Proceed", NOW + timedelta(minutes=1))
     else:
-        record("decision", "Maintainer answer to question L20261105155900-abcd (via Slack): proceed",
-               NOW + timedelta(minutes=1), author="maintainer (Slack)")
+        target = record("question", "Proceed?", NOW - timedelta(minutes=1))
+        answer_entry = record("decision", f"Maintainer answer to question {target['id']} (via Slack): proceed",
+                              NOW + timedelta(minutes=1), author="maintainer (Slack)", status="accepted")
+    if answer != "directive":
+        assert step() == "roadmap:paused:coordinator_blocked"
+        relay_prompt(repo, answer_entry["text"], NOW + timedelta(minutes=1))
     assert step().startswith("roadmap:submitted:")
     assert rc.load_roadmap(root)["paused"] is None
     events = [json.loads(line)["event"] for line in (root / "missions" / "journal.jsonl").read_text().splitlines()]
@@ -438,9 +469,10 @@ def test_answering_decision_wakes_no_progress_but_receipt_does_not_wake_coordina
     blocker = rc.devctx.make_entry(env, "blocker", "Need answer")
     blocker["ts"] = rc.iso(NOW - timedelta(minutes=1))
     rc.devctx.append_entry(env, blocker)
-    decision = rc.devctx.make_entry(env, "decision", f"Answering {blocker['id']}", author="unknown")
+    decision = rc.devctx.make_entry(env, "decision", f"Answering {blocker['id']}", author="unknown", status="accepted")
     decision["ts"] = rc.iso(NOW + timedelta(minutes=1))
     rc.devctx.append_entry(env, decision)
+    relay_prompt(repo, decision["text"], NOW + timedelta(minutes=1))
     monkeypatch.setattr(rc.host_ops, "Paths", lambda _home: paths(root / "empty"))
     assert rc.maintainer_or_hostops_after(repo, paused)
     road.update(paused="no_progress", no_progress=3, wake_at=rc.iso(NOW + timedelta(days=1)),
@@ -461,10 +493,7 @@ def test_a_new_directive_wakes_a_coordinator_that_also_waits(space, monkeypatch,
     wait_id = "a" * 32 if wait == "hostops_wait" else "j-20261105T160000Z-aaaaaa"
     rc.write_json_atomic(rc.roadmap_path(root), {"enabled": True, "paused": "coordinator_blocked", "authority": "L1",
                                                 "paused_at": paused, wait: [wait_id]})
-    env = rc.devctx.default_env(repo)
-    directive = rc.devctx.make_entry(env, "directive", "Proceed", author="maintainer")
-    directive["ts"] = rc.iso(NOW + timedelta(minutes=1))
-    rc.devctx.append_entry(env, directive)
+    relay_directive(repo, "Proceed", NOW + timedelta(minutes=1))
     monkeypatch.setattr(rc.host_ops, "load_receipt", lambda _paths, _id: (None, ""))
     assert rc.roadmap_step(root, repo, fingerprint=lambda: "same",
                            submit=lambda *_: ({"id": "m"}, None), now=lambda: NOW).startswith("roadmap:submitted:")
@@ -546,7 +575,15 @@ def test_a_free_message_gets_a_reply_and_reaches_the_coordinator_word_for_word(s
     assert fake.posts[-1]["text"] == "Intendi senza corpo interno?" and fake.posts[-1]["thread_ts"] == ts
     [text] = _directives(repo)
     assert words.strip() in text and "not the maintainer's words): tubo vuoto" in text
-    assert rc.human_input_after(ro._ledger(repo), "2026-01-01T00:00:00Z")  # wakes a paused coordinator
+    env = rc.devctx.default_env(repo)
+    ledger = ro._ledger(repo)
+    assert rc.human_input_after(ledger, "2026-01-01T00:00:00Z", control=env.control)
+    block, ids = rc.new_directives_block(ledger, delivered_ids=set(), control=env.control)
+    assert words.strip() in block and "tubo vuoto" not in block.replace(words.strip(), "")
+    fresh, fields = rc.session_context_block(env.control, env, ids[0])
+    assert words.strip() in fresh and "tubo vuoto" not in fresh.replace(words.strip(), "")
+    assert fields["directives"] == ids
+    assert not rc.human_input_after(ledger, "2026-01-01T00:00:00Z", control=repo)
     _poll(space, fake, obs, talk, 1)
     assert len(seen) == 1  # answered once
 

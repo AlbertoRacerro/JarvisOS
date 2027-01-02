@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import re
+import secrets
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -74,6 +77,8 @@ CYCLE_PAUSE_SECONDS = 900
 CYCLE_PAUSE_MAX_SECONDS = 7200
 CYCLE_SHORT_TURN_SECONDS = 180  # a turn told "work remains" that ends this fast found nothing: it pauses
 DIRECTIVE_POLL_SECONDS = 60
+WAKE_DOORBELL_FILENAME = "wake-doorbell.json"
+WAKE_DOORBELL_POLL_SECONDS = 1.0
 ROADMAP_RECHECK_SECONDS = 1800  # a blocked or idle roadmap is looked at again on its own, doubling up to the cap
 ROADMAP_RECHECK_MAX_SECONDS = 14_400
 CI_POLL_INTERVAL_SECONDS = 60  # spec 267: minimum seconds between PR CI check queries
@@ -141,5 +146,46 @@ def parse_ts(value: str | None) -> datetime | None:
     except ValueError:
         return None
     return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
+
+
+def wake_doorbell_path(control_dir: Path) -> Path:
+    return Path(control_dir) / "continuity" / WAKE_DOORBELL_FILENAME
+
+
+def touch_wake_doorbell(control_dir: Path, directive_id: str, ts: str | None = None) -> Path:
+    """Atomically write `<control>/continuity/wake-doorbell.json` via tmp file + os.replace."""
+    path = wake_doorbell_path(control_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema": "wake-doorbell.v1",
+        "directive_id": directive_id,
+        "ts": ts if ts is not None else iso(now_utc()),
+    }
+    tmp = path.with_name(f".{WAKE_DOORBELL_FILENAME}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    data = json.dumps(payload, sort_keys=True) + "\n"
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def read_wake_doorbell(control_dir: Path) -> dict[str, Any] | None:
+    """Read `<control>/continuity/wake-doorbell.json`, or None when absent or unreadable."""
+    try:
+        data = json.loads(wake_doorbell_path(control_dir).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("directive_id"), str) or not isinstance(data.get("ts"), str):
+        return None
+    return data
 
 

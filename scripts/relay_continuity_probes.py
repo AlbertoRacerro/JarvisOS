@@ -120,37 +120,57 @@ def parse_nothing_else(text: str) -> str | None:
     return None
 
 
-def human_input_after(entries: list[dict[str, Any]], since: str | None) -> bool:
-    """Whether the ledger holds a maintainer directive or answer recorded after `since`."""
-    if not since:
+def verified_answer(entry: dict[str, Any], question_id: str, relay_texts: list[tuple[str, str]],
+                    control: Path | None) -> bool:
+    if entry.get("kind") != "decision" or entry.get("status") != "accepted":
         return False
+    text = entry.get("text")
+    if not isinstance(text, str) or not question_id:
+        return False
+    if entry.get("supersedes") == [question_id]:
+        for source, category in (("Slack", "slack-inbox"), ("Jarvis UI", "jarvis-ui")):
+            words = devctx.read_evidence(control, category, entry)
+            if words and words.strip() and text == f"Maintainer answer to question {question_id} (via {source}): {words.strip()}":
+                return True
+    return question_id in text and any(devctx.maintainer_prompt_text(raw) == text for _, raw in relay_texts)
+
+
+def human_input_after(
+    entries: list[dict[str, Any]],
+    since: str | None,
+    *,
+    relay_texts: list[tuple[str, str]] | None = None,
+    data_root: Path | str | None = None,
+    delivered_ids: set[str] | frozenset[str] | None = None,
+    control: Path | None = None,
+) -> bool:
+    """Whether the ledger holds a provenance-verified maintainer directive or authentic answer after `since`."""
+    if not since and delivered_ids is None:
+        return False
+    retracted = devctx.retracted_directive_ids(entries)
+    texts = relay_texts if relay_texts is not None else []
+    superseded = devctx.superseded_directive_ids(entries, texts, data_root=data_root, control=control)
     answerable_ids: set[str] = set()
     for entry in entries:
         kind = entry.get("kind")
-        if str(entry.get("ts") or "") > since:
-            if (kind == "directive" and
-                    (str(entry.get("author") or "").startswith("maintainer") or
-                     isinstance(entry.get("directive"), dict))):
+        entry_id = entry.get("id")
+        entry_ts = str(entry.get("ts") or "")
+        if kind == "directive":
+            if isinstance(entry_id, str) and (entry_id in retracted or entry_id in superseded):
+                continue
+            is_new_directive = (
+                (isinstance(entry_id, str) and entry_id not in delivered_ids and (not since or entry_ts >= since))
+                if delivered_ids is not None
+                else (bool(since) and entry_ts > since)
+            )
+            if is_new_directive and devctx.verified_directive(entry, texts, data_root=data_root, control=control)[1] is not None:
                 return True
-            if kind == "decision":
-                text = str(entry.get("text") or "")
-                if (str(entry.get("author") or "").startswith("maintainer (") and
-                        text.startswith("Maintainer answer to question ")):
-                    return True
-                if _human_answer_author(entry.get("author")) and any(ref in answerable_ids for ref in re.findall(
-                        r"(?<![A-Za-z0-9])L\d{14}-[0-9a-f]{4}(?![A-Za-z0-9])", text)):
-                    return True
+        elif kind == "decision" and bool(since) and entry_ts > since:
+            if any(verified_answer(entry, qid, texts, control) for qid in answerable_ids):
+                return True
         if kind in ("blocker", "question"):
-            answerable_ids.add(str(entry.get("id") or ""))
+            answerable_ids.add(str(entry_id or ""))
     return False
-
-
-def _human_answer_author(author: object) -> bool:
-    name = str(author or "")
-    if name.startswith("relay-"):
-        return False
-    session = re.fullmatch(r"(\S+) pid \d+", name)
-    return session is None or session.group(1) not in devctx.AGENT_NAMES
 
 
 def _extract_usage_tokens(event: dict[str, Any]) -> int | None:

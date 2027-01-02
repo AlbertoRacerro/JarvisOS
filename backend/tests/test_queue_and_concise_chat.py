@@ -195,15 +195,17 @@ def test_queue_add_and_close_require_confirmation_and_warn_duplicates(control_en
         }],
     })
     close_prop = wa_service.submit("ws1", close_req, origin)
-    assert close_prop.state == "applied" and close_prop.undo_available is True
+    # A chat reason is not completion evidence. The queue stays open until a
+    # proof-backed completion is recorded through the commitments path.
+    assert close_prop.state == "refused"
     after_close, _ = cm.load_state(control)
-    assert after_close["requirements"][t1]["status"] == "superseded"
+    assert after_close["requirements"][t1]["status"] == "open"
+    assert len(after_close["requirements"]) == 4
 
-    # Undo: what was left is archived, and the item is there again as it was written.
-    assert wa_service.undo("ws1", close_prop.action_id).state == "undone"
-    texts = [r["text"] for r in cm.load_state(control)[0]["requirements"].values()
-             if r["kind"] == "task" and r["status"] not in {"superseded", "done"}]
-    assert after_close["requirements"][t1]["text"] in texts and "Boundary mesh export" not in texts
+    # The confirmed add remains independently undoable after the refused close.
+    assert wa_service.undo("ws1", proposed.action_id).state == "undone"
+    active, _ = cm.list_queue(control)
+    assert len(active) == 3 and any(item["id"] == t1 for item in active)
 
 
 def test_queue_guards_local_only_mixed_tier_and_secrets(control_env: tuple[Any, Path]) -> None:
