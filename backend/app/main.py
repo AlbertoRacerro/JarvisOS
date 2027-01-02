@@ -18,6 +18,7 @@ from app.core.spa_static import SpaStaticFiles, derive_reserved_roots
 from app.core.vault import load_vault
 from app.modules.agents.hermes.routes import router as hermes_router
 from app.modules.agents.hermes.session_pool import HermesSessionPool, configured_supervisor
+from app.modules.ai.composer_session import mint_composer_secret, read_composer_bootstrap_token
 from app.modules.ai.local_file_open_routes import router as local_file_open_router
 from app.modules.ai.memory_routes import router as memory_search_router
 from app.modules.ai.routes import router as ai_router
@@ -65,6 +66,7 @@ from app.modules.studio.routes import router as studio_router
 from app.modules.studio_runtime.routes import router as studio_runtime_router
 from app.modules.voice.routes import router as voice_router
 from app.modules.voice.service import get_dictation_owner
+from app.modules.workspace_actions.queue_actions import reconcile_pending_directives
 from app.modules.workspace_actions.routes import router as workspace_actions_router
 from app.modules.workspaces.design_components import router as design_components_router
 from app.modules.workspaces.design_datasheet import router as design_datasheet_router
@@ -171,6 +173,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await asyncio.to_thread(recover_cfd_runs)
         await asyncio.to_thread(recover_research_jobs)
         await asyncio.to_thread(recover_consults)
+        if (
+            os.environ.get("JARVIS_CONTROL_DIR", "").strip()
+            and os.environ.get("JARVISOS_DATA_ROOT", "").strip()
+            and os.environ.get("JARVISOS_LIVE_DIRECTIVES_ENABLED") == "1"
+        ):
+            await asyncio.to_thread(reconcile_pending_directives)
         await asyncio.to_thread(_warm_pbr_imports)
         from app.modules.local_ai.runtime import away_worker
         from app.modules.local_ai.runtime.model_registry import start_configured_model
@@ -227,6 +235,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     app.state.hermes_supervisor = HermesSessionPool(configured_supervisor)
+    app.state.composer_token_secret = mint_composer_secret()
+    app.state.composer_bootstrap_token = read_composer_bootstrap_token()
 
     app.add_middleware(
         CORSMiddleware,

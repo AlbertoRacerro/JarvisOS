@@ -78,7 +78,8 @@ assert.match(cards, /result_revision \}\) => \(\{ request, request_digest, origi
 const processEditor = fs.readFileSync(new URL("../src/stages/ProcessDraftEditor.tsx", import.meta.url), "utf8");
 assert.match(processEditor, /aggiornata alla revisione \$\{next\.revision\.split\(":", 1\)\[0\]\}/);
 assert.match(actionApi, /`\$\{basePath\(workspaceId\)\}\/brief`/);
-assert.match(actionApi, /\/\$\{encodeURIComponent\(actionId\)\}\/apply/);
+assert.match(actionApi, /\/\$\{encodeURIComponent\(actionId\)\}\/\$\{operation\}/);
+assert.match(actionApi, /return operate\(workspaceId, actionId, surface, "apply"\)/);
 assert.match(bluecadViewer, /camera\.updateMatrixWorld\(true\);\s*raycaster\.setFromCamera\(pointer, camera\)/);
 
 console.log("166 surface context and action presentation checks passed");

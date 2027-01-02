@@ -147,7 +147,7 @@ MODELS: tuple[Model, ...] = (
     Model("argon-high", "agy", "gemini-4-argon-high", "argon", 3),
     Model("agy-sonnet", "agy", "claude-sonnet-5-5-high", "agy3p", 3),
     Model("agy-opus", "agy", "claude-opus-5-5-high", "agy3p", 3),
-    Model("sol", "codex", "gpt-6-sol", "codex", 3),
+    Model("sol", "codex", "gpt-6.2-sol", "codex", 3),
 )
 
 

@@ -34,7 +34,7 @@ from app.modules.agents.hermes.supervisor import (
     infer_envelope,
 )
 from app.modules.agents.hermes.worker_shim import inject_saved_plan
-from app.modules.ai.agent_contracts import MAX_PROMPT_CHARS, AgentSessionRef
+from app.modules.ai.agent_contracts import AgentSessionRef
 from app.modules.ai.contracts import AIUsage, AIUsageSource
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -365,10 +365,10 @@ def test_results_full_of_numbers_stay_inside_the_window(capacity: int) -> None:
     assert digits + DEFAULT_STEP_OVERHEAD <= capacity
 
 
-def test_a_long_turn_stays_under_the_request_limit() -> None:
+def test_a_long_turn_stays_inside_the_token_window() -> None:
     sent, payload = fit_local_messages(_steps_with(["word " * 4600] * 9), [], "", DEFAULT_STEP_OVERHEAD, 57_344)
     assert payload is not None and payload["over_budget"] is False
-    assert len(json.dumps(sent, ensure_ascii=False, separators=(",", ":"))) <= MAX_PROMPT_CHARS
+    assert payload["estimated_tokens"] + DEFAULT_STEP_OVERHEAD <= 57_344
 
 
 @pytest.mark.parametrize("capacity", [None, 8192])

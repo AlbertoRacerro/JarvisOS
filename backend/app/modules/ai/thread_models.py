@@ -3,7 +3,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.modules.agents.hermes.number_check import NumberCheckRead
-from app.modules.ai.agent_contracts import MAX_USER_PROMPT_CHARS
+from app.modules.ai.agent_contracts import MAX_USER_PROMPT_CHARS  # noqa: F401 - kept for contract compatibility
 from app.modules.ai.jarvis_context_models import JarvisContextRequest
 from app.modules.ai.kept_answers import MAX_KEPT_PER_TURN, TurnInputsRead
 from app.modules.ai.live_usage import TurnUsageRead
@@ -70,12 +70,12 @@ class AIConversationOptions(BaseModel):
 
 
 class AIThreadNote(BaseModel):
-    text: str = Field(min_length=1, max_length=MAX_USER_PROMPT_CHARS)
+    text: str = Field(min_length=1)
 
 
 class AIThreadSubmit(BaseModel):
     request_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
-    prompt: str = Field(min_length=1, max_length=MAX_USER_PROMPT_CHARS)
+    prompt: str = Field(min_length=1)
     task_kind: str = Field(default="general", pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
     route_class: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$")
     role_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,63}$")

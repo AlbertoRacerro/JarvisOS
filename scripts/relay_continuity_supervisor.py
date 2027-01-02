@@ -240,7 +240,13 @@ def new_directives_block(
     ids: list[str] = []
     for e in ledger:
         d_id = e.get("id")
-        if e.get("kind") != "directive" or not d_id or (d_id != authority and d_id in superseded) or d_id in retracted:
+        if (
+            e.get("kind") != "directive"
+            or not d_id
+            or e.get("status") in ("retracted", "refused", "undone")
+            or (d_id != authority and d_id in superseded)
+            or d_id in retracted
+        ):
             continue
         entry_ts = str(e.get("ts") or "")
         if delivered is not None:
@@ -333,7 +339,7 @@ def session_context_block(
                 d_id = e.get("id")
                 if not d_id:
                     continue
-                if d_id in retracted or (i != auth_index and d_id in superseded):
+                if e.get("status") in ("retracted", "refused", "undone") or d_id in retracted or (i != auth_index and d_id in superseded):
                     continue
                 verdict, body = devctx.verified_directive(e, relay_texts, data_root=data_root, control=env.control)
                 if body is None:
@@ -986,7 +992,7 @@ class Supervisor:
     def _raw_reading(self, agent: str) -> dict[str, Any] | None:
         now = self.host.now()
         if self._reading is None or self._reading_at is None or now - self._reading_at > timedelta(minutes=2):
-            profile = self.mission.get("coordinator_profile", "standard") if self.mission else "standard"
+            profile = self._coordinator_profile()
             self._reading = (self.host.relay.limits(coordinator_profile=profile) if profile != "standard"
                              else self.host.relay.limits()) or {}
             self._reading_at = now
@@ -1026,7 +1032,15 @@ class Supervisor:
                     return None  # exhausted but the reset time is stale or implausible: not evidence
         return max(resets) if resets else False
 
+    def _coordinator_profile(self) -> str:
+        if "JARVISOS_COORDINATORS" in os.environ:
+            return "specialist"
+        return self.mission.get("coordinator_profile", "standard") if self.mission else "standard"
+
     def _coordinator_allowed(self, agent: str) -> bool:
+        allowed = os.environ.get("JARVISOS_COORDINATORS")
+        if allowed is not None:
+            return agent in allowed.split(",")
         allowed = os.environ.get("JARVISOS_ROADMAP_COORDINATORS")
         return allowed is None or not self._is_cycle() or agent in allowed.split(",")
 
@@ -1700,7 +1714,7 @@ class Supervisor:
 
             if agent is None:
                 spend_down = self.is_hydrogen_spend_down()
-                remaining = [a for a in order if a != current]
+                remaining = [a for a in order if a != current and self._coordinator_allowed(a)]
                 avail = {a: self.available(a) for a in remaining}
                 rooms = {a: self.free_room(a) for a in remaining}
                 sorted_remaining = sorted(
@@ -1743,7 +1757,7 @@ class Supervisor:
 
     def _preferred_agents(self) -> tuple[str, ...]:
         """Spec 486: a specialist (roadmap) mission puts Codex on Astra first; other missions keep the old order."""
-        profile = self.mission.get("coordinator_profile", "standard") if self.mission else "standard"
+        profile = self._coordinator_profile()
         return SPECIALIST_PREFERRED_AGENTS if profile == "specialist" else PREFERRED_AGENTS
 
     def _unavailable_reason(self, agent: str) -> str:
@@ -1770,8 +1784,9 @@ class Supervisor:
         current = self.state.get("agent") or PREFERRED
         while True:
             now = self.host.now()
-            known = [u for a, c in self.state["cooldowns"].items() if a in AGENTS and (u := parse_ts(c.get("until")))]
-            excluded = {a: u for a in AGENTS if (u := self.excluded_until(a)) is not None}
+            allowed = [agent for agent in AGENTS if self._coordinator_allowed(agent)]
+            known = [u for a, c in self.state["cooldowns"].items() if a in allowed and (u := parse_ts(c.get("until")))]
+            excluded = {a: u for a in allowed if (u := self.excluded_until(a)) is not None}
             known += list(excluded.values())  # an excluded provider is one more reset to wait for, never a reason to hold
             if not known:
                 return self.hold("no_provider_available")
@@ -1919,7 +1934,7 @@ class Supervisor:
             (e for e in entries if e.get("id") == directive_id and e.get("kind") == "directive"),
             None,
         )
-        if target is None or not isinstance(target.get("directive"), dict):
+        if target is None or target.get("status") in ("retracted", "refused", "undone") or not isinstance(target.get("directive"), dict):
             return False
         since = self._directives_since()
         if since and str(target.get("ts") or "") < since:
@@ -2447,7 +2462,7 @@ class Supervisor:
         fresh = resume is None and (parent is None or self.state.get("agent") != agent)
         pending = {"nonce": nonce, "agent": agent, "parent": parent, "started_at": iso(now),
                    "pid": None, "pid_start": None, "fingerprint": self.host.fingerprint(), "attempt": self.attempts,
-                   "coordinator_profile": self.mission.get("coordinator_profile", "standard") if self.mission else "standard"}
+                   "coordinator_profile": self._coordinator_profile()}
         # Spec 487: the connectors this launch is given, read from the same variables the CLI shims apply.
         # Native agents do not launch through those shims: a selection is recorded as not applied, never as active.
         connectors = relay_connectors.from_env(getattr(self.host.relay, "env", None))
@@ -2520,6 +2535,10 @@ class Supervisor:
                 x for x in (session_journal.get("directives") or []) if isinstance(x, str) and x
             ]
             self.state["wait"] = None
+            # A restart before finish validates the model must never adopt an unverified session by nonce.
+            requires_record = getattr(self.host.relay, "requires_model_record", None)
+            if requires_record and requires_record(agent, pending["coordinator_profile"]):
+                pending["model_record_pending"] = True
             self.state["pending"] = pending  # intent is durable before anything is launched
             self.state["acknowledged"] = None  # the reviewed turn is now behind the chain
             self.state["agent"] = agent
@@ -2580,8 +2599,14 @@ class Supervisor:
             except TypeError:
                 result = self.host.relay.finish(proc)
             timed_out = bool(getattr(result, "timed_out", False))
-            if timed_out:
-                pending["timed_out"] = True
+            rejected = getattr(result, "model_record_failed", False)
+            if rejected:
+                pending["model_record_pending"] = True
+            elif pending.pop("model_record_pending", False):
+                self.save()
+            if timed_out or rejected:
+                if timed_out:
+                    pending["timed_out"] = True
                 if result.diagnostics:
                     pending["diagnostics"] = result.diagnostics
                 self.save()
@@ -2615,7 +2640,12 @@ class Supervisor:
 
     def _settle(self, pending: dict[str, Any], session_id: str | None, diagnostics: str = "",
                 reaped: list[str] | None = None, timed_out: bool = False) -> TurnReport | str:
-        session_id = session_id or self.host.relay.find_by_nonce(pending["nonce"], parse_ts(pending["started_at"]) or self.host.now())
+        if pending.get("model_record_pending"):
+            session_id = None
+            diagnostics = diagnostics or "model_record_failed"
+        elif not session_id:
+            started = parse_ts(pending["started_at"]) or self.host.now()
+            session_id = self.host.relay.find_by_nonce(pending["nonce"], started)
         self.state["last_attempt"] = {k: pending.get(k, "") for k in ("nonce", "agent", "attempt", "fingerprint")}
         if "task" in pending:
             self.state["last_attempt"]["task"] = pending["task"]
@@ -2957,10 +2987,9 @@ class Supervisor:
                 return "signal" if self.signalled else "stopped"
         else:
             reaped = None
-        session_id = self.host.relay.find_by_nonce(pending["nonce"], started)
         # An adopted run was started by an earlier owner: unless it was terminated under the wall limit,
         # what it left behind is not this process's to stop.
-        return self._settle(pending, session_id, diagnostics, reaped, timed_out=timed_out)
+        return self._settle(pending, None, diagnostics, reaped, timed_out=timed_out)
 
 
 

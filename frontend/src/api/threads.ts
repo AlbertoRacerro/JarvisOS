@@ -1,3 +1,4 @@
+import { composerHeaders, observeComposerResponse } from "./composerSession";
 import { API_BASE_URL } from "./client";
 import type { NumberProvenance } from "./generated/numberProvenance";
 export type { NumberProvenance, NumberProvenanceEntry } from "./generated/numberProvenance";
@@ -234,11 +235,12 @@ export class ThreadsRequestError extends Error {
   }
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestJson<T>(path: string, init?: RequestInit, observe?: (response: Response) => void): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) }
   });
+  observe?.(response);
   if (!response.ok) {
     let detail: string | null = null;
     try {
@@ -302,6 +304,7 @@ export async function submitThreadInteraction(
   context?: { selection: ContextSelection; expectedDigest: string },
   options?: {
     routeClass: string;
+    directComposer?: boolean;
     roleId?: string | null;
     sheldonMode?: boolean;
     knowledgeContext?: KnowledgeContextPreview | null;
@@ -315,6 +318,9 @@ export async function submitThreadInteraction(
   const result = await requestJson<{ interaction: ThreadInteraction }>(
     `/ai/threads/${encodeURIComponent(threadId)}/interactions?workspace_id=${encodeURIComponent(workspaceId)}`,
     {
+      ...(options?.directComposer ? {
+        headers: await composerHeaders(API_BASE_URL), redirect: "error" as const
+      } : {}),
       method: "POST",
       body: JSON.stringify({
         request_id: requestId,
@@ -347,7 +353,8 @@ export async function submitThreadInteraction(
           ? { context_selection: context.selection, expected_context_digest: context.expectedDigest }
           : {})
       })
-    }
+    },
+    options?.directComposer ? observeComposerResponse() : undefined
   );
   return result.interaction;
 }
