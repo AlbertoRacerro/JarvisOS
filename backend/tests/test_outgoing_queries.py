@@ -207,7 +207,7 @@ def test_a_number_of_the_project_never_leaves_as_it_is_even_if_the_model_calls_t
         return SimpleNamespace(response=SimpleNamespace(text='{"tells_the_design": false, "changes": []}'))
 
     sent = prepare_outgoing_query("peristaltic pump 4.2 L/min 1.3 bar", "w", runner=ordinary)
-    assert sent.text == "peristaltic pump 2-8 L/min 0.7-3 bar" and sent.removed
+    assert sent.text == "peristaltic pump 2.5-7.5 L/min 1-2.5 bar" and sent.removed
     assert prepare_outgoing_query("peristaltic pump 9 L/min", "w", runner=ordinary).text == "peristaltic pump 9 L/min"
 
 

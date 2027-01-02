@@ -118,11 +118,11 @@ def test_nothing_leaves_without_the_local_check(store, monkeypatch):
 
 
 @pytest.mark.parametrize(("written", "sent"), [
-    ("flow of 4.2 L/min at 0.53 bar", "flow of 2-8 L/min at 0.3-1 bar"),
+    ("flow of 4.2 L/min at 0.53 bar", "flow of 2.5-7.5 L/min at 0.45-1 bar"),
     ("pipes of 10-20 cm and waves of 1-2 m", "pipes of 10-20 cm and waves of 1-2 m"),
-    ("from 4.1 to 4.3 m/s", "from 2-9 m/s"),
-    ("AISI 316L at 23 °C for 24 h", "AISI 316L at 20-30 °C for 24 h"),
-    ("tube 127 x 5 x 2000 mm", "tube 1000-4000 mm"),
+    ("from 4.1 to 4.3 m/s", "from 2.5-7.5 m/s"),
+    ("AISI 316L at 23 °C for 24 h", "AISI 316L at 5-25 °C for 24 h"),
+    ("tube 127 x 5 x 2000 mm", "tube 1500-4500 mm"),
     ("a robot , here : how?", "a robot, here: how?"),
 ])
 def test_the_measures_of_a_question_become_a_class(written, sent):
