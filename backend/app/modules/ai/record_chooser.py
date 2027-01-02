@@ -46,7 +46,7 @@ def local_reader(workspace_id: str | None, runner: Callable[..., Any] | None = N
             user_prompt=prompt, task_kind="general", route_class="local:llamacpp", workspace_id=workspace_id,
             max_output_tokens=60, temperature=0.0,
             metadata={"reasoning_effort": "none", "session": "jarvis-memory-search", "read_once_until": READ_ONCE,
-                      "give_up_after_s": WAIT_S})
+                      "give_up_after_s": WAIT_S, "cache_prompt": False})
 
     return ask
 

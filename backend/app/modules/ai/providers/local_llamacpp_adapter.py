@@ -188,6 +188,9 @@ class LocalLlamaCppAdapter:
             "max_tokens": request.max_output_tokens or 2048,
             "stream": False,
         }
+        cache_prompt = request.metadata.get("cache_prompt") if request.metadata else None
+        if cache_prompt is False or (isinstance(cache_prompt, str) and cache_prompt.strip().lower() == "false"):
+            payload["cache_prompt"] = False
         if active_entry:
             if active_entry.top_p is not None:
                 payload["top_p"] = active_entry.top_p

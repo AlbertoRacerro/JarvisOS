@@ -3487,7 +3487,8 @@ class HermesSupervisor:
         def ask(prompt: str) -> str | None:
             begin_turn(session, uuid4().hex)
             outcome = self.runner(user_prompt=prompt, task_kind="general", route_class=route, workspace_id=workspace_id,
-                                  metadata={"reasoning_effort": self.active_turn_effort or "low", "session": session})
+                                  metadata={"reasoning_effort": self.active_turn_effort or "low", "session": session,
+                                            "cache_prompt": False})
             if outcome.flow_id:
                 self.turn_flow_ids.setdefault(hermes_session, []).append(outcome.flow_id)
             return getattr(outcome.response, "text", None) if outcome.status == "success" else None
