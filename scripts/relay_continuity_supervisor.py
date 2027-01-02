@@ -1894,7 +1894,8 @@ class Supervisor:
         """True only when waiting (never running, held, or maintainer_stop) and doorbell names a verified directive."""
         if self.state.get("phase") != "waiting":
             return False
-        bell = read_wake_doorbell(self.store.root.parent)
+        control_dir = self.host.ledger_control if self.host.ledger_control is not None else self._renewal_root().parent
+        bell = read_wake_doorbell(control_dir)
         if bell is None or self._maintainer_paused():
             return False
         directive_id = bell["directive_id"]
@@ -2458,10 +2459,11 @@ class Supervisor:
         with devctx.delivery_lock(self.host.ledger_control):
             ledger_mark = iso(self.host.now())
             session_journal: dict[str, Any] = {}
+            session_context_failed = False
+            authority = self.mission["authority"] if self.mission is not None else None
             if self.host.session_context is not None:
                 session_journal = {"brief": None, "directives": []}
                 if fresh:
-                    authority = self.mission["authority"] if self.mission is not None else None
                     try:
                         ctx_text, fields = self.host.session_context(authority)
                         if ctx_text:
@@ -2470,11 +2472,14 @@ class Supervisor:
                             session_journal["brief"] = fields.get("brief")
                             session_journal["directives"] = fields.get("directives", [])
                     except Exception as exc:  # noqa: BLE001 - session context is optional; the turn still launches
+                        session_context_failed = True
                         self.host.log(f"session context skipped: {type(exc).__name__}")
             attached = session_journal.get("directives") or []
+            prior_since = self.state.get("directives_seen_at")
             since = self._directives_since()
-            if since is None and attached:
-                # A first mission has no prior turn. Keep its standing context bounded by authority.
+            if since is None and (attached or authority is not None or (fresh and self.mission is not None) or session_context_failed):
+                # A first mission or failed session-context load has no prior turn. Keep it bounded
+                # instead of replaying the entire historical ledger.
                 since = ledger_mark
             self.state["directives_seen_at"] = since  # Keep the scan boundary if launch fails.
             delivered = self._delivered_directive_ids()
@@ -2522,6 +2527,10 @@ class Supervisor:
                 # let the normal provider cooldown/selection path try another eligible agent.
                 self.state["pending"] = None
                 self.state["delivered_directive_ids"] = prior_delivered
+                if prior_since is None:
+                    self.state.pop("directives_seen_at", None)
+                else:
+                    self.state["directives_seen_at"] = prior_since
                 if prior_wait is not None:
                     self.state["wait"] = prior_wait
                 self._record_launch_error(str(exc), attempt_id=nonce, fallback=f"{CATALOG_DETAIL}{exc}")
@@ -2532,6 +2541,10 @@ class Supervisor:
                 # Relay could not be executed at all: nothing started, so the attempt settles as not started.
                 self.state["pending"] = None
                 self.state["delivered_directive_ids"] = prior_delivered
+                if prior_since is None:
+                    self.state.pop("directives_seen_at", None)
+                else:
+                    self.state["directives_seen_at"] = prior_since
                 if prior_wait is not None:
                     self.state["wait"] = prior_wait
                 self._record_launch_error(f"{type(exc).__name__}: {exc}", attempt_id=nonce, fallback="Relay invocation failed")

@@ -130,7 +130,7 @@ def verified_answer(entry: dict[str, Any], question_id: str, relay_texts: list[t
     if entry.get("supersedes") == [question_id]:
         for source, category in (("Slack", "slack-inbox"), ("Jarvis UI", "jarvis-ui")):
             words = devctx.read_evidence(control, category, entry)
-            if words and text == f"Maintainer answer to question {question_id} (via {source}): {words}":
+            if words and words.strip() and text == f"Maintainer answer to question {question_id} (via {source}): {words.strip()}":
                 return True
     return question_id in text and any(devctx.maintainer_prompt_text(raw) == text for _, raw in relay_texts)
 

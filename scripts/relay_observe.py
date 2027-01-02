@@ -258,7 +258,7 @@ def record_answer(root: Path, repo: Path, question_id: str, answer: str, *, sour
         env = devctx.default_env(repo)
         if not any(q["id"] == question_id for q in parse_open_questions(devctx.read_ledger(env))):
             return {"state": "refused", "reason": "question_not_open"}
-        entry = devctx.make_entry(env, "decision", f"Maintainer answer to question {question_id} (via {source}): {answer}",
+        entry = devctx.make_entry(env, "decision", f"Maintainer answer to question {question_id} (via {source}): {answer.strip()}",
                                   status="accepted", supersedes=[question_id], author=author)
         if slack_verified and source == "Slack" and not jarvis_ui_verified:
             devctx.record_evidence(env.control, "slack-inbox", entry, answer)

@@ -633,7 +633,7 @@ def load_state(control: Path) -> tuple[dict[str, Any], list[str]]:
     return replay(events, control=control), warnings
 
 
-def write_rules_copies(control: Path) -> None:
+def write_rules_copies(control: Path, repo: Path | None = None) -> None:
     """Keep the rules in force readable by every assistant the maintainer talks to, outside this repository too.
 
     `<control>/commitments/rules-copies.txt` names one file per line. Each is rewritten whole whenever the register or the
@@ -643,7 +643,7 @@ def write_rules_copies(control: Path) -> None:
         return
     state, _ = load_state(control)
     rules = [r for r in state["requirements"].values() if r["kind"] == "rule" and r["status"] != "superseded"]
-    directives, _, replaced = _read_ledger_directives(control) if (control / "ledger.jsonl").is_file() else ([], {}, set())
+    directives, _, replaced = _read_ledger_directives(control, repo=repo) if (control / "ledger.jsonl").is_file() else ([], {}, set())
     waiting = [d for d in directives if d["id"] not in state["intakes"] and d["id"] not in replaced]
     lines = [f"# Rules in force: {len(rules)} (written by scripts/commitments.py at {iso(now_utc())}; do not edit)", ""]
     lines += [f"- {' / '.join(r['text'].splitlines())} [{r['id']}, {', '.join(r.get('origins') or [])}]" for r in reversed(rules)]

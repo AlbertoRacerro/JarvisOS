@@ -1219,3 +1219,156 @@ def test_launch_serializes_retraction_through_process_start(tmp_path: Path, monk
     devctx.retract_directive(env, entry["id"], reason="Withdrawn")
     sup._launch("claude", "Start again {nonce}", previous=None)
     assert "Pending work" not in sup.host.relay.launches[1]["task"]
+
+
+def test_wake_doorbell_reads_control_dir_for_mission_store(tmp_path: Path) -> None:
+    rc_missions = _load_script("relay_continuity_missions", "relay_continuity_missions.py")
+    control = tmp_path / "control"
+    continuity = control / "continuity"
+    continuity.mkdir(parents=True, exist_ok=True)
+    mission_id = "m-20261231T120000Z-bell01"
+    store = rc_missions.mission_store(continuity, mission_id)
+    store.root.mkdir(parents=True, exist_ok=True)
+    clk = _FakeClock()
+    env = _make_env(tmp_path, clk.now())
+    repo = env.repo
+    directive = devctx.record_directive(env, "Wake the real mission.", source="relay", supersedes=None)
+    relay_texts = [_write_relay_prompt(env, "s-mission-bell", "Wake the real mission.")]
+    host = rc.Host(
+        relay=_FakeRelay(repo),
+        now=clk.now,
+        sleep=clk.sleep,
+        fingerprint=lambda: "fp",
+        conflicts=lambda own: [],
+        pid_alive=lambda pid, start: False,
+        ledger=lambda kind, text: None,
+        permissions_digest=lambda: "perm",
+        log=lambda msg: None,
+        reachable=lambda: True,
+        read_ledger=lambda: [directive],
+        ledger_control=control,
+        read_relay_texts=lambda: relay_texts,
+        data_root=tmp_path / "data",
+    )
+    sup = rc.Supervisor(store, host, rc_common.Limits())
+    sup.state = rc_state.default_state()
+    sup.state["phase"] = "waiting"
+    sup.state["directives_seen_at"] = directive["ts"]
+    store.save(sup.state, clk.now())
+    rc_common.touch_wake_doorbell(control, directive["id"], directive["ts"])
+    assert sup._wake_doorbell_triggered() is True
+
+    # Also verify the fallback to _renewal_root().parent when ledger_control is None.
+    sup.host.ledger_control = None
+    assert sup._wake_doorbell_triggered() is True
+
+
+def test_fresh_launch_retracted_authority_and_skipped_context_do_not_replay_history(tmp_path: Path) -> None:
+    # 1. Retracted authority with no prior watermark must not flood historical directives.
+    sup, clock, control = _make_supervisor(tmp_path)
+    env = _make_env(tmp_path, clock.now())
+    devctx.record_directive(env, "Historical directive one.", source="relay", supersedes=None)
+    authority = devctx.record_directive(env, "Authority directive.", source="relay", supersedes=None)
+    devctx.retract_directive(env, authority["id"], reason="Withdrawn")
+    relay_texts = [
+        _write_relay_prompt(env, "hist-1", "Historical directive one."),
+        _write_relay_prompt(env, "auth-1", "Authority directive."),
+    ]
+    sup.host.read_relay_texts = lambda: relay_texts
+    sup.host.session_context = lambda key: rc.session_context_block(control, env, key)
+    sup.mission = {"id": "m-20261231T120000Z-hist01", "authority": authority["id"],
+                   "tasks": [{"text": "Continue work"}]}
+    sup.state["mission"] = {"id": sup.mission["id"], "next": 0, "total": 1, "done": [], "asked": False, "told": []}
+    clock.current += timedelta(seconds=10)
+    sup._launch("claude", "Start {nonce}", previous=None)
+    task = sup.host.relay.launches[0]["task"]
+    assert "Historical directive one." not in task
+    assert "Authority directive." not in task
+
+    # 2. session_context exception (skipped) with no prior watermark must not flood history.
+    sup2, clock2, _control2 = _make_supervisor(tmp_path / "case2")
+    env2 = _make_env(tmp_path / "case2", clock2.now())
+    devctx.record_directive(env2, "Old history directive two.", source="relay", supersedes=None)
+    relay_texts2 = [_write_relay_prompt(env2, "hist-2", "Old history directive two.")]
+    sup2.host.read_relay_texts = lambda: relay_texts2
+
+    def boom(_authority: str | None) -> tuple[str, dict[str, Any]]:
+        raise RuntimeError("context unavailable")
+
+    sup2.host.session_context = boom
+    clock2.current += timedelta(seconds=10)
+    sup2._launch("claude", "Start {nonce}", previous=None)
+    assert "Old history directive two." not in sup2.host.relay.launches[0]["task"]
+
+
+@pytest.mark.parametrize("exc_factory", [
+    lambda: rc.CatalogRefused("model rejected"),
+    lambda: OSError("exec failed"),
+])
+def test_failed_launch_restores_directives_seen_at(tmp_path: Path, exc_factory: Any) -> None:
+    sup, clock, control = _make_supervisor(tmp_path)
+    env = _make_env(tmp_path, clock.now())
+    authority = devctx.record_directive(env, "Authority directive.", source="relay", supersedes=None)
+    sup.host.read_relay_texts = lambda: [_write_relay_prompt(env, "auth", "Authority directive.")]
+    sup.host.session_context = lambda key: rc.session_context_block(control, env, key)
+    sup.mission = {"id": "m-20261231T120000Z-fail01", "authority": authority["id"],
+                   "tasks": [{"text": "Continue work"}]}
+    sup.state["mission"] = {"id": sup.mission["id"], "next": 0, "total": 1, "done": [], "asked": False, "told": []}
+    assert sup.state.get("directives_seen_at") is None
+
+    def fail_start(*args: Any, **kwargs: Any) -> Any:
+        raise exc_factory()
+
+    sup.host.relay.start = fail_start
+    clock.current += timedelta(seconds=5)
+    sup._launch("claude", "Start {nonce}", previous=None)
+    assert sup.state.get("directives_seen_at") is None
+    assert sup.store.load().get("directives_seen_at") is None
+
+
+def test_delivery_lock_creates_missing_control_dir(tmp_path: Path) -> None:
+    missing = tmp_path / "fresh" / "control"
+    assert not missing.exists()
+    with devctx.delivery_lock(missing):
+        assert missing.is_dir()
+        assert (missing / "ledger.jsonl").is_file()
+
+
+def test_record_directive_writes_rules_copies_after_unlock_with_env_repo(tmp_path: Path, monkeypatch: Any) -> None:
+    env = _make_env(tmp_path)
+    observed: list[tuple[Path, Path | None, bool]] = []
+    real_write = commitments.write_rules_copies
+
+    def spy_write(control: Path, repo: Path | None = None) -> None:
+        unlocked = False
+        with env.ledger.open("ab") as probe:
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                unlocked = True
+            finally:
+                fcntl.flock(probe, fcntl.LOCK_UN)
+        observed.append((control, repo, unlocked))
+        real_write(control, repo=repo)
+
+    monkeypatch.setattr(commitments, "write_rules_copies", spy_write)
+    devctx.record_directive(env, "Keep rules copies unlocked.", source="relay", supersedes=None,
+                            idempotency_key="rules-copy-1")
+    assert observed == [(env.control, env.repo, True)]
+    # Idempotent retry does not rewrite rules copies.
+    devctx.record_directive(env, "Keep rules copies unlocked.", source="relay", supersedes=None,
+                            idempotency_key="rules-copy-1")
+    assert len(observed) == 1
+
+
+def test_verified_answer_strips_whitespace(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    question = devctx.append_entry(env, devctx.make_entry(env, "question", "Proceed?"))
+    answer_text = "  yes, proceed  \n"
+    entry = devctx.make_entry(
+        env, "decision",
+        f"Maintainer answer to question {question['id']} (via Slack): {answer_text.strip()}",
+        status="accepted", supersedes=[question["id"]], author="maintainer",
+    )
+    devctx.record_evidence(env.control, "slack-inbox", entry, answer_text)
+    assert rc_probes.verified_answer(entry, question["id"], [], env.control) is True
+

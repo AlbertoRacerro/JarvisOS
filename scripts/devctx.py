@@ -374,11 +374,16 @@ def record_directive(env: Env, content: str, *, source: str | None, supersedes: 
     with open(env.ledger, "a+b") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
-            return _record_directive_locked(env, handle, content, raw, digest, source, supersedes,
-                                            author, answers, idempotency_key,
-                                            interaction_id, verbatim_sha256, verbatim_bytes, slack_words)
+            recorded, appended = _record_directive_locked(
+                env, handle, content, raw, digest, source, supersedes,
+                author, answers, idempotency_key,
+                interaction_id, verbatim_sha256, verbatim_bytes, slack_words,
+            )
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
+    if appended:
+        _load_commitments().write_rules_copies(env.control, repo=env.repo)
+    return recorded
 
 
 def _record_directive_locked(env: Env, handle: Any, content: str, raw: bytes, digest: str,
@@ -387,7 +392,7 @@ def _record_directive_locked(env: Env, handle: Any, content: str, raw: bytes, di
                              interaction_id: str | None = None,
                              verbatim_sha256: str | None = None,
                              verbatim_bytes: int | None = None,
-                             slack_words: str | None = None) -> dict[str, Any]:
+                             slack_words: str | None = None) -> tuple[dict[str, Any], bool]:
     ledger = read_ledger(env)
     if idempotency_key is not None:
         if not isinstance(idempotency_key, str) or not idempotency_key.strip():
@@ -412,7 +417,7 @@ def _record_directive_locked(env: Env, handle: Any, content: str, raw: bytes, di
                             raise ValueError("idempotent directive file differs from original submission")
                     except (OSError, KeyError, TypeError) as exc:
                         raise ValueError("idempotent directive file unavailable") from exc
-                    return existing
+                    return existing, False
                 raise ValueError(
                     f"idempotency_key {idempotency_key!r} conflicts with existing directive {existing.get('id')}: "
                     "different sha256"
@@ -466,9 +471,7 @@ def _record_directive_locked(env: Env, handle: Any, content: str, raw: bytes, di
     if slack_words is not None:
         record_evidence(env.control, "slack-inbox", entry, slack_words)
     _append_ledger_line_locked(handle, entry)
-    recorded = entry
-    _load_commitments().write_rules_copies(env.control)
-    return recorded
+    return entry, True
 
 
 def retract_directive(env: Env, directive_id: str, *, reason: str, author: str | None = None,
@@ -894,9 +897,9 @@ def record_evidence(control: Path, category: str, entry: dict[str, Any], origina
             handle.write(original.encode())
             handle.flush()
             os.fsync(handle.fileno())
-    except FileExistsError:
+    except FileExistsError as exc:
         if path.read_bytes() != original.encode():
-            raise ValueError("conflicting evidence")
+            raise ValueError("conflicting evidence") from exc
 
 
 def read_evidence(control: Path | None, category: str, entry: dict[str, Any]) -> str | None:
@@ -971,6 +974,7 @@ def delivery_lock(control: Path | None):
     if control is None:
         yield
         return
+    control.mkdir(parents=True, exist_ok=True)
     with (control / "ledger.jsonl").open("ab") as handle:
         fcntl.flock(handle, fcntl.LOCK_SH)
         yield
