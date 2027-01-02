@@ -46,6 +46,46 @@ export type CadSketchOutcome = {
   draft_note: string;
   parts: CadSketchPartSummary[];
 };
+export type DirectiveReceiptConflict = {
+  id: string;
+  status: string;
+  lane?: string;
+  text: string;
+};
+export type DirectiveReceipt = {
+  schema: "directive-receipt.v1";
+  authorizes_operations: boolean;
+  grants_permissions: string[];
+  idempotency_key: string;
+  directive_id?: string | null;
+  directive_path?: string | null;
+  directive_sha256?: string | null;
+  directive_bytes?: number | null;
+  interaction_id: string;
+  provenance_class?: string | null;
+  provenance_status?: string | null;
+  maintainer_verbatim?: string | null;
+  verbatim_sha256?: string | null;
+  verbatim_bytes?: number | null;
+  assistant_advisory?: string | null;
+  advisory_is_authoritative?: boolean;
+  intake_committed?: boolean;
+  intake_links?: Array<Record<string, unknown>>;
+  supersedes?: string[];
+  replaces?: string[];
+  affected_targets?: string[];
+  conflicts?: DirectiveReceiptConflict[];
+  open_questions?: string[];
+  warnings?: string[];
+  sources_status?: Record<string, string>;
+  wake_outcome?: string | null;
+  supervisor_state?: string | null;
+  undo_status?: string | null;
+  exposed_to_running_turn?: boolean;
+  retraction_id?: string | null;
+  restored_ids?: string[];
+  missing_restore_ids?: string[];
+};
 export type ActionOutcome = {
   action_id: string;
   workspace_id: string;
@@ -65,6 +105,7 @@ export type ActionOutcome = {
   request_digest: string;
   request: Record<string, unknown>;
   undo_available: boolean;
+  receipt?: DirectiveReceipt | Record<string, unknown> | null;
   sketch?: CadSketchOutcome | null;
   created_at: string;
   updated_at: string;

@@ -1358,7 +1358,8 @@ def test_delivery_lock_creates_missing_control_dir(tmp_path: Path) -> None:
 def test_record_directive_writes_rules_copies_after_unlock_with_env_repo(tmp_path: Path, monkeypatch: Any) -> None:
     env = _make_env(tmp_path)
     observed: list[tuple[Path, Path | None, bool]] = []
-    real_write = commitments.write_rules_copies
+    commitments_mod = devctx._load_commitments()
+    real_write = commitments_mod.write_rules_copies
 
     def spy_write(control: Path, repo: Path | None = None) -> None:
         unlocked = False
@@ -1371,7 +1372,7 @@ def test_record_directive_writes_rules_copies_after_unlock_with_env_repo(tmp_pat
         observed.append((control, repo, unlocked))
         real_write(control, repo=repo)
 
-    monkeypatch.setattr(commitments, "write_rules_copies", spy_write)
+    monkeypatch.setattr(commitments_mod, "write_rules_copies", spy_write)
     devctx.record_directive(env, "Keep rules copies unlocked.", source="relay", supersedes=None,
                             idempotency_key="rules-copy-1")
     assert observed == [(env.control, env.repo, True)]
