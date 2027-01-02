@@ -2690,18 +2690,26 @@ class HermesSupervisor:
 
             if selected_route.startswith("local:") and answering:
                 frame["messages"] = compact_system_message(frame.get("messages", []), self.compact_system_prompt)
+            # Spec 524: on a local conversation the prefix the engine has read must not move.
+            # The plan goes on the end instead of into the system message, and the knowledge
+            # view enum is scoped by surface alone, never by this turn's prompt words.
+            kv_stable_local_conversation = bool(
+                self.turn_conversation and selected_route.startswith("local:"))
             if answering and self.active_turn_plan and (
                     self.active_turn_plan.get("steps") or self.active_turn_plan.get("findings")):
                 window = bench_input_capacity(selected_route, frame.get("max_output_tokens"))[0] or 0
                 frame["messages"] = inject_saved_plan(frame.get("messages", []), self.active_turn_plan,
                                                       max_len=max(2400, window // 4),  # characters: a small part of it
-                                                      preserve=self.bench_preserve_context)
+                                                      preserve=self.bench_preserve_context,
+                                                      append_as_trailing_note=kv_stable_local_conversation)
 
-            scope_frame_knowledge_views(frame, question=self.active_turn_prompt)
+            scope_frame_knowledge_views(
+                frame, question="" if kv_stable_local_conversation else self.active_turn_prompt)
             from app.modules.agents.hermes.knowledge_read_tool import scope_knowledge_views
 
             self.active_knowledge_views = scope_knowledge_views(
-                _surface_from_allowed_tools(frame.get("allowed_tools")), self.active_turn_prompt
+                _surface_from_allowed_tools(frame.get("allowed_tools")),
+                "" if kv_stable_local_conversation else self.active_turn_prompt,
             )
             tools = _admitted_tools(frame)
             if private:
