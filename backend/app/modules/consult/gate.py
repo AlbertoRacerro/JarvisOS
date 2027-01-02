@@ -16,6 +16,7 @@ from typing import Literal
 
 from app.core.packs import KNOWN_SEARCH_GUARD_UNITS
 from app.modules.ai.cloud_escalation import screen_outbound_text
+from app.modules.consult.outgoing_query import is_asymmetric_band
 
 TAINT_TOLERANCE_REL = 0.02
 VERBATIM_SPAN = 200
@@ -29,9 +30,12 @@ PHYSICAL_CONSTANTS = (9.80665, 9.81, 8.314462618, 1.380649e-23, 6.02214076e23, 2
                       5.670374419e-8, 96485.33212, 273.15, 101325.0, 1.602176634e-19, 8.8541878128e-12)
 
 _NUMBER = r"[-+]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:[eE][-+]?\d+)?"
-_NUMBER_RE = re.compile(rf"(?<![\w.,]){_NUMBER}(?![\w])|(?<![\w.,]){_NUMBER}(?=[a-zA-Z°µ%])")
+_NUMBER_RE = re.compile(rf"(?:(?<![\w.,])|(?<=[Øø])){_NUMBER}(?![\w])|(?:(?<![\w.,])|(?<=[Øø])){_NUMBER}(?=[a-zA-Z°µ%])")
 _POWER_OF_TEN_RE = re.compile(r"(?<![\w.])10\s*\^\s*[-+]?\d+|(?<![\w.])1[eE][-+]?\d+(?![\w.])|10[⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+")
-_RANGE_RE = re.compile(rf"({_NUMBER})\s*[a-zA-Z°µ%/0-9]*\s*(?:-|–|—|\bto\b|\ba\b|÷)\s*({_NUMBER})")
+_RANGE_RE = re.compile(
+    rf"(?:(?<![\w.,])|(?<=[Øø]))({_NUMBER})\s*(?:(?!(?:to|a)\b)[a-zA-Z°µ%/0-9]+\s*)?(?:-|–|—|\bto\b|\ba\b|÷)\s*({_NUMBER})"
+)
+_UNIT_TAIL_RE = re.compile(r"\s*(°\s?[CF](?!\w)|K(?!\w)|%)")
 _LITERATURE_RE = re.compile(rf"({_NUMBER}(?:\s*(?:-|–|—|\bto\b)\s*{_NUMBER})?)\s*[^\s{{}}]{{0,12}}\s*\{{lit:[^}}\n]{{3,200}}\}}")
 
 _IDENTITY_PATTERNS = (
@@ -120,11 +124,17 @@ def _mask(text: str, spans: Iterable[tuple[int, int]]) -> str:
 def _wide_range_spans(text: str) -> list[tuple[int, int]]:
     spans = []
     for match in _RANGE_RE.finditer(text):
-        low, high = _to_float(match.group(1)), _to_float(match.group(2))
-        if low is None or high is None:
+        v1, v2 = _to_float(match.group(1)), _to_float(match.group(2))
+        if v1 is None or v2 is None:
             continue
-        low, high = sorted((abs(low), abs(high)))
-        if low > 0 and high / low >= 2:
+        low, high = min(v1, v2), max(v1, v2)
+        unit_match = _UNIT_TAIL_RE.match(text, match.end())
+        unit = unit_match.group(1) if unit_match else ""
+        if (
+            (low > 0 and high / low >= 2)
+            or (high < 0 and abs(low) / abs(high) >= 2)
+            or is_asymmetric_band(low, high, unit)
+        ):
             spans.append(match.span())
     return spans
 
