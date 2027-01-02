@@ -361,11 +361,9 @@ class LocalLlamaCppAdapter:
         timings: dict[str, Any] = timings_value if isinstance(timings_value, dict) else {}
         prompt_tokens_details = usage_raw.get("prompt_tokens_details")
         cached_raw = prompt_tokens_details.get("cached_tokens") if isinstance(prompt_tokens_details, dict) else None
-        cache_read_tokens: int | None = (
-            int(cached_raw) if _valid_count(cached_raw)
-            else int(timings["cache_n"]) if _valid_count(timings.get("cache_n"))
-            else None
-        )
+        cache_read_tokens = _optional_count(cached_raw)
+        if cache_read_tokens is None:
+            cache_read_tokens = _optional_count(timings.get("cache_n"))
         prompt_supplied = any(
             _valid_count(value) for value in (usage_raw.get("prompt_tokens"), timings.get("prompt_n"), timings.get("cache_n"))
         )
@@ -412,6 +410,10 @@ class LocalLlamaCppAdapter:
 
 def _valid_count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _optional_count(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
 def _positive_int(value: object) -> int:
