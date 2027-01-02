@@ -997,6 +997,8 @@ def delivery_lock(control: Path | None):
     with (control / "ledger.jsonl").open("ab") as handle:
         fcntl.flock(handle, fcntl.LOCK_SH)
         yield
+
+
 def directive_provenance(
     entry: dict[str, Any],
     relay_texts: list[tuple[str, str]],

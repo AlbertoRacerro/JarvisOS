@@ -1511,11 +1511,13 @@ def _raw_committed_events_with_tx(control: Path) -> list[dict[str, Any]]:
 def _undo_metadata_for_tx(
     prior_events: list[dict[str, Any]],
     tx_events: list[dict[str, Any]],
+    *,
+    control: Path | None = None,
 ) -> dict[str, Any]:
     clean_prior = [{k: v for k, v in ev.items() if k != "tx"} for ev in prior_events]
     clean_tx = [{k: v for k, v in ev.items() if k != "tx"} for ev in tx_events]
-    pre_state = replay(clean_prior)
-    post_state = replay([*clean_prior, *clean_tx])
+    pre_state = replay(clean_prior, control=control)
+    post_state = replay([*clean_prior, *clean_tx], control=control)
     pre_reqs = pre_state["requirements"]
     post_reqs = post_state["requirements"]
     post_revs = post_state["revisions"]
@@ -1570,7 +1572,7 @@ def intake_undo_metadata(control: Path, directive_id: str) -> dict[str, Any] | N
     else:
         prior_events = events[:intake_idx]
         tx_events = [intake_ev]
-    meta = _undo_metadata_for_tx(prior_events, tx_events)
+    meta = _undo_metadata_for_tx(prior_events, tx_events, control=control)
     meta["intake_links"] = copy.deepcopy(intake_ev.get("entries") or [])
     return meta
 
@@ -2922,9 +2924,12 @@ def apply_queue_batch(
             handle.seek(0)
             raw_bytes = handle.read()
             prior_events, warnings = _parse_events_lines(raw_bytes.decode("utf-8", errors="replace"))
-            state = replay(prior_events)
+            state = replay(prior_events, control=control)
             new_events = _op(state)
             if new_events:
+                for ev in new_events:
+                    if ev.get("op") == "done":
+                        _validated_done(control, ev)
                 if len(new_events) > 1:
                     tx_id = f"tx-{secrets.token_hex(6)}"
                     tx_events = [dict(ev, tx=tx_id) for ev in new_events]
@@ -2952,7 +2957,7 @@ def apply_queue_batch(
                 handle.write(prefix + payload)
                 handle.flush()
                 os.fsync(handle.fileno())
-                meta = _undo_metadata_for_tx(prior_events, new_events)
+                meta = _undo_metadata_for_tx(prior_events, new_events, control=control)
                 meta["op_results"] = captured.get("op_results") or []
                 if clean_actor:
                     meta["actor"] = clean_actor
@@ -2980,7 +2985,7 @@ def find_queue_batch_metadata(control: Path, actor: str) -> dict[str, Any] | Non
     else:
         prior_events = events[:first_idx]
         tx_events = [events[first_idx]]
-    return _undo_metadata_for_tx(prior_events, tx_events)
+    return _undo_metadata_for_tx(prior_events, tx_events, control=control)
 
 
 def list_queue(

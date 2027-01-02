@@ -1797,3 +1797,186 @@ def test_legacy_shared_undo_actor_does_not_satisfy_later_undo(isolated_env: tupl
     assert res.state == "applied"
     assert res.undo_available is True
     assert cm.load_state(control)[0]["requirements"][tid]["queue_state"] == "paused"
+
+
+def _fake_gh_merged(req_id: str, pr_number: int) -> Any:
+    def _gh(_args: list[str]) -> dict[str, Any]:
+        return {
+            "state": "MERGED",
+            "title": f"Complete {req_id}",
+            "body": f"Covers {req_id}",
+            "headRefName": f"feat/pr-{pr_number}",
+            "mergedAt": NOW,
+            "mergeCommit": {"oid": "a" * 40},
+        }
+
+    return _gh
+
+
+def test_apply_queue_batch_done_and_partial_done_persist_validated_receipt(
+    isolated_env: tuple[Path, Path],
+) -> None:
+    """apply_queue_batch persists validated-done receipts so reopen + restore back to done succeeds."""
+    _data_root, control = isolated_env
+    cm = queue_actions._load_commitments()
+    test_ref = "backend/tests/test_525_slice2_backend.py::test_apply_queue_batch_done_and_partial_done_persist_validated_receipt"
+    guard = "backend/tests/test_commitments_ops.py"
+
+    # Failed batch with mode="done" must not write events or leave an orphan validated-done receipt.
+    t_fail_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Task for failed done batch", origins=["test"])
+    t_fail = t_fail_ev["id"]
+    with pytest.raises(ValueError):
+        cm.apply_queue_batch(
+            control,
+            [
+                {
+                    "op": "queue_close",
+                    "mode": "done",
+                    "req_id": t_fail,
+                    "pr": 910,
+                    "test_ref": test_ref,
+                    "guard": guard,
+                },
+                {"op": "queue_set_state", "req_id": "req-missing", "queue_state": "paused", "reason": "Fail"},
+            ],
+            actor="local-chat-action:failed-done-batch",
+            gh=_fake_gh_merged(t_fail, 910),
+        )
+    assert cm.load_state(control)[0]["requirements"][t_fail]["status"] == "open"
+    evidence_dir = control / "evidence" / "commitments" / "validated-done"
+    assert not evidence_dir.exists() or list(evidence_dir.iterdir()) == []
+
+    # Subcase A: single-op mode="done" with actor.
+    t1_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Task closed via batch done", origins=["test"])
+    t1 = t1_ev["id"]
+    cm.apply_queue_batch(
+        control,
+        [
+            {
+                "op": "queue_close",
+                "mode": "done",
+                "req_id": t1,
+                "pr": 911,
+                "test_ref": test_ref,
+                "guard": guard,
+            },
+        ],
+        actor="local-chat-action:batch-done-1",
+        gh=_fake_gh_merged(t1, 911),
+    )
+    done_state1, _ = cm.load_state(control)
+    assert done_state1["requirements"][t1]["status"] == "done"
+    done_snap1 = cm._snapshot_from_req(done_state1["requirements"][t1])
+    cm.reopen_requirement(control, t1, reason="Follow-up needed")
+    reopened_state1, _ = cm.load_state(control)
+    assert reopened_state1["requirements"][t1]["status"] == "open"
+    cm.restore_requirements(
+        control,
+        [done_snap1],
+        expected_revisions={t1: int(reopened_state1["revisions"][t1])},
+        reason="Restore done after reopen",
+        actor="local-chat-undo:batch-done-1",
+    )
+    assert cm.load_state(control)[0]["requirements"][t1]["status"] == "done"
+
+    # Subcase B: multi-op tx mode="partial_done" with actor (tx stripped by _done_evidence).
+    t2_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Task closed via batch partial_done", origins=["test"])
+    t2 = t2_ev["id"]
+    _evs2, _warns2, meta2 = cm.apply_queue_batch(
+        control,
+        [
+            {
+                "op": "queue_close",
+                "mode": "partial_done",
+                "req_id": t2,
+                "completed_text": "Completed portion of task",
+                "remaining_text": "Remaining portion of task",
+                "pr": 912,
+                "test_ref": test_ref,
+                "guard": guard,
+            },
+        ],
+        actor="local-chat-action:batch-partial-1",
+        gh=_fake_gh_merged(t2, 912),
+    )
+    done_id = meta2["op_results"][0]["done_id"]
+    done_state2, _ = cm.load_state(control)
+    assert done_state2["requirements"][done_id]["status"] == "done"
+    done_snap2 = cm._snapshot_from_req(done_state2["requirements"][done_id])
+    cm.reopen_requirement(control, done_id, reason="Follow-up needed")
+    reopened_state2, _ = cm.load_state(control)
+    assert reopened_state2["requirements"][done_id]["status"] == "open"
+    cm.restore_requirements(
+        control,
+        [done_snap2],
+        expected_revisions={done_id: int(reopened_state2["revisions"][done_id])},
+        reason="Restore partial_done after reopen",
+        actor="local-chat-undo:batch-partial-1",
+    )
+    assert cm.load_state(control)[0]["requirements"][done_id]["status"] == "done"
+
+
+def test_apply_queue_batch_threads_control_for_restored_done_state(
+    isolated_env: tuple[Path, Path],
+) -> None:
+    """After mark_done -> reopen -> restore back to done, queue_move records accurate undo metadata."""
+    _data_root, control = isolated_env
+    cm = queue_actions._load_commitments()
+    test_ref = "backend/tests/test_525_slice2_backend.py::test_apply_queue_batch_threads_control_for_restored_done_state"
+    guard = "backend/tests/test_commitments_ops.py"
+
+    t_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Task with restored done state", origins=["test"])
+    tid = t_ev["id"]
+    cm.mark_done(
+        control,
+        tid,
+        pr=920,
+        test_ref=test_ref,
+        guard=guard,
+        gh=_fake_gh_merged(tid, 920),
+    )
+    done_state, _ = cm.load_state(control)
+    done_snap = cm._snapshot_from_req(done_state["requirements"][tid])
+    assert done_snap["status"] == "done"
+
+    cm.reopen_requirement(control, tid, reason="Temporary reopen")
+    reopened_state, _ = cm.load_state(control)
+    cm.restore_requirements(
+        control,
+        [done_snap],
+        expected_revisions={tid: int(reopened_state["revisions"][tid])},
+        reason="Restore done",
+        actor="local-chat-undo:restore-done",
+    )
+    restored_state, _ = cm.load_state(control)
+    assert restored_state["requirements"][tid]["status"] == "done"
+    pre_move_rev = int(restored_state["revisions"][tid])
+
+    actor = "local-chat-action:move-restored-done"
+    _evs, _warns, meta = cm.apply_queue_batch(
+        control,
+        [{"op": "queue_move", "req_id": tid, "lane": "A", "first": True, "reason": "Re-lane restored done"}],
+        actor=actor,
+    )
+    assert meta["expected_revisions"][tid] == pre_move_rev + 1
+    assert len(meta["restore_snapshots"]) == 1
+    assert meta["restore_snapshots"][0]["status"] == "done"
+    assert meta["restore_snapshots"][0]["lane"] == "B"
+
+    recovered_meta = cm.find_queue_batch_metadata(control, actor)
+    assert recovered_meta is not None
+    assert recovered_meta["expected_revisions"][tid] == pre_move_rev + 1
+    assert recovered_meta["restore_snapshots"][0]["status"] == "done"
+
+    # Undoing restores status="done" and lane="B" cleanly without conflict.
+    cm.restore_requirements(
+        control,
+        meta["restore_snapshots"],
+        expected_revisions=meta["expected_revisions"],
+        reason="Undo move on restored done",
+        actor="local-chat-undo:move-restored-done",
+    )
+    undone_state, _ = cm.load_state(control)
+    assert undone_state["requirements"][tid]["status"] == "done"
+    assert undone_state["requirements"][tid]["lane"] == "B"
+    assert int(undone_state["revisions"][tid]) == pre_move_rev + 2
