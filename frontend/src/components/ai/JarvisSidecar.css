@@ -142,6 +142,24 @@
 .jarvis-action-card--muted { opacity: .72; background: var(--color-bg-subtle); }
 .jarvis-action-card__reason { color: var(--color-status-danger-text); }
 .jarvis-action-card__buttons { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
+.jarvis-directive-receipt { display: grid; gap: 8px; }
+.jarvis-directive-receipt__badge { display: inline-block; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--color-border-default); background: var(--color-bg-subtle); color: var(--color-text-primary); font-size: 10px; font-weight: 600; }
+.jarvis-directive-receipt__facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 4px 10px; margin: 0; font-size: 11px; }
+.jarvis-directive-receipt__facts dt { color: var(--color-text-muted); font-size: 10px; }
+.jarvis-directive-receipt__facts dd { margin: 0; color: var(--color-text-primary); overflow-wrap: anywhere; }
+.jarvis-directive-receipt__section { display: grid; gap: 4px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--color-border-default); background: var(--color-bg-subtle); }
+.jarvis-directive-receipt__section h4 { margin: 0; font-size: 11px; font-weight: 600; color: var(--color-text-secondary); }
+.jarvis-directive-receipt__verbatim-block { border-left: 3px solid var(--color-accent-border-strong); background: var(--color-bg-surface); }
+.jarvis-directive-receipt__advisory-block { border-left: 3px dashed var(--color-border-default); }
+.jarvis-directive-receipt__verbatim, .jarvis-directive-receipt__advisory { margin: 0; font-family: 'IBM Plex Mono', Consolas, monospace; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: auto; }
+.jarvis-directive-receipt__conflicts { border-color: var(--color-status-warning-text); }
+.jarvis-directive-receipt__warnings { border-color: var(--color-status-warning-text); }
+.jarvis-directive-receipt__sources { display: flex; flex-wrap: wrap; gap: 4px 12px; list-style: none; padding-left: 0; margin: 0; font-size: 11px; }
+.jarvis-directive-receipt__meta { font-size: 11px; color: var(--color-text-muted); }
+.jarvis-directive-receipt__meta summary { cursor: pointer; }
+.jarvis-directive-receipt__meta dl { display: grid; gap: 3px; margin: 6px 0 0; }
+.jarvis-directive-receipt__meta dt { color: var(--color-text-muted); font-size: 10px; }
+.jarvis-directive-receipt__meta dd { margin: 0; color: var(--color-text-secondary); overflow-wrap: anywhere; }
 .jarvis-action-technical { min-width: 0; font-size: 11px; }
 .jarvis-action-technical summary { cursor: pointer; color: var(--color-text-muted); }
 .jarvis-action-technical pre { max-height: 16rem; overflow: auto; padding: 7px; background: var(--color-bg-surface); white-space: pre-wrap; overflow-wrap: anywhere; }
