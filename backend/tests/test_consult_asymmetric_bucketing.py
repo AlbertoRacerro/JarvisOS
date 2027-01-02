@@ -407,3 +407,11 @@ def test_sci_unit_bands_not_corrupted_by_point_and_overflow_coeff_safe():
     assert out_large == "pressure 1.5e+09 to 4.5e+09 Pa"
     out_overflow = widen_numbers("Re = " + "1" + "0" * 400 + "e-395")
     assert out_overflow == "Re = order-of-magnitude"
+
+
+def test_private_endpoints_share_widening_parser():
+    assert _measures("40-63 mm") == {(40, "mm"), (63, "mm")}
+    assert _measures("-40--23 °C") == {(-40, "°c"), (-23, "°c")}
+    assert _measures("0.00000012e5 Pa") == {(0.012, "pa")}
+    assert _measures("2e5, 3e5 Pa") == {(200000, "pa"), (300000, "pa")}
+    assert widen_numbers("2e5, 3e5 Pa") == widen_numbers("200000, 300000 Pa")

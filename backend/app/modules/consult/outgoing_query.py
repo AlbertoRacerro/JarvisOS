@@ -123,13 +123,12 @@ _QUANTITY = (
 _AND = r"\s*(?:,\s|;|\be\b|\bo\b|\band\b|\bor\b)\s*"
 _SCI_N = (r"(?:10(?:\^|\*\*)[+-]?\d+"
           r"|\d+(?:[.,]\d+)*(?:(?:\s*(?:×|x|\*|·)\s*10(?:\^|\*\*)[+-]?\d+)|(?:[eE][+-]?\d+)))")
-_SCI_POINT = re.compile(
-    rf"(?<![\w.,^/])(?:"
-    rf"(-(?=\d))?({_SCI_N})(?:\s*(?:-|–|÷|\bto\b|\ba\b)\s*(-(?=\d))?({_SCI_N}|{_N}))?"
-    rf"|(-(?=\d))?({_N})\s*(?:-|–|÷|\bto\b|\ba\b)\s*(-(?=\d))?({_SCI_N})"
-    rf")(\s*)({_QUANTITY})"
+_NUMBER = rf"(?:{_SCI_N}|{_N})"
+_POINT = re.compile(
+    rf"(?:(?<![\w.,^/])(?<![eE][+-])|(?<=[Øø])|(?<=DN))"
+    rf"((?:-?{_NUMBER}{_AND})*)(?:(-?{_NUMBER})\s*(?:-|–|÷|\bto\b|\ba\b)\s*)?"
+    rf"(-?{_NUMBER})(\s*)({_QUANTITY})"
 )
-_POINT = re.compile(rf"(?:(?<![\w.,^/])(?<![eE][+-])|(?<=[Øø])|(?<=DN))(-(?=\d))?((?:(?:-(?=\d))?{_N}{_AND})*)(?:((?:-(?=\d))?{_N})\s*(?:-|–|÷|\bto\b|\ba\b)\s*)?(-(?=\d))?({_N})(\s*)({_QUANTITY})")
 _BARE_SIZE = re.compile(rf"([Øø]\s*|\bDN\s*)({_N})(?![-–\d]|\s*[-–])")
 _PH = re.compile(rf"\bpH\s*(?:di\s|of\s|=\s*)?({_N})(?:\s*[-–]\s*({_N}))?")
 _DIMENSIONLESS_N = (r"(?:10(?:\^|\*\*)[+-]?\d+|\d+(?:[.,]\d+)*"
@@ -504,7 +503,7 @@ def _dimensionless_value(token: str) -> float:
         effective_exp = exp + math.floor(math.log10(coefficient))
         if effective_exp > 300 or effective_exp < -300:
             return math.nan
-        return float(f"{coefficient}e{exp}")
+        return float(Decimal(str(coefficient)).scaleb(exp))
     sci = re.fullmatch(r"(\d+(?:[.,]\d+)*)[eE]([+-]?\d+)", text)
     if sci:
         coefficient = _value(sci.group(1))
@@ -518,7 +517,7 @@ def _dimensionless_value(token: str) -> float:
         effective_exp = exp + math.floor(math.log10(coefficient))
         if effective_exp > 300 or effective_exp < -300:
             return math.nan
-        return float(f"{coefficient}e{exp}")
+        return float(Decimal(str(coefficient)).scaleb(exp))
     return _value(text)
 
 
@@ -566,50 +565,39 @@ def _format_quantity(ends: list[float], gap: str, unit: str) -> str:
     return f"{_around(low_val, high_val)}{gap}{unit}"
 
 
+def _quantity_values(match: re.Match[str]) -> list[float]:
+    """Use the same signed endpoints for private matching and widening."""
+    listed, low, high, _, _ = match.groups()
+    tokens = re.findall(rf"-?{_NUMBER}", listed)
+    if low:
+        tokens.append(low)
+    tokens.append(high)
+    return [(-1 if token.startswith("-") else 1) * _dimensionless_value(token.removeprefix("-"))
+            for token in tokens]
+
+
 def widen_numbers(question: str) -> str:
     """In a question a measure becomes its fixed band: 4.2 L/min is "2.5-7.5 L/min". A wide range stays."""
 
-    def widened_sci(match: re.Match[str]) -> str:
-        m1, first1, m2, second1, m3, first2, m4, second2, gap, unit = match.groups()
-        if first1 is not None:
-            minus_first, first, minus_second, second = m1, first1, m2, second1
-        else:
-            minus_first, first, minus_second, second = m3, first2, m4, second2
-        first_val = _dimensionless_value(first)
-        if minus_first and math.isfinite(first_val):
-            first_val = -first_val
-        if not math.isfinite(first_val):
-            return f"order-of-magnitude{gap}{unit}"
-        ends = [first_val]
-        if second is not None:
-            second_val = _dimensionless_value(second)
-            if minus_second and math.isfinite(second_val):
-                second_val = -second_val
-            if not math.isfinite(second_val):
-                return f"order-of-magnitude{gap}{unit}"
-            ends.append(second_val)
-        return _format_quantity(ends, gap, unit)
-
     def widened(match: re.Match[str]) -> str:
-        minus, listed, low, minus_high, high, gap, unit = match.groups()
+        listed, low, high, gap, unit = match.groups()
         before = ""
-        if low and re.fullmatch(r"(?:19|20)\d\d", low):  # "in 2026 a 3 m": a year, not the other end
-            cut = match.start(4) if minus_high else match.start(5)
-            before, low = match.group(0)[: cut - match.start()], None
-        values = [_value(number) for number in re.findall(rf"-?{_N}", listed or "")]
-        top = _value(high)
-        if minus_high:
-            top = -top
-        if (unit == "L" and not gap and abs(top) >= 100) or (unit == "h" and top == 24):  # 316L; round the clock
+        ends = _quantity_values(match)
+        if not all(map(math.isfinite, ends)):
+            return f"order-of-magnitude{gap}{unit}"
+        if low and not listed and re.fullmatch(r"(?:19|20)\d\d", low):
+            before, low = match.string[match.start():match.start(3)], None
+            ends = ends[1:]
+        top = ends[-1]
+        if any(re.search(r"[eE^*×·x]", token) for token in (listed, low or "", high)):
+            return f"{before}{_format_quantity(ends, gap, unit)}"
+        if (unit == "L" and not gap and abs(top) >= 100) or (unit == "h" and top == 24):
             return match.group(0)
-        ends = [*values, *([_value(low)] if low else []), top]
-        if minus:
-            ends[0] = -ends[0]
         if unit.startswith("°") and unit != "°" or unit == "K":
             return f"{before}{_format_quantity(ends, gap, unit)}"
         if unit == "%" and min(ends) >= 0 and max(ends) <= 100:
             return f"{before}{_format_quantity(ends, gap, unit)}"
-        if low and not values and not minus and not minus_high and _value(low) > 0 and top / _value(low) >= 2:
+        if low and not listed and _value(low) > 0 and top / _value(low) >= 2:
             plain_low, plain_high = _plain(low), _plain(high)
             if _value(plain_low) > 0 and _value(plain_high) / _value(plain_low) >= 2:
                 return f"{plain_low}-{plain_high}{gap}{unit}"
@@ -630,7 +618,6 @@ def widen_numbers(question: str) -> str:
 
     text = _DIMENSIONLESS.sub(_bucket_dimensionless, question)
     text = _TIMES.sub("", text)
-    text = _SCI_POINT.sub(widened_sci, text)
     text = _POINT.sub(widened, text)
     text = _BARE_SIZE.sub(lambda found: f"{found.group(1)}{_around(_value(found.group(2)), _value(found.group(2)))}", text)
     text = _COUNT.sub(counted, _PH.sub(acid, text))
@@ -650,24 +637,11 @@ def _measures(text: str) -> set[tuple[float, str]]:
                 val = _dimensionless_value(token)
                 if math.isfinite(val):
                     found.add((val, symbol))
-    for match in _SCI_POINT.finditer(text):
-        if any(start <= match.start() < end or start < match.end() <= end for start, end in covered):
-            continue
-        covered.append(match.span())
-        m1, first1, m2, second1, m3, first2, m4, second2, _gap, unit = match.groups()
-        pairs = ((m1, first1), (m2, second1)) if first1 is not None else ((m3, first2), (m4, second2))
-        unit_key = unit.lower()
-        for sign, token in pairs:
-            if token is not None:
-                val = _dimensionless_value(token)
-                if math.isfinite(val):
-                    found.add((-val if sign else val, unit_key))
     for match in _POINT.finditer(text):
         if any(start <= match.start() < end or start < match.end() <= end for start, end in covered):
             continue
-        unit_key = match.group(7).lower()
-        for number in re.findall(rf"-?{_N}", match.group(0)[: match.start(7) - match.start()]):
-            found.add((_value(number), unit_key))
+        unit_key = match.group(5).lower()
+        found.update((value, unit_key) for value in _quantity_values(match) if math.isfinite(value))
     return found
 
 
