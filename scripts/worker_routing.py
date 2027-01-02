@@ -972,8 +972,9 @@ def _needs_probe(pool_entry: dict[str, Any], mid: str, document: dict[str, Any],
 
 
 def listed_ids(entry: dict[str, Any], now: datetime, opener: Callable[..., Any] | None = None,
-               prober: Callable[..., Any] | None = None) -> list[str] | None:
+               prober: Callable[..., Any] | None = None, *, probe: bool = True) -> list[str] | None:
     """The source's free ids from a cache younger than LIST_TTL, refreshed when older; None when unreadable.
+    With ``probe=False`` only the list is refreshed: no canary request and no model probe.
 
     A refresh reads the list, then probes every pool of the source in parallel and outside the shared lock: a probe can
     take seconds or hang (a free Gemini model gave no answer in 180 s), and the supervisor waits for the pick. Each proof
@@ -982,38 +983,44 @@ def listed_ids(entry: dict[str, Any], now: datetime, opener: Callable[..., Any] 
     and the pool shows `missing_proof` until its own proof lands, seconds later."""
     source = list_source(entry)
 
-    def fresh() -> list[str] | None:
+    def fresh() -> tuple[list[str], dict[str, Any]] | None:
         document = _load_lists()
         cached = (document.get("sources") or {}).get(source) if isinstance(document.get("sources"), dict) else None
         read_at = _parse_iso_zone(cached.get("read_at")) if isinstance(cached, dict) else None
         if read_at is not None and timedelta(0) <= now - read_at < LIST_TTL and isinstance(cached.get("ids"), list):
-            return [i for i in cached["ids"] if isinstance(i, str)]
+            cached_pricing = cached.get("pricing") if isinstance(cached.get("pricing"), dict) else {}
+            return [i for i in cached["ids"] if isinstance(i, str)], cached_pricing
         return None
 
     with _lists_lock:
         hit = fresh()
     if hit is not None:
-        return hit
-    with _lists_lock:
-        source_lock = _source_locks.setdefault(source, threading.Lock())
-    with source_lock:  # one refresh per source; the second caller finds the cache fresh
+        ids, pricing = hit
+    else:
         with _lists_lock:
-            hit = fresh()
-        if hit is not None:
-            return hit
-        try:
-            fetched = fetch_free_ids(entry, opener)
-            ids = list(fetched)
-            pricing = getattr(fetched, "pricing", {})
-        except Exception:  # noqa: BLE001 - an unreadable list only takes its pools out of routing
-            return None
+            source_lock = _source_locks.setdefault(source, threading.Lock())
+        with source_lock:  # one refresh per source; the second caller finds the cache fresh
+            with _lists_lock:
+                hit = fresh()
+            if hit is not None:
+                ids, pricing = hit
+            else:
+                try:
+                    fetched = fetch_free_ids(entry, opener)
+                    ids = list(fetched)
+                    pricing = getattr(fetched, "pricing", {})
+                except Exception:  # noqa: BLE001 - an unreadable list only takes its pools out of routing
+                    return None
 
-        def put(document: dict[str, Any]) -> None:
-            sources = document.get("sources") if isinstance(document.get("sources"), dict) else {}
-            sources[source] = {"ids": ids, "pricing": pricing, "read_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
-            document["sources"] = sources
+                def put(document: dict[str, Any]) -> None:
+                    sources = document.get("sources") if isinstance(document.get("sources"), dict) else {}
+                    sources[source] = {"ids": ids, "pricing": pricing, "read_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+                    document["sources"] = sources
 
-        _merge_lists(put)
+                _merge_lists(put)
+
+    if not probe:
+        return ids
 
     if entry.get("free_list") in CANARY_MODELS:
         check_canary(entry, now)
@@ -1051,6 +1058,24 @@ def listed_ids(entry: dict[str, Any], now: datetime, opener: Callable[..., Any] 
         for thread in threads:
             thread.join()
     return ids
+
+
+def refresh_free_lists(now: datetime | None = None,
+                       opener: Callable[..., Any] | None = None) -> dict[str, list[str] | None]:
+    """Refresh stale source lists without spending a model probe.
+
+    The quota panel uses this in a separate process/thread; a fresh cache is returned unchanged.
+    """
+    moment = now or datetime.now(UTC)
+    by_source: dict[str, dict[str, Any]] = {}
+    for entry in load_temp_pools():
+        if entry.get("invalid") or not entry.get("free_list"):
+            continue
+        by_source.setdefault(list_source(entry), entry)
+    return {
+        source: listed_ids(entry, moment, opener=opener, probe=False)
+        for source, entry in by_source.items()
+    }
 
 
 def bridge_info(name: str, now: datetime | None = None) -> dict[str, Any] | None:
@@ -1155,6 +1180,14 @@ def check_canary(entry: dict[str, Any], now: datetime) -> None:
     base, key = pool_base_url(entry), _read_key(entry) if entry.get("key_file") is not None else None
     if model is None or not base or key is None:
         return
+    cached_canary = _load_lists().get("canary")
+    existing = cached_canary.get(str(kind)) if isinstance(cached_canary, dict) else None
+    if isinstance(existing, dict):
+        if existing.get("state") == "billed":
+            return
+        checked_at = _parse_iso_zone(existing.get("at"))
+        if checked_at is not None and timedelta(0) <= now - checked_at < LIST_TTL:
+            return
     answered: bool | None
     try:
         code, _ = _http_post_json(
@@ -3047,6 +3080,13 @@ def ask_for_local_model(decision: dict[str, Any]) -> None:
         pass  # a wish, never a reason to stop a decision
 
 
+def cmd_refresh_lists(args: argparse.Namespace) -> int:
+    if args.pools_file is not None:
+        os.environ["TEMP_POOLS_FILE"] = str(args.pools_file)
+    refresh_free_lists()
+    return 0
+
+
 def cmd_pick(args: argparse.Namespace) -> int:
     outcomes = load_records(args.record_file)
     decision = decide(args.difficulty, args.risk, resolve_pools(args.quota_file), args.review_of,
@@ -3210,6 +3250,10 @@ def build_parser() -> argparse.ArgumentParser:
     pick.add_argument("--record-file", type=Path, default=None,
                       help="record file of worker outcomes (default: main checkout .agent-relay/worker-outcomes.jsonl)")
     pick.set_defaults(func=cmd_pick)
+
+    refresh = sub.add_parser("refresh-lists", help="refresh stale free-model lists without model probes")
+    refresh.add_argument("--pools-file", type=Path, default=None)
+    refresh.set_defaults(func=cmd_refresh_lists)
 
     rec = sub.add_parser("record", help="append one worker outcome record to worker-outcomes.jsonl")
     rec.add_argument("--task", required=True, help="task id chosen by coordinator")
