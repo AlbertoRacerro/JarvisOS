@@ -877,7 +877,8 @@ def test_local_research_job_opts_out_of_prompt_cache() -> None:
     seen: list[dict[str, object]] = []
 
     def capture_runner(**kwargs: object) -> SimpleNamespace:
-        seen.append(dict(kwargs.get("metadata") or {}))  # type: ignore[arg-type]
+        meta = kwargs.get("metadata")
+        seen.append(dict(meta) if isinstance(meta, dict) else {})
         return SimpleNamespace(status="succeeded", output_text="{}")
 
     local_job = research_jobs.submit_job(
