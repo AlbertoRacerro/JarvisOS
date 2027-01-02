@@ -395,7 +395,7 @@ def test_a_stuck_dictation_process_is_ended(monkeypatch: pytest.MonkeyPatch, tmp
     (tmp_path / "dictation_worker.py").write_text(
         "import sys, time\nprint('{\"ready\": true}', flush=True)\nsys.stdin.readline()\ntime.sleep(60)\n")
     monkeypatch.setattr(service, "__file__", str(tmp_path / "service.py"))
-    monkeypatch.setattr(service, "ANSWER_SECONDS", 0.3)
+    monkeypatch.setattr(service, "ANSWER_IDLE_SECONDS", 0.3)
     monkeypatch.setenv("JARVIS_DICTATION_PYTHON", sys.executable)
     monkeypatch.setenv("JARVIS_DICTATION_MODEL", str(tmp_path))
     owner = DictationOwner()

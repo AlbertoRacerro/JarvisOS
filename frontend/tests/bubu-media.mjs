@@ -34,6 +34,13 @@ assert.equal(captureErrorText(null), "Screenshot failed");
 
 // Speech goes to Whisper on this computer, never to the browser vendor's recogniser.
 assert.match(dictationSource, /transcribeVoice\(/);
+assert.doesNotMatch(dictationSource, /MAX_SECONDS|ReadableStream/);
+assert.match(dictationSource, /active\.chunks\.push\(event\.data\)/);
+assert.match(dictationSource, /recorder\.start\(1000\)/);
+assert.match(dictationSource, /recorder\.onstop = [\s\S]*new Blob\(active\.chunks,[\s\S]*transcribeVoice\(body,/);
+assert.match(dictationSource, /active\.stopping = true;\s*setWriting\(true\);\s*active\.recorder\.stop\(\);/);
+assert.match(dictationSource, /recorder\.onerror = [\s\S]*setWriting\(false\);/);
+assert.match(dictationSource, /window\.clearInterval\(timer\);\s*\}, \[listening\]\);/);
 assert.doesNotMatch(dictationSource, /SpeechRecognition/);
 assert.match(dictationSource, /getTracks\(\)\.forEach\(\(track\) => track\.stop\(\)\)/, "the microphone is released");
 
