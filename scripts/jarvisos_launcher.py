@@ -159,6 +159,10 @@ def backend_env(config: dict[str, str], port: int, *, bootstrap_token: str | Non
     env = {k: v for k, v in os.environ.items() if not k.startswith(CAPTURE_PREFIXES)}
     env.update({k: v for k, v in config.items() if k not in LAUNCHER_ONLY_KEYS})
     env.setdefault("JARVISOS_DATA_ROOT", str(Path.home() / ".local" / "share" / "JarvisOS"))
+    if "JARVIS_CONTROL_DIR" not in env:
+        default_control = Path.home() / "jarvis-control" / "work"
+        if default_control.is_dir():
+            env["JARVIS_CONTROL_DIR"] = str(default_control)
     origins = [f"http://127.0.0.1:{port}", f"http://localhost:{port}", *DEV_ORIGINS.split(",")]
     extra = [o for o in env.get("JARVISOS_CORS_ORIGINS", "").split(",") if o]
     env["JARVISOS_CORS_ORIGINS"] = ",".join(dict.fromkeys([*origins, *extra]))

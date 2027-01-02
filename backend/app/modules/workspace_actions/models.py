@@ -795,6 +795,8 @@ class ActionOrigin(BaseModel):
     relay_run_id: str | None = None
     model: str | None = None  # human model name for provenance display
     ai_job_id: str | None = None
+    route_class: str | None = None  # server-owned turn route, never client input
+    role_id: str | None = None  # server-owned Hermes role for hermes:agent routes
 
 
 class ChangeLine(BaseModel):

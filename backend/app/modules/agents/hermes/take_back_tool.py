@@ -61,8 +61,9 @@ def _verify_queue_undo_authority(
         if is_synthetic_route(grant=grant) or not is_real_local_route(grant=grant):
             return "capability_denied", "Queue undo requires a real local route."
     else:
-        if is_synthetic_route():
-            return "capability_denied", "Queue undo is refused on synthetic or non-local routes."
+        from app.modules.workspace_actions.queue_actions import _is_synthetic_origin
+
+        saw_real_local_grant = False
         if live_grants:
             for active in live_grants.values():
                 if not active.is_active(now):
@@ -74,6 +75,10 @@ def _verify_queue_undo_authority(
                     and not is_real_local_route(grant=active)
                 ):
                     return "capability_denied", "Queue undo requires a real local route."
+                if is_real_local_route(grant=active):
+                    saw_real_local_grant = True
+        if not saw_real_local_grant and _is_synthetic_origin(None):
+            return "capability_denied", "Queue undo is refused on synthetic or non-local routes."
     if not isinstance(interaction_id, str) or not interaction_id.strip():
         return "unverified_provenance", "Verifica la sessione di chat per modificare la coda."
     _, _, _, verify_err = _load_verified_interaction(workspace_id, thread_id, interaction_id.strip())

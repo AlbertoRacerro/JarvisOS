@@ -176,7 +176,7 @@ def is_local_route(
             if _is_fake_route_string(candidate):
                 return allow_synthetic and (candidate == "fake" or candidate.startswith("local:"))
             if candidate.startswith("local:"):
-                return True
+                return bool(candidate[6:].strip())
             if candidate == "hermes:agent":
                 try:
                     from app.modules.ai.settings import get_ai_settings
@@ -188,13 +188,15 @@ def is_local_route(
                     if role_route and isinstance(role_route, str):
                         if _is_fake_route_string(role_route):
                             return allow_synthetic
-                        return role_route.startswith("local:")
+                        trimmed = role_route.strip()
+                        return trimmed.startswith("local:") and bool(trimmed[6:].strip())
                     if role_key != "isaac":
                         isaac_route = role_routes.get("isaac")
                         if isaac_route and isinstance(isaac_route, str):
                             if _is_fake_route_string(isaac_route):
                                 return allow_synthetic
-                            return isaac_route.startswith("local:")
+                            trimmed = isaac_route.strip()
+                            return trimmed.startswith("local:") and bool(trimmed[6:].strip())
                     provider_mode = str(getattr(settings, "provider_mode", "") or "").lower()
                     if provider_mode:
                         return provider_mode in allowed_modes
