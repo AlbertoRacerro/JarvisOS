@@ -537,6 +537,7 @@ export function useJarvisSidecar(
   const submitting = inFlight !== null;
   const workspaceOwner = useRef(0);
   const listOwner = useRef(0);
+  const simListOwner = useRef(0);
   const detailOwner = useRef(0);
   const simulatedDetailOwner = useRef(0);
   const simulatedFeedbackOwner = useRef(0);
@@ -660,7 +661,7 @@ export function useJarvisSidecar(
         }
       })
       .finally(() => {
-        if (selectFirst && workspaceOwner.current === workspaceToken && listOwner.current === listToken) {
+        if (workspaceOwner.current === workspaceToken && listOwner.current === listToken) {
           setLoadingThreads(false);
         }
       });
@@ -669,13 +670,14 @@ export function useJarvisSidecar(
   useEffect(() => {
     workspaceOwner.current += 1;
     listOwner.current += 1;
+    simListOwner.current += 1;
     detailOwner.current += 1;
     simulatedDetailOwner.current += 1;
     simulatedFeedbackOwner.current += 1;
     previewOwner.current += 1;
     submitOwner.current += 1;
     const workspaceToken = workspaceOwner.current;
-    const listToken = listOwner.current;
+    const simListToken = simListOwner.current;
     threadWorkspaceRef.current = null;
     selectedSimulatedRef.current = null;
     setThreads([]);
@@ -709,12 +711,12 @@ export function useJarvisSidecar(
 
     void listSimulatedConversations(workspaceId)
       .then((nextSimulated) => {
-        if (workspaceOwner.current !== workspaceToken || listOwner.current !== listToken) return;
+        if (workspaceOwner.current !== workspaceToken || simListOwner.current !== simListToken) return;
         setSimulatedHistoryError(null);
         setSimulatedConversations(nextSimulated);
       })
       .catch(() => {
-        if (workspaceOwner.current !== workspaceToken || listOwner.current !== listToken) return;
+        if (workspaceOwner.current !== workspaceToken || simListOwner.current !== simListToken) return;
         setSimulatedHistoryError("Non riesco a caricare le conversazioni simulate.");
       });
     refreshThreads({ selectFirstIfUnset: true });

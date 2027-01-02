@@ -24,4 +24,13 @@ assert.match(sidecar, /setThreads\(\(current\) => \[created, \.\.\.current\.filt
 assert.match(sidecar, /shownThreads\.map\(\(thread\) => <li key=\{thread\.id\}><button type="button" aria-current=\{thread\.id === selectedThreadId \? "true" : undefined\} onClick=/);
 assert.match(sidecar, /if \(selectedThreadRef\.current !== captured\.threadId \|\| \(typed && typed !== captured\.prompt\)\)/);
 
+// listSimulatedConversations owns its own request ref so synchronous refreshThreads() cannot dead-drop it.
+const simBlock = sidecar.match(/void listSimulatedConversations\(workspaceId\)[\s\S]*?\}\);/);
+assert.ok(simBlock, "expected listSimulatedConversations call block");
+assert.doesNotMatch(simBlock[0], /listOwner/);
+assert.match(simBlock[0], /simListOwner\.current !== simListToken/);
+
+// refreshThreads clears loadingThreads on the latest listToken even when the winning request was a background refresh.
+assert.match(sidecar, /\.finally\(\(\) => \{\s*if \(workspaceOwner\.current === workspaceToken && listOwner\.current === listToken\) \{\s*setLoadingThreads\(false\);\s*\}\s*\}\);/);
+
 console.log("chat visibility static checks passed");
