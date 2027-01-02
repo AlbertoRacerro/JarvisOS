@@ -244,6 +244,7 @@ class LocalLlamaCppAdapter:
                 payload.setdefault("chat_template_kwargs", {})["reasoning_effort"] = effort
         client = self._client_factory()
         schema_fallback = False
+        note_tokens = 0
         running = RunningRequest(str(session)) if session else None
         try:
             request_url = f"{base_url}/chat/completions"
@@ -276,7 +277,8 @@ class LocalLlamaCppAdapter:
             def conclude_from_notes(content: dict[str, Any]) -> Any:
                 """The same request again, with what it thought given back as its notes: reading it costs little, and no word is lost."""
                 assert running is not None
-                thought = running.pieces
+                nonlocal note_tokens
+                note_tokens = running.pieces
                 notes = "".join(running.thinking).strip()
                 again = {**content, "messages": [
                     *content["messages"], *([{"role": "assistant", "content": f"My notes so far:\n{notes}"}] if notes else []),
@@ -287,14 +289,7 @@ class LocalLlamaCppAdapter:
                     again["reasoning_effort"] = active_entry.effort_words.get("none", "none")
                 else:
                     again["chat_template_kwargs"] = {"enable_thinking": False}
-                whole = ask(again)
-                usage = whole.get("usage") if isinstance(whole, dict) else None
-                if isinstance(usage, dict) and _valid_count(usage.get("completion_tokens")):
-                    # The notes are thought once: written by the first request, not a longer question of the second.
-                    usage["completion_tokens"] += thought
-                    usage["reasoning_tokens"] = _positive_int(usage.get("reasoning_tokens")) + thought
-                    usage["prompt_tokens"] = max(0, _positive_int(usage.get("prompt_tokens")) - thought)
-                return whole
+                return ask(again)
 
             try:
                 body_raw = ask(payload)
@@ -374,13 +369,24 @@ class LocalLlamaCppAdapter:
             usage_raw.get("completion_tokens"), timings.get("predicted_n")))
         if not _valid_count(usage_raw.get("prompt_tokens")):
             if _valid_count(timings.get("prompt_n")):
-                prompt_tokens = _positive_int(timings.get("prompt_n")) + _positive_int(timings.get("cache_n"))
+                cached = _optional_count(timings.get("cache_n"))
+                if cached is None:
+                    cached = cache_read_tokens
+                prompt_tokens = _positive_int(timings.get("prompt_n")) + (cached or 0)
             else:
                 prompt_tokens = 0
         if cache_read_tokens is not None and (not prompt_supplied or cache_read_tokens > prompt_tokens):
             cache_read_tokens = None
         if not _valid_count(usage_raw.get("completion_tokens")):
             completion_tokens = _positive_int(timings.get("predicted_n"))
+        if note_tokens:
+            # Count the notes once as reasoning. Cache hits cannot be attributed to the adjusted input.
+            cache_read_tokens = None
+            if completion_supplied:
+                completion_tokens += note_tokens
+                reasoning_tokens += note_tokens
+                if prompt_supplied:
+                    prompt_tokens = max(0, prompt_tokens - note_tokens)
         if completion_tokens and reasoning_tokens:
             completion_tokens = max(0, completion_tokens - reasoning_tokens)
         elif reasoning_tokens == 0:

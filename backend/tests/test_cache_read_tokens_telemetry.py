@@ -187,7 +187,7 @@ def test_ai_usage_cache_read_tokens_validation() -> None:
             None,
             AIUsageSource.actual,
         ),
-        # Inconsistent cached_tokens against raw timings.prompt_n -> unknown (None)
+        # Evaluated prompt tokens exclude cached tokens reported only in usage details
         (
             {
                 "usage": {
@@ -196,8 +196,8 @@ def test_ai_usage_cache_read_tokens_validation() -> None:
                 },
                 "timings": {"prompt_n": 200, "predicted_n": 50},
             },
-            200,
-            None,
+            700,
+            500,
             AIUsageSource.actual,
         ),
         # Incomplete: timings.cache_n alone cannot establish prompt_tokens or actual usage
@@ -270,6 +270,35 @@ def test_llamacpp_adapter_extracts_cache_read_tokens(
     assert result.usage.usage_source == expected_source
     if expected_cache is not None:
         assert result.usage.cache_read_tokens <= result.usage.input_tokens
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected_input", "source"),
+    [
+        ({"usage": {"prompt_tokens": 10, "prompt_tokens_details": {"cached_tokens": 3}}}, 9, AIUsageSource.actual),
+        ({"timings": {"prompt_n": 7, "cache_n": 3}}, 9, AIUsageSource.actual),
+        ({"timings": {"cache_n": 3}}, 0, AIUsageSource.mixed),
+    ],
+)
+def test_conclude_from_notes_usage(counts: dict[str, Any], expected_input: int, source: AIUsageSource) -> None:
+    usage = {"completion_tokens": 2, **counts.get("usage", {})}
+    chunks = iter([
+        'data: {"choices":[{"delta":{"reasoning_content":"note"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+        f'data: {json.dumps({**counts, "usage": usage})}\n\ndata: [DONE]\n\n',
+    ])
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, text=next(chunks)))
+    adapter = LocalLlamaCppAdapter(client_factory=lambda: httpx.Client(transport=transport))
+    result = adapter.complete(AIRequest(
+        task_type=AITaskType.synthesis, prompt="hello", max_output_tokens=2,
+        metadata={"session": "notes", "keeps_limit": "true"},
+    ))
+
+    assert result.text == "ok"
+    assert result.usage.input_tokens == expected_input
+    assert result.usage.output_tokens == 3
+    assert result.usage.cache_read_tokens is None
+    assert result.usage.usage_source == source
 
 
 def test_local_response_evidence_carries_cache_read_tokens() -> None:
