@@ -48,7 +48,7 @@ for (const legacy of ["Jarvis agent (Hermes)\" : responderLabel", "Send to Jarvi
 }
 assert.match(sidecar, /jarvis-turn--user/);
 assert.match(sidecar, /jarvis-sidecar__history/);
-const historyAt = sidecar.indexOf('<details className="jarvis-sidecar__history">');
+const historyAt = sidecar.indexOf('<details className="jarvis-sidecar__history"');
 assert.ok(historyAt > 0 && historyAt < sidecar.indexOf('<ol className="jarvis-sidecar__transcript"'), "the open conversation is named above its messages");
 assert.match(sidecar, /SidecarChromeActions/);
 assert.match(sidecar, /reason_code === "LLAMACPP_AUTH_REQUIRED"/, "a protected llama-server is not presented as a usable responder");
