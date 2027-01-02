@@ -33,7 +33,7 @@ _OP_ALLOWED_KEYS = {
     "plan": {"op"},
     "supervisor": {"op", "days"},
     "activity": {"op", "key"},
-    "directives": {"op", "limit"},
+    "directives": {"op", "limit", "offset"},
     "quotas": {"op"},
     "runtime_health": {"op"},
 }
@@ -107,7 +107,7 @@ def _handle_specs(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
             "name": r.name,
             "depends_on": list(r.depends_on),
             "pr_numbers": list(r.implementation_prs),
-            "description": r.description[:300],
+            "description": r.description,
         }
         for r in sliced
     ]
@@ -285,7 +285,7 @@ def _supervisor_days(days: int, repo_root: Path) -> list[dict[str, Any]]:
         at, _, subject = line.partition("\0")
         day = by_day.get(datetime.fromisoformat(at).astimezone(zone).strftime("%Y-%m-%d")) if subject else None
         if day is not None:
-            day["merged"].append(str(_scrub_value(subject, home_str))[:160])
+            day["merged"].append(str(_scrub_value(subject, home_str)))
     ledger = _ledger_path(repo_root)
     kinds = {"note": "notes", "blocker": "asked", "question": "asked"}
     for line in ledger.read_text(encoding="utf-8", errors="replace").splitlines() if ledger is not None else ():
@@ -299,7 +299,7 @@ def _supervisor_days(days: int, repo_root: Path) -> list[dict[str, Any]]:
         text = str(entry.get("text") or "")
         if place is not None and day is not None and not text.startswith("relay-continuity:"):  # the machinery's own rows
             text = _JOB_ID_RE.sub("", str(_scrub_value(text, home_str)))
-            day[place].append(f"{moment:%H:%M} {text[:_DAY_NOTE_CHARS]}")
+            day[place].append(f"{moment:%H:%M} {text}")
     told = []
     for date, day in by_day.items():
         notes = day["notes"]
@@ -329,7 +329,7 @@ def _supervisor_now(snap: dict[str, Any], repo_root: Path) -> dict[str, Any]:
                             "running_for": _ago(row.get("started_at"))} for row in workers]
     if isinstance(turn := snap.get("turn"), dict):
         words = [str(turn[key]) for key in ("reason", "next_step") if turn.get(key)]
-        told["last_report"] = {"ago": _ago(turn.get("at")), "text": " ".join(dict.fromkeys(words))[:900]}
+        told["last_report"] = {"ago": _ago(turn.get("at")), "text": " ".join(dict.fromkeys(words))}
     if snap.get("state") not in ("paused", "stopped"):
         try:
             said: list[str] = []
@@ -341,12 +341,12 @@ def _supervisor_now(snap: dict[str, Any], repo_root: Path) -> dict[str, Any]:
                 cursor = page.get("cursor")
                 if not page.get("more"):
                     break
-            told["said_last"] = [str(_scrub_value(text, str(Path.home())))[:400] for text in said[-4:]]
+            told["said_last"] = [str(_scrub_value(text, str(Path.home()))) for text in said[-4:]]
         except Exception:  # a view of its terminal: without it the rest still tells
             told["said_last"] = []
     plan = _scrub_value(_handle_plan(repo_root), str(Path.home()))
     told["plan"] = {"goal": plan.get("goal"), "updated_ago": _ago(plan.get("updated_at")),
-                    "open_steps": [{"state": step.get("state"), "title": step.get("title"), "note": str(step.get("note") or "")[:260]}
+                    "open_steps": [{"state": step.get("state"), "title": step.get("title"), "note": str(step.get("note") or "")}
                                    for step in plan.get("steps") or [] if isinstance(step, dict) and step.get("state") != "done"]}
     told.update({key: snap[key] for key in ("open_questions", "problems", "launch_error") if snap.get(key)})
     return told
@@ -413,7 +413,8 @@ def _handle_supervisor(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
 
 
 def _handle_directives(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
-    limit = args.get("limit", 15)
+    limit = args.get("limit")
+    offset = args.get("offset", 0)
     home_str = str(Path.home())
 
     ledger_path = _ledger_path(repo_root)
@@ -475,13 +476,23 @@ def _handle_directives(args: dict[str, Any], repo_root: Path) -> dict[str, Any]:
                 }
                 notes.append(note_summary)
 
-    directives_out = directives[:limit]
-    notes_out = notes[:limit]
+    total_items = len(directives) + len(notes)
+    paged_directives = directives[offset:] if limit is None else directives[offset:offset + limit]
+    paged_notes = notes[offset:] if limit is None else notes[offset:offset + limit]
+    has_more = (
+        (offset + len(paged_directives) < len(directives))
+        or (offset + len(paged_notes) < len(notes))
+    )
+    next_offset = (offset + limit) if (limit is not None and has_more) else None
     return {
         "op": "directives",
-        "count": len(directives_out) + len(notes_out),
-        "directives": directives_out,
-        "notes": notes_out,
+        "total": total_items,
+        "offset": offset,
+        "has_more": has_more,
+        "next_offset": next_offset,
+        "count": len(paged_directives) + len(paged_notes),
+        "directives": paged_directives,
+        "notes": paged_notes,
     }
 
 
@@ -617,12 +628,21 @@ def dispatch_dev_read_tool(
     # Nothing here can change anything: what a view does not take is left out, and too large a number becomes the largest.
     raw_args = {name: value for name, value in raw_args.items() if name in _OP_ALLOWED_KEYS[op]}
 
+    if "offset" in raw_args:
+        offset = raw_args["offset"]
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            return None, "invalid_arguments"
+
     if "limit" in raw_args:
         limit = raw_args["limit"]
         if isinstance(limit, bool) or not isinstance(limit, int):
             return None, "invalid_arguments"
-        min_limit, max_limit = _OP_LIMIT_BOUNDS.get(op, (1, 30))
-        raw_args["limit"] = min(max(limit, min_limit), max_limit)
+        if op == "directives":
+            if limit < 1:
+                return None, "invalid_arguments"
+        else:
+            min_limit, max_limit = _OP_LIMIT_BOUNDS.get(op, (1, 30))
+            raw_args["limit"] = min(max(limit, min_limit), max_limit)
 
     repo_root = _repo_root()
 

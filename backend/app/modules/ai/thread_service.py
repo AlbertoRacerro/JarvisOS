@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
+import os
 import re
 import sqlite3
 from collections.abc import Callable, Sequence
@@ -34,7 +36,12 @@ from app.modules.agents.hermes.ways import (
     interaction_ways,
     thread_needs,
 )
-from app.modules.ai.agent_contracts import MAX_USER_PROMPT_CHARS
+from app.modules.ai.composer_session import (
+    ORIGIN_DIRECT_HUMAN_COMPOSER,
+    ORIGIN_DOCUMENT_ONLY,
+    ORIGIN_SYNTHETIC,
+    ORIGIN_UNVERIFIED_HTTP,
+)
 from app.modules.ai.context_builder import (
     ContextSelectionSpec,
     build_workspace_context_bundle,
@@ -248,6 +255,44 @@ def consult_untrusted_blocks(thread_id: str, connection: sqlite3.Connection) -> 
     return blocks
 
 
+def _classify_interaction_origin(
+    *,
+    composer_verified: bool,
+    thread_id: str,
+    prompt: str,
+    effective_route_class: str | None,
+    role_id: str | None,
+    provider_mode: str | None,
+) -> str:
+    """Classify immutable interaction origin before any model sees context (fail closed)."""
+    from app.modules.agents.hermes.ip_boundary import is_real_local_route, is_synthetic_route
+
+    if is_document_thread(thread_id) or document_request(prompt) or has_private_reads(thread_id):
+        return ORIGIN_DOCUMENT_ONLY
+    if (provider_mode or "").strip().lower() == "fake":
+        return ORIGIN_SYNTHETIC
+    if is_synthetic_route(route_class=effective_route_class, role_id=role_id):
+        return ORIGIN_SYNTHETIC
+    if not composer_verified:
+        return ORIGIN_UNVERIFIED_HTTP
+    if os.environ.get("JARVISOS_LIVE_DIRECTIVES_ENABLED") != "1":
+        return ORIGIN_UNVERIFIED_HTTP
+    if not effective_route_class or not provider_mode:
+        return ORIGIN_UNVERIFIED_HTTP
+    if effective_route_class != "hermes:agent":
+        try:
+            binding, _ = resolve_binding(effective_route_class)
+            if binding is None:
+                return ORIGIN_UNVERIFIED_HTTP
+            if binding.execution_class == "synthetic":
+                return ORIGIN_SYNTHETIC
+        except Exception:
+            return ORIGIN_UNVERIFIED_HTTP
+    if not is_real_local_route(route_class=effective_route_class, role_id=role_id):
+        return ORIGIN_UNVERIFIED_HTTP
+    return ORIGIN_DIRECT_HUMAN_COMPOSER
+
+
 def submit_interaction(
     *,
     workspace_id: str,
@@ -255,11 +300,12 @@ def submit_interaction(
     payload: AIThreadSubmit,
     app_state: object | None = None,
     route_availability: list[dict[str, object]] | None = None,
+    composer_verified: bool = False,
 ) -> AIThreadSubmitRead:
     workspace_id = _safe_id(workspace_id, "workspace_id")
     thread_id = _safe_id(thread_id, "thread_id")
     request_id = _safe_id(payload.request_id, "request_id")
-    prompt = _bounded_required_text(payload.prompt, MAX_USER_PROMPT_CHARS, "prompt")
+    prompt = _required_text(payload.prompt, "prompt")
     if payload.route_class != "hermes:agent" and compact_focus(prompt) is not None:
         raise AIThreadError("/compact funziona con l'agente Jarvis: sceglilo sotto il messaggio.")
     digest_payload: dict[str, object] = {
@@ -374,7 +420,16 @@ def submit_interaction(
     except Exception:
         pass
 
-    ensure_ai_settings()
+    ai_settings = ensure_ai_settings()
+    provider_mode = getattr(ai_settings, "provider_mode", None)
+    origin_kind = _classify_interaction_origin(
+        composer_verified=composer_verified,
+        thread_id=thread_id,
+        prompt=prompt,
+        effective_route_class=effective_route_class,
+        role_id=payload.role_id,
+        provider_mode=str(provider_mode) if provider_mode is not None else None,
+    )
     duplicate_id = _reserve_interaction(
         workspace_id=workspace_id,
         thread_id=thread_id,
@@ -382,6 +437,7 @@ def submit_interaction(
         request_digest=request_digest,
         prompt=prompt,
         payload=payload,
+        origin_kind=origin_kind,
     )
     if duplicate_id is not None:
         return AIThreadSubmitRead(
@@ -2240,8 +2296,12 @@ def _reserve_interaction(
     request_digest: str,
     prompt: str,
     payload: AIThreadSubmit,
+    origin_kind: str = ORIGIN_UNVERIFIED_HTTP,
 ) -> str | None:
     now = utc_now()
+    raw_prompt = prompt.encode("utf-8")
+    verbatim_sha256 = hashlib.sha256(raw_prompt).hexdigest()
+    verbatim_bytes = len(raw_prompt)
     with open_sqlite_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         try:
@@ -2267,6 +2327,7 @@ def _reserve_interaction(
                     raise AIThreadError("Per i file locali usa la chat Jarvis. Per altre modalità apri una nuova chat.")
                 if not private:
                     _mark_document_thread(connection, workspace_id, thread_id)
+                origin_kind = ORIGIN_DOCUMENT_ONLY
 
             index_row = connection.execute(
                 "SELECT COALESCE(MAX(interaction_index), -1) + 1 AS next_index "
@@ -2284,8 +2345,10 @@ def _reserve_interaction(
                 """
                 INSERT INTO ai_thread_interactions (
                     id, thread_id, request_id, request_digest, interaction_index,
-                    user_text, flow_id, persistence_state, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?)
+                    user_text, flow_id, persistence_state,
+                    origin_kind, verbatim_sha256, verbatim_bytes,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?)
                 """,
                 (
                     interaction_id,
@@ -2295,6 +2358,9 @@ def _reserve_interaction(
                     int(index_row["next_index"]),
                     prompt,
                     flow_id,
+                    origin_kind,
+                    verbatim_sha256,
+                    verbatim_bytes,
                     now,
                     now,
                 ),
@@ -2933,6 +2999,12 @@ def _best_effort_mark_capture_failed(interaction_id: str, flow_id: str, exc: Exc
 def _safe_id(value: object, field: str) -> str:
     if not isinstance(value, str) or not _SAFE_ID_RE.fullmatch(value):
         raise AIThreadError(f"{field} is malformed")
+    return value
+
+
+def _required_text(value: object, field: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise AIThreadError(f"{field} is empty")
     return value
 
 

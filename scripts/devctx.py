@@ -327,9 +327,23 @@ def retracted_directive_ids(entries: list[dict[str, Any]]) -> set[str]:
     return retracted
 
 
+def active_superseded_ids(entries: list[dict[str, Any]]) -> set[str]:
+    """IDs superseded by entries that have not been retracted, undone, or refused."""
+    retracted = retracted_directive_ids(entries)
+    return {
+        ref
+        for item in entries
+        if item.get("kind") != "directive_retraction"
+        and item.get("id") not in retracted
+        and item.get("status") not in ("retracted", "refused", "undone")
+        for ref in (item.get("supersedes") or [])
+        if isinstance(ref, str) and ref
+    }
+
+
 def open_question_ids(entries: list[dict[str, Any]]) -> list[str]:
-    """Questions not yet settled: neither superseded by a later entry nor named by a later decision."""
-    superseded = {ref for item in entries for ref in item.get("supersedes") or []}
+    """Questions not yet settled: neither superseded by a live later entry nor named by a later decision."""
+    superseded = active_superseded_ids(entries)
     return [qid for pos, entry in enumerate(entries)
             if entry.get("kind") == "question" and isinstance(qid := entry.get("id"), str) and qid not in superseded
             and not any(item.get("kind") == "decision" and qid in str(item.get("text") or "")
@@ -961,7 +975,12 @@ def superseded_directive_ids(entries: list[dict[str, Any]], relay_texts: list[tu
     replaced: set[str] = set()
     for entry in entries:
         refs = entry.get("supersedes")
-        if entry.get("kind") != "directive" or entry.get("id") in retracted or not isinstance(refs, list):
+        if (
+            entry.get("kind") != "directive"
+            or entry.get("id") in retracted
+            or entry.get("status") in ("retracted", "refused", "undone")
+            or not isinstance(refs, list)
+        ):
             continue
         if refs and verified_directive(entry, relay_texts, data_root=data_root, control=control)[1] is not None:
             replaced.update(ref for ref in refs if isinstance(ref, str))
@@ -1117,14 +1136,21 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
     ledger = read_ledger(env)
     relay_texts = [(str(p), p.read_text(encoding="utf-8", errors="replace"))
                    for p in env.relay_sessions.glob("*/turns/*/prompt.md")] if env.relay_sessions else []
+    retracted = retracted_directive_ids(ledger)
     directive_ids = {item["id"] for item in ledger if item["kind"] == "directive"}
-    superseded = {ref for item in ledger for ref in item.get("supersedes", []) if ref not in directive_ids}
-    superseded.update(retracted_directive_ids(ledger))
+    superseded = {ref for ref in active_superseded_ids(ledger) if ref not in directive_ids}
+    superseded.update(retracted)
     superseded.update(superseded_directive_ids(
         ledger, relay_texts, data_root=os.environ.get("JARVISOS_DATA_ROOT"), control=env.control,
     ))
     cache: dict[int, Any] = {}
-    active = [item for item in ledger if item["id"] not in superseded]
+    active = [
+        item for item in ledger
+        if item["id"] not in superseded
+        and item["id"] not in retracted
+        and item.get("kind") != "directive_retraction"
+        and item.get("status") not in ("retracted", "refused", "undone")
+    ]
     refs_fresh = bool(fetched.get("ok"))
     # The ledger only grows and each check runs git: verify the newest of each kind, so the
     # recovery stays quick, and say on every other entry that it was not rechecked. `show <id>` verifies one on demand.

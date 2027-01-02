@@ -101,7 +101,7 @@ def test_dev_read_tool_registered_in_allowlists_and_broker() -> None:
         "runtime_health",
     }
     assert schema["properties"]["limit"]["minimum"] == 1
-    assert schema["properties"]["limit"]["maximum"] == 500
+    assert "maximum" not in schema["properties"]["limit"]
 
     # 2. supervisor._TOOL_CAPABILITIES maps jarvis_dev_read -> jarvis.dev_read
     assert _TOOL_CAPABILITIES.get("jarvis_dev_read") == "jarvis.dev_read"
