@@ -965,3 +965,538 @@ def test_unavailable_binding_and_fake_recovery_fail_closed(isolated_env, monkeyp
     update_ai_settings(AISettingsUpdate(provider_mode="fake"))
     monkeypatch.delenv("JARVIS_CONTROL_DIR")
     assert queue_actions.reconcile_pending_directives("ws1") == []
+
+
+# --- Regression tests for review j-20270101T205644Z-d44666 (6 high-severity findings) ---------------------------------
+
+
+def _load_relay_supervisor() -> Any:
+    import importlib.util
+    import sys
+
+    scripts_dir = Path(__file__).resolve().parents[2] / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    spec = importlib.util.spec_from_file_location(
+        "relay_continuity_supervisor", scripts_dir / "relay_continuity_supervisor.py"
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["relay_continuity_supervisor"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_finding1_refused_directive_never_reaches_supervisor_or_suppresses_earlier(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finding 1: refused directive is never left active in ledger and never suppresses earlier directives."""
+    data_root, control = isolated_env
+    cm = queue_actions._load_commitments()
+    devctx = queue_actions._load_devctx()
+    sup = _load_relay_supervisor()
+
+    # Record a valid earlier directive D1.
+    _seed_interaction(thread_id="th-f1", interaction_id="int-f1-d1", request_id="rf1-d1", user_text="Initial directive D1.")
+    d1 = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({"surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}]}),
+        ActionOrigin(kind="local", thread_id="th-f1", interaction_id="int-f1-d1", model="local-agent"),
+    )
+    assert d1.state == "applied" and d1.receipt is not None
+    d1_id = d1.receipt["directive_id"]
+
+    # Case A: preflight catches missing covered_by BEFORE appending to ledger (confirm-tier replacement).
+    _seed_interaction(
+        thread_id="th-f1", interaction_id="int-f1-bad", request_id="rf1-bad",
+        user_text="Covered directive referencing missing requirement.",
+    )
+    bad_req = ActionRequest.model_validate({
+        "surface": "queue",
+        "base_revision": "current",
+        "actions": [{
+            "op": "directive_record",
+            "supersedes": [d1_id],
+            "intake_entries": [{"point": "1", "link": "covered", "covered_by": "req-missing-999"}],
+        }],
+    })
+    bad_origin = ActionOrigin(kind="local", thread_id="th-f1", interaction_id="int-f1-bad", model="local-agent")
+    bad_prop = wa_service.submit("ws1", bad_req, bad_origin)
+    assert bad_prop.state == "proposed"
+    bad_applied = wa_service.apply("ws1", bad_prop.action_id)
+    assert bad_applied.state == "refused" and bad_applied.reason_code == "intake_failed"
+    assert bad_applied.undo_available is False
+    ledger_after_a = devctx.read_ledger(queue_actions._devctx_env(control))
+    assert [e["id"] for e in ledger_after_a if e.get("kind") == "directive"] == [d1_id]
+    _block, ids_a = sup.new_directives_block(ledger_after_a, delivered_ids=set(), data_root=data_root)
+    assert ids_a == [d1_id]
+
+    # Case B: race where preflight passes but intake_directive fails AFTER ledger append -> auto-retracted.
+    _seed_interaction(
+        thread_id="th-f1", interaction_id="int-f1-race", request_id="rf1-race",
+        user_text="Race directive that fails intake after append.",
+    )
+    monkeypatch.setattr(cm, "validate_intake_for_text", lambda *_a, **_k: None)
+
+    def fail_intake(*_a: Any, **_k: Any) -> Any:
+        raise ValueError("simulated post-record intake failure")
+
+    monkeypatch.setattr(cm, "intake_directive", fail_intake)
+    monkeypatch.setattr(queue_actions, "_load_commitments", lambda: cm)
+
+    race_prop = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({
+            "surface": "queue",
+            "base_revision": "current",
+            "actions": [{"op": "directive_record", "supersedes": [d1_id]}],
+        }),
+        ActionOrigin(kind="local", thread_id="th-f1", interaction_id="int-f1-race", model="local-agent"),
+    )
+    assert race_prop.state == "proposed"
+    race_out = wa_service.apply("ws1", race_prop.action_id)
+    assert race_out.state == "refused" and race_out.reason_code == "intake_failed"
+    assert race_out.undo_available is False
+    ledger_after_b = devctx.read_ledger(queue_actions._devctx_env(control))
+    assert any(e.get("kind") == "directive_retraction" for e in ledger_after_b)
+    _block, ids_b = sup.new_directives_block(ledger_after_b, delivered_ids=set(), data_root=data_root)
+    assert ids_b == [d1_id]
+
+    # Case C: transient crash while retracting refused directive -> reconcile finishes retraction.
+    _seed_interaction(
+        thread_id="th-f1", interaction_id="int-f1-rc", request_id="rf1-rc",
+        user_text="Race directive with transient retraction failure.",
+    )
+    orig_retract = devctx.retract_directive
+    retract_calls = {"n": 0}
+
+    def flaky_retract(*args: Any, **kwargs: Any) -> Any:
+        retract_calls["n"] += 1
+        if retract_calls["n"] == 1:
+            raise RuntimeError("transient ledger failure during retraction")
+        return orig_retract(*args, **kwargs)
+
+    monkeypatch.setattr(devctx, "retract_directive", flaky_retract)
+    monkeypatch.setattr(queue_actions, "_load_devctx", lambda: devctx)
+    with pytest.raises(RuntimeError, match="transient ledger failure"):
+        wa_service.submit(
+            "ws1",
+            ActionRequest.model_validate({"surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}]}),
+            ActionOrigin(kind="local", thread_id="th-f1", interaction_id="int-f1-rc", model="local-agent"),
+        )
+    reconciled = queue_actions.reconcile_pending_directives("ws1")
+    assert len(reconciled) == 1
+    rc_out = wa_service.get("ws1", reconciled[0])
+    assert rc_out.state == "refused" and rc_out.reason_code == "intake_failed" and rc_out.undo_available is False
+    ledger_after_c = devctx.read_ledger(queue_actions._devctx_env(control))
+    _block, ids_c = sup.new_directives_block(ledger_after_c, delivered_ids=set(), data_root=data_root)
+    assert ids_c == [d1_id]
+
+
+def test_finding2_undo_detects_concurrent_edit_right_after_write(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finding 2: expected_revisions come from the write transaction itself, never a post-lock re-read."""
+    _data_root, control = isolated_env
+    cm = queue_actions._load_commitments()
+
+    # Subcase A: directive intake followed immediately by a concurrent pause before metadata save.
+    _seed_interaction(thread_id="th-f2", interaction_id="int-f2-dir", request_id="rf2-d", user_text="Track concurrent edit.")
+    orig_intake = cm.intake_directive
+
+    def intake_then_concurrent_edit(*args: Any, **kwargs: Any) -> Any:
+        res = orig_intake(*args, **kwargs)
+        st, _ = cm.load_state(control)
+        target_id = next(iter(st["requirements"]))
+        cm.set_queue_state(control, target_id, queue_state="paused", reason="Concurrent pause after intake")
+        return res
+
+    monkeypatch.setattr(cm, "intake_directive", intake_then_concurrent_edit)
+    monkeypatch.setattr(queue_actions, "_load_commitments", lambda: cm)
+
+    out_dir = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({"surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}]}),
+        ActionOrigin(kind="local", thread_id="th-f2", interaction_id="int-f2-dir", model="local-agent"),
+    )
+    assert out_dir.state == "applied"
+    target_dir = next(iter(cm.load_state(control)[0]["requirements"]))
+    with pytest.raises(wa_service.ActionError) as err_dir:
+        wa_service.undo("ws1", out_dir.action_id)
+    assert err_dir.value.code == "undo_conflict"
+    assert cm.load_state(control)[0]["requirements"][target_dir]["queue_state"] == "paused"
+
+    # Subcase B: immediate queue batch followed immediately by a concurrent pause before SQLite save.
+    task_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Queue task for race test", origins=["test"])
+    tid = task_ev["id"]
+    orig_batch = cm.apply_queue_batch
+
+    def batch_then_concurrent_edit(*args: Any, **kwargs: Any) -> Any:
+        res = orig_batch(*args, **kwargs)
+        cm.set_queue_state(control, tid, queue_state="paused", reason="Concurrent pause after batch")
+        return res
+
+    monkeypatch.setattr(cm, "apply_queue_batch", batch_then_concurrent_edit)
+    _seed_interaction(thread_id="th-f2", interaction_id="int-f2-q", request_id="rf2-q", user_text="Move queue task.")
+    out_q = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({
+            "surface": "queue",
+            "base_revision": "current",
+            "actions": [{"op": "queue_move", "req_id": tid, "lane": "A", "first": True, "reason": "Priorita"}],
+        }),
+        ActionOrigin(kind="local", thread_id="th-f2", interaction_id="int-f2-q", model="local-agent"),
+    )
+    assert out_q.state == "applied"
+    with pytest.raises(wa_service.ActionError) as err_q:
+        wa_service.undo("ws1", out_q.action_id)
+    assert err_q.value.code == "undo_conflict"
+    assert cm.load_state(control)[0]["requirements"][tid]["queue_state"] == "paused"
+
+
+def test_finding3_concurrent_conflicting_replays_do_not_both_become_confirmable(
+    isolated_env: tuple[Path, Path],
+) -> None:
+    """Finding 3: BEGIN IMMEDIATE serializes idempotency lookup and insert across concurrent replays."""
+    import concurrent.futures
+    import threading
+
+    _data_root, control = isolated_env
+    cm = queue_actions._load_commitments()
+    old_a, _ = cm.add_requirement(control, kind="task", lane="B", text="Old task alpha", origins=["test"])
+    old_b, _ = cm.add_requirement(control, kind="task", lane="B", text="Old task beta", origins=["test"])
+    _seed_interaction(
+        thread_id="th-f3", interaction_id="int-f3", request_id="rf3",
+        user_text="Replace old task with new text.",
+    )
+    origin = ActionOrigin(kind="local", thread_id="th-f3", interaction_id="int-f3", model="local-agent")
+    req_a = ActionRequest.model_validate({
+        "surface": "queue", "base_revision": "current",
+        "actions": [{
+            "op": "directive_record",
+            "intake_entries": [{
+                "point": "1", "link": "replaces", "replaces": [old_a["id"]],
+                "reason": "Replace alpha",
+                "requirement": {"kind": "task", "text": "Replace old task with new text.", "lane": "B"},
+            }],
+        }],
+    })
+    req_b = ActionRequest.model_validate({
+        "surface": "queue", "base_revision": "current",
+        "actions": [{
+            "op": "directive_record",
+            "intake_entries": [{
+                "point": "1", "link": "replaces", "replaces": [old_b["id"]],
+                "reason": "Replace beta",
+                "requirement": {"kind": "task", "text": "Replace old task with new text.", "lane": "B"},
+            }],
+        }],
+    })
+    barrier = threading.Barrier(2)
+
+    def _run(req: ActionRequest) -> Any:
+        barrier.wait(timeout=5)
+        return wa_service.submit("ws1", req, origin)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        results = [f.result() for f in [pool.submit(_run, req_a), pool.submit(_run, req_b)]]
+    states = sorted((r.state, r.reason_code) for r in results)
+    assert states == [("proposed", None), ("refused", "idempotency_conflict")]
+    with open_sqlite_connection(read_only=True) as conn:
+        proposed_count = conn.execute(
+            "SELECT COUNT(*) FROM workspace_actions WHERE interaction_id='int-f3' AND state='proposed'"
+        ).fetchone()[0]
+    assert proposed_count == 1
+
+    # Concurrent identical queue_add submissions produce a single proposed action.
+    _seed_interaction(thread_id="th-f3", interaction_id="int-f3-add", request_id="rf3-add", user_text="Add a task.")
+    add_origin = ActionOrigin(kind="local", thread_id="th-f3", interaction_id="int-f3-add", model="local-agent")
+    add_req = ActionRequest.model_validate({
+        "surface": "queue", "base_revision": "current",
+        "actions": [{"op": "queue_add", "lane": "B", "text": "Unique concurrent task"}],
+    })
+    barrier2 = threading.Barrier(2)
+
+    def _run_add() -> Any:
+        barrier2.wait(timeout=5)
+        return wa_service.submit("ws1", add_req, add_origin)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        add_results = [f.result() for f in [pool.submit(_run_add), pool.submit(_run_add)]]
+    assert add_results[0].action_id == add_results[1].action_id
+
+
+def test_finding4_take_back_enforces_composer_verification_for_queue(
+    isolated_env: tuple[Path, Path],
+) -> None:
+    """Finding 4: jarvis_take_back enforces direct_human_composer provenance and real local route for queue undos."""
+    from app.modules.agents.hermes import supervisor as hermes_sup
+    from app.modules.ai.agent_contracts import AgentSessionRef
+
+    _data_root, control = isolated_env
+    cm = queue_actions._load_commitments()
+    t_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Task for take back", origins=["test"])
+    tid = t_ev["id"]
+
+    _seed_interaction(thread_id="th-f4", interaction_id="int-f4-ok", request_id="rf4-ok", user_text="Pause task.")
+    out = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({
+            "surface": "queue", "base_revision": "current",
+            "actions": [{"op": "queue_set_state", "req_id": tid, "queue_state": "paused", "reason": "Pausa"}],
+        }),
+        ActionOrigin(kind="local", thread_id="th-f4", interaction_id="int-f4-ok", model="local-agent"),
+    )
+    assert out.state == "applied" and out.undo_available is True
+
+    now = datetime.now(UTC)
+    ref = AgentSessionRef(
+        jarvis_thread_id="th-f4", hermes_session_id="sess-f4", profile_id="isaac",
+        workspace_id="ws1", generation=1, upstream_revision="test",
+    )
+    call = StructuredToolCall(
+        call_id="c-tb", capability_id="jarvis.take_back", grant_id="session-turn",
+        correlation_id="corr-tb", session_ref=ref, arguments={},
+        requested_at=now, deadline_at=now + timedelta(minutes=1),
+    )
+
+    # 1. No interaction_id -> refused.
+    res_none = hermes_sup.dispatch_tool(call, live_grants={}, interaction_id=None)
+    assert res_none.status == "refused" and res_none.error_code == "unverified_provenance"
+    assert wa_service.get("ws1", out.action_id).state == "applied"
+
+    # 2. Unpaired interaction in the same thread -> refused.
+    _seed_interaction(
+        thread_id="th-f4", interaction_id="int-f4-unpaired", request_id="rf4-up",
+        user_text="Take it back.", origin_kind=ORIGIN_UNVERIFIED_HTTP,
+    )
+    res_unpaired = hermes_sup.dispatch_tool(call, live_grants={}, interaction_id="int-f4-unpaired")
+    assert res_unpaired.status == "refused" and res_unpaired.error_code == "unverified_provenance"
+    assert wa_service.get("ws1", out.action_id).state == "applied"
+
+    # 3. Synthetic grant -> refused.
+    fake_grant = CapabilityGrantRef(
+        grant_id="g-fake-tb", capability_id="jarvis.take_back", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id="ws1", jarvis_thread_id="th-f4"),
+        constraints={"route_class": "local:fake", "is_local": True},
+        issued_at=now, expires_at=now + timedelta(minutes=5),
+    )
+    _seed_interaction(thread_id="th-f4", interaction_id="int-f4-ok2", request_id="rf4-ok2", user_text="Undo please.")
+    res_fake = hermes_sup.dispatch_tool(
+        call.model_copy(update={"grant_id": "g-fake-tb"}),
+        live_grants={"g-fake-tb": fake_grant},
+        interaction_id="int-f4-ok2",
+    )
+    assert res_fake.status == "refused" and res_fake.error_code == "capability_denied"
+    assert wa_service.get("ws1", out.action_id).state == "applied"
+
+    # 4. Verified direct_human_composer interaction on real local route -> succeeds.
+    res_ok = hermes_sup.dispatch_tool(call, live_grants={}, interaction_id="int-f4-ok2")
+    assert res_ok.status == "succeeded" and res_ok.result and len(res_ok.result["taken_back"]) == 1
+    assert wa_service.get("ws1", out.action_id).state == "undone"
+
+
+def test_finding5_confirmation_shows_targets_and_supervisor_ignores_retracted_replacements(
+    isolated_env: tuple[Path, Path],
+) -> None:
+    """Finding 5: proposal card lists affected supersedes/replaces IDs; retracted/refused replacements do not suppress earlier directives."""
+    data_root, control = isolated_env
+    cm = queue_actions._load_commitments()
+    devctx = queue_actions._load_devctx()
+    env = queue_actions._devctx_env(control)
+    sup = _load_relay_supervisor()
+
+    # Record valid directive D1.
+    _seed_interaction(thread_id="th-f5", interaction_id="int-f5-d1", request_id="rf5-d1", user_text="Original standing rule D1.")
+    d1 = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({"surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}]}),
+        ActionOrigin(kind="local", thread_id="th-f5", interaction_id="int-f5-d1", model="local-agent"),
+    )
+    assert d1.state == "applied" and d1.receipt is not None
+    d1_id = d1.receipt["directive_id"]
+
+    # Seed requirement R1 and propose a replacement directive superseding D1 and replacing R1.
+    r1_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Legacy requirement R1", origins=["test"])
+    r1_id = r1_ev["id"]
+    _seed_interaction(thread_id="th-f5", interaction_id="int-f5-d2", request_id="rf5-d2", user_text="Replace old requirement with updated rule.")
+    d2_prop = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({
+            "surface": "queue",
+            "base_revision": "current",
+            "actions": [{
+                "op": "directive_record",
+                "supersedes": [d1_id],
+                "intake_entries": [{
+                    "point": "1",
+                    "link": "replaces",
+                    "replaces": [r1_id],
+                    "reason": "Updated rule",
+                    "requirement": {"kind": "task", "text": "Replace old requirement with updated rule.", "lane": "B"},
+                }],
+            }],
+        }),
+        ActionOrigin(kind="local", thread_id="th-f5", interaction_id="int-f5-d2", model="local-agent"),
+    )
+    assert d2_prop.state == "proposed" and d2_prop.tier == "confirm"
+    changes_blob = json.dumps([c.model_dump() for c in d2_prop.changes])
+    assert d1_id in changes_blob and r1_id in changes_blob
+    assert d1_id in d2_prop.summary and r1_id in d2_prop.summary
+    assert d2_prop.receipt is not None
+    assert d2_prop.receipt["supersedes"] == [d1_id]
+    assert d2_prop.receipt["replaces"] == [r1_id]
+    assert set(d2_prop.receipt["affected_targets"]) == {d1_id, r1_id}
+
+    # Apply D2, then undo/retract D2 -> D1 must be delivered again (never suppressed by retracted D2).
+    d2_applied = wa_service.apply("ws1", d2_prop.action_id)
+    assert d2_applied.state == "applied" and d2_applied.receipt is not None
+    d2_id = d2_applied.receipt["directive_id"]
+    wa_service.undo("ws1", d2_applied.action_id)
+
+    ledger = devctx.read_ledger(env)
+    _block, delivered_ids = sup.new_directives_block(ledger, delivered_ids=set(), data_root=data_root)
+    assert d1_id in delivered_ids and d2_id not in delivered_ids
+
+    _ctx_block, ctx_info = sup.session_context_block(control, env, d1_id)
+    assert d1_id in ctx_info["directives"] and d2_id not in ctx_info["directives"]
+
+
+def test_finding6_atomic_batch_and_recovery_for_stranded_queue_states(
+    isolated_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finding 6: batch apply is atomic on failure; recovery handles stranded proposed/applying/undoing rows."""
+    _data_root, control = isolated_env
+    cm = queue_actions._load_commitments()
+    t1_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Task one for atomicity", origins=["test"])
+    t1 = t1_ev["id"]
+
+    # Subcase A: immediate batch failure mid-batch writes ZERO events.
+    _seed_interaction(thread_id="th-f6", interaction_id="int-f6-imm", request_id="rf6-imm", user_text="Move and pause.")
+    events_before, _ = cm.read_events(control)
+    imm_fail = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({
+            "surface": "queue", "base_revision": "current",
+            "actions": [
+                {"op": "queue_move", "req_id": t1, "lane": "A", "first": True, "reason": "Priorita"},
+                {"op": "queue_set_state", "req_id": "req-nonexistent", "queue_state": "paused", "reason": "Fail"},
+            ],
+        }),
+        ActionOrigin(kind="local", thread_id="th-f6", interaction_id="int-f6-imm", model="local-agent"),
+    )
+    assert imm_fail.state == "refused" and imm_fail.undo_available is False
+    events_after, _ = cm.read_events(control)
+    assert len(events_after) == len(events_before)
+    assert cm.load_state(control)[0]["requirements"][t1]["lane"] == "B"
+
+    # Subcase B: confirm batch failure mid-batch writes ZERO events (no partial queue_add).
+    _seed_interaction(thread_id="th-f6", interaction_id="int-f6-cfm", request_id="rf6-cfm", user_text="Add and close.")
+    prop = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({
+            "surface": "queue", "base_revision": "current",
+            "actions": [
+                {"op": "queue_add", "lane": "B", "text": "Should never be partially added"},
+                {"op": "queue_close", "req_id": t1, "mode": "supersede", "reason": "Obsolete"},
+            ],
+        }),
+        ActionOrigin(kind="local", thread_id="th-f6", interaction_id="int-f6-cfm", model="local-agent"),
+    )
+    assert prop.state == "proposed"
+    # Supersede t1 externally before apply so op 2 fails mid-batch.
+    ext_rule, _ = cm.add_requirement(control, kind="rule", text="External replacement", origins=["test"])
+    cm.supersede_requirements(control, ext_rule["id"], replaces=[t1], reason="External")
+    count_before_apply = len(cm.load_state(control)[0]["requirements"])
+    apply_fail = wa_service.apply("ws1", prop.action_id)
+    assert apply_fail.state == "refused" and apply_fail.undo_available is False
+    assert len(cm.load_state(control)[0]["requirements"]) == count_before_apply
+
+    # Subcase C: legacy stranded proposed+immediate directive row is recovered.
+    sha, nbytes = _seed_interaction(thread_id="th-f6", interaction_id="int-f6-str", request_id="rf6-str", user_text="Stranded immediate directive.")
+    str_req = ActionRequest.model_validate({"surface": "queue", "base_revision": "current", "actions": [{"op": "directive_record"}]})
+    str_origin = ActionOrigin(kind="local", thread_id="th-f6", interaction_id="int-f6-str", model="local-agent")
+    str_idem = queue_actions._directive_idempotency_key("ws1", "th-f6", "int-f6-str", sha)
+    str_out = wa_service._outcome("ws1", str_req, str_origin, "proposed", "immediate", "Registrazione...")
+    str_out.receipt = {"schema": "directive-receipt.v1", "idempotency_key": str_idem, "interaction_id": "int-f6-str"}
+    wa_service._store(
+        str_out, str_req, str_origin,
+        undo_snapshot={
+            "kind": "directive_record", "idempotency_key": str_idem,
+            "workspace_id": "ws1", "thread_id": "th-f6", "interaction_id": "int-f6-str",
+            "verbatim_sha256": sha, "verbatim_bytes": nbytes,
+            "semantics": queue_actions._directive_request_semantics(str_req.actions[0]),
+            "stage": "pending_directive",
+        },
+        db_state="proposed",
+    )
+    reconciled_c = queue_actions.reconcile_pending_directives("ws1")
+    assert str_out.action_id in reconciled_c
+    assert wa_service.get("ws1", str_out.action_id).state == "applied"
+
+    # Subcase D: stranded applying queue_batch (both uncommitted and committed) are reconciled cleanly.
+    t2_ev, _ = cm.add_requirement(control, kind="task", lane="B", text="Task two for applying recovery", origins=["test"])
+    t2 = t2_ev["id"]
+    _seed_interaction(thread_id="th-f6", interaction_id="int-f6-app1", request_id="rf6-a1", user_text="Move t2 uncommitted.")
+    uncom_req = ActionRequest.model_validate({
+        "surface": "queue", "base_revision": "current",
+        "actions": [{"op": "queue_move", "req_id": t2, "lane": "A", "first": True, "reason": "Test"}],
+    })
+    uncom_origin = ActionOrigin(kind="local", thread_id="th-f6", interaction_id="int-f6-app1", model="local-agent")
+    uncom_out = wa_service._outcome("ws1", uncom_req, uncom_origin, "proposed", "immediate", "In corso...")
+    wa_service._store(
+        uncom_out, uncom_req, uncom_origin,
+        undo_snapshot={"kind": "queue_batch", "actor": f"local-chat-action:{uncom_out.action_id}"},
+        db_state="applying",
+    )
+
+    _seed_interaction(thread_id="th-f6", interaction_id="int-f6-app2", request_id="rf6-a2", user_text="Move t2 committed.")
+    com_req = ActionRequest.model_validate({
+        "surface": "queue", "base_revision": "current",
+        "actions": [{"op": "queue_move", "req_id": t2, "lane": "A", "first": True, "reason": "Committed"}],
+    })
+    com_origin = ActionOrigin(kind="local", thread_id="th-f6", interaction_id="int-f6-app2", model="local-agent")
+    com_out = wa_service._outcome("ws1", com_req, com_origin, "proposed", "immediate", "In corso...")
+    com_actor = f"local-chat-action:{com_out.action_id}"
+    cm.apply_queue_batch(control, queue_actions._queue_op_specs(com_req), actor=com_actor)
+    wa_service._store(
+        com_out, com_req, com_origin,
+        undo_snapshot={"kind": "queue_batch", "actor": com_actor},
+        db_state="applying",
+    )
+
+    reconciled_d = queue_actions.reconcile_pending_directives("ws1")
+    assert uncom_out.action_id in reconciled_d and com_out.action_id in reconciled_d
+    assert wa_service.get("ws1", uncom_out.action_id).reason_code == "interrupted_before_commit"
+    com_recovered = wa_service.get("ws1", com_out.action_id)
+    assert com_recovered.state == "applied" and com_recovered.undo_available is True
+    assert wa_service.undo("ws1", com_out.action_id).state == "undone"
+    assert cm.load_state(control)[0]["requirements"][t2]["lane"] == "B"
+
+    # Subcase E: stranded undoing non-directive queue action is finalized to undone.
+    _seed_interaction(thread_id="th-f6", interaction_id="int-f6-und", request_id="rf6-und", user_text="Pause t2 for undo recovery.")
+    p_out = wa_service.submit(
+        "ws1",
+        ActionRequest.model_validate({
+            "surface": "queue", "base_revision": "current",
+            "actions": [{"op": "queue_set_state", "req_id": t2, "queue_state": "paused", "reason": "Hold"}],
+        }),
+        ActionOrigin(kind="local", thread_id="th-f6", interaction_id="int-f6-und", model="local-agent"),
+    )
+    orig_restore = cm.restore_requirements
+
+    def crash_after_restore(*args: Any, **kwargs: Any) -> Any:
+        orig_restore(*args, **kwargs)
+        raise RuntimeError("crash after non-directive restore")
+
+    monkeypatch.setattr(cm, "restore_requirements", crash_after_restore)
+    monkeypatch.setattr(queue_actions, "_load_commitments", lambda: cm)
+    with pytest.raises(wa_service.ActionError):
+        wa_service.undo("ws1", p_out.action_id)
+    # Force DB row to undoing to simulate hard process crash before SQLite rollback.
+    with open_sqlite_connection() as conn:
+        conn.execute("UPDATE workspace_actions SET state='undoing' WHERE id=?", (p_out.action_id,))
+        conn.commit()
+    reconciled_e = queue_actions.reconcile_pending_directives("ws1")
+    assert p_out.action_id in reconciled_e
+    assert wa_service.get("ws1", p_out.action_id).state == "undone"

@@ -239,11 +239,11 @@ def test_queue_add_and_close_require_confirmation_and_warn_duplicates(
     origin = ActionOrigin(kind="local", thread_id="th1", interaction_id="in2", model="local-agent")
     from app.modules.workspace_actions import queue_actions
 
-    orig_partial = cm.partial_done
+    orig_batch = cm.apply_queue_batch
     monkeypatch.setattr(
         cm,
-        "partial_done",
-        lambda *args, **kwargs: orig_partial(
+        "apply_queue_batch",
+        lambda *args, **kwargs: orig_batch(
             *args,
             gh=lambda _a: {
                 "state": "MERGED",

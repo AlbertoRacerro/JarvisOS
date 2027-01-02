@@ -311,9 +311,23 @@ def retracted_directive_ids(entries: list[dict[str, Any]]) -> set[str]:
     return retracted
 
 
+def active_superseded_ids(entries: list[dict[str, Any]]) -> set[str]:
+    """IDs superseded by entries that have not been retracted, undone, or refused."""
+    retracted = retracted_directive_ids(entries)
+    return {
+        ref
+        for item in entries
+        if item.get("kind") != "directive_retraction"
+        and item.get("id") not in retracted
+        and item.get("status") not in ("retracted", "refused", "undone")
+        for ref in (item.get("supersedes") or [])
+        if isinstance(ref, str) and ref
+    }
+
+
 def open_question_ids(entries: list[dict[str, Any]]) -> list[str]:
-    """Questions not yet settled: neither superseded by a later entry nor named by a later decision."""
-    superseded = {ref for item in entries for ref in item.get("supersedes") or []}
+    """Questions not yet settled: neither superseded by a live later entry nor named by a later decision."""
+    superseded = active_superseded_ids(entries)
     return [qid for pos, entry in enumerate(entries)
             if entry.get("kind") == "question" and isinstance(qid := entry.get("id"), str) and qid not in superseded
             and not any(item.get("kind") == "decision" and qid in str(item.get("text") or "")
@@ -448,24 +462,33 @@ def retract_directive(env: Env, directive_id: str, *, reason: str, author: str |
         raise ValueError("retraction reason must not be empty")
     if hit := find_secret(clean_reason):
         raise ValueError(f"retraction reason matches a credential/secret pattern ({hit}); refusing to record it")
-    ledger = read_ledger(env)
-    target = next((item for item in ledger if item.get("id") == directive_id), None)
-    if target is None or target.get("kind") != "directive":
-        raise ValueError(f"directive {directive_id!r} not found in ledger")
-    entry = make_entry(
-        env,
-        "directive_retraction",
-        f"Retracted directive {directive_id}: {clean_reason}",
-        status="retracted",
-        supersedes=[directive_id],
-        author=author,
-        meta={
-            "retracted_directive_id": directive_id,
-            "reason": clean_reason,
-            "exposed_to_running_turn": bool(exposed_to_running_turn),
-        },
-    )
-    return append_entry(env, entry)
+    env.control.mkdir(parents=True, exist_ok=True)
+    with open(env.ledger, "a+", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            ledger = read_ledger(env)
+            target = next((item for item in ledger if item.get("id") == directive_id), None)
+            if target is None or target.get("kind") != "directive":
+                raise ValueError(f"directive {directive_id!r} not found in ledger")
+            entry = make_entry(
+                env,
+                "directive_retraction",
+                f"Retracted directive {directive_id}: {clean_reason}",
+                status="retracted",
+                supersedes=[directive_id],
+                author=author,
+                meta={
+                    "retracted_directive_id": directive_id,
+                    "reason": clean_reason,
+                    "exposed_to_running_turn": bool(exposed_to_running_turn),
+                },
+            )
+            handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+            return entry
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 # ---------------------------------------------------------------------------
@@ -999,9 +1022,16 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
     gh_state = github_state(env)
     status = status_state(env, gh_state)
     ledger = read_ledger(env)
-    superseded = {ref for item in ledger for ref in item.get("supersedes", [])}
+    retracted = retracted_directive_ids(ledger)
+    superseded = active_superseded_ids(ledger)
     cache: dict[int, Any] = {}
-    active = [item for item in ledger if item["id"] not in superseded]
+    active = [
+        item for item in ledger
+        if item["id"] not in superseded
+        and item["id"] not in retracted
+        and item.get("kind") != "directive_retraction"
+        and item.get("status") not in ("retracted", "refused", "undone")
+    ]
     relay_texts = None
     refs_fresh = bool(fetched.get("ok"))
     # The ledger only grows and each check runs git: verify the newest of each kind, so the

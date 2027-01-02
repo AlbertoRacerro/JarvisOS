@@ -250,13 +250,19 @@ def new_directives_block(
     if delivered_ids is None and not since:
         return "", []
     delivered = set(delivered_ids) if delivered_ids is not None else None
-    superseded = {ref for e in ledger for ref in e.get("supersedes", [])}
     retracted = devctx.retracted_directive_ids(ledger)
+    superseded = devctx.active_superseded_ids(ledger)
     parts: list[str] = []
     ids: list[str] = []
     for e in ledger:
         d_id, info = e.get("id"), e.get("directive")
-        if e.get("kind") != "directive" or not d_id or d_id in superseded or d_id in retracted:
+        if (
+            e.get("kind") != "directive"
+            or not d_id
+            or e.get("status") in ("retracted", "refused", "undone")
+            or d_id in superseded
+            or d_id in retracted
+        ):
             continue
         entry_ts = str(e.get("ts") or "")
         if delivered is not None:
@@ -360,8 +366,8 @@ def session_context_block(
         ledger = devctx.read_ledger(env)
         relay_texts = _read_relay_texts(env)
         data_root = os.environ.get("JARVISOS_DATA_ROOT")
-        superseded = {ref for e in ledger for ref in e.get("supersedes", [])}
         retracted = devctx.retracted_directive_ids(ledger)
+        superseded = devctx.active_superseded_ids(ledger)
         auth_index = next((i for i, e in enumerate(ledger) if e.get("id") == authority), None)
         if auth_index is None:
             directives_block = f"Directive {authority} not attached: not found in ledger"
@@ -373,7 +379,7 @@ def session_context_block(
                 d_id = e.get("id")
                 if not d_id:
                     continue
-                if d_id in retracted or (i != auth_index and d_id in superseded):
+                if e.get("status") in ("retracted", "refused", "undone") or d_id in retracted or (i != auth_index and d_id in superseded):
                     continue
                 d_info = e.get("directive") if isinstance(e.get("directive"), dict) else {}
                 source = d_info.get("source")

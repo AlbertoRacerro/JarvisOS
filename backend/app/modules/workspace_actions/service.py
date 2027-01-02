@@ -1037,11 +1037,12 @@ def _store(
     connection: sqlite3.Connection | None = None,
     *,
     undo_snapshot: dict[str, Any] | None = None,
+    db_state: str | None = None,
 ) -> ActionOutcome:
     if request.surface == "queue" and origin.kind == "local" and outcome.state == "refused":
         # Match the current refusal even when an earlier submission succeeded.
-        with open_sqlite_connection() as conn:
-            prior = conn.execute(
+        def _find_prior(conn: sqlite3.Connection) -> Any:
+            return conn.execute(
                 """SELECT outcome_json FROM workspace_actions
                    WHERE workspace_id=? AND surface='queue' AND state='refused'
                      AND thread_id=? AND interaction_id IS ? AND request_digest=?
@@ -1052,6 +1053,12 @@ def _store(
                 (outcome.workspace_id, origin.thread_id, origin.interaction_id,
                  outcome.request_digest, outcome.reason_code, outcome.reason),
             ).fetchone()
+
+        if connection is not None:
+            prior = _find_prior(connection)
+        else:
+            with open_sqlite_connection() as conn:
+                prior = _find_prior(conn)
         if prior:
             return ActionOutcome.model_validate_json(prior["outcome_json"])
     now = outcome.updated_at
@@ -1062,7 +1069,7 @@ def _store(
         outcome.action_id,
         outcome.workspace_id,
         outcome.surface,
-        outcome.state,
+        db_state or outcome.state,
         outcome.tier,
         origin.model_dump_json(),
         origin.thread_id,
@@ -2329,22 +2336,27 @@ def _apply_studio(workspace_id: str, outcome: ActionOutcome, request: ActionRequ
 def find_local_duplicate(
     workspace_id: str, interaction_id: str, request: ActionRequest, *, thread_id: str | None = None,
     verified_sha: str | None = None,
+    connection: sqlite3.Connection | None = None,
 ) -> ActionOutcome | None:
     """Return the outcome of an identical request already submitted by the same local interaction."""
     if request.surface == "queue" and (not thread_id or not verified_sha):
         return None
     request = request.model_copy(update={"actions": _unique_actions(request)})
     digest = _digest(request.model_dump(mode="json"))
-    with open_sqlite_connection() as connection:
-        row = connection.execute(
-            "SELECT outcome_json FROM workspace_actions WHERE workspace_id=? AND interaction_id=? AND request_digest=? "
-            "AND (? IS NULL OR thread_id=?) AND state != 'pending_directive' "
-            "AND json_extract(origin_json, '$.kind')='local' "
-            "AND (? IS NULL OR (json_extract(outcome_json, '$.reason_code') IS NOT 'unverified_provenance' "
-            "AND (state != 'proposed' OR json_extract(undo_snapshot_json, '$.verbatim_sha256')=?))) "
-            "ORDER BY created_at LIMIT 1",
-            (workspace_id, interaction_id, digest, thread_id, thread_id, verified_sha, verified_sha),
-        ).fetchone()
+    sql = (
+        "SELECT outcome_json FROM workspace_actions WHERE workspace_id=? AND interaction_id=? AND request_digest=? "
+        "AND (? IS NULL OR thread_id=?) AND state != 'pending_directive' "
+        "AND json_extract(origin_json, '$.kind')='local' "
+        "AND (? IS NULL OR (json_extract(outcome_json, '$.reason_code') IS NOT 'unverified_provenance' "
+        "AND (state != 'proposed' OR json_extract(undo_snapshot_json, '$.verbatim_sha256')=?))) "
+        "ORDER BY created_at LIMIT 1"
+    )
+    params = (workspace_id, interaction_id, digest, thread_id, thread_id, verified_sha, verified_sha)
+    if connection is not None:
+        row = connection.execute(sql, params).fetchone()
+    else:
+        with open_sqlite_connection() as own_connection:
+            row = own_connection.execute(sql, params).fetchone()
     return ActionOutcome.model_validate_json(row["outcome_json"]) if row else None
 
 

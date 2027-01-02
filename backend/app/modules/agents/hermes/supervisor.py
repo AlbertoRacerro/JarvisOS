@@ -1592,7 +1592,13 @@ def dispatch_tool(
         from app.modules.consult.frontier import dispatch_frontier_tool
 
         if call.capability_id == "jarvis.take_back":
-            result, error = dispatch_take_back_tool(call, error)
+            result, error = dispatch_take_back_tool(
+                call,
+                error,
+                grant=grant,
+                interaction_id=interaction_id,
+                live_grants=live_grants,
+            )
         else:
             result, error = dispatch_frontier_tool(call, turn_id=interaction_id, ways=ways, stopped=stopped)
         return StructuredToolResult(
